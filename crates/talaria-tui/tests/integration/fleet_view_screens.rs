@@ -9,12 +9,13 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier};
 use serde_json::json;
 use support::{ByteSink, Vt, live_view_sections, probe};
 use talaria_core::directory::rows::{RowKey, format_age};
 use talaria_core::fleet::{
-    FleetRow, NeedDetail, NeedItem, NeedSummary, Outcome, ProfileStatus, RowState,
+    FleetRow, NeedDetail, NeedItem, NeedSummary, Outcome, ParkedCall, ProfileStatus, RowState,
+    RunRow,
 };
 use talaria_core::fleet_view::{
     FleetAction, FleetViewInput, FleetViewState, Focus, PeekStatus, update,
@@ -33,6 +34,181 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 const NOW: f64 = 1_792_700_000.0;
 const FOOTER: &str = "enter open \u{b7} space peek \u{b7} r reply \u{b7} x stop \u{b7} v review \u{b7} / filter \u{b7} esc close \u{b7} o new pane";
 const FOOTER_ANSWER: &str = "enter open \u{b7} space peek \u{b7} r reply \u{b7} x stop \u{b7} a answer \u{b7} v review \u{b7} / filter \u{b7} esc close \u{b7} o new pane";
+
+fn workflow_run() -> RunRow {
+    RunRow {
+        run_id: "fixture-run".into(),
+        name: "Review changes".into(),
+        profile: "fixture".into(),
+        status: "running".into(),
+        paused: true,
+        agents_finished: 2,
+        agents_total_known: 5,
+        parked: 1,
+        tokens_spent: Some(1200),
+    }
+}
+
+fn workflow_fleet(run: RunRow, rows: Vec<FleetRow>, queue: Vec<NeedItem>) -> FleetViewState {
+    let mut state = FleetViewState::new(None, NOW);
+    state.set_runs(vec![run]);
+    update(
+        &mut state,
+        FleetViewInput::Snapshot {
+            version: 1,
+            rows,
+            queue,
+            profiles: listed(&["fixture"]),
+            scope_note: None,
+            link_note: None,
+        },
+        8,
+    );
+    state
+}
+
+fn themed_workflow_screen(
+    state: &FleetViewState,
+    width: u16,
+    height: u16,
+) -> (Buffer, talaria_tui::theme::ThemeFileResolution) {
+    use crate::view_colours_support as colours;
+
+    let resolved = colours::resolve(Some(&colours::full_file()));
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    FleetView::draw_with_theme(
+        state,
+        None,
+        area,
+        &mut buffer,
+        &FleetTheme::default(),
+        &resolved.theme.views,
+    );
+    assert!(
+        buffer.content.iter().all(|cell| {
+            (cell.symbol().trim().is_empty() || cell.fg != Color::Reset) && cell.bg != Color::Reset
+        }),
+        "unstyled cell in {}",
+        colours::text(&buffer).join("\n")
+    );
+    (buffer, resolved)
+}
+
+#[test]
+fn workflow_rows_follow_sessions_and_show_progress_at_80_and_120_columns() {
+    use crate::view_colours_support as colours;
+
+    let rows = vec![row(
+        "fixture",
+        "session",
+        "Session task",
+        RowState::Idle,
+        None,
+    )];
+    let mut state = workflow_fleet(workflow_run(), rows, vec![]);
+    update(&mut state, FleetViewInput::Action(FleetAction::Bottom), 8);
+    for (width, height) in [(80, 24), (120, 30)] {
+        let (buffer, resolved) = themed_workflow_screen(&state, width, height);
+        let text = colours::text(&buffer).join("\n");
+        assert!(
+            text.find("Session task").expect("session row")
+                < text.find("WORKFLOWS (1)").expect("workflow group"),
+            "{text}"
+        );
+        let run_line = text
+            .lines()
+            .find(|line| line.contains("Review changes"))
+            .expect("workflow row");
+        assert!(run_line.starts_with('›'), "{run_line}");
+        for part in ["running", "paused", "2/5 agents", "1 parked", "1200 tokens"] {
+            assert!(run_line.contains(part), "{run_line}");
+        }
+        assert!(!run_line.contains('$'), "{run_line}");
+        assert_eq!(
+            colours::at_text(&buffer, "WORKFLOWS (1)").fg,
+            resolved.elements["fleet.group"]
+                .fg
+                .expect("group foreground")
+        );
+        let cursor = resolved.elements["fleet.cursor"];
+        assert_eq!(
+            colours::at_text(&buffer, "Review changes").bg,
+            cursor.bg.expect("cursor background")
+        );
+        assert_eq!(
+            text.lines().last().expect("footer").trim_end(),
+            "enter open workflow · / filter · esc close"
+        );
+    }
+}
+
+#[test]
+fn parked_workflow_triage_shows_exact_choices_and_confirmation_at_both_widths() {
+    use crate::view_colours_support as colours;
+
+    for (width, height) in [(80, 24), (120, 30)] {
+        for (stopped, key, action) in [(true, 'r', "rerun"), (false, 'a', "abort")] {
+            let run = workflow_run();
+            let call = ParkedCall {
+                run_id: run.run_id.clone(),
+                key: "check-index".into(),
+                attempt: 2,
+                episode: 3,
+                label: "Index checker".into(),
+                detail: "The call needs an operator decision.".into(),
+                stopped,
+            };
+            let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);
+            state.start_triage();
+            let (buffer, resolved) = themed_workflow_screen(&state, width, height);
+            let text = colours::text(&buffer).join("\n");
+            assert_eq!(
+                text.lines().next().expect("triage header").trim_end(),
+                "Triage · 1 of 1 waiting · Review changes · fixture · parked"
+            );
+            assert!(text.contains("Parked agent · Index checker"), "{text}");
+            assert!(text.contains(&call.detail), "{text}");
+            for hint in ["f fail", "r rerun", "a abort"] {
+                assert!(text.contains(hint), "{text}");
+            }
+            assert_eq!(text.contains("u use-reply"), stopped, "{text}");
+            assert_eq!(
+                colours::at_text(&buffer, "f fail").fg,
+                resolved.elements["dialog.key"].fg.expect("key foreground")
+            );
+            assert_eq!(
+                colours::at_text(&buffer, &call.detail).fg,
+                resolved.elements["fleet.peek"].fg.expect("peek foreground")
+            );
+            assert!(!text.contains("1m"), "{text}");
+
+            update(&mut state, FleetViewInput::Text(key), 8);
+            let (buffer, _) = themed_workflow_screen(&state, width, height);
+            let text = colours::text(&buffer).join("\n");
+            assert!(
+                text.contains(&format!("y confirm {action} · any other key cancels")),
+                "{text}"
+            );
+            assert!(!text.contains("f fail"), "{text}");
+            assert_eq!(
+                text.lines().last().expect("footer").trim_end(),
+                "Esc cancel"
+            );
+            assert_eq!(
+                colours::at_text(&buffer, "y confirm").fg,
+                resolved.elements["dialog.key"].fg.expect("key foreground")
+            );
+
+            update(&mut state, FleetViewInput::Text('y'), 8);
+            let (buffer, _) = themed_workflow_screen(&state, width, height);
+            let text = colours::text(&buffer).join("\n");
+            assert!(text.contains("Waiting for workflow refresh"), "{text}");
+            assert!(!text.contains("f fail"), "{text}");
+            assert!(!text.contains("y confirm"), "{text}");
+        }
+    }
+}
 
 struct Marks {
     stale: Option<(u16, u16)>,

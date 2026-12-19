@@ -2683,6 +2683,12 @@ pub enum AppMessage {
     PrStatus(crate::review::PrStatusNotice),
     /// A fleet snapshot or attention. Stored; nothing is drawn for it.
     Fleet(crate::fleet::FleetNotice),
+    /// A fleet or workflow reply belongs to the host that started the task.
+    HostResult(u64, Box<AppMessage>),
+    ParkedPublished {
+        call: Box<talaria_core::fleet::ParkedCall>,
+        result: Result<&'static str, String>,
+    },
     User(UserAction),
     /// A key from the terminal.
     Input(InputKey),
@@ -3106,6 +3112,10 @@ pub enum AppEffect {
     },
     /// One peek effect for the peek worker; its results come back as [`AppMessage::FleetView`].
     FleetPeek(talaria_core::fleet_view::FleetViewEffect),
+    PublishParked(
+        Box<talaria_core::fleet::ParkedCall>,
+        talaria_core::fleet::ParkedAnswer,
+    ),
     /// The foreground row's reply or stop, through the foreground's own paths.
     FleetForeground(ForegroundJob),
     /// An input for the overlay, known without a call.
@@ -4895,6 +4905,11 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         };
     }
     let epoch = state.permissions_epoch;
+    let message = match message {
+        AppMessage::HostResult(host, message) if host == state.profiles_host_epoch => *message,
+        AppMessage::HostResult(..) => return Vec::new(),
+        message => message,
+    };
     let disconnected = matches!(
         &message,
         AppMessage::Link(LinkEvent::State(
@@ -5375,7 +5390,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 }
             }
         }
-        AppMessage::Fleet(_) | AppMessage::AcpChanged { .. } | AppMessage::AcpResult(_)
+        AppMessage::HostResult(..) => Vec::new(),
+        AppMessage::Fleet(_)
+        | AppMessage::ParkedPublished { .. }
+        | AppMessage::AcpChanged { .. }
+        | AppMessage::AcpResult(_)
             if state.remote_gateway =>
         {
             Vec::new()
@@ -5532,6 +5551,24 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             // window, whether or not the overlay is open.
             effects.extend(fleet_notice(state, &notice));
             effects
+        }
+        AppMessage::ParkedPublished { call, result } => {
+            let Some(view) = state.fleet.as_mut() else {
+                return vec![notice_lines(
+                    &result.map(str::to_owned).unwrap_or_else(|e| e),
+                )];
+            };
+            let text = match result {
+                Ok(notice) => notice.to_owned(),
+                Err(reason) => {
+                    view.parked_answer_failed(&call);
+                    reason
+                }
+            };
+            fleet_input(
+                state,
+                talaria_core::fleet_view::FleetViewInput::Notice(text),
+            )
         }
         AppMessage::FleetView(input) => {
             redraw = false;
@@ -20677,6 +20714,7 @@ fn apply<S: Screen>(
             }
             AppEffect::WorkflowDiscover => {
                 let sender = executor.sender.clone();
+                let epoch = state.profiles_host_epoch;
                 let read_local_cache = !state.remote_gateway;
                 tokio::spawn(async move {
                     if let Ok(picker) = tokio::task::spawn_blocking(move || {
@@ -20684,12 +20722,16 @@ fn apply<S: Screen>(
                     })
                     .await
                     {
-                        let _ = sender.send(AppMessage::WorkflowDiscovered(picker));
+                        let _ = sender.send(AppMessage::HostResult(
+                            epoch,
+                            Box::new(AppMessage::WorkflowDiscovered(picker)),
+                        ));
                     }
                 });
             }
             AppEffect::WorkflowOpen(path) => {
                 let sender = executor.sender.clone();
+                let epoch = state.profiles_host_epoch;
                 let read_local_cache = !state.remote_gateway;
                 tokio::spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
@@ -20697,7 +20739,10 @@ fn apply<S: Screen>(
                     })
                     .await
                     .unwrap_or_else(|_| Err("workflow view task failed".into()));
-                    let _ = sender.send(AppMessage::WorkflowOpened(result));
+                    let _ = sender.send(AppMessage::HostResult(
+                        epoch,
+                        Box::new(AppMessage::WorkflowOpened(result)),
+                    ));
                 });
             }
             AppEffect::WorkflowResults(job) => {
@@ -20726,6 +20771,7 @@ fn apply<S: Screen>(
                 last_seq,
             } => {
                 let sender = executor.sender.clone();
+                let epoch = state.profiles_host_epoch;
                 tokio::spawn(async move {
                     let path = run.clone();
                     let result = tokio::task::spawn_blocking(move || {
@@ -20733,7 +20779,10 @@ fn apply<S: Screen>(
                     })
                     .await
                     .unwrap_or_else(|_| Err("workflow view task failed".into()));
-                    let _ = sender.send(AppMessage::WorkflowPolled { run, result });
+                    let _ = sender.send(AppMessage::HostResult(
+                        epoch,
+                        Box::new(AppMessage::WorkflowPolled { run, result }),
+                    ));
                 });
             }
             AppEffect::WorkflowExecute {
@@ -22267,6 +22316,9 @@ fn apply<S: Screen>(
                 bind_host_services(state, screen, executor);
                 attach_subagent_foreground(state);
             }
+            AppEffect::PublishParked(call, answer) => {
+                dispatch_parked(state, executor, call, answer)
+            }
             AppEffect::FleetPeek(effect) => {
                 use talaria_core::fleet_view::FleetViewEffect;
                 let closing = matches!(effect, FleetViewEffect::Close);
@@ -23367,6 +23419,36 @@ fn frame_has_request(view: &FleetViewState, frame: &crate::fleet_actions::PeekFr
         }
 }
 
+#[inline(never)]
+fn dispatch_parked(
+    state: &AppState,
+    executor: &Executor,
+    call: Box<talaria_core::fleet::ParkedCall>,
+    answer: talaria_core::fleet::ParkedAnswer,
+) {
+    if !state.fleet_enabled || state.remote_gateway {
+        return;
+    }
+    let epoch = state.profiles_host_epoch;
+    let sender = executor.sender.clone();
+    let pending = state
+        .fleet_service
+        .as_ref()
+        .map(|fleet| fleet.answer_parked((*call).clone(), answer));
+    executor.spawn(async move {
+        let result = match pending {
+            Some(reply) => reply
+                .await
+                .unwrap_or_else(|_| Err("The fleet closed before confirming the answer.".into())),
+            None => Err("Local fleet is unavailable.".into()),
+        };
+        let _ = sender.send(AppMessage::HostResult(
+            epoch,
+            Box::new(AppMessage::ParkedPublished { call, result }),
+        ));
+    });
+}
+
 /// Apply one overlay input and turn its effects into executor effects.
 pub(crate) fn fleet_input(
     state: &mut AppState,
@@ -23376,6 +23458,12 @@ pub(crate) fn fleet_input(
     let Some(view) = state.fleet.as_mut() else {
         return Vec::new();
     };
+    if let FleetViewInput::Snapshot { version, .. } = &input
+        && let Some(snapshot) = &state.fleet_snapshot
+        && snapshot.version == *version
+    {
+        view.set_runs(snapshot.runs.clone());
+    }
     // The worker's row status may precede its frame. Only the frame identifies the prompt.
     if let Some(item) = view.triage_request()
         && let FleetViewInput::Peek {
@@ -23596,6 +23684,37 @@ pub(crate) fn fleet_effect(
         .and_then(|view| view.peek())
         .is_some_and(|(key, _)| is_foreground(key));
     match effect {
+        FleetViewEffect::OpenRun(id) => {
+            if !state.fleet_enabled
+                || state.remote_gateway
+                || !state.fleet_snapshot.as_ref().is_some_and(|s| {
+                    s.runs
+                        .iter()
+                        .any(|r| r.run_id == id && r.status != "unreadable")
+                })
+            {
+                return vec![AppEffect::FleetInput(FleetViewInput::Notice(
+                    "This workflow is unavailable.".into(),
+                ))];
+            }
+            let mut effects = fleet_effect(state, FleetViewEffect::Close);
+            effects.extend(open_workflow(
+                state,
+                talaria_workflow::runner::runs_dir(None).join(id),
+            ));
+            effects
+        }
+        FleetViewEffect::AnswerParked(call, answer) => {
+            if !state.fleet_enabled
+                || state.remote_gateway
+                || state.fleet.as_ref().and_then(FleetViewState::parked_call) != Some(call.as_ref())
+            {
+                return vec![AppEffect::FleetInput(FleetViewInput::Notice(
+                    STALE_FLEET_ANSWER.into(),
+                ))];
+            }
+            vec![AppEffect::PublishParked(call, answer)]
+        }
         FleetViewEffect::OpenInPane(key) if is_external_row(state, &key) => {
             vec![AppEffect::FleetInput(FleetViewInput::Notice(
                 "External agents cannot be opened in a Hermes pane.".into(),
@@ -24361,14 +24480,22 @@ fn bind_host_services<S: Screen>(state: &mut AppState, screen: &S, executor: &Ex
     if let Some(fleet) = state.fleet_service.take() {
         executor.spawn(fleet.close());
     }
-    if let Some(cfg) = state.local_fleet.as_deref().filter(|_| state.fleet_enabled) {
+    if let Some(cfg) = state
+        .local_fleet
+        .as_deref()
+        .filter(|_| state.fleet_enabled && !state.remote_gateway)
+    {
         let fleet_sender = executor.sender.clone();
+        let epoch = state.profiles_host_epoch;
         let fleet = crate::fleet::FleetService::start(
             state.hermes_home.clone(),
             state.profile.clone(),
             cfg.clone(),
             move |notice| {
-                let _ = fleet_sender.send(AppMessage::Fleet(notice));
+                let _ = fleet_sender.send(AppMessage::HostResult(
+                    epoch,
+                    Box::new(AppMessage::Fleet(notice)),
+                ));
             },
         );
         let acp_config = screen.acp_config();
@@ -28785,8 +28912,11 @@ fn workflow_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
         state.workflow_views.active = None;
         return vec![AppEffect::WorkflowDiscover];
     }
+    open_workflow(state, PathBuf::from(argument.trim()))
+}
+
+fn open_workflow(state: &mut AppState, run: PathBuf) -> Vec<AppEffect> {
     state.workflow_views.picker = None;
-    let run = PathBuf::from(argument.trim());
     if state.workflow_views.states.contains_key(&run) {
         state.workflow_views.active = Some(run.clone());
         state.workflow_views.last_poll_ms = state.now_ms;
@@ -32408,6 +32538,7 @@ mod external_fleet_route_tests {
                 link: FleetLinkState::Connected,
                 profiles: vec![],
                 rows: registry.rows().into_iter().cloned().collect(),
+                runs: Vec::new(),
                 queue: registry.queue().into_iter().cloned().collect(),
                 counts: registry.counts(),
                 diagnostics: vec![],

@@ -2,6 +2,61 @@
 
 use super::{NeedSummary, RowKey};
 
+/// The journal identifies one decision by its run, call key, attempt and episode.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParkedCall {
+    pub run_id: String,
+    pub key: String,
+    pub attempt: u32,
+    pub episode: u32,
+    pub label: String,
+    pub detail: String,
+    pub stopped: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParkedAnswer {
+    Fail,
+    Rerun,
+    Abort,
+    UseReply,
+}
+
+impl ParkedAnswer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fail => "fail",
+            Self::Rerun => "rerun",
+            Self::Abort => "abort",
+            Self::UseReply => "use-reply",
+        }
+    }
+}
+
+impl ParkedCall {
+    pub fn need(&self, seq: u64, since: f64) -> NeedItem {
+        let mut choices = vec!["fail".into(), "rerun".into(), "abort".into()];
+        if self.stopped {
+            choices.push("use-reply".into());
+        }
+        NeedItem {
+            id: NeedId {
+                key: super::row::workflow_key(&self.run_id),
+                slot: NeedSlot::Parked(Box::new(self.clone())),
+            },
+            seq,
+            since,
+            detail: NeedDetail::Known(NeedSummary::Question(self.detail.clone())),
+            choices,
+            execution_generation: None,
+            timeout_s: None,
+            exact: true,
+            foreground: false,
+            external_options: Vec::new(),
+        }
+    }
+}
+
 /// What a queue item is waiting on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NeedSlot {
@@ -13,6 +68,8 @@ pub enum NeedSlot {
     Connection(String),
     /// The response belongs to an external backend.
     External(String),
+    /// Only the local workflow runner can consume an answer to this call.
+    Parked(Box<ParkedCall>),
     /// The detail is not known yet.
     Waiting,
 }
@@ -61,6 +118,13 @@ pub struct NeedItem {
 }
 
 impl NeedItem {
+    pub fn parked(&self) -> Option<&ParkedCall> {
+        match &self.id.slot {
+            NeedSlot::Parked(call) => Some(call),
+            _ => None,
+        }
+    }
+
     pub fn external_options(&self) -> &[super::ExternalOption] {
         &self.external_options
     }

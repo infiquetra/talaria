@@ -617,8 +617,15 @@ a person typed "continue". The project's rule is to report and recover, with no 
 was stopped). Any timer on the parked call. A new journal record field for the stop source (about
 twenty constructors and older readers).
 
-**Revisit when.** Hermes reports who sent a stop; or the workflow view should answer a parked
-call itself instead of pointing at `talaria workflow resolve`.
+**Revisited 2026-12-19.** Local fleet triage now answers a parked call through
+the same writer as `talaria workflow resolve`. Only a stopped agent offers
+`use-reply`. Rerunning can spend tokens and aborting ends the execution, so
+each requires a second key confirming the same run, call, attempt and episode.
+A change of card cancels the confirmation. The fleet refreshes after publication
+because another operator can answer first.
+
+**Revisit when.** Hermes reports who sent a stop or the runner changes how it
+identifies a parked call.
 
 ## 2026-11-23 — A finished run's result is read with `workflow result`, never with resume
 

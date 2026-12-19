@@ -288,6 +288,11 @@ When Hermes supports folder filtering, Right shows all folders and Left returns 
 
 During a triage pass started with Alt+A (or A in the fleet list when no card is ready), PageDown skips the current background request for this pass and Esc returns to the list.
 
+On a local workflow row, Enter opens the run in the Alt+W view. On a parked agent’s
+triage card, press `f` to fail the call or `u` to use the next reply from a stopped
+agent. Press `r` to rerun or `a` to abort, then `y` to confirm the named action.
+Any other key cancels the confirmation.
+
 ## Agents keys
 
 | Action | Default keys | What it does | Config name |

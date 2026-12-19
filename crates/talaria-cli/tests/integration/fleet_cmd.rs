@@ -12,7 +12,8 @@ use talaria_app::side_connection::SideScope;
 use talaria_cli::fleet_cmd;
 use talaria_core::attention::{AlertKind, NeedSummary};
 use talaria_core::fleet::{
-    FleetRow, NeedDetail, NeedId, NeedItem, NeedSlot, ProfileStatus, RowKey, RowState,
+    FleetRow, NeedDetail, NeedId, NeedItem, NeedSlot, ParkedCall, ProfileStatus, RowKey, RowState,
+    RunRow,
 };
 
 fn home() -> tempfile::TempDir {
@@ -23,6 +24,7 @@ fn run(home: &Path, args: &[&str]) -> Output {
     let child = Command::new(env!("CARGO_BIN_EXE_talaria"))
         .args(args)
         .env("HERMES_HOME", home)
+        .env("TALARIA_RUNS_DIR", home.join("runs"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -88,8 +90,22 @@ fn text_and_json_output() {
         stdout.contains("IDLE") || stdout.contains("idle"),
         "an idle group is printed"
     );
+    let broken = home.path().join("runs/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("manifest.json"), b"{").unwrap();
     let json_out = run(home.path(), &["fleet", "list", "--json"]);
     let json_text = text(&json_out.stdout);
+    assert!(json_out.status.success(), "{}", text(&json_out.stderr));
+    let snapshot: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(snapshot["runs"][0]["status"], "unreadable");
+    assert_eq!(snapshot["runs"][0]["run_id"], "broken");
+    assert!(
+        snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["session_id"] != "broken")
+    );
     assert!(
         json_text.contains("\"format\":\"talaria.fleet.v1\""),
         "json uses the fleet list format"
@@ -249,11 +265,106 @@ fn snapshot(rows: Vec<FleetRow>, queue: Vec<NeedItem>, link: FleetLinkState) -> 
         link,
         profiles: vec![("fixture".into(), ProfileStatus::Listed { truncated: false })],
         rows,
+        runs: Vec::new(),
         queue,
         counts: Default::default(),
         diagnostics: Vec::new(),
         as_of: 1_792_690_002.0,
     }
+}
+
+#[test]
+fn fleet_json_includes_an_empty_runs_array_without_workflows() {
+    let snapshot = snapshot(
+        vec![row("s1", RowState::Idle, false)],
+        Vec::new(),
+        FleetLinkState::Connected,
+    );
+    let value = fleet_cmd::snapshot_json(&snapshot);
+    assert_eq!(value["runs"], serde_json::json!([]));
+    assert_eq!(value["rows"][0]["session_id"], "s1");
+}
+
+#[test]
+fn fleet_formats_show_workflow_progress_alongside_session_needs() {
+    let first = snapshot(
+        vec![row("s1", RowState::NeedsYou, false)],
+        vec![need("s1", 1)],
+        FleetLinkState::Connected,
+    );
+    let mut running = first.clone();
+    running.runs.push(RunRow {
+        run_id: "run-1".into(),
+        name: "Review\u{1b}[31m".into(),
+        profile: "fixture".into(),
+        status: "parked".into(),
+        paused: true,
+        agents_finished: 1,
+        agents_total_known: 2,
+        parked: 1,
+        tokens_spent: None,
+    });
+    let parked = ParkedCall {
+        run_id: "run-1".into(),
+        key: "agent-1".into(),
+        attempt: 1,
+        episode: 1,
+        label: "Review agent".into(),
+        detail: "Waiting for a decision".into(),
+        stopped: true,
+    };
+    running.queue.push(parked.need(2, first.as_of));
+
+    let baseline = fleet_cmd::snapshot_json(&first);
+    let value = fleet_cmd::snapshot_json(&running);
+    assert_eq!(value["format"], "talaria.fleet.v1");
+    assert_eq!(value["rows"], baseline["rows"]);
+    assert_eq!(value["needs_you"], baseline["needs_you"]);
+    assert_eq!(
+        value["runs"],
+        serde_json::json!([{
+            "run_id": "run-1",
+            "name": "Review\u{1b}[31m",
+            "profile": "fixture",
+            "status": "parked",
+            "paused": true,
+            "agents_finished": 1,
+            "agents_total_known": 2,
+            "parked": 1,
+            "tokens_spent": null,
+        }])
+    );
+    let rendered = fleet_cmd::render_text(&running, None, running.as_of);
+    let run_line = "fixture Review␛[31m (run-1)  parked (paused)  agents 1/2  parked 1  tokens -";
+    assert!(rendered.contains(&format!("WORKFLOWS (1)\n  {run_line}\n")));
+    assert!(!rendered.contains('\u{1b}'));
+
+    let clock = "12:00:00.000";
+    assert_eq!(
+        fleet_cmd::watch_lines(&first, &running, clock),
+        [format!("{clock} workflow {run_line}")]
+    );
+    assert!(fleet_cmd::watch_json(&first, &running).is_empty());
+
+    let mut progressing = running.clone();
+    progressing.queue = first.queue.clone();
+    let run = &mut progressing.runs[0];
+    run.status = "running".into();
+    run.paused = false;
+    run.agents_finished = 2;
+    run.parked = 0;
+    run.tokens_spent = Some(1024);
+    assert_eq!(
+        fleet_cmd::watch_lines(&running, &progressing, clock),
+        [
+            "12:00:00.000 workflow fixture Review␛[31m (run-1)  running  agents 2/2  parked 0  tokens 1024"
+        ]
+    );
+    assert!(fleet_cmd::watch_json(&running, &progressing).is_empty());
+    assert_eq!(
+        fleet_cmd::watch_lines(&progressing, &first, clock),
+        ["12:00:00.000 workflow fixture Review␛[31m (run-1) removed"]
+    );
 }
 
 #[test]

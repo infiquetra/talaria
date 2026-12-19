@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use ratatui::style::Style;
 use talaria_core::directory::rows::{RowKey, format_age};
-use talaria_core::fleet::{FleetRow, ProfileStatus, RowState};
+use talaria_core::fleet::{FleetRow, ProfileStatus, RowState, RunRow};
 use talaria_core::fleet_view::detail::{
     IDLE, WORKING, last_active_age, quiet_mark, running_children, short_model,
 };
@@ -396,6 +396,8 @@ impl Columns {
 pub(super) enum BodyLine<'a> {
     Group(RowState, usize),
     Row(&'a FleetRow, &'a str),
+    WorkflowGroup(usize),
+    Workflow(&'a RunRow, bool),
     Empty(String),
 }
 
@@ -411,7 +413,7 @@ fn group_name(state: RowState) -> &'static str {
 
 /// The list, and the place of the cursor row in it.
 pub(super) fn body_lines<'a>(
-    state: &FleetViewState,
+    state: &'a FleetViewState,
     groups: &'a [VisibleGroup<'a>],
     view_open: Option<&str>,
 ) -> (Vec<BodyLine<'a>>, Option<usize>) {
@@ -426,7 +428,18 @@ pub(super) fn body_lines<'a>(
             lines.push(BodyLine::Row(row, detail));
         }
     }
-    if groups.is_empty() {
+    let runs: Vec<_> = state.visible_runs().collect();
+    if !runs.is_empty() {
+        let selected = state.selected_run().map(|run| run.run_id.as_str());
+        lines.push(BodyLine::WorkflowGroup(runs.len()));
+        for run in runs {
+            let on_cursor = selected == Some(run.run_id.as_str());
+            if on_cursor {
+                cursor = Some(lines.len());
+            }
+            lines.push(BodyLine::Workflow(run, on_cursor));
+        }
+    } else if groups.is_empty() {
         lines.push(BodyLine::Empty(empty_text(state)));
         if state.filter_text().is_empty() && matches!(state.profile_filter(), ProfileFilter::All) {
             let mut start = String::from("talaria --bg \"<prompt>\"");
@@ -473,6 +486,24 @@ pub(super) fn draw_body_line(
             let text = format!("{} ({count})", group_name(*group));
             draw_text(buf, x, y, &text, width, theme.group);
         }
+        BodyLine::WorkflowGroup(count) => {
+            let text = format!("WORKFLOWS ({count})");
+            draw_text(buf, x, y, &text, width, theme.group);
+        }
+        BodyLine::Workflow(run, on_cursor) => {
+            let mut style = match (run.status.as_str(), run.parked) {
+                ("unreadable", _) => theme.failed,
+                (_, 1..) | ("parked", _) => theme.needs_you,
+                ("running" | "starting", _) if !run.paused => theme.working,
+                _ => theme.idle,
+            };
+            if *on_cursor {
+                style = style.patch(theme.cursor);
+                buf.set_style(Rect::new(x, y, columns.width, 1), style);
+            }
+            let text = workflow_text(run, *on_cursor, width);
+            draw_text(buf, x, y, &text, width, style);
+        }
         BodyLine::Empty(text) => {
             draw_text(buf, x, y, &cut(text, width, false), width, theme.notice)
         }
@@ -511,6 +542,28 @@ pub(super) fn draw_body_line(
             }
         }
     }
+}
+
+fn workflow_text(run: &RunRow, on_cursor: bool, width: usize) -> String {
+    let status = run.status.replace('_', " ");
+    let paused = if run.paused { " · paused" } else { "" };
+    let mut detail = format!(
+        "{}{paused} · {}/{} agents · {} parked",
+        sanitize(&status),
+        run.agents_finished,
+        run.agents_total_known,
+        run.parked,
+    );
+    let tokens = run
+        .tokens_spent
+        .map_or_else(|| "–".into(), |tokens| tokens.to_string());
+    detail.push_str(&format!(" · {tokens} tokens"));
+    let mark = if on_cursor { "›  " } else { "   " };
+    let title_width = width
+        .saturating_sub(columns_of(mark) + columns_of(PART) + columns_of(&detail))
+        .max(TITLE_FLOOR);
+    let name = cut(&run.name, title_width, false);
+    cut(&format!("{mark}{name}{PART}{detail}"), width, false)
 }
 
 /// One row before it is drawn.

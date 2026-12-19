@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::detail::{last_active_age, quiet_mark, row_detail, title_or_untitled};
 use crate::directory::rows::{RowKey, format_age};
-use crate::fleet::{FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ProfileStatus, RowState};
+use crate::fleet::{
+    FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall, ProfileStatus,
+    RowState, RunRow,
+};
 use crate::session::PromptKey;
 
 /// The longest title a notice names before it is cut.
@@ -166,6 +169,8 @@ pub enum FleetViewEffect {
     Stop(RowKey),
     Acknowledge(RowKey),
     Open(RowKey),
+    OpenRun(String),
+    AnswerParked(Box<ParkedCall>, ParkedAnswer),
     OpenInPane(RowKey),
     FocusAnswer,
     /// Open the review of this row's session folder.
@@ -234,12 +239,23 @@ struct TriagePass {
     current: Request,
     visited: Vec<Request>,
     sent: bool,
+    // A new current request always gets a new pass, even on the same run.
+    confirmation: Option<ParkedAnswer>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Workflows {
+    runs: Vec<RunRow>,
+    next: Option<Vec<RunRow>>,
+    // Keep publication in flight across skip, escape and restarting triage.
+    sent: HashSet<ParkedCall>,
 }
 
 /// The overlay. Fields stay private; tests use the methods below.
 #[derive(Clone, Debug)]
 pub struct FleetViewState {
     rows: Vec<FleetRow>,
+    workflows: Box<Workflows>,
     queue: Vec<NeedItem>,
     profiles: Vec<(String, ProfileStatus)>,
     scope_note: Option<String>,
@@ -278,6 +294,7 @@ impl FleetViewState {
     pub fn new(foreground: Option<RowKey>, now: f64) -> Self {
         Self {
             rows: Vec::new(),
+            workflows: Box::default(),
             queue: Vec::new(),
             profiles: Vec::new(),
             scope_note: None,
@@ -315,6 +332,53 @@ impl FleetViewState {
         &self.focus
     }
 
+    /// Stage the run rows for the next snapshot, subject to its version check.
+    pub fn set_runs(&mut self, runs: Vec<RunRow>) {
+        self.workflows.next = Some(runs);
+    }
+
+    /// Workflow rows follow session groups in both drawing and cursor order.
+    pub fn visible_runs(&self) -> impl Iterator<Item = &RunRow> {
+        let query = self.filter.to_lowercase();
+        self.workflows.runs.iter().filter(move |run| {
+            self.shows_profile(&run.profile)
+                && (query.is_empty()
+                    || [&run.name, &run.run_id, &run.profile, &run.status]
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(&query)))
+        })
+    }
+
+    fn run(&self, key: &RowKey) -> Option<&RunRow> {
+        self.workflows
+            .runs
+            .iter()
+            .find(|run| run.run_id == key.session_id && run.key() == *key)
+    }
+
+    pub fn selected_run(&self) -> Option<&RunRow> {
+        self.run(self.cursor()?)
+    }
+
+    pub fn parked_call(&self) -> Option<&ParkedCall> {
+        self.triage_request()?.parked()
+    }
+
+    pub fn parked_confirmation(&self) -> Option<ParkedAnswer> {
+        self.triage.as_ref()?.confirmation
+    }
+
+    pub fn parked_answer_sent(&self) -> bool {
+        self.parked_call()
+            .is_some_and(|call| self.workflows.sent.contains(call))
+    }
+
+    pub fn parked_answer_failed(&mut self, call: &ParkedCall) {
+        if self.workflows.sent.remove(call) && self.parked_call() == Some(call) {
+            self.dirty = true;
+        }
+    }
+
     /// The current queue entry, including its row, slot and execution generation.
     pub fn triage_request(&self) -> Option<&NeedItem> {
         let pass = self.triage.as_ref()?;
@@ -324,12 +388,22 @@ impl FleetViewState {
     pub fn triage_header(&self) -> Option<TriageHeader<'_>> {
         let pass = self.triage.as_ref()?;
         let item = self.triage_request()?;
+        let (title, profile, age) = if item.parked().is_some() {
+            let run = self.run(&item.id.key)?;
+            (run.name.clone(), run.profile.as_str(), "parked".into())
+        } else {
+            (
+                self.title_of(&item.id.key),
+                item.id.key.profile.as_str(),
+                format_age(Some(item.since), self.now),
+            )
+        };
         Some(TriageHeader {
             position: pass.visited.len() + 1,
             total: pass.visited.len() + self.waiting(&pass.visited).count(),
-            title: self.title_of(&item.id.key),
-            profile: &item.id.key.profile,
-            age: format_age(Some(item.since), self.now),
+            title,
+            profile,
+            age,
         })
     }
 
@@ -361,7 +435,7 @@ impl FleetViewState {
                         NeedSlot::Prompt(_) => item.execution_generation.is_some(),
                         // Live responders carry their own identities.
                         NeedSlot::Masked(_) | NeedSlot::External(_) => true,
-                        NeedSlot::Waiting | NeedSlot::Connection(_) => false,
+                        NeedSlot::Waiting | NeedSlot::Connection(_) | NeedSlot::Parked(_) => false,
                     }
                     && self.peek().is_some_and(|(row, status)| {
                         row == &item.id.key
@@ -386,16 +460,34 @@ impl FleetViewState {
         self.queue.iter().filter(|item| {
             !item.foreground
                 && self.foreground.as_ref() != Some(&item.id.key)
-                && self
-                    .row(&item.id.key)
-                    .is_some_and(|row| !row.foreground && !row.gone)
+                && match item.parked() {
+                    Some(call) => {
+                        item.exact
+                            && self
+                                .run(&item.id.key)
+                                .is_some_and(|run| run.run_id == call.run_id)
+                    }
+                    None => self
+                        .row(&item.id.key)
+                        .is_some_and(|row| !row.foreground && !row.gone),
+                }
                 && !visited.iter().any(|old| old.same_wait(item))
         })
     }
 
     /// Begin with the oldest background request in the latest snapshot.
     pub fn start_triage(&mut self) -> Vec<FleetViewEffect> {
+        self.take_triage();
         self.show_next(Vec::new(), None)
+    }
+
+    fn take_triage(&mut self) -> Option<TriagePass> {
+        let pass = self.triage.take()?;
+        // A parked card occupies the peek panel without attaching a session.
+        if matches!(pass.current.id.slot, NeedSlot::Parked(_)) {
+            self.peek = None;
+        }
+        Some(pass)
     }
 
     fn show_next(&mut self, visited: Vec<Request>, notice: Option<String>) -> Vec<FleetViewEffect> {
@@ -416,14 +508,30 @@ impl FleetViewState {
             current,
             visited,
             sent: false,
+            confirmation: None,
         });
         // Do not reuse a status, even when two consecutive prompts share a row.
-        self.peek = None;
+        let previous = self.peek.take();
+        if self.parked_call().is_some() {
+            self.select(key.clone());
+            self.focus = Focus::Answer;
+            self.peek = Some((
+                key,
+                PeekStatus::Open {
+                    has_open_prompt: false,
+                    running: false,
+                },
+            ));
+            return previous
+                .map(|_| FleetViewEffect::ClosePeek)
+                .into_iter()
+                .collect();
+        }
         self.open_at(key)
     }
 
     fn advance_triage(&mut self, closed: bool) -> Vec<FleetViewEffect> {
-        let Some(mut pass) = self.triage.take() else {
+        let Some(mut pass) = self.take_triage() else {
             return Vec::new();
         };
         let notice = (closed && !pass.sent)
@@ -433,7 +541,7 @@ impl FleetViewState {
     }
 
     fn leave_triage(&mut self) -> Vec<FleetViewEffect> {
-        self.triage = None;
+        self.take_triage();
         self.focus = Focus::List;
         self.external_peek = None;
         self.dirty = true;
@@ -694,16 +802,20 @@ impl FleetViewState {
             self.notice = Some(GONE_FROM_FLEET.to_owned());
             return Vec::new();
         }
-        // The row may be hidden by a filter; clear them so the cursor is on a visible row.
-        if !self.visible_keys().contains(&key) {
-            self.filter.clear();
-            self.profile_filter = ProfileFilter::All;
-        }
-        self.cursor = Some(key.clone());
+        self.select(key.clone());
         if self.peek.as_ref().is_some_and(|(peeked, _)| *peeked == key) {
             return Vec::new();
         }
         self.open_peek(key)
+    }
+
+    fn select(&mut self, key: RowKey) {
+        // Triage may select a row hidden by a filter.
+        if !self.visible_keys().contains(&key) {
+            self.filter.clear();
+            self.profile_filter = ProfileFilter::All;
+        }
+        self.cursor = Some(key);
     }
 
     fn row(&self, key: &RowKey) -> Option<&FleetRow> {
@@ -728,18 +840,22 @@ impl FleetViewState {
         row_detail(row, &self.items_of(&row.key))
     }
 
-    fn shows(&self, row: &FleetRow, detail: &str) -> bool {
-        let profile_ok = match &self.profile_filter {
+    fn shows_profile(&self, name: &str) -> bool {
+        match &self.profile_filter {
             ProfileFilter::All => true,
-            ProfileFilter::One(profile) => row.key.profile == *profile,
-        };
-        profile_ok && super::detail::matches(row, detail, &self.filter)
+            ProfileFilter::One(profile) => name == profile,
+        }
+    }
+
+    fn shows(&self, row: &FleetRow, detail: &str) -> bool {
+        self.shows_profile(&row.key.profile) && super::detail::matches(row, detail, &self.filter)
     }
 
     fn visible_keys(&self) -> Vec<RowKey> {
         self.visible()
             .iter()
             .flat_map(|group| group.rows.iter().map(|(row, _)| row.key.clone()))
+            .chain(self.visible_runs().map(RunRow::key))
             .collect()
     }
 
@@ -932,12 +1048,16 @@ pub fn update(
     if is_key(&input) {
         state.dirty = true;
         if state.triage.is_some() && matches!(state.focus, Focus::List | Focus::Answer) {
+            if state.parked_confirmation().is_some() {
+                return parked_key(state, input);
+            }
             return match input {
                 FleetViewInput::Action(FleetAction::PageDown) => state.advance_triage(false),
                 FleetViewInput::Escape | FleetViewInput::CtrlC => {
                     state.notice = None;
                     state.leave_triage()
                 }
+                _ if state.parked_call().is_some() => parked_key(state, input),
                 _ => Vec::new(),
             };
         }
@@ -958,6 +1078,13 @@ pub fn update(
             scope_note,
             link_note,
         } => snapshot(state, version, rows, queue, profiles, scope_note, link_note),
+        FleetViewInput::Peek { .. }
+        | FleetViewInput::ExternalPeek { .. }
+        | FleetViewInput::AnswerFocusEnded
+            if state.parked_call().is_some() =>
+        {
+            Vec::new()
+        }
         FleetViewInput::Peek { key, status } => {
             match &state.peek {
                 Some((peeked, held)) if *peeked == key => {
@@ -1087,7 +1214,9 @@ pub fn update(
         FleetViewInput::Tick { now } => {
             if state.ages(state.now) != state.ages(now)
                 || state.triage_request().is_some_and(|item| {
-                    format_age(Some(item.since), state.now) != format_age(Some(item.since), now)
+                    item.parked().is_none()
+                        && format_age(Some(item.since), state.now)
+                            != format_age(Some(item.since), now)
                 })
             {
                 state.dirty = true;
@@ -1111,6 +1240,7 @@ fn snapshot(
     link_note: Option<String>,
 ) -> Vec<FleetViewEffect> {
     let first = !state.seen_snapshot;
+    let runs = state.workflows.next.take();
     if !first && version < state.version {
         return Vec::new();
     }
@@ -1122,6 +1252,15 @@ fn snapshot(
         || state.scope_note != scope_note
         || state.link_note != link_note;
     let before = state.visible_keys();
+    let answered = state.parked_answer_sent();
+    if let Some(runs) = runs {
+        state.dirty |= state.workflows.runs != runs;
+        state.workflows.runs = runs;
+    }
+    state
+        .workflows
+        .sent
+        .retain(|call| queue.iter().any(|item| item.parked() == Some(call)));
     for row in &rows {
         state.titles.insert(row.key.clone(), title_or_untitled(row));
     }
@@ -1140,29 +1279,16 @@ fn snapshot(
         state.dirty = true;
     }
     let mut effects = Vec::new();
-    if first {
-        let held = state.held_open_at.take();
-        let visible = state.visible();
-        let needs = visible
-            .iter()
-            .find(|group| group.state == RowState::NeedsYou)
-            .and_then(|group| group.rows.first())
-            .or_else(|| visible.first().and_then(|group| group.rows.first()))
-            .map(|(row, _)| row.key.clone());
-        drop(visible);
-        state.cursor = needs;
-        if let Some(key) = held {
-            effects = state.open_at(key);
-        }
-    } else {
-        state.fix_cursor(&before);
+    state.fix_cursor(&before);
+    if first && let Some(key) = state.held_open_at.take() {
+        effects = state.open_at(key);
     }
     if let Some(pass) = &state.triage {
         let current = state
             .waiting(&pass.visited)
             .find(|item| pass.current.same_wait(item));
         match current {
-            None => return state.advance_triage(true),
+            None => return state.advance_triage(!answered),
             Some(item) if !pass.current.matches(item) => {
                 return state.show_next(pass.visited.clone(), None);
             }
@@ -1186,6 +1312,17 @@ fn list_key(
         FleetViewInput::CtrlC => return close_all(state),
         _ => return Vec::new(),
     };
+    if let Some(run) = state.selected_run() {
+        match action {
+            FleetAction::Open => return vec![FleetViewEffect::OpenRun(run.run_id.clone())],
+            FleetAction::OpenInPane
+            | FleetAction::Peek
+            | FleetAction::Reply
+            | FleetAction::Stop
+            | FleetAction::Review => return Vec::new(),
+            _ => {}
+        }
+    }
     let visible = state.visible_keys();
     let at = state
         .cursor
@@ -1537,6 +1674,34 @@ fn answer_start(state: &mut FleetViewState) -> Vec<FleetViewEffect> {
     }
     state.focus = Focus::Answer;
     vec![FleetViewEffect::FocusAnswer]
+}
+
+fn parked_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetViewEffect> {
+    let Some(pass) = &mut state.triage else {
+        return Vec::new();
+    };
+    let NeedSlot::Parked(call) = &pass.current.id.slot else {
+        return Vec::new();
+    };
+    if state.workflows.sent.contains(call.as_ref()) {
+        return Vec::new();
+    }
+    let answer = match (pass.confirmation.take(), input) {
+        (Some(answer), FleetViewInput::Text('y')) => answer,
+        (None, FleetViewInput::Text('f')) => ParkedAnswer::Fail,
+        (None, FleetViewInput::Text('u')) if call.stopped => ParkedAnswer::UseReply,
+        (None, FleetViewInput::Text('r')) => {
+            pass.confirmation = Some(ParkedAnswer::Rerun);
+            return Vec::new();
+        }
+        (None, FleetViewInput::Text('a')) => {
+            pass.confirmation = Some(ParkedAnswer::Abort);
+            return Vec::new();
+        }
+        _ => return Vec::new(),
+    };
+    state.workflows.sent.insert(call.as_ref().clone());
+    vec![FleetViewEffect::AnswerParked(call.clone(), answer)]
 }
 
 fn answer_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetViewEffect> {
