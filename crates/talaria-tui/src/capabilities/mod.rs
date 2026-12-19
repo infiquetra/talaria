@@ -1,5 +1,7 @@
 mod render;
 
+#[doc(hidden)]
+pub use render::skill_preview_render_count;
 pub use render::{draw_capabilities, draw_capabilities_with_theme};
 
 use crate::keys::{Key, KeyCode, KeyContext, KeyKind, KeyMap};

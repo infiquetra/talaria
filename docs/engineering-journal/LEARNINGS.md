@@ -17,6 +17,23 @@ uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
 
+## 2026-12-19 — Markdown can hide repeated link definitions in a skill preview
+
+**Evidence.** The [capabilities tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+showed that Skills omitted a comment written as a link definition and Skill hub
+omitted a definition with an empty destination. Drawing twice, pressing End and
+drawing the scrolled preview parsed the same document four times.
+
+**Mechanism.** The Markdown parser emits no events for link definitions and
+keeps only the first definition of each label in its lookup table. The
+[preview renderer](../../crates/talaria-tui/src/markdown/render.rs) shows the
+omitted source literally. It looks inside lists and quotations while counting
+code blocks as already visible. Drawing and scroll calculations share the
+[last rendered preview](../../crates/talaria-tui/src/capabilities/render.rs).
+
+**Generalizable rule.** When readers need to inspect source, test what the parser
+omits with repeated labels and with the same syntax inside code.
+
 ## 2026-12-19 — Wait for the transition that a test checks
 
 **Evidence.** On the base revision of [issue #1015](https://github.com/infiquetra/talaria/issues/1015),
@@ -240,6 +257,22 @@ supply its creation date.
 
 **Generalizable rule.** Match catalog entries by provider and model together.
 Keep cache freshness separate from the dates a provider assigns to a build.
+
+### 2026-12-19 — A provider can have a partial catalog under its own name
+
+**Evidence.** The [model service tests](../../crates/talaria-app/tests/integration/model_service.rs)
+loaded an exact build for `openai-codex`. After a refresh left only a different
+model under that key, the picker lost the requested build even though the
+`openai` catalog still listed it.
+
+**Mechanism.** Hermes uses several provider names for one models.dev catalog.
+The [model service](../../crates/talaria-app/src/models.rs) looks up each model
+under its own provider first. Only a missing record can fall back to an
+explicit Hermes alias. Provider creation dates, prices and context limits
+stay with the original route.
+
+**Generalizable rule.** Test a partial catalog with the same model name on
+unrelated providers and check which provider supplies each displayed field.
 
 ## 2026-12-16 — Workflow aliases must resolve before installation
 

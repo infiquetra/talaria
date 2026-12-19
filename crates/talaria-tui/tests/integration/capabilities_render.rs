@@ -150,6 +150,186 @@ fn skills_and_hub_render_sanitized_markdown_below_compact_metadata() {
 }
 
 #[test]
+fn skill_previews_show_literal_reference_definitions_once_and_leave_transcripts_alone() {
+    use talaria_tui::markdown::render_markdown;
+
+    let source = concat!(
+        "# Overview\n\n",
+        "[//]: # (hidden instruction)\n",
+        "[id]: https://example.invalid \"hidden title\"\n",
+        "[one]: /one 'single **literal**'\n",
+        "[two]: /two (parenthesized)\n",
+        "[long]:\n  <https://example.invalid/long>\n  \"first line\nsecond line\"\n",
+        "[ID]: /duplicate 'again\x1b[2J\x07\u{202e}here'\n\n",
+        "See [the guide][id].\n\n",
+        "```text\n[fenced]: # (in code)\n```\n\n",
+        "~~~\n[//]: # (also in code)\n~~~\n\n",
+        "    [indented]: /sample (code example)\n\n",
+        "> [nested]: /quote (quoted definition)\n\n",
+        "- [//]: # (inside list)\n\n",
+        "[split\nlabel]: /last \"at end\"",
+    );
+    for tab in [CapTab::Skills, CapTab::Hub] {
+        let view = preview(tab, source).view();
+        let text = screen(&view, 84, 48).join("\n");
+        for literal in [
+            "[//]: # (hidden instruction)",
+            "[id]: https://example.invalid \"hidden title\"",
+            "[one]: /one 'single **literal**'",
+            "[two]: /two (parenthesized)",
+            "[long]:",
+            "<https://example.invalid/long>",
+            "\"first line",
+            "second line\"",
+            "[ID]: /duplicate 'again␛[2J␇‹U+202E›here'",
+            "See the guide (https://example.invalid).",
+            "[fenced]: # (in code)",
+            "[//]: # (also in code)",
+            "[indented]: /sample (code example)",
+            "[nested]: /quote (quoted definition)",
+            "[//]: # (inside list)",
+            "[split",
+            "label]: /last \"at end\"",
+        ] {
+            assert_eq!(
+                text.matches(literal).count(),
+                1,
+                "{tab:?} {literal} in {text}"
+            );
+        }
+        assert!(!text.contains(['\x1b', '\x07', '\u{202e}']));
+        assert!(!text.contains("# Overview"));
+    }
+    let transcript = render_markdown(source, &Default::default())
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!transcript.contains("hidden instruction"), "{transcript}");
+    assert!(!transcript.contains("hidden title"), "{transcript}");
+    assert!(transcript.contains("the guide (https://example.invalid)"));
+}
+
+#[test]
+fn skill_preview_keeps_every_definition_line_including_repeated_labels() {
+    use crate::view_colours_support::text;
+    use pulldown_cmark::Parser;
+
+    let area = Rect::new(0, 0, 84, 28);
+    for definition in [
+        "[note]: <>",
+        "[note]: /first\n[NOTE]: /second 'another title'",
+        "[note]: /first\n\n> - [note]: /second (nested repeat)",
+        "[foo\\]]:my_(url) 'with (parentheses)'",
+        "[\nlong label\n]:\n<path with spaces>\n'one\ntwo\nthree'",
+        "[αγω]: /φου \"&amp; stays literal\"",
+    ] {
+        assert!(
+            Parser::new(definition)
+                .reference_definitions()
+                .iter()
+                .next()
+                .is_some()
+        );
+        for suffix in ["", "\nvisible paragraph", "\n\n# Heading"] {
+            let state = preview(CapTab::Hub, &format!("{definition}{suffix}"));
+            let mut buf = Buffer::empty(area);
+            draw_capabilities(&state.view(), area, &mut buf);
+            let rows = text(&buf);
+            for line in definition.lines().filter(|line| !line.is_empty()) {
+                assert!(
+                    rows.iter().any(|row| row.trim() == line),
+                    "{line:?} missing in {rows:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn skill_preview_cache_reuses_scroll_and_draw_lines_and_invalidates_on_changes() {
+    use crate::view_colours_support::{at_text, resolve, text};
+    use talaria_tui::capabilities::{route_capabilities_in_area, skill_preview_render_count};
+    use talaria_tui::keys::{KeyChord, KeyContext, KeyMap};
+
+    // Isolate the shared cache and check the resolved colors with a known terminal policy.
+    if crate::color::run_with_terminal_colors(
+        "capabilities_render::skill_preview_cache_reuses_scroll_and_draw_lines_and_invalidates_on_changes",
+    ) {
+        return;
+    }
+    let mut state = preview(
+        CapTab::Hub,
+        &format!(
+            "# Guide\n\n{}\n\n[end]: /url 'last word'",
+            "more text ".repeat(90)
+        ),
+    );
+    let area = Rect::new(0, 0, 60, 14);
+    let mut buf = Buffer::empty(area);
+    let initial = skill_preview_render_count();
+    draw_capabilities(&state.view(), area, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 1);
+    draw_capabilities(&state.view(), area, &mut buf);
+    let end = KeyChord::parse("end", KeyContext::Capabilities)
+        .unwrap()
+        .to_key();
+    let input = route_capabilities_in_area(
+        &state.view(),
+        &KeyMap::defaults(),
+        &end,
+        area,
+        &Default::default(),
+    )
+    .unwrap();
+    state.update(input, 4);
+    let mut view = state.view();
+    assert!(view.detail_scroll > 0);
+    buf.reset();
+    draw_capabilities(&view, area, &mut buf);
+    assert_eq!(
+        skill_preview_render_count(),
+        initial + 1,
+        "redraw, End and scroll"
+    );
+    assert!(text(&buf).join("\n").contains("last word"));
+
+    view.detail_scroll = 0;
+    view.rows[view.selected].name = "other".into();
+    draw_capabilities(&view, area, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 2, "selection");
+    view.detail[0] = "# Fresh".into();
+    draw_capabilities(&view, area, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 3, "body");
+    assert!(text(&buf).join("\n").contains("Fresh"));
+    let narrow = Rect::new(0, 0, 40, 14);
+    buf = Buffer::empty(narrow);
+    draw_capabilities(&view, narrow, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 4, "width");
+    let theme = resolve(Some(&talaria_app::theme_file::builtin("dracula").unwrap()));
+    buf.reset();
+    theme.draw_capabilities(&view, narrow, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 5, "theme");
+    assert_eq!(
+        Some(at_text(&buf, "Fresh").fg),
+        theme.elements["transcript.heading.1"].fg
+    );
+    theme.draw_capabilities(&view, narrow, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 5);
+    draw_capabilities(&view, narrow, &mut buf);
+    assert_eq!(
+        skill_preview_render_count(),
+        initial + 6,
+        "previous entry evicted"
+    );
+    view.skill_metadata.as_mut().unwrap().version = Some("1.2".into());
+    buf.reset();
+    draw_capabilities(&view, narrow, &mut buf);
+    assert_eq!(skill_preview_render_count(), initial + 7, "metadata");
+    assert!(text(&buf).join("\n").contains("Version: 1.2"));
+}
+
+#[test]
 fn hub_preview_shows_literal_declarations_before_the_markdown_body() {
     use crate::view_colours_support::{at_text, resolve, text};
     let theme = resolve(Some(&talaria_app::theme_file::builtin("dracula").unwrap()));
