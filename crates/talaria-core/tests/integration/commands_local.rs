@@ -5,22 +5,24 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use talaria_core::commands::{
     CatalogResult, CatalogStatus, CommandCatalog, CommandSource, LocalAction, LocalCommandTable,
-    PaletteContext, PaletteEffect, PaletteInput, PaletteState, palette_update as update,
+    PaletteContext, PaletteEffect, PaletteInput, PaletteState, local, palette_update as update,
     parse_slash_line,
 };
 
-fn catalog_with_quit() -> CommandCatalog {
+fn catalog_with_local_collisions() -> CommandCatalog {
     let result: CatalogResult = serde_json::from_value(json!({
-        "pairs": [["/quit", "Leave (usage: /quit)"]],
-        "categories": [{"name": "Exit", "pairs": [["/quit", "Leave (usage: /quit)"]]}],
-        "commands": {"/quit": {}}
+        "pairs": [["/quit", "Leave (usage: /quit)"], ["/handoff", "Send to a platform"]],
+        "categories": [{"name": "Exit", "pairs": [
+            ["/quit", "Leave (usage: /quit)"], ["/handoff", "Send to a platform"]
+        ]}],
+        "commands": {"/quit": {}, "/handoff": {"argument_mode": "text"}}
     }))
     .expect("catalogue");
     CommandCatalog::from_result(&result)
 }
 
 fn drive(text: &str, then: &[PaletteInput]) -> (PaletteState, Vec<PaletteEffect>) {
-    let catalog = catalog_with_quit();
+    let catalog = catalog_with_local_collisions();
     let local = LocalCommandTable::builtin();
     let status = CatalogStatus::Ready;
     let refused = BTreeSet::new();
@@ -133,6 +135,38 @@ fn clear_is_local_and_takes_no_argument() {
         "Start a new session in this folder; the previous session keeps running"
     );
     assert_eq!(clear.action, LocalAction::Clear);
+}
+
+#[test]
+fn handoff_appears_in_the_help_table_and_shadows_hermes_in_completion() {
+    let table = LocalCommandTable::builtin();
+    let command = table.iter().find(|entry| entry.name == "handoff").unwrap();
+    assert_eq!(command.action, LocalAction::Handoff);
+    assert!(command.takes_argument);
+    assert_eq!(command.args_hint, "[platform]");
+
+    let (state, _) = drive("/hand", &[]);
+    let rows: Vec<_> = state
+        .rows
+        .iter()
+        .filter(|row| row.name == "/handoff")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].source, Some(CommandSource::Talaria));
+
+    for (line, arg) in [("/handoff", ""), ("/handoff Signal", "Signal")] {
+        assert_eq!(local::parse(line), Ok((LocalAction::Handoff, arg.into())));
+        assert_eq!(local::forwarded_to_hermes(line), None);
+        let (_, effects) = drive(line, &[PaletteInput::Enter]);
+        assert!(effects.iter().any(|effect| matches!(
+            effect, PaletteEffect::Run { line: submitted } if submitted == line
+        )));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, PaletteEffect::RequestCompletion { .. }))
+        );
+    }
 }
 
 #[test]

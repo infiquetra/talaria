@@ -16,6 +16,18 @@ socket's negotiated support again before writing.
 
 **Generalizable rule.** Scope pending work to both the owner of a counter and its value.
 
+## 2026-12-19 — A destination can claim a handoff while Escape is in flight
+
+**Evidence.** The [handoff cancellation test](../../crates/talaria-app/tests/integration/handoff.rs#L212)
+receives both a successful cancellation and a running handoff after the same pending notice.
+
+**Mechanism.** Hermes accepts `handoff.fail` only while the request is pending.
+The destination can claim it between the last status read and the cancellation.
+Talaria retires the outstanding poll and uses the gateway's reply to tell the user
+whether it cancelled the handoff or only stopped watching.
+
+**Generalizable rule.** Confirm cancellation from the write result before reporting it.
+
 ## 2026-12-19 — A simulated network delay can consume a pipelined request
 
 **Evidence.** The [hello handshake test](../../crates/hermes-client/tests/integration/handshake_hello.rs#L54)

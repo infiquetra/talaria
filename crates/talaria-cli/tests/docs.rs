@@ -179,6 +179,22 @@ fn interactive_host_management_is_documented() {
 }
 
 #[test]
+fn messaging_handoff_and_destination_summary_are_documented() {
+    let file = "docs/terminal-ui.md";
+    let doc = read(&root(), file);
+    let handoff = section_until_next_h2(&doc, "## Hand off a session to messaging")
+        .expect("messaging handoff section");
+    for term in [
+        "`/handoff`",
+        "`/handoff <platform>`",
+        "one summary turn on the destination platform",
+        "uses tokens",
+    ] {
+        assert!(handoff.contains(term), "{file} does not explain {term}");
+    }
+}
+
+#[test]
 fn required_pages_exist_with_headings() {
     let root = root();
     for (file, why) in [

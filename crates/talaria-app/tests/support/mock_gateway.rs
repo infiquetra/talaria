@@ -5992,7 +5992,13 @@ impl StandaloneGateway {
         F: Fn(&configure_rest::RecordedRequest) -> (u16, Value) + Send + Sync + 'static,
     {
         self.enable_configure_rest();
-        if let Some(mock) = plain(&self.configure_rest).as_ref() {
+        let mut rest = plain(&self.configure_rest);
+        if method == "GET" && path == "/api/messaging/platforms?profile=fixture" {
+            *rest = rest
+                .take()
+                .map(|mock| mock.allow_own_profile_selector("fixture"));
+        }
+        if let Some(mock) = rest.as_ref() {
             mock.set_route(method, path, handler);
         }
     }
@@ -6406,6 +6412,7 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                 let target = line.split_whitespace().nth(1).unwrap_or("");
                 if target.starts_with("/api/config")
                     || target.starts_with("/api/model")
+                    || target == "/api/messaging/platforms?profile=fixture"
                     || target.starts_with("/api/memory")
                     || target.starts_with("/api/analytics/")
                     || target == "/api/curator"

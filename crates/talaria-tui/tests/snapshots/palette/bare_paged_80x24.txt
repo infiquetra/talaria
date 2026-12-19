@@ -9,4 +9,4 @@
   /skin         Show or change the Hermes skin
   /voice        Control push-to-talk and read-aloud
   /config       Show and change Hermes settings for this profile
-↑↓ choose · Tab complete · Enter run · Esc close                        57 of 57
+↑↓ choose · Tab complete · Enter run · Esc close                        58 of 58
