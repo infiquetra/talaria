@@ -22,6 +22,8 @@ pub enum LocalAction {
     Verbose,
     /// View a journaled workflow run.
     Workflows,
+    /// Preview a review of committed branch changes by other providers.
+    SecondOpinion,
     /// Send plain prompts to the talaria-workflows skill.
     Hivecode,
     /// Open the gateway health check.
@@ -495,6 +497,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "second-opinion",
+        aliases: &[],
+        summary: "Preview a branch review by other providers",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::SecondOpinion,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "hyper",
         aliases: &["hivecode"],
         summary: "Handle plain prompts as multi-agent workflows",
@@ -716,6 +727,7 @@ const LISTED: &[&str] = &[
     "cron",
     "kanban",
     "workflows",
+    "second-opinion",
     "hyper",
     "doctor",
     "rewind",
@@ -877,6 +889,21 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn second_opinion_is_local_and_takes_no_arguments() {
+        let table = LocalCommandTable::builtin();
+        assert!(table.listed().any(|entry| entry.name == "second-opinion"));
+        assert_eq!(
+            parse("/second-opinion"),
+            Ok((LocalAction::SecondOpinion, String::new()))
+        );
+        assert_eq!(
+            parse("/second-opinion yes"),
+            Err("/second-opinion does not take an argument.".to_owned())
+        );
+        assert_eq!(forwarded_to_hermes("/second-opinion"), None);
+    }
 
     #[test]
     fn tool_verbosity_is_a_local_command_with_a_tools_alias() {

@@ -80,6 +80,30 @@ failing ends the run with an error. The result includes `status` (`reviewed`,
 `ranked` and `themes`. Unknown synthesis ids are discarded and omitted ids appended.
 Default maximum: **17 agents**; `2 + lenses.length + maxFindings`, at most **27**.
 
+### Second opinion in a session
+
+Start Talaria in the local Git checkout for your session and type
+`/second-opinion`. The preview uses committed changes from the merge base
+through `HEAD`. Talaria looks for `origin/HEAD`, then `main`, then `master`
+locally. If there is no diff ahead of the base, commit your changes first.
+Remote sessions cannot start this review.
+
+Read the commit range, file count, diff size in bytes, provider and model for
+each role, token budget and estimated cost. The preview excludes your session's
+provider. The [staffing rules](staffing.md#second-opinion) explain how Talaria
+selects the other providers and when the estimate is `unknown`.
+
+Press **Esc** to decline without starting a run. To let the listed providers
+review your committed code, type **yes** and press **Enter** while the full
+plan is visible. Talaria checks the plan again before starting. If it changed,
+request a new preview. This command always uses the embedded `review-branch`
+script, even if you edited the installed copy.
+
+Follow the detached run in `/workflows`. When the review finishes, Talaria
+puts the summary in the composer as an **unsent draft**. Edit it, send it or
+discard it. If you have already started typing, finish your draft and run
+`/second-opinion` again to load the waiting summary.
+
 ## research
 
 Plans queries, sweeps enabled source kinds, reads the most cited sources and
