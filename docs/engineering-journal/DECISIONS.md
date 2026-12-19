@@ -2,6 +2,24 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-19 — Run the 1,000-turn interactive session on release candidates
+
+**Decision.** The required `long-session` release candidate gate runs the 1,000-turn
+interactive test against the local test gateway and uses the existing `long_session_max`
+memory budget. The 20-turn smoke variant runs with ordinary integration tests. The release gate
+requires a successful process exit and a passing result for the named test.
+
+**Why.** This split follows [ADR-0012 on proportionate verification](../../platform-specs/04-architecture/adrs/0012-verification-is-proportionate.md).
+The long run covers memory use and recovery in the interactive client. A successful
+exit alone can mean the exact filter selected zero tests after a rename.
+
+**Rejected.** Running all 1,000 interactive turns on every pull request would add the full
+session workload to routine checks. Benchmark replay bypasses the live terminal and gateway
+connection exercised by this gate.
+
+**Revisit when.** The release test no longer fits the five-minute limit or the test runner
+offers a stable machine-readable result.
+
 ## 2026-12-15
 
 ### The slash list is ordered by use, and commands that end work stay last (issue #857)

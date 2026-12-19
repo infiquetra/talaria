@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — An expected disconnect can hide a later flight error
+
+**Evidence.** The [interactive session test](../../crates/talaria-cli/tests/integration/long_session.rs#L23)
+injects an error notice after two successful reconnects. The flight summary
+identifies the first disconnect. The event stream also contains the notice.
+
+**Mechanism.** The summary reports only the first error. The test checks
+every recorded error and matches each deliberate drop to the preceding
+foreground submission and socket. It supplies successful startup replies
+for settings the mock normally refuses, so those errors need no exemption.
+
+**Generalizable rule.** Match each injected fault to its own evidence and check
+the remaining events for unrelated failures.
+
 ## 2026-12-19 — Bind terminal presence to the foreground link and its socket
 
 **Evidence.** The [socket replacement test](../../crates/hermes-client/tests/integration/connect.rs#L28)
