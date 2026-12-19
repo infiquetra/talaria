@@ -80,6 +80,8 @@ mod live_session_picker;
 mod live_side;
 #[path = "integration/live_stream.rs"]
 mod live_stream;
+#[path = "integration/long_session.rs"]
+mod long_session;
 #[path = "integration/mcp_wiring.rs"]
 mod mcp_wiring;
 #[path = "integration/print_args.rs"]

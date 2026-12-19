@@ -692,6 +692,7 @@ contract-vendor
 contract-pinned-drift
 contract-latest-drift
 bench
+long-session
 demo-scenes
 no-registry-publish
 no-unattended-flag
@@ -846,6 +847,66 @@ print("\n".join(sorted(names)))')
 
 gate_cmd() {
   awk -F '\t' -v id="$1" '$1 == id { print $4 }' "$GATES"
+}
+
+case_gate_long_session() {
+  begin gate-long-session-requires-the-completed-soak
+  row=$(awk -F '\t' '$1 == "long-session" { print $2 " " $3 }' "$GATES")
+  if [ "$row" != 'yes ci' ]; then
+    fail "long-session must be a required ci gate"
+    return
+  fi
+  work=$OUTSIDE/long-session
+  mkdir "$work"
+  cat > "$work/cargo" <<'EOF'
+#!/bin/sh
+name=long_session::long_session_survives_faults_within_memory_budget
+[ "$#" -eq 12 ] &&
+  [ "$*" = "test --release --locked -p talaria-cli --test integration -- --ignored --exact $name --nocapture" ] || exit 98
+case $CARGO_RESULT in
+  no-output) exit 0 ;;
+  no-tests)
+    printf 'running 0 tests\n'
+    printf 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out\n'
+    exit 0
+    ;;
+  ignored)
+    printf 'test %s ... ignored\n' "$name"
+    printf 'test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 42 filtered out\n'
+    exit 0
+    ;;
+  wrong-test) name=long_session::short_session_survives_faults ;;
+esac
+printf 'running 1 test\n'
+printf 'test %s ... test has been running for over 60 seconds\n' "$name"
+printf 'long-session turns=1000 elapsed=61.000000s rss_start_bytes=12000000 rss_mid_bytes=14000000 rss_end_bytes=15000000 rss_peak_bytes=16000000\n'
+[ "$CARGO_RESULT" = missing-test ] || printf 'test %s ... ok\n' "$name"
+[ "$CARGO_RESULT" != no-summary ] || exit 0
+summary='test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 42 filtered out; finished in 61.00s'
+printf '%s\n' "$summary"
+case $CARGO_RESULT in
+  multiple-summaries) printf '%s\n' "$summary" ;;
+  skipped) printf 'LONG_SESSION_RESULT: SKIPPED\n' >&2 ;;
+  nonzero) exit 101 ;;
+  exit-77) exit 77 ;;
+esac
+EOF
+  chmod +x "$work/cargo"
+  cmd=$(gate_cmd long-session)
+  for result in passed no-output no-tests ignored wrong-test missing-test no-summary multiple-summaries skipped nonzero exit-77; do
+    OUT=$(PATH="$work:$PATH" CARGO_RESULT="$result" sh -c "$cmd" 2>&1)
+    EC=$?
+    if [ "$result" = passed ]; then
+      if [ "$EC" -ne 0 ] || ! have 'rss_peak_bytes=16000000'; then
+        fail "long-session did not accept and report the completed soak with the requested cargo arguments"
+        return
+      fi
+    elif [ "$EC" -eq 0 ] || [ "$EC" -eq 77 ]; then
+      fail "long-session must fail for cargo result $result"
+      return
+    fi
+  done
+  ok
 }
 
 case_gate_live_remote() {
@@ -1437,6 +1498,7 @@ case_allowed_usage
 case_gates_shape
 case_gates_smoke
 case_gates_paths
+case_gate_long_session
 case_gate_live_remote
 case_gate_publish
 case_gate_flag
@@ -1447,12 +1509,12 @@ case_screenshot_steps_only
 case_workflow
 case_proof_gates_and_acceptance
 
-if [ "$NRAN" -ne 27 ]; then
+if [ "$NRAN" -ne 28 ]; then
   printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
   exit 1
 fi
 if [ "$NFAIL" -eq 0 ]; then
-  printf 'RC_TESTS: PASSED (27 cases)\n'
+  printf 'RC_TESTS: PASSED (28 cases)\n'
   exit 0
 fi
 printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"

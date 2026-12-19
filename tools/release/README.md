@@ -8,10 +8,17 @@ sh tools/release/rc.sh run --class ci
 sh tools/release/rc.sh run --class live
 sh tools/release/rc.sh run --class operator
 sh tools/release/rc.sh run --only fmt
+sh tools/release/rc.sh run --only long-session
 sh tools/release/rc.sh allowed-diff CANDIDATE TAG_COMMIT
 ```
 
 `--list` prints the gate catalogue without running any gate. For runs, the class filter applies before `--only`; an empty selection is a usage error.
+
+The required `long-session` gate drives 1,000 turns through a real Talaria terminal session and a
+local test gateway. It exercises delegation, approval, compaction and reconnection, and checks the
+Talaria process's resident memory against `long_session_max` in
+[the benchmark budgets](../bench/budgets.toml). Use `--evidence FILE` to capture the memory samples
+and elapsed time. Ordinary pull request tests run the 20-turn smoke variant.
 
 A full run requires all classes and the operator's explicit authorization for the pause gate. Run gateway activities serially. The runner never starts or reconfigures Hermes or pauses the gateway itself except when the separately authorized operator gate runs. Live smoke commands use the smoke tool's safe launch behavior.
 
