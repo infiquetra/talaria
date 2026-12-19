@@ -366,6 +366,26 @@ fn read_cache(path: &Path) -> Option<Value> {
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
+/// Non-identity entries from Hermes's PROVIDER_TO_MODELS_DEV in agent/models_dev.py.
+/// Model IDs alone do not identify a provider.
+fn models_dev_alias(slug: &str) -> Option<&'static str> {
+    Some(match slug {
+        "novita" => "novita-ai",
+        "openai-api" | "openai-codex" => "openai",
+        "kimi" | "kimi-coding" | "kimi-coding-cn" | "moonshot" => "kimi-for-coding",
+        "minimax-oauth" => "minimax",
+        "qwen-oauth" => "alibaba",
+        "ai-gateway" => "vercel",
+        "opencode-zen" => "opencode",
+        "kilocode" => "kilo",
+        "fireworks" => "fireworks-ai",
+        "gemini" => "google",
+        "xai-oauth" => "xai",
+        "meta-ai" => "meta",
+        _ => return None,
+    })
+}
+
 fn catalog_metadata(raw: &Value, home: Option<&Path>) -> CatalogMetadata {
     let cache = |name: &str| {
         home.and_then(|home| read_cache(&home.join(name)))
@@ -378,6 +398,8 @@ fn catalog_metadata(raw: &Value, home: Option<&Path>) -> CatalogMetadata {
         let Some(slug) = provider["slug"].as_str() else {
             continue;
         };
+        let direct = &registry[slug]["models"];
+        let alias = models_dev_alias(slug).map(|key| &registry[key]["models"]);
         let cached = &providers[slug];
         // The stock cache lists string IDs. Only a retained /v1/models record has a
         // creation time. The provider's "at" time is when Hermes wrote the cache.
@@ -397,7 +419,12 @@ fn catalog_metadata(raw: &Value, home: Option<&Path>) -> CatalogMetadata {
                 .get(model)
                 .copied()
                 .or_else(|| cached["models"][model]["created"].as_i64());
-            let info = model_metadata(provider, model, &registry[slug]["models"][model], timestamp);
+            // Prefer the whole route-specific record, even if it has fewer fields.
+            let record = direct
+                .get(model)
+                .or_else(|| alias?.get(model))
+                .unwrap_or(&Value::Null);
+            let info = model_metadata(provider, model, record, timestamp);
             if info != ModelMetadata::default() {
                 metadata
                     .entry(slug.to_owned())

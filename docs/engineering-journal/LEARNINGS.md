@@ -226,6 +226,22 @@ supply its creation date.
 **Generalizable rule.** Match catalog entries by provider and model together.
 Keep cache freshness separate from the dates a provider assigns to a build.
 
+### 2026-12-19 — A provider can have a partial catalog under its own name
+
+**Evidence.** The [model service tests](../../crates/talaria-app/tests/integration/model_service.rs)
+loaded an exact build for `openai-codex`. After a refresh left only a different
+model under that key, the picker lost the requested build even though the
+`openai` catalog still listed it.
+
+**Mechanism.** Hermes uses several provider names for one models.dev catalog.
+The [model service](../../crates/talaria-app/src/models.rs) looks up each model
+under its own provider first. Only a missing record can fall back to an
+explicit Hermes alias. Provider creation dates, prices and context limits
+stay with the original route.
+
+**Generalizable rule.** Test a partial catalog with the same model name on
+unrelated providers and check which provider supplies each displayed field.
+
 ## 2026-12-16 — Workflow aliases must resolve before installation
 
 **Evidence.** The [command test](../../crates/talaria-cli/tests/workflow_builtins_cli.rs)
