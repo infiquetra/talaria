@@ -105,7 +105,7 @@ fn live_remote_respects_the_saved_gateway_binding() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
+    let home = &temp.path().canonicalize().unwrap();
     let id = "work.0123456789abcdef0123456789abcdef";
     let folder = home.join("remote-credentials").join(id);
     fs::DirBuilder::new()
