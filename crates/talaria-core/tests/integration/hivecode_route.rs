@@ -2,7 +2,7 @@ use proptest::prelude::*;
 use talaria_core::{
     hivecode::{
         HivecodeCommand, HivecodeState, SubmitRoute, contains_keyword, route_submit,
-        route_submit_with_model,
+        route_submit_with_model, route_submit_with_request,
     },
     session::ids::SessionId,
 };
@@ -27,17 +27,29 @@ fn route_table() {
             workflow("fix the parser", false),
         ),
         ("fix the parser", false, plain.clone()),
-        ("hyper: fix it", false, workflow("hyper: fix it", true)),
-        ("please HYPER.", false, workflow("please HYPER.", true)),
+        ("why does hyper return 400?", false, plain.clone()),
+        ("make this hyper fast", false, plain.clone()),
+        ("hyper-util build error", false, plain.clone()),
+        ("hyper", false, plain.clone()),
+        ("hyper: fix it", false, plain.clone()),
+        ("please HYPER.", false, plain.clone()),
         ("hyperlink", false, plain.clone()),
         ("hivecode", false, workflow("hivecode", true)),
         ("pre-hyper", false, plain.clone()),
         ("hyper_x", false, plain.clone()),
-        ("`hyper`", false, workflow("`hyper`", true)),
+        ("`hyper`", false, plain.clone()),
+        ("line one\nhyper\nline three", false, plain.clone()),
+        ("pre-hivecode", false, plain.clone()),
+        ("hivecode_x", false, plain.clone()),
         (
-            "line one\nhyper\nline three",
+            "HIVECODE: fix it",
             false,
-            workflow("line one\nhyper\nline three", true),
+            workflow("HIVECODE: fix it", true),
+        ),
+        (
+            "line one\nhivecode\nline three",
+            false,
+            workflow("line one\nhivecode\nline three", true),
         ),
         ("hyper", true, workflow("hyper", false)),
     ];
@@ -48,8 +60,61 @@ fn route_table() {
             "{text:?}, enabled={enabled}"
         );
     }
-    assert!(contains_keyword("éhyper"));
+    assert!(contains_keyword("éhivecode"));
 }
+
+#[test]
+fn explicit_hyper_tasks_are_one_shot_and_controls_stay_local() {
+    for command in ["/hyper", "/hivecode"] {
+        for enabled in [false, true] {
+            for control in [
+                "",
+                " on",
+                " on now",
+                " off",
+                " status",
+                " reinstall",
+                " plan",
+                " from-plan",
+                " from-plan a.md",
+            ] {
+                assert_eq!(
+                    route_submit(&format!("{command}{control}"), enabled),
+                    SubmitRoute::Plain
+                );
+            }
+            assert_eq!(
+                route_submit(&format!("{command} fix the parser"), enabled),
+                SubmitRoute::Workflow {
+                    command_line: "/talaria-workflows fix the parser".into(),
+                    one_shot: true,
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_hyper_uses_the_visible_command_and_expanded_task() {
+    assert_eq!(
+        route_submit_with_request(
+            "  /HYPER  [Paste #1]",
+            "  /HYPER  off\nthen on",
+            false,
+            Some(("model-a", "provider-a")),
+        ),
+        SubmitRoute::Workflow {
+            command_line: "/talaria-workflows off\nthen on\nSession model: model-a on provider-a"
+                .into(),
+            one_shot: true,
+        }
+    );
+    assert_eq!(
+        route_submit_with_request("[Paste #1]", "/hyper fix it", false, None),
+        SubmitRoute::Plain
+    );
+}
+
 #[test]
 fn route_submit_includes_session_model() {
     let route = route_submit_with_model("fix the parser", true, Some(("model-a", "provider-a")));
@@ -83,11 +148,10 @@ fn route_submit_includes_session_model() {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, .. ProptestConfig::default() })]
     #[test]
-    fn keyword_property(text in "[A-Za-z0-9_.,: \\n-]{0,120}", position in 0usize..120, uppercase in any::<bool>()) {
+    fn keyword_property(text in "[A-Za-z0-9_.,: \\n-]{0,120}", position in 0usize..120, keyword in "(hyper|HYPER|hivecode|HIVECODE)") {
         let split = position.min(text.len());
-        let keyword = if uppercase { "HYPER" } else { "hyper" };
         let candidate = format!("{}{}{}", &text[..split], keyword, &text[split..]);
-        let oracle = candidate.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).any(|word| word.eq_ignore_ascii_case("hyper") || word.eq_ignore_ascii_case("hivecode"));
+        let oracle = candidate.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).any(|word| word.eq_ignore_ascii_case("hivecode"));
         prop_assert_eq!(contains_keyword(&candidate), oracle);
     }
 }
@@ -241,6 +305,13 @@ fn the_switch_follows_the_stored_session_across_runtime_ids() {
     restarted.restore(SavedModes::from_json(&text).expect("the saved file reads back"));
     let c3 = SessionId::new("runtime-c3");
     assert!(restarted.adopt(&c3, "stored-s"));
+    assert!(matches!(
+        route_submit("why does hyper return 400?", restarted.is_on(&c3)),
+        SubmitRoute::Workflow {
+            one_shot: false,
+            ..
+        }
+    ));
     assert!(!restarted.adopt(&SessionId::new("runtime-d4"), "stored-w"));
     assert!(
         restarted.take_saved(10 * DAY_MS).is_some(),

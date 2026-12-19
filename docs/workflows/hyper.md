@@ -118,6 +118,7 @@ In an interactive Talaria session:
 /hyper status
 /hyper off
 /hyper reinstall
+/hyper <prompt>
 ```
 
 Bare `/hyper` toggles. Turning on and checking status read a fresh command catalogue.
@@ -271,29 +272,29 @@ gateway's machine, so Talaria does not watch for them. The notice printed when H
 on or the session opens with it on says so, and so does the line a routed turn leaves once it
 started a run.
 
-With the toggle off, the whole word `hyper` anywhere in a plain prompt sends just that
-prompt to the talaria-workflows skill. It prints no separate notice: the building block shows
-as for any routed prompt. Matching ignores ASCII case. Letters, digits,
-underscore, and hyphen count as word characters: `HYPER:` matches, `hyperlink`,
-`pre-hyper`, and `hyper_x` do not. Non-ASCII letters are separators. Empty prompts,
-slash commands, and shell commands keep their existing behavior.
+Mentioning `hyper` in a plain prompt leaves it in chat when Hyper is off. You can ask
+`why does hyper return 400?` or say `make this hyper fast` without opening the planner.
+To request a workflow for just one prompt, type `/hyper <prompt>`, for example
+`/hyper fix the parser`. The session's Hyper setting stays the same.
 
-The first routed prompt of a session in this Talaria process becomes
-`/talaria-workflows <original text>` on the normal command service. Only a skill directive named
+Talaria sends the first routed prompt of a session through its normal command service as
+`/talaria-workflows <prompt>`. For a one-shot command, Talaria removes the leading
+`/hyper` before sending the task. Only a skill directive named
 `talaria-workflows` is submitted, and Hermes's message, the whole skill with the request at its
 end, is sent byte for byte. On local sessions the request also gives the lead the draft path
 and the session that owns it. Errors and collisions send no prompt and restore the original
-composer text. Inner tabs and newlines remain in the message. Later routed prompts in the same
-conversation skip the command service: they send the typed text after one model-facing line
-saying that the workflow mode is on and the skill already loaded in the conversation applies.
+composer text. Inner tabs and newlines remain in the message. With Hyper on, later plain
+prompts in the same conversation skip the command service. Talaria sends the typed text after
+a reminder to the model that Hyper is on and the skill already loaded in the conversation
+applies.
 The whole skill goes again with the first routed prompt after Hermes compacts the session,
 after the session is opened under a new stored id, after a rewind or a restore, after
 `/hyper on` is typed again, after `/hyper reinstall`, and after a prompt that carried it
 is removed from the queue, refused, or never confirmed. While a prompt that carried it still
 waits in the queue, a later routed prompt carries the whole skill too, because the waiting one
 may yet be removed.
-A prompt containing the keyword with the toggle off always carries the whole skill. Busy
-sessions use the existing prompt queue.
+A one-shot request always carries the whole skill. Busy sessions use the existing prompt
+queue.
 
 The screen shows only what was typed. The user cell, a prompt waiting in the queue, its
 preview and edit, the rewind list, and the history replayed after a resume, a reconnect or a

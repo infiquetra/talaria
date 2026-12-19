@@ -12901,7 +12901,10 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     {
         return vec![notice_lines(FLEET_ARGUMENT), AppEffect::LoadDraft(text)];
     }
-    if let Some(command) = local_line(&text) {
+    // A one-shot task follows normal prompt handling, including paste expansion and plan binding.
+    let slash = if talaria_core::hivecode::is_explicit_prompt(&text) {
+        Slash::NotSlash
+    } else if let Some(command) = local_line(&text) {
         return match command {
             Ok((action, argument)) => {
                 let typed = text.trim().to_owned();
@@ -12909,8 +12912,10 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             }
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
-    }
-    if matches!(slash_line(&text), Slash::Quit) {
+    } else {
+        slash_line(&text)
+    };
+    if matches!(slash, Slash::Quit) {
         state.quitting = true;
         return vec![AppEffect::Quit];
     }
@@ -12938,7 +12943,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
         }
         Submission::Prompt => {}
     }
-    match slash_line(&text) {
+    match slash {
         Slash::Btw(argument) => {
             let argument = match state.attachments.expand_pastes(&argument) {
                 Ok(argument) => argument,

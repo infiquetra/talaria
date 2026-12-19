@@ -198,6 +198,21 @@ pub fn route_submit_with_model(
     route_submit_with_request(text, text, enabled, session_model)
 }
 
+/// Separate a one-shot task from the session controls and plan commands.
+pub fn is_explicit_prompt(draft: &str) -> bool {
+    let Some(line) = draft.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    let Some((name, arg)) = line.split_once(char::is_whitespace) else {
+        return false;
+    };
+    let first = arg.split_whitespace().next().unwrap_or_default();
+    (name.eq_ignore_ascii_case("hyper") || name.eq_ignore_ascii_case("hivecode"))
+        && HivecodeCommand::parse(first).is_err()
+        && !arg.trim().eq_ignore_ascii_case("plan")
+        && !first.eq_ignore_ascii_case("from-plan")
+}
+
 /// Classify the visible draft, then put the full request in the workflow command.
 pub fn route_submit_with_request(
     draft: &str,
@@ -206,19 +221,28 @@ pub fn route_submit_with_request(
     session_model: Option<(&str, &str)>,
 ) -> SubmitRoute {
     let trimmed = draft.trim_start();
-    if trimmed.is_empty()
+    let explicit = is_explicit_prompt(trimmed);
+    let request = if explicit {
+        // Only the visible command can opt in. A paste can expand to any task text.
+        request
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map_or(request, |(_, task)| task.trim_start())
+    } else if trimmed.is_empty()
         || trimmed.starts_with(['/', '!'])
         || (!enabled && !contains_keyword(draft))
     {
         return SubmitRoute::Plain;
-    }
+    } else {
+        request
+    };
     let mut command_line = format!("{SKILL_COMMAND} {}", request.trim_end());
     if let Some(names) = session_model_names(session_model) {
         command_line.push_str(&format!("\n{SESSION_MODEL_LABEL}{names}"));
     }
     SubmitRoute::Workflow {
         command_line,
-        one_shot: !enabled,
+        one_shot: explicit || !enabled,
     }
 }
 /// Commands that carry a prompt to Hermes without the workflow route.
@@ -257,9 +281,10 @@ pub fn bypass(text: &str, enabled: bool) -> Option<String> {
     }
     Some(name.to_owned())
 }
+/// Only the legacy keyword opts a plain prompt into workflow routing.
 pub fn contains_keyword(text: &str) -> bool {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .any(|word| word.eq_ignore_ascii_case("hyper") || word.eq_ignore_ascii_case("hivecode"))
+        .any(|word| word.eq_ignore_ascii_case("hivecode"))
 }
 /// How long a saved setting is kept after its session was last opened or changed.
 pub const KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -716,7 +741,8 @@ pub mod notice {
     /// Names the routed request in an error Talaria words for a slash command.
     pub const REQUEST: &str = "the workflow request";
     pub const NO_SESSION: &str = "No session to set Hyper on.";
-    pub const USAGE: &str = "Usage: /hyper [on|off|status|reinstall|plan|from-plan <path>]";
+    pub const USAGE: &str =
+        "Usage: /hyper [on|off|status|reinstall|plan|from-plan <path>|<prompt>]";
     /// The longest name or path a notice shows; a longer one keeps its end.
     const NAME_LIMIT: usize = 40;
     /// The longest reason from a file or a gateway a notice shows; a longer one keeps its start.

@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — Classify workflow requests before expanding pasted text
+
+**Evidence.** In the [application tests](../../crates/talaria-app/tests/integration/hivecode_app.rs#L113),
+asking why `hyper` returned 400 dispatched a workflow with Hyper off. The explicit
+`/hyper fix the parser` command printed usage help. The
+[routing tests](../../crates/talaria-core/tests/integration/hivecode_route.rs#L98)
+also cover a paste that expands to a command.
+
+**Mechanism.** The plain prompt matcher treated a common crate name as a request
+to plan. The local command handler consumed slash commands before the prompt
+matcher ran. Talaria now recognizes an explicit task in the visible draft, then
+uses the regular prompt path to expand pastes and attach the plan details.
+
+**Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
+
 ## 2026-12-16 — A hidden border still reserves space
 
 **Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)
