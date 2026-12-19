@@ -129,6 +129,45 @@ fn turn_list_layout_80x24() {
 }
 
 #[test]
+fn checkpoint_notes_stay_muted_even_when_clipped_or_containing_shortcuts() {
+    use crate::view_colours_support::at_text;
+    use talaria_core::rewind::text;
+    use talaria_tui::theme::ColorDepth;
+    use unicode_width::UnicodeWidthStr;
+
+    let resolved = crate::review_render::automatic(ColorDepth::TrueColor);
+    let mut view = turns_view();
+    let off = text::FOOTER_CHECKPOINTS_OFF;
+    let unknown = text::footer_checkpoints_unknown("busy\u{1b} · esc retry\u{202e}");
+    for (note, width, visible) in [
+        (off, 80, off),
+        (off, 42, "chec…"),
+        (
+            unknown.as_str(),
+            90,
+            "checkpoints unknown: busy␛ · esc retry‹U+202E›",
+        ),
+    ] {
+        view.footer = text::turns_footer(Some(note));
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 7));
+        resolved.draw_rewind(&view, true, buf.area, &mut buf);
+        let footer = row_text(&buf, 6);
+        assert_eq!(footer, text::turns_footer(Some(visible)));
+        let muted = at_text(&buf, "close").style();
+        assert_eq!(muted.fg, resolved.elements["rewind.metadata"].fg);
+        let key_fg = resolved.elements["dialog.key"].fg;
+        for key in ["enter", "esc close"] {
+            assert_eq!(Some(at_text(&buf, key).fg), key_fg);
+        }
+        let start = u16::try_from(text::TURNS_FOOTER.width()).unwrap();
+        let end = u16::try_from(footer.width()).unwrap();
+        for x in start..end {
+            assert_eq!(buf[(x, 6)].style(), muted, "{visible} at column {x}");
+        }
+    }
+}
+
+#[test]
 fn actions_and_confirm_panels() {
     let state = RewindState::default();
     let mut view = state.view(0);

@@ -26,6 +26,19 @@ that child exits.
 
 **Generalizable rule.** Wait for the observable result of each operation before checking what changed.
 
+## 2026-12-19 — A footer note can contain shortcut separators
+
+**Evidence.** The [rewind](../../crates/talaria-tui/tests/integration/rewind_render.rs#L132)
+and [theme](../../crates/talaria-tui/tests/integration/view_chrome.rs#L7) tests
+both found the key color on the first letter of `checkpoints` at column 37.
+
+**Mechanism.** Rewind joins the checkpoint note to the shortcuts with the same
+dot that separates two shortcuts. A reason for unavailable checkpoints can
+contain more dots, and a narrow terminal can show only `chec…`. Splitting at
+the end of the known shortcut list keeps the whole note in the muted style.
+
+**Generalizable rule.** Separate shortcuts from prose before clipping or styling the footer.
+
 ## 2026-12-16 — A hidden border still reserves space
 
 **Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)
