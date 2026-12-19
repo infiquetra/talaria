@@ -120,6 +120,133 @@ fn registry() -> Value {
 }
 
 #[tokio::test]
+async fn catalog_metadata_maps_hermes_aliases_without_guessing_across_providers() {
+    let (gateway, client, _stream) = MockGateway::start().await;
+    let routes = [
+        ("novita", "novita-ai"),
+        ("openai-api", "openai"),
+        ("openai-codex", "openai"),
+        ("kimi", "kimi-for-coding"),
+        ("kimi-coding", "kimi-for-coding"),
+        ("kimi-coding-cn", "kimi-for-coding"),
+        ("moonshot", "kimi-for-coding"),
+        ("minimax-oauth", "minimax"),
+        ("qwen-oauth", "alibaba"),
+        ("ai-gateway", "vercel"),
+        ("opencode-zen", "opencode"),
+        ("kilocode", "kilo"),
+        ("fireworks", "fireworks-ai"),
+        ("gemini", "google"),
+        ("xai-oauth", "xai"),
+        ("meta-ai", "meta"),
+        ("anthropic", "anthropic"),
+        ("openrouter", "openrouter"),
+    ];
+    let unmapped = ["custom:openai-codex", "openai-custom", "google-ai-ultra"];
+    let providers = routes
+        .iter()
+        .map(|(slug, _)| *slug)
+        .chain(unmapped)
+        .map(|slug| json!({"slug":slug, "name":slug, "models":["shared"]}))
+        .collect::<Vec<_>>();
+    let options = json!({"providers": providers});
+    gateway.set_model_options(options.clone(), options);
+    let mut registry = json!({});
+    for (_, key) in routes {
+        registry[key] = json!({"models":{"shared":{"family":key}}});
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("models_dev_cache.json"),
+        registry.to_string(),
+    )
+    .unwrap();
+    let service = ModelService::new(client, path(&dir), dir.path(), false, "default");
+    let inputs = service
+        .execute(ModelsEffect::LoadOptions {
+            session_id: SESSION.into(),
+            refresh: false,
+        })
+        .await;
+    let [ModelsInput::OptionsLoaded { metadata, .. }] = &inputs[..] else {
+        panic!("expected model options, got {inputs:?}");
+    };
+    for (slug, key) in routes {
+        let info = metadata.get(slug).and_then(|models| models.get("shared"));
+        assert_eq!(info.and_then(|m| m.family.as_deref()), Some(key), "{slug}");
+    }
+    for slug in unmapped {
+        assert!(
+            !metadata.contains_key(slug),
+            "{slug} inherited another provider's data"
+        );
+    }
+    assert_eq!(metadata.len(), routes.len());
+    assert_eq!(gateway.seen().len(), 1);
+    assert_eq!(gateway.requests("model.options").len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_metadata_prefers_exact_models_then_sanitizes_aliased_details() {
+    let (gateway, client, _stream) = MockGateway::start().await;
+    let mut options = deepseek();
+    options["provider"] = json!("openai-codex");
+    let provider = &mut options["providers"][0];
+    provider["slug"] = json!("openai-codex");
+    provider["name"] = json!("Codex");
+    provider["pricing"] = json!({(MODEL): {"free":true, "input":"", "output":""}});
+    provider["capabilities"][MODEL]["tool_call"] = json!(false);
+    gateway.set_model_options(options.clone(), options);
+    let dir = tempfile::tempdir().unwrap();
+    let service = ModelService::new(client, path(&dir), dir.path(), false, "default");
+    let cache = dir.path().join("models_dev_cache.json");
+    fs::write(
+        dir.path().join("provider_models_cache.json"),
+        json!({"openai":{"models":[{"id":MODEL,"created":1797120000}]}}).to_string(),
+    )
+    .unwrap();
+    let mut registry = json!({
+        "openai-codex":{"models":{(MODEL):{"name":"Route build"}}},
+        "openai":{"models":{(MODEL):{
+            "name":"Alias\x07", "canonical":"build\u{202e}id", "family":"f\x1b[2J",
+            "release_date":"2026-12-01\x07", "last_updated":"2026-12-02\x07",
+            "description":format!("Start\n{}end\x07", "x".repeat(4096)),
+            "tool_call":true, "attachment":true, "context_window":999,
+            "pricing":{"input":"$99/M", "output":"$88/M", "free":false}
+        }}}
+    });
+    fs::write(&cache, registry.to_string()).unwrap();
+    let mut state = picker();
+    let direct = details(&service, &mut state, false).await;
+    assert!(direct.contains("Route build"), "{direct}");
+    assert!(!direct.contains("Alias") && !direct.contains("Description:"));
+
+    // A provider row can exist without the particular model being requested.
+    registry["openai-codex"]["models"] = json!({"other":{"name":"Different model"}});
+    fs::write(cache, registry.to_string()).unwrap();
+    let shown = details(&service, &mut state, true).await;
+    for fact in [
+        "Build: Alias␇",
+        "Canonical ID: build‹U+202E›id",
+        "Family: f␛[2J",
+        "Released: 2026-12-01␇",
+        "Last updated: 2026-12-02␇",
+        "Description: Start␊",
+        "end␇",
+        "Context: 128K tokens",
+        "Price: free",
+        "Capabilities: attachments",
+    ] {
+        assert!(shown.contains(fact), "missing {fact} in {shown}");
+    }
+    assert!(!shown.contains(['\x07', '\x1b', '\u{202e}']));
+    assert!(!shown.contains("tools") && !shown.contains("$99/M"));
+    assert!(!shown.contains("Provider created:"));
+    assert_eq!(gateway.seen().len(), 2);
+    assert_eq!(gateway.requests("model.options").len(), 2);
+}
+
+#[tokio::test]
 async fn catalog_metadata_refresh_reloads_both_local_caches_after_model_options() {
     let (gateway, client, _stream) = MockGateway::start().await;
     gateway.set_model_options(deepseek(), deepseek());
