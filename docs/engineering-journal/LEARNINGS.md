@@ -28,6 +28,23 @@ The mock now takes both requests before delaying their replies.
 
 **Generalizable rule.** Check what a test double reads while simulating latency.
 
+## 2026-12-19 — A turn can finish between redraws
+
+**Evidence.** The [live event test](../../crates/talaria-app/src/app.rs#L15686)
+delivers a replayed turn and a live turn without drawing the screen. The
+live start and completion arrive twelve seconds apart. Only that turn
+contributes a receipt to scrollback.
+
+**Mechanism.** The app already timestamps events with its monotonic clock.
+It keeps the arrival time when buffering frames during a session switch.
+The [session reducer](../../crates/talaria-core/src/session/reducer.rs#L974)
+settles the turn once and counts individual completed calls before the
+terminal combines their rows. Only the top-level `last_turn_tokens` reading
+from `session.usage` describes this turn's output.
+
+**Generalizable rule.** Measure a turn at its event boundaries and count
+the underlying work before rendering can hide or combine it.
+
 ## 2026-12-19 — Classify workflow requests before expanding pasted text
 
 **Evidence.** In the [application tests](../../crates/talaria-app/tests/integration/hivecode_app.rs#L113),
@@ -42,6 +59,20 @@ matcher ran. Talaria now recognizes an explicit task in the visible draft, then
 uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
+
+## 2026-12-19 — Remote background launches still need a cancellation check
+
+**Evidence.** The [remote launch test](../../crates/talaria-app/tests/integration/headless_flow.rs#L31)
+held the reply to `session.create`, cancelled the launch and released the reply.
+The first implementation submitted the prompt and reported `launched`.
+
+**Mechanism.** The local folder check also gives the launcher a chance to handle
+cancellation before it marks the prompt sent. Remote paths belong to Hermes.
+The launcher keeps that step, accepts the gateway's folder without local file
+access and detaches the empty session if cancellation arrived during creation.
+
+**Generalizable rule.** When skipping a local check, preserve any cancellation
+point between receiving a reply and sending the next request.
 
 ## 2026-12-19 — A file listing can arrive after switching checkouts
 
@@ -117,6 +148,33 @@ that child exits.
 
 **Generalizable rule.** Wait for the observable result of each operation before checking what changed.
 
+## 2026-12-19 — A parked workflow call may already have an answer
+
+**Evidence.** The [runner’s summary](../../crates/talaria-workflow/src/runner/runs.rs#L473)
+keeps a stopped call parked after `use-reply`. The
+[answer writer](../../crates/talaria-workflow/src/journal/run_dir.rs#L390)
+publishes an answer file before the runner records the decision in its journal.
+
+**Mechanism.** A workflow can still be waiting for a reply while the operator’s
+decision is final. Fleet triage checks the latest call record and pending answer
+file, then refreshes after publication. The row keeps the runner’s parked count.
+
+**Generalizable rule.** Check whether an operator action is still available
+separately from whether the work has finished.
+
+## 2026-12-19 — A footer note can contain shortcut separators
+
+**Evidence.** The [rewind](../../crates/talaria-tui/tests/integration/rewind_render.rs#L132)
+and [theme](../../crates/talaria-tui/tests/integration/view_chrome.rs#L7) tests
+both found the key color on the first letter of `checkpoints` at column 37.
+
+**Mechanism.** Rewind joins the checkpoint note to the shortcuts with the same
+dot that separates two shortcuts. A reason for unavailable checkpoints can
+contain more dots, and a narrow terminal can show only `chec…`. Splitting at
+the end of the known shortcut list keeps the whole note in the muted style.
+
+**Generalizable rule.** Separate shortcuts from prose before clipping or styling the footer.
+
 ## 2026-12-19 — A detached workflow selects its gateway twice
 
 **Evidence.** The [detached workflow test](../../crates/talaria-cli/tests/integration/workflow_cli.rs#L80)
@@ -129,6 +187,23 @@ The parent now forwards an explicit `--local` to the child. The profile
 selects a persona on the chosen gateway.
 
 **Generalizable rule.** Check the child's result when a launch option must survive detachment.
+
+## 2026-12-19 — The latest transcript page still reads oldest first
+
+**Evidence.** The [paging tests](../../crates/talaria-core/src/subagents/transcript.rs#L132)
+follow a cursor back through two pages and replay a reset. The
+[gateway test](../../crates/talaria-app/tests/integration/subagent_wire.rs#L275)
+delivers an earlier reply after the reader switches children.
+
+**Mechanism.** Hermes selects the latest messages and returns each page in
+chronological order. Numbering rows from the newest end lets the reader
+append older pages without moving the selected tool call. A reset already
+includes a replacement page. It invalidates the old row positions and cursor.
+The parent attachment and request number distinguish a reopened reader
+even when the child has the same name.
+
+**Generalizable rule.** Check page order and row order separately, and
+scope a cursor to the view that requested it.
 
 ## 2026-12-19 — Settings aliases need the same history protection
 
@@ -144,6 +219,21 @@ arguments for secret keys before parsing quotes.
 
 **Generalizable rule.** Resolve aliases before deciding which command arguments
 can enter history.
+
+## 2026-12-19 — A network dependency can have two routes into the same crate
+
+**Evidence.** The [release updater](../../crates/talaria-cli/src/update_https.rs#L7)
+imports network libraries directly. A [setup test](../../crates/talaria-cli/src/setup_cmd.rs#L1506)
+also imports a WebSocket library behind a test gate. Adding a temporary direct
+edge from `talaria-app` to `hyper` made the [layering check](../../crates/talaria-core/tests/layering.rs#L446)
+report that path even though the app already reaches `hyper` through the gateway client.
+
+**Mechanism.** Cargo reports package edges. Stopping traversal at the permitted
+owners leaves independent paths visible. A separate source check restricts
+where the command line can use the release client’s dependencies.
+
+**Generalizable rule.** Stop a dependency search at each permitted owner and
+continue searching the other branches.
 
 ## 2026-12-16 — A hidden border still reserves space
 

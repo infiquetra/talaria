@@ -23,6 +23,8 @@ prints a decoded title, folder or branch must make it printable itself.
           "cwd":"/srv/work/talaria","git_branch":"main","last_active_at":1792690008.0,
           "last_reply":"Deleting the probe folder needs your approval.",
           "subagents":2,"background":0}],
+ "runs":[{"run_id":"run-1","name":"Review changes","profile":"fixture","status":"parked",
+          "paused":false,"agents_finished":1,"agents_total_known":3,"parked":1,"tokens_spent":2450}],
  "needs_you":[{"profile":"fixture","session_id":"local-3f2a","slot":"prompt","prompt_id":"a1b2",
                "kind":"approval","summary":"rm -rf ./talaria-fleet-probe",
                "choices":["once","deny","session","always"],
@@ -36,7 +38,8 @@ prints a decoded title, folder or branch must make it printable itself.
 | `scope` | `{"host":true,"profile":null,"why":null}`, or `{"host":false,"profile":"<name>","why":"the gateway refused a host-scoped ticket"}` when only the foreground profile is in view. |
 | `profiles` | Served profiles in served order, then parked ones. |
 | `rows` | Sessions in display order: needs you, working, failed, done, idle. |
-| `needs_you` | Open needs, oldest first (`seq` rises and never changes for one need). |
+| `runs` | Local workflow summaries. An empty array means no runs are in view. |
+| `needs_you` | Open session needs, oldest first (`seq` rises and never changes for one need). |
 | `diagnostics` | At most 20 distinct notes about replies Talaria could not use. Text output never prints them. |
 
 Field values:
@@ -57,6 +60,12 @@ Field values:
 | row `last_reply` | The session's last reply as one cleaned line (see below), or `null`. |
 | row `subagents` | How many sub-agents the session has running. `0` when the gateway answered and named none; `null` when the count could not be read. |
 | row `background` | How many background processes the session has running, under the same rule as `subagents`. |
+| run `run_id`, `name`, `profile` | Run identifier, workflow name, and Hermes profile. |
+| run `status` | Workflow status such as `running`, `parked`, or `unreadable`. |
+| run `paused` | True while the runner is paused for new agent turns. |
+| run `agents_finished`, `agents_total_known` | Counts of finished agent calls and agent calls known so far. |
+| run `parked` | Number of parked calls, including a stopped agent waiting for its next reply after `use-reply`. |
+| run `tokens_spent` | Tokens charged to the workflow budget so far, or `null` when no turn reported tokens. |
 | need `slot` | `prompt`, `masked`, `external`, `waiting`. `prompt_id` is the prompt id for `prompt`, the request id for `masked`, the responder key for `external`, and `null` for `waiting`. |
 | need `kind` | `approval`, `question`, `sudo`, `secret`, `vault_code`, `vault_unlock`, `waiting`. |
 | need `summary` | The command (approval) or the question (question), raw text; `null` otherwise. |
@@ -65,6 +74,10 @@ Field values:
 The six keys from `cwd` to `background` were added to version 1 after its first release. Each
 is always present, and is `null` when Talaria does not know the value; a reader written for
 the earlier rows needs no change.
+
+The `runs` key is an additive version 1 field. It lists starting, running and parked
+local workflows, with one `unreadable` entry for each damaged run folder. The fleet
+skips local run discovery when attached to a remote gateway.
 
 `cwd`, `git_branch`, `last_active_at` and `last_reply` come from listing sessions with the
 `picker` parameter, which Hermes accepts from v0.23.1. An older gateway refuses the parameter.
@@ -110,6 +123,9 @@ After the first snapshot, `--watch --json` writes only these kinds:
 The needs open when the watch starts are in the first snapshot; no `need_opened` line repeats them.
 When a waiting placeholder learns its prompt, the placeholder's `need_closed` and the prompt's
 `need_opened` both appear, and the prompt keeps the placeholder's `seq`.
+
+JSON watch output reports workflow runs in the initial snapshot. Text watch output also reports
+workflow progress and removals.
 
 ## Exit codes
 

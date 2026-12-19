@@ -4,11 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hermes_client::{CallError, CallOptions, Client};
+use hermes_client::{CallError, CallOptions, Client, Generation};
 use hermes_contract::events::Notification;
-use hermes_contract::schemas::{DelegationStatusResult, SubagentListResult, SubagentTailResult};
+use hermes_contract::methods::canonical::{runtime_describe, session_transcript};
+use hermes_contract::schemas::{
+    DelegationStatusResult, RuntimeDescribeParams, StoredTranscriptResult, SubagentListResult,
+    SubagentTailResult,
+};
 use serde_json::{Value, json};
 use talaria_core::directory::rows::RowKey;
+use talaria_core::subagents::transcript::Transcript;
 use talaria_core::subagents::{
     Caps, Clock, FinishedBatch, RowState, Spawning, SubagentCounts, SubagentEvent, SubagentTree,
 };
@@ -50,6 +55,9 @@ pub enum SubagentAction {
     Resume,
     OpenTail(String),
     CloseTail,
+    OpenTranscript(String),
+    OlderTranscript,
+    CloseTranscript,
     Refresh,
 }
 
@@ -101,6 +109,7 @@ pub enum ControlOutcome {
 /// The hub's own messages, carried by `AppMessage::Subagents`.
 #[derive(Clone, Debug)]
 pub enum SubagentMsg {
+    Transcript(Box<TranscriptReply>),
     Listed {
         key: RowKey,
         generation: u64,
@@ -153,6 +162,22 @@ pub enum SubagentMsg {
     },
 }
 
+/// Reads are fenced against both a replacement attachment and a closed or replaced view.
+#[derive(Clone, Debug)]
+pub struct TranscriptReply {
+    key: RowKey,
+    generation: u64,
+    connection: Generation,
+    serial: u64,
+    result: TranscriptResult,
+}
+
+#[derive(Clone, Debug)]
+enum TranscriptResult {
+    Supported(Option<bool>),
+    Page(Result<StoredTranscriptResult, CallError>),
+}
+
 #[derive(Clone, Debug)]
 pub enum TimerKind {
     Poll,
@@ -182,6 +207,11 @@ struct Tracker {
     tail_view: u64,
     tail_inflight: bool,
     tail: SubagentTailView,
+    transcript_connection: Generation,
+    transcript_support: Option<bool>,
+    transcript: Option<Transcript>,
+    transcript_serial: u64,
+    transcript_job: Option<JoinHandle<()>>,
     stopping: HashSet<String>,
     armed: Option<u64>,
     jobs: Vec<JoinHandle<()>>,
@@ -189,8 +219,124 @@ struct Tracker {
     effort_inflight: usize,
 }
 
+impl Tracker {
+    fn close_transcript(&mut self) {
+        if let Some(job) = self.transcript_job.take() {
+            job.abort();
+        }
+        self.transcript = None;
+    }
+
+    /// Probe only while the panel is open. A fleet attachment can have a different
+    /// gateway from the foreground, so use this tracker's client for both reads.
+    fn read_transcript(&mut self, key: &RowKey, tx: AppSender) {
+        let client = self.client.clone();
+        let connection = client.generation();
+        if self.transcript_connection != connection {
+            self.close_transcript();
+            self.transcript_support = None;
+            self.transcript_connection = connection;
+        }
+        if self.transcript_job.is_some() {
+            return;
+        }
+        let serial = self.transcript_serial.wrapping_add(1);
+        let params = if let Some(view) = &mut self.transcript {
+            if self.transcript_support != Some(true) {
+                return;
+            }
+            let Some(params) = view.request(serial) else {
+                return;
+            };
+            Some(params)
+        } else if self.transcript_support.is_some() {
+            return;
+        } else {
+            None
+        };
+        let key = key.clone();
+        let generation = self.generation;
+        self.transcript_serial = serial;
+        self.transcript_job = Some(tokio::spawn(async move {
+            let options = CallOptions {
+                timeout: Some(Duration::from_secs(10)),
+            };
+            let result = match params {
+                None => TranscriptResult::Supported(
+                    client
+                        .call_with::<runtime_describe::Marker>(
+                            RuntimeDescribeParams(Default::default()),
+                            options,
+                        )
+                        .await
+                        .ok()
+                        .map(|info| {
+                            info.capabilities
+                                .iter()
+                                .any(|c| c == "session-transcript-v1")
+                        }),
+                ),
+                Some(params) => TranscriptResult::Page(
+                    client
+                        .call_with::<session_transcript::Marker>(params, options)
+                        .await,
+                ),
+            };
+            let _ = tx.send(crate::app::AppMessage::Subagents(SubagentMsg::Transcript(
+                Box::new(TranscriptReply {
+                    key,
+                    generation,
+                    connection,
+                    serial,
+                    result,
+                }),
+            )));
+        }));
+    }
+
+    fn transcript_reply(&mut self, reply: TranscriptReply) -> bool {
+        if self.generation != reply.generation
+            || self.client.generation() != reply.connection
+            || self.transcript_job.is_none()
+            || self.transcript_serial != reply.serial
+        {
+            return false;
+        }
+        self.transcript_job = None;
+        match reply.result {
+            TranscriptResult::Supported(enabled) => {
+                // Retry a failed describe on the next open, never warn on an older gateway.
+                self.transcript_support = enabled;
+                enabled == Some(true)
+            }
+            TranscriptResult::Page(page) => {
+                let Some(view) = &mut self.transcript else {
+                    return false;
+                };
+                let serial = reply.serial;
+                match page {
+                    Ok(page) => {
+                        // This request has finished. A mismatched echo cannot leave
+                        // the reader waiting for another response that will never come.
+                        view.accept(serial, page)
+                            || view.failed(serial, "Hermes returned a different transcript.")
+                    }
+                    Err(CallError::Rpc(error)) if error.reason.as_deref() == Some("not_found") => {
+                        view.failed(serial, "Hermes could not find the parent session.")
+                    }
+                    Err(_) => view.failed(
+                        serial,
+                        "Could not read the stored transcript. Press Esc to go back.",
+                    ),
+                }
+            }
+        }
+    }
+}
+
 impl Drop for Tracker {
     fn drop(&mut self) {
+        self.close_transcript();
         for job in &self.jobs {
             job.abort();
         }
@@ -228,6 +374,29 @@ enum ControlDelivery {
 }
 
 impl SubagentHub {
+    pub fn supports_transcripts(&self, key: &RowKey) -> bool {
+        self.trackers.get(key).is_some_and(|t| {
+            t.transcript_connection == t.client.generation() && t.transcript_support == Some(true)
+        })
+    }
+    pub fn transcript(&self, key: &RowKey) -> Option<&Transcript> {
+        let tracker = self.trackers.get(key)?;
+        tracker
+            .transcript
+            .as_ref()
+            .filter(|_| tracker.transcript_connection == tracker.client.generation())
+    }
+
+    /// A fleet peek reports a status change for a replacement socket, without
+    /// sending the foreground session's reconnect event.
+    pub fn refresh_transcript_connection(&mut self, key: &RowKey) {
+        if self.panel.as_ref() == Some(key)
+            && let Some(tracker) = self.trackers.get_mut(key)
+            && tracker.transcript_connection != tracker.client.generation()
+        {
+            tracker.read_transcript(key, self.tx.clone());
+        }
+    }
     /// Select the inline view. Other attached owners keep their trackers.
     pub fn set_foreground(&mut self, key: Option<RowKey>) {
         if self.foreground == key {
@@ -296,7 +465,11 @@ impl SubagentHub {
         let keys: Vec<_> = self
             .attached_keys()
             .into_iter()
-            .filter(|k| self.tree(k).is_some_and(|t| !t.rows_in_order().is_empty()))
+            .filter(|k| {
+                self.tree(k).is_some_and(|t| {
+                    !t.rows_in_order().is_empty() || t.finished_children().len() > 0
+                })
+            })
             .collect();
         if keys.is_empty() {
             return;
@@ -701,6 +874,7 @@ impl SubagentHub {
             key.clone(),
             Tracker {
                 tree: SubagentTree::new(),
+                transcript_connection: client.generation(),
                 client,
                 generation: self.next_generation,
                 failures: 0,
@@ -712,6 +886,10 @@ impl SubagentHub {
                 tail_view: 0,
                 tail_inflight: false,
                 tail: SubagentTailView::default(),
+                transcript_support: None,
+                transcript: None,
+                transcript_serial: 0,
+                transcript_job: None,
                 stopping: HashSet::new(),
                 armed: None,
                 jobs: Vec::new(),
@@ -777,6 +955,11 @@ impl SubagentHub {
                 job.abort();
             }
             tracker.generation = self.next_generation;
+            tracker.close_transcript();
+            tracker.transcript_support = None;
+            if self.panel.as_ref() == Some(key) {
+                tracker.read_transcript(key, self.tx.clone());
+            }
             tracker.failures = 0;
             tracker.list_disabled = false;
             tracker.missing_id_noticed = false;
@@ -812,6 +995,14 @@ impl SubagentHub {
     /// Feed one of the hub's own messages. True when visible state changed.
     pub fn on_message(&mut self, msg: SubagentMsg, now: Clock) -> bool {
         match msg {
+            SubagentMsg::Transcript(reply) => {
+                if self.panel.as_ref() != Some(&reply.key) {
+                    return false;
+                }
+                self.trackers
+                    .get_mut(&reply.key)
+                    .is_some_and(|t| t.transcript_reply(*reply))
+            }
             SubagentMsg::CommandControl {
                 key,
                 generation,
@@ -1084,6 +1275,34 @@ impl SubagentHub {
     /// Run one panel or `/agents` control.
     pub fn act(&mut self, key: &RowKey, action: SubagentAction, now: Clock) {
         match action {
+            SubagentAction::OpenTranscript(id) => {
+                if self.panel.as_ref() != Some(key) || !self.supports_transcripts(key) {
+                    return;
+                }
+                let Some(tracker) = self.trackers.get_mut(key) else {
+                    return;
+                };
+                if tracker.tree.get(&id).is_none()
+                    && !tracker.tree.finished_children().any(|r| r.id == id)
+                {
+                    return;
+                }
+                tracker.close_transcript();
+                tracker.transcript = Some(Transcript::new(&key.session_id, &id));
+                tracker.read_transcript(key, self.tx.clone());
+            }
+            SubagentAction::OlderTranscript => {
+                if let Some(tracker) = self.trackers.get_mut(key)
+                    && tracker.transcript.is_some()
+                {
+                    tracker.read_transcript(key, self.tx.clone());
+                }
+            }
+            SubagentAction::CloseTranscript => {
+                if let Some(tracker) = self.trackers.get_mut(key) {
+                    tracker.close_transcript();
+                }
+            }
             SubagentAction::Steer { id, text } => {
                 let text: String = text.trim().chars().take(4000).collect();
                 if text.is_empty() {
@@ -1234,6 +1453,9 @@ impl SubagentHub {
         }
         self.list(&key);
         self.status(&key);
+        if let Some(tracker) = self.trackers.get_mut(&key) {
+            tracker.read_transcript(&key, self.tx.clone());
+        }
         self.schedule_elapsed(&key);
     }
 
@@ -1242,6 +1464,9 @@ impl SubagentHub {
         self.elapsed_scheduled = false;
         self.status_scheduled = false;
         if let Some(key) = self.panel.take() {
+            if let Some(tracker) = self.trackers.get_mut(&key) {
+                tracker.close_transcript();
+            }
             self.act(
                 &key,
                 SubagentAction::CloseTail,

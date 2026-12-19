@@ -18,6 +18,31 @@ use tokio::sync::mpsc;
 use crate::failure::LaunchFailure;
 use crate::launch::{Launch, RemoteTarget};
 
+/// Keep the exact destination even if the default host or profile has changed.
+pub(crate) fn remote_resume_command(
+    name: &str,
+    profile: &str,
+    stored: Option<&str>,
+    live: Option<&str>,
+) -> String {
+    let Ok(alias) = hermes_client::remote::RemoteName::parse(name) else {
+        return "the remote session list".into();
+    };
+    let route = format!("talaria --remote {}", alias.as_str());
+    let command = [stored, live]
+        .into_iter()
+        .flatten()
+        .find_map(|id| crate::launch::resume_command(id, profile, None));
+    let Some(command) = command else {
+        return format!("the session list on {route}");
+    };
+    let mut command = command.replacen("talaria", &route, 1);
+    if profile == "default" {
+        command.push_str(" --profile default");
+    }
+    command
+}
+
 /// How long `git rev-parse` may take before it is killed and the folder is used instead.
 pub const GIT_LIMIT: Duration = Duration::from_secs(5);
 

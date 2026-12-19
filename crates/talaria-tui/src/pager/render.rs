@@ -253,6 +253,11 @@ impl<'a> PagerCellLines<'a> {
         views: &ViewStyles,
     ) -> Vec<Line<'static>> {
         let muted = views.inline(t::TRANSCRIPT_NOTICE, self.theme.dim);
+        if cell.kind == talaria_core::session::NoticeKind::TurnReceipt {
+            return vec![crate::theme::cells::turn_receipt_line(
+                &cell.text, width, muted,
+            )];
+        }
         let style = if cell.kind == talaria_core::session::NoticeKind::Error {
             views.inline(t::STATUS_ERROR, self.theme.tool_failed)
         } else {

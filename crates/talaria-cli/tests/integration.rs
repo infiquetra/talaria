@@ -145,7 +145,7 @@ fn composer_gap_separates_committed_output_only_when_the_terminal_is_tall_enough
         terminal.settle();
         terminal.type_keys("\r");
         assert!(
-            terminal.wait_for_text("pong", limit),
+            terminal.wait_for_text("· 2 tok", limit),
             "{}",
             terminal.screen_text()
         );
@@ -156,6 +156,11 @@ fn composer_gap_separates_committed_output_only_when_the_terminal_is_tall_enough
             .iter()
             .rposition(|line| line.contains("pong"))
             .unwrap();
+        let receipt = lines
+            .iter()
+            .rposition(|line| line.contains("✓ ") && line.contains("· 2 tok"))
+            .unwrap();
+        assert_eq!(receipt, answer + 1, "{rows} rows: {lines:?}");
         let border = lines
             .iter()
             .rposition(|line| line.starts_with('╭'))
@@ -163,7 +168,7 @@ fn composer_gap_separates_committed_output_only_when_the_terminal_is_tall_enough
         let gap = rows >= SHORT_TERMINAL_ROWS;
         assert_eq!(
             border,
-            answer + 1 + usize::from(gap),
+            receipt + 1 + usize::from(gap),
             "{rows} rows: {lines:?}"
         );
         if gap {

@@ -161,7 +161,7 @@ pub struct Cli {
         long,
         value_name = "PATH",
         value_parser = talaria_app::launch::remote_cwd,
-        conflicts_with_all = ["worktree", "print", "bg", "name", "resume"],
+        conflicts_with_all = ["worktree", "name", "resume"],
     )]
     pub cwd: Option<String>,
     /// Start interactive sessions with Hyper on: plain prompts are handled as workflows.
@@ -201,6 +201,15 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// A remote folder belongs to the gateway target, never to local launch validation.
+    pub(crate) fn headless_launch(&self) -> Result<Launch, UsageError> {
+        let mut cli = self.clone();
+        if cli.remote.is_some() {
+            cli.cwd = None;
+        }
+        cli.into_launch()
+    }
+
     /// A host preference overrides the global one, including an explicit "default".
     pub fn startup_profile<'a>(
         &'a self,

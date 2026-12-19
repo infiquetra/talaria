@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use talaria_core::directory::rows::RowKey;
-use talaria_core::fleet::RowState;
+use talaria_core::fleet::{ParkedAnswer, ParkedCall, RowState};
 use talaria_core::fleet_view::{FleetViewState, Focus, PeekStatus};
 use talaria_core::review::{LabelTone, PrLabel};
 use talaria_core::session::SessionState;
@@ -47,6 +47,10 @@ const BACK_TO_LIST: &str = "Esc back to list";
 #[derive(PartialEq, Eq)]
 pub enum FleetCard {
     Prompt(talaria_core::seat_status::SeatCardId),
+    Parked {
+        call: Box<ParkedCall>,
+        confirmation: Option<ParkedAnswer>,
+    },
     External {
         responder: String,
         tool_call_id: String,
@@ -63,6 +67,11 @@ pub struct FleetInputGate {
 }
 
 impl FleetInputGate {
+    /// A small terminal replaces the entire card with a resize instruction.
+    pub fn can_show_parked(area: Rect) -> bool {
+        area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT
+    }
+
     fn code(key: Key) -> KeyCode {
         // Terminals can encode Shift+C as an uppercase character.
         match key.code {
@@ -119,6 +128,22 @@ impl FleetInputGate {
         self.focused.as_ref().map(|(row, _)| row)
     }
 
+    /// Two consecutive episodes can share a row and even an agent label.
+    /// Only a decision on the displayed card may reach the runner.
+    pub fn blocks_parked(
+        &mut self,
+        key: Key,
+        call: &ParkedCall,
+        confirmation: Option<ParkedAnswer>,
+    ) -> bool {
+        if !matches!(&self.focused, Some((_, FleetCard::Parked {call: drawn, confirmation: action}))
+            if drawn.as_ref() == call && *action == confirmation)
+        {
+            return true;
+        }
+        self.held_or_repeated(key)
+    }
+
     /// Repeats never answer, even after a release or a change of selection.
     pub fn blocks_answer(&mut self, key: Key, row: &RowKey, taking_text: bool) -> bool {
         let answer = match key.code {
@@ -130,7 +155,11 @@ impl FleetInputGate {
         if !answer {
             return false;
         }
-        if key.kind != KeyKind::Press || self.focused_row() != Some(row) {
+        self.focused_row() != Some(row) || self.held_or_repeated(key)
+    }
+
+    fn held_or_repeated(&mut self, key: Key) -> bool {
+        if key.kind != KeyKind::Press {
             return true;
         }
         if self.carried == Some(Self::code(key)) {
@@ -732,6 +761,9 @@ fn footer_text(
     panel: Option<&Panel<'_>>,
 ) -> String {
     if state.triage_request().is_some() && matches!(state.focus(), Focus::List | Focus::Answer) {
+        if state.parked_confirmation().is_some() {
+            return "Esc cancel".to_owned();
+        }
         let skip = theme
             .keys
             .skip
@@ -791,30 +823,48 @@ fn footer_text(
                     row.backend() != talaria_core::fleet::FleetBackend::Acp
                         || !matches!(row.state, RowState::Working | RowState::NeedsYou)
                 });
-            list_footer(&theme.keys, has_card, can_reply, escape)
+            list_footer(
+                &theme.keys,
+                state.selected_run().is_some(),
+                has_card,
+                can_reply,
+                escape,
+            )
         }
     }
 }
 
-fn list_footer(keys: &FleetKeyLabels, has_card: bool, can_reply: bool, escape: &str) -> String {
+fn list_footer(
+    keys: &FleetKeyLabels,
+    workflow: bool,
+    has_card: bool,
+    can_reply: bool,
+    escape: &str,
+) -> String {
     let mut parts = Vec::new();
     let mut hint = |key: &Option<String>, word: &str| {
         if let Some(key) = key {
             parts.push(format!("{key} {word}"));
         }
     };
-    hint(&keys.open, "open");
-    hint(&keys.peek, "peek");
-    if can_reply {
-        hint(&keys.reply, "reply");
+    if workflow {
+        hint(&keys.open, "open workflow");
+    } else {
+        hint(&keys.open, "open");
+        hint(&keys.peek, "peek");
+        if can_reply {
+            hint(&keys.reply, "reply");
+        }
+        hint(&keys.stop, "stop");
+        if has_card {
+            hint(&keys.answer, "answer");
+        }
+        hint(&keys.review, "review");
     }
-    hint(&keys.stop, "stop");
-    if has_card {
-        hint(&keys.answer, "answer");
-    }
-    hint(&keys.review, "review");
     hint(&keys.filter, "filter");
     hint(&Some("esc".to_owned()), escape);
-    hint(&keys.open_in_pane, "new pane");
+    if !workflow {
+        hint(&keys.open_in_pane, "new pane");
+    }
     parts.join(" \u{b7} ")
 }

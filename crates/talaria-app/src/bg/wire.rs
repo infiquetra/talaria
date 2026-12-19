@@ -33,6 +33,31 @@ pub fn create_params(spec: &NewSessionSpec, profile: Option<&str>) -> Value {
     Value::Object(params)
 }
 
+/// A remote launch uses the same folder and option rules as an interactive remote session.
+pub(crate) fn remote_create_params(
+    spec: NewSessionSpec,
+    profile: &str,
+    target: &crate::launch::RemoteTarget,
+    describe: &hermes_contract::schemas::RuntimeDescribeResult,
+) -> Result<Value, crate::failure::LaunchFailure> {
+    use crate::launch::{Launch, SessionRequest, StartMode, plan_remote};
+    let launch = Launch {
+        mode: StartMode::New,
+        profile: profile.to_owned(),
+        folder: spec.cwd,
+        record: None,
+        bench_replay: None,
+        no_ensure: true,
+        model: spec.model,
+        provider: spec.provider,
+        effort: spec.reasoning,
+    };
+    let SessionRequest::New(new) = plan_remote(&launch, target, spec.request_id, describe)? else {
+        unreachable!("background launches always create a session");
+    };
+    Ok(crate::sessions::create_params(&new))
+}
+
 /// Parameters for `prompt.submit`. `profile` is set only when the link routes one.
 #[must_use]
 pub fn submit_params(

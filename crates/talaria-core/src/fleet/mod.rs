@@ -13,13 +13,13 @@ mod subscribed;
 pub use crate::attention::{AlertKind, NeedSummary};
 pub use crate::directory::rows::RowKey;
 pub use external::{ExternalNeed, ExternalOption, ExternalSession, FleetBackend};
-pub use queue::{NeedDetail, NeedId, NeedItem, NeedSlot};
+pub use queue::{NeedDetail, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall};
 pub use registry::{
     CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, PolledApproval, ProfileStatus,
     update,
 };
 pub use row::{
     FleetRow, LiveItem, LiveStatus, Outcome, PickerFields, REDACTED, RosterRow, RowContext,
-    RowState, SubagentCounts, SubagentRoster, home_relative, reply_excerpt,
+    RowState, RunRow, SubagentCounts, SubagentRoster, home_relative, reply_excerpt,
 };
 pub use subscribed::{SubscribedNeed, SubscribedTurn, SubscribedView};

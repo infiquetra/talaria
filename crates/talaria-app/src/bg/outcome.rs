@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::connection::remote_resume_command;
 use crate::worktree::WorktreeRecord;
 
 /// A launch that Hermes admitted.
@@ -88,10 +89,18 @@ pub fn exit_code(outcome: &LaunchOutcome) -> u8 {
 /// `(stdout, stderr)` for a finished launch.
 #[must_use]
 pub fn render_text(outcome: &LaunchOutcome) -> (String, String) {
+    render_text_for(outcome, None)
+}
+
+/// Text output including the remote route when the local fleet cannot see the session.
+#[must_use]
+pub fn render_text_for(outcome: &LaunchOutcome, remote: Option<&str>) -> (String, String) {
     match outcome {
-        LaunchOutcome::Launched(launched) => (success_text(launched), warning_text(launched)),
+        LaunchOutcome::Launched(launched) => {
+            (success_text(launched, remote), warning_text(launched))
+        }
         _ => {
-            let (what, next_step) = failure_text(outcome);
+            let (what, next_step) = failure_text(outcome, remote);
             (
                 String::new(),
                 format!("talaria: {what}\nNext step: {next_step}\n"),
@@ -103,6 +112,12 @@ pub fn render_text(outcome: &LaunchOutcome) -> (String, String) {
 /// One JSON line for a finished launch.
 #[must_use]
 pub fn render_json(outcome: &LaunchOutcome) -> String {
+    render_json_for(outcome, None)
+}
+
+/// Version one preserves the launch route in the next step.
+#[must_use]
+pub fn render_json_for(outcome: &LaunchOutcome, remote: Option<&str>) -> String {
     let status = match outcome {
         LaunchOutcome::Launched(_) => "launched",
         LaunchOutcome::Unknown { .. } => "unknown",
@@ -121,7 +136,14 @@ pub fn render_json(outcome: &LaunchOutcome) -> String {
             ("admission_id", json_text(&launched.admission_id)),
             ("admission_status", json_text(&launched.admission_status)),
             ("model", json_text(&launched.model)),
-            ("cwd", json_text(&launched.cwd.to_string_lossy())),
+            (
+                "cwd",
+                if launched.cwd.as_os_str().is_empty() {
+                    NULL.to_owned()
+                } else {
+                    json_text(&launched.cwd.to_string_lossy())
+                },
+            ),
             ("worktree", tree_json(launched.worktree.as_ref())),
             ("warnings", json_text(&launched.warnings)),
             ("error", NULL.to_owned()),
@@ -144,7 +166,7 @@ pub fn render_json(outcome: &LaunchOutcome) -> String {
                 ),
                 _ => (None, None, None, None),
             };
-            let (what, next_step) = failure_text(outcome);
+            let (what, next_step) = failure_text(outcome, remote);
             fields.extend([
                 ("session_id", json_text(&session_id)),
                 ("stored_session_id", json_text(&stored_session_id)),
@@ -233,14 +255,29 @@ pub fn prompt_summary(prompt: &str) -> String {
 /// Longest prompt summary in a notice, in characters.
 const SUMMARY_CHARS: usize = 60;
 
-fn success_text(launched: &Launched) -> String {
+fn success_text(launched: &Launched, remote: Option<&str>) -> String {
     let profile_flag = profile_flag(&launched.profile);
     let id = sanitize(&launched.stored_session_id);
     let mut text = format!(
-        "Launched session {id} in profile {}.\nFolder: {}\n",
+        "Launched session {id} in profile {}.\n",
         sanitize(&launched.profile),
-        sanitize(&launched.cwd.to_string_lossy()),
     );
+    if !launched.cwd.as_os_str().is_empty() {
+        text.push_str(&format!(
+            "Folder: {}\n",
+            sanitize(&launched.cwd.to_string_lossy())
+        ));
+    }
+    if let Some(name) = remote {
+        let command = remote_resume_command(
+            name,
+            &launched.profile,
+            Some(&launched.stored_session_id),
+            Some(&launched.session_id),
+        );
+        text.push_str(&format!("Open it: {command}\n"));
+        return text;
+    }
     if let Some(tree) = &launched.worktree {
         let commit: String = tree.base_commit.chars().take(12).collect();
         text.push_str(&format!(
@@ -275,7 +312,7 @@ fn profile_flag(profile: &str) -> String {
 
 /// The sentence after `talaria:` and the sentence after `Next step:` for a launch that did
 /// not finish as launched.
-fn failure_text(outcome: &LaunchOutcome) -> (String, String) {
+fn failure_text(outcome: &LaunchOutcome, remote: Option<&str>) -> (String, String) {
     match outcome {
         LaunchOutcome::NotStarted {
             error, tree_kept, ..
@@ -292,9 +329,22 @@ fn failure_text(outcome: &LaunchOutcome) -> (String, String) {
         ),
         LaunchOutcome::Unknown {
             session_id,
+            stored_session_id,
             profile,
             ..
         } => {
+            if let Some(name) = remote {
+                let command = remote_resume_command(
+                    name,
+                    profile,
+                    stored_session_id.as_deref(),
+                    session_id.as_deref(),
+                );
+                return (
+                    "the prompt may have started, but the reply from Hermes was lost.".into(),
+                    format!("Check with {command} before launching again."),
+                );
+            }
             let mut next_step = format!(
                 "Check with talaria fleet list{} before launching again",
                 profile_flag(profile)
@@ -380,4 +430,33 @@ fn sanitize(text: &str) -> String {
         }
     }
     sanitized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_unknown_points_to_the_stored_session_on_the_same_gateway() {
+        let outcome = LaunchOutcome::Unknown {
+            session_id: Some("live-1".into()),
+            stored_session_id: Some("stored-2".into()),
+            profile: "fixture".into(),
+            worktree: None,
+        };
+        let result: serde_json::Value =
+            serde_json::from_str(&render_json_for(&outcome, Some("work"))).unwrap();
+        let (_, stderr) = render_text_for(&outcome, Some("work"));
+        for advice in [result["error"]["next_step"].as_str().unwrap(), &stderr] {
+            assert!(
+                advice.contains("talaria --remote work --resume stored-2 --profile fixture"),
+                "{advice}"
+            );
+            assert!(!advice.contains("fleet list"));
+        }
+        assert_eq!(
+            remote_resume_command("work", "default", Some("bad\nid"), Some("live-1")),
+            "talaria --remote work --resume live-1 --profile default"
+        );
+    }
 }

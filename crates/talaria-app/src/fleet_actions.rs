@@ -263,6 +263,8 @@ async fn run_effect(peek: &mut PeekService, effect: FleetViewEffect) -> Vec<Flee
         }
         // Handled on the app state before an effect reaches the worker.
         FleetViewEffect::Acknowledge(_)
+        | FleetViewEffect::OpenRun(_)
+        | FleetViewEffect::AnswerParked(_, _)
         | FleetViewEffect::Open(_)
         | FleetViewEffect::OpenInPane(_)
         | FleetViewEffect::FocusAnswer

@@ -10,6 +10,8 @@ use talaria_tui::keys::{Action, KeyContext, KeyMap};
 const GUIDE: &str = "docs/guide.md";
 const KEYS: &str = "docs/keybindings.md";
 const CONFIG: &str = "docs/configuration.md";
+const PRIVACY: &str = "docs/privacy.md";
+const SECURITY: &str = "SECURITY.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
 
 const GUIDE_HEADINGS: [&str; 11] = [
@@ -214,7 +216,7 @@ fn corrected_records_match_the_code() {
         (&themes, "## Input and resolution rules"),
         (
             &remote,
-            "talaria: --remote opens an interactive session; print and background commands are not supported",
+            "Print and background commands never open a browser.",
         ),
         (&remote, "`--print`"),
         (&remote, "`--bg`"),
@@ -281,6 +283,65 @@ fn corrected_records_match_the_code() {
 }
 
 #[test]
+fn privacy_and_security_are_linked_from_entry_points() {
+    let root = root();
+    for (file, privacy, security) in [
+        ("README.md", PRIVACY, SECURITY),
+        ("docs/00-index.md", "privacy.md", "../SECURITY.md"),
+        (CONFIG, "privacy.md", "../SECURITY.md"),
+    ] {
+        let links = link_targets_in(&read(&root, file));
+        for target in [privacy, security] {
+            assert!(
+                links.iter().any(|link| link == target),
+                "{file} needs a link to {target}"
+            );
+        }
+    }
+}
+
+#[test]
+fn privacy_explains_network_actions_storage_and_controls() {
+    let text = read(&root(), PRIVACY)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for disclosure in [
+        "only to the Hermes gateway",
+        "no telemetry or analytics",
+        "no automatic update checks",
+        "no public share links",
+        "explicitly run `talaria update`",
+        "GitHub Releases",
+        "`git`",
+        "`gh`",
+        "browser",
+        "configured helpers",
+        "`models_dev_cache.json`",
+        "never contacts `models.dev`",
+        "`--no-flight`",
+        "`[flight] mode = \"off\"`",
+        "`mode = \"full\"`",
+        "`max_age_days = 14`",
+        "`cast = true`",
+        "`snapshots = true`",
+        "`[history] save = true`",
+        "`[history] save = false`",
+        "models.json",
+        "Hyper",
+        "remotes.toml",
+        "remote-tokens/",
+        "PKCE",
+        "0600",
+    ] {
+        assert!(
+            text.contains(disclosure),
+            "{PRIVACY} must cover {disclosure}"
+        );
+    }
+}
+
+#[test]
 fn relative_links_and_anchors_resolve() {
     let root = root();
     for file in [
@@ -288,6 +349,8 @@ fn relative_links_and_anchors_resolve() {
         KEYS,
         CONFIG,
         MIGRATION,
+        PRIVACY,
+        SECURITY,
         "README.md",
         "docs/00-index.md",
         "llms.txt",
@@ -302,6 +365,8 @@ fn relative_links_and_anchors_resolve() {
         KEYS,
         CONFIG,
         MIGRATION,
+        PRIVACY,
+        SECURITY,
         "README.md",
         "docs/00-index.md",
         "llms.txt",
@@ -339,6 +404,8 @@ fn pages_and_fixtures_are_public_safe() {
         KEYS,
         CONFIG,
         MIGRATION,
+        PRIVACY,
+        SECURITY,
         "fixtures/config/config-0.6.5-defaults.toml",
         "fixtures/config/config-0.6.5-custom.toml",
         "llms.txt",

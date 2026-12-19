@@ -2802,6 +2802,33 @@ impl<W: io::Write> TuiScreen<W> {
         if key.kind == KeyKind::Release {
             return Vec::new();
         }
+        if let Some(call) = fleet.parked_call() {
+            if key.kind != KeyKind::Press {
+                return Vec::new();
+            }
+            let input = if is_escape(&key) {
+                FleetViewInput::Escape
+            } else if self.keymap.resolve_in(&key, KeyContext::Fleet) == Some(Action::FleetPageDown)
+            {
+                FleetViewInput::Action(FleetAction::PageDown)
+            } else if let KeyCode::Char(c) = key.code
+                && key.mods == Default::default()
+            {
+                let confirmation = fleet.parked_confirmation();
+                let decides = if confirmation.is_some() {
+                    c == 'y'
+                } else {
+                    matches!(c, 'f' | 'u' | 'r' | 'a')
+                };
+                if decides && self.fleet_keys.blocks_parked(key, call, confirmation) {
+                    return Vec::new();
+                }
+                FleetViewInput::Text(c)
+            } else {
+                FleetViewInput::AnyOtherKey
+            };
+            return vec![UserAction::Fleet(input)];
+        }
         if self.keymap.resolve_in(&key, KeyContext::Composer) == Some(Action::VoiceRecord) {
             return vec![UserAction::VoiceRecord];
         }
@@ -3163,6 +3190,7 @@ impl<W: io::Write> TuiScreen<W> {
             self.agents_pause_pending = false;
         }
         panel.set_keymap(&self.keymap);
+        panel.set_transcripts(hub.supports_transcripts(key));
         panel.set_style(subagent_style(&self.theme));
         panel.set_motion(self.theme.motion);
         panel.set_spawning(hub.spawning(), hub.gateway_active());
@@ -3183,9 +3211,15 @@ impl<W: io::Write> TuiScreen<W> {
         let Some(hub) = view.subagents else {
             return;
         };
-        let Some(panel) = &self.agents else {
+        let Some(panel) = &mut self.agents else {
             return;
         };
+        if let Some(transcript) = hub.transcript(panel.key()) {
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                panel.draw_transcript(transcript, area, buf, &self.theme.views);
+            });
+            return;
+        }
         let Some(tree) = hub.tree(panel.key()) else {
             return;
         };
@@ -4059,6 +4093,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.doctor.is_some()
             || view.model_roles.is_some()
             || view.processes_open
+            || view.subagents.is_some_and(|hub| hub.panel_key().is_some())
             || view.review.is_some()
             || view.fleet.is_some()
             || view.rewind.is_some()
@@ -4075,6 +4110,12 @@ impl<W: io::Write> TuiScreen<W> {
         }
         let mut actions = Vec::new();
         if key.kind == KeyKind::Press && !self.terminal.is_released() {
+            if view
+                .fleet
+                .is_some_and(|fleet| fleet.parked_confirmation().is_some())
+            {
+                actions.push(UserAction::Fleet(FleetViewInput::AnyOtherKey));
+            }
             if view.settings.is_some() {
                 actions.push(UserAction::Settings(
                     talaria_core::settings::SettingsInput::HideReveal,
@@ -4197,6 +4238,30 @@ impl<W: io::Write> TuiScreen<W> {
             && let Some(actions) = self.overlay_control(Key::from(*raw), view)
         {
             return actions;
+        }
+        // The stored reader owns input above the panel and its parent session.
+        if self.overlay == Overlay::Agents
+            && let Some(panel) = &mut self.agents
+            && let Some(transcript) = view.subagents.and_then(|hub| hub.transcript(panel.key()))
+            && !matches!(event, Event::Resize(..))
+        {
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            let key = Key::from(raw);
+            if key.kind != KeyKind::Press || self.terminal.is_released() {
+                return Vec::new();
+            }
+            let action = if key.code == KeyCode::Esc {
+                Some(Action::AgentsBack)
+            } else {
+                self.keymap.resolve_in(&key, KeyContext::Agents)
+            };
+            return action
+                .and_then(|a| panel.handle_transcript(a, transcript, self.terminal.screen_area()))
+                .map(UserAction::Subagent)
+                .into_iter()
+                .collect();
         }
         if self.overlay == Overlay::FocusHelp {
             // The sheet takes every key while it is open. Nothing reaches the card, the queue
@@ -5162,6 +5227,9 @@ impl<W: io::Write> TuiScreen<W> {
                     return vec![UserAction::LaunchDialog(DialogEvent::Edited)];
                 }
                 if let Some(fleet) = view.fleet {
+                    if fleet.parked_call().is_some() {
+                        return vec![UserAction::Fleet(FleetViewInput::AnyOtherKey)];
+                    }
                     let foreground = fleet.peek().is_some_and(|(peeked, _)| {
                         fleet_peek_is_foreground(peeked, view.profile, view.session_id)
                     });
@@ -5269,6 +5337,12 @@ impl<W: io::Write> TuiScreen<W> {
             }
             Event::Resize(cols, rows) => {
                 self.rows = rows;
+                if view
+                    .fleet
+                    .is_some_and(|fleet| fleet.parked_call().is_some())
+                {
+                    self.fleet_keys.clear_focus();
+                }
                 let _ = self.terminal.resize(cols, rows);
                 self.workspace_renderer.clear();
                 view.profiles
@@ -6389,6 +6463,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
         let card = if fleet.focus() != &FleetFocus::Answer {
             None
+        } else if let Some(call) = fleet.parked_call() {
+            FleetInputGate::can_show_parked(self.terminal.screen_area()).then(|| {
+                FleetCard::Parked {
+                    call: Box::new(call.clone()),
+                    confirmation: fleet.parked_confirmation(),
+                }
+            })
         } else if let Some(mapping) = view.acp_peek {
             mapping.needs.first().map(|need| FleetCard::External {
                 responder: need.responder.clone(),
@@ -6423,7 +6504,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             selected_option: self.acp_option,
             now: clock,
         });
-        let _ = self.terminal.draw_overlay(|area, buf| {
+        let drawn = self.terminal.draw_overlay(|area, buf| {
             FleetView::draw_with_sources_and_theme(
                 fleet,
                 panel,
@@ -6438,6 +6519,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 dialog.draw_with_theme(dialog.area(area), buf, &self.theme.views);
             }
         });
+        if fleet.parked_call().is_some() && (drawn.is_err() || self.terminal.is_released()) {
+            self.fleet_keys.clear_focus();
+        }
     }
 
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
@@ -9464,6 +9548,123 @@ mod tests {
         fn assert_approval(actions: &[UserAction], n: i64) {
             assert_eq!(answers(actions), 1);
             assert!(actions.iter().any(|a| matches!(a, UserAction::FleetAnswer(CardAnswer::Approve { key, .. }) if key == &prompt(n))));
+        }
+
+        #[test]
+        fn parked_triage_routes_only_plain_presses_and_cancels_on_other_input() {
+            use talaria_core::fleet::{ParkedCall, RunRow};
+            let mut cards = Cards::new(KeyMap::defaults());
+            let run = RunRow {
+                run_id: "review".into(),
+                name: "Review".into(),
+                profile: "fixture".into(),
+                status: "parked".into(),
+                paused: false,
+                agents_finished: 0,
+                agents_total_known: 1,
+                parked: 1,
+                tokens_spent: None,
+            };
+            let call = ParkedCall {
+                run_id: run.run_id.clone(),
+                key: "agent".into(),
+                attempt: 1,
+                episode: 2,
+                label: "agent".into(),
+                detail: "waiting".into(),
+                stopped: false,
+            };
+            cards.app.fleet.as_mut().unwrap().set_runs(vec![run]);
+            cards.input(FleetViewInput::Snapshot {
+                version: 2,
+                rows: vec![],
+                queue: vec![call.need(1, 10.)],
+                profiles: vec![],
+                link_note: None,
+                scope_note: None,
+            });
+            cards.app.fleet.as_mut().unwrap().start_triage();
+            assert!(
+                !matches!(
+                    cards.press(KeyCode::Char('f'), 0).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Text('f'))]
+                ),
+                "a parked card cannot be answered before the first draw"
+            );
+            cards.screen.sync_fleet(&cards.app.view());
+            assert!(matches!(
+                cards.press(KeyCode::Char('r'), 0).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Text('r'))]
+            ));
+            cards.input(FleetViewInput::Text('r'));
+            assert!(
+                !matches!(
+                    cards.press(KeyCode::Char('y'), 0).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Text('y'))]
+                ),
+                "confirmation must be drawn before accepting y"
+            );
+            cards.press(KeyCode::Down, 0);
+            cards.screen.sync_fleet(&cards.app.view());
+            let mut repeat = KeyEvent::from(KeyCode::Char('y'));
+            repeat.kind = KeyEventKind::Repeat;
+            assert!(!matches!(
+                cards.event(repeat, 1).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Text('y'))]
+            ));
+            let paste =
+                cards
+                    .screen
+                    .terminal_input(Event::Paste("y".into()), &cards.app.view(), cards.at);
+            assert!(matches!(
+                paste.as_slice(),
+                [UserAction::Fleet(FleetViewInput::AnyOtherKey)]
+            ));
+            let ctrl = cards.event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), 2);
+            assert!(
+                ctrl.iter()
+                    .any(|a| matches!(a, UserAction::Fleet(FleetViewInput::AnyOtherKey)))
+            );
+            assert!(ctrl.iter().any(|a| matches!(a, UserAction::Interrupt)));
+            assert!(matches!(
+                cards.press(KeyCode::Char('y'), 3).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Text('y'))]
+            ));
+            cards.input(FleetViewInput::AnyOtherKey);
+            cards.screen.sync_fleet(&cards.app.view());
+            let fail = |actions: &[UserAction]| {
+                matches!(actions, [UserAction::Fleet(FleetViewInput::Text('f'))])
+            };
+            assert!(fail(&cards.press(KeyCode::Char('f'), 4)));
+            cards.input(FleetViewInput::Text('f'));
+            let next = ParkedCall { episode: 3, ..call };
+            cards.input(FleetViewInput::Snapshot {
+                version: 3,
+                rows: vec![],
+                queue: vec![next.need(2, 12.)],
+                profiles: vec![],
+                link_note: None,
+                scope_note: None,
+            });
+            assert_eq!(cards.app.fleet.as_ref().unwrap().parked_call(), Some(&next));
+            assert!(
+                !fail(&cards.press(KeyCode::Char('f'), 5)),
+                "an unseen next episode"
+            );
+            cards.screen.sync_fleet(&cards.app.view());
+            assert!(
+                !fail(&cards.press(KeyCode::Char('f'), 6)),
+                "a held key across episodes"
+            );
+            cards.press(KeyCode::Down, 7);
+            assert!(fail(&cards.press(KeyCode::Char('f'), 8)));
+            cards.screen.terminal.resize(39, 9).unwrap();
+            cards.screen.sync_fleet(&cards.app.view());
+            cards.press(KeyCode::Down, 9);
+            assert!(
+                !fail(&cards.press(KeyCode::Char('f'), 10)),
+                "the window is too small to see the card"
+            );
         }
 
         #[test]
@@ -13757,6 +13958,45 @@ mod tests {
         assert!(!super::show_connecting_footer(false, false, false));
     }
 
+    #[test]
+    fn stored_transcript_panel_owns_interrupt_before_first_draw() {
+        use crossterm::event::KeyEventKind;
+        use talaria_app::subagents::{SubagentHub, SubagentsConfig};
+        use talaria_core::directory::rows::RowKey;
+
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("subagent-panel");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut hub = SubagentHub::new(SubagentsConfig::default(), tx);
+        hub.open_panel(RowKey {
+            session_id: "parent".into(),
+            profile: "fixture".into(),
+        });
+        state.subagents = Some(hub);
+        let view = state.view();
+        let ctrl = |c, kind| {
+            let mut event = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            event.kind = kind;
+            Key::from(event)
+        };
+        assert!(matches!(
+            screen
+                .overlay_control(ctrl('c', KeyEventKind::Press), &view)
+                .as_deref(),
+            Some([UserAction::Interrupt])
+        ));
+        for c in ['c', 'z'] {
+            for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+                assert!(matches!(
+                    screen.overlay_control(ctrl(c, kind), &view).as_deref(),
+                    Some([])
+                ));
+            }
+        }
+        assert!(view.subagents.unwrap().panel_key().is_some());
+    }
+
     fn test_screen<W: std::io::Write>(
         buf: W,
         history_dir: &tempfile::TempDir,
@@ -14000,6 +14240,54 @@ mod tests {
         tool.id = CellId::new(id);
         tool.tool_id = format!("call-{id}");
         Cell::Tool(tool)
+    }
+
+    #[test]
+    fn turn_receipt_survives_hidden_tool_rows_in_scrollback_and_workspace() {
+        use talaria_app::app::{Screen, ToolApprovals};
+        use talaria_core::layout::ToolVerbosity;
+        use talaria_core::session::{NoticeCell, NoticeKind};
+
+        let buf = FoldBuf::default();
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+        let mut state = AppState::new("turn-receipt");
+        state.layout.tool_verbosity = ToolVerbosity::Off;
+        let mut view = state.view();
+        view.tool_approvals = ToolApprovals::On;
+        screen.sync_tool_display(&view);
+        let text = "✓ 12s · 2 tools · 294 tok";
+        screen.commit_cells(&[
+            read_call(1, "src/a.rs"),
+            read_call(2, "src/b.rs"),
+            Cell::Notice(NoticeCell {
+                id: CellId::new(3),
+                kind: NoticeKind::TurnReceipt,
+                text: text.into(),
+                detail: None,
+                body: None,
+                refusal: false,
+            }),
+        ]);
+        let scrollback = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        state.layout.preferences.work_panel = true;
+        let mut view = state.view();
+        view.tool_approvals = ToolApprovals::On;
+        screen.draw(&view);
+        let workspace: String = screen
+            .terminal
+            .active_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for output in [scrollback, workspace] {
+            assert_eq!(output.matches(text).count(), 1, "{output:?}");
+            assert!(
+                !output.contains("a.rs") && !output.contains("b.rs"),
+                "{output:?}"
+            );
+        }
     }
 
     #[test]

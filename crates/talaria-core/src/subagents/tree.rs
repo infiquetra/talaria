@@ -92,6 +92,8 @@ pub enum Spawning {
 pub const MAX_ACTIVITY: usize = 24;
 /// At most 512 retired ids; the oldest is forgotten.
 pub const RETIRED_CAP: usize = 512;
+/// Lightweight handles shared by the work panel and the stored transcript picker.
+const RECENT_CAP: usize = 32;
 /// A queued row with no event for this long is removed, never retired.
 pub const QUEUED_EXPIRY_MS: u64 = 600_000;
 
@@ -367,7 +369,7 @@ impl SubagentTree {
                 }
             }
         }
-        while self.recent.len() > 32 {
+        while self.recent.len() > RECENT_CAP {
             self.recent.pop_front();
         }
         self.remove_ids(&remove)
@@ -481,6 +483,12 @@ impl SubagentTree {
                 row.state.is_live().then(|| row.id.clone())
             })
             .collect()
+    }
+
+    /// Finished children no longer in the live tree, newest first. These handles
+    /// cannot be steered or stopped and carry neither activity nor tool output.
+    pub fn finished_children(&self) -> impl ExactSizeIterator<Item = &RecentCompletion> {
+        self.recent.iter().rev().map(|(_, child)| child)
     }
 
     /// The newest completions, oldest of that window first, at most `limit`.

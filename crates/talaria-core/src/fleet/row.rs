@@ -5,6 +5,34 @@ use serde_json::Value;
 
 use super::RowKey;
 
+/// A local workflow occupies one fleet row, independently of its agent sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRow {
+    pub run_id: String,
+    pub name: String,
+    pub profile: String,
+    pub status: String,
+    pub paused: bool,
+    pub agents_finished: u32,
+    pub agents_total_known: u32,
+    pub parked: u32,
+    pub tokens_spent: Option<u64>,
+}
+
+impl RunRow {
+    pub fn key(&self) -> RowKey {
+        workflow_key(&self.run_id)
+    }
+}
+
+// As with external owners, a colon puts the cursor outside the Hermes profile namespace.
+pub(super) fn workflow_key(run_id: &str) -> RowKey {
+    RowKey {
+        profile: "workflow:".into(),
+        session_id: run_id.into(),
+    }
+}
+
 /// The most characters of a last reply a row keeps.
 const REPLY_CHARS: usize = 240;
 /// A run of this many letters, digits, `_` or `-` in a reply is hidden, as a key or token would be.

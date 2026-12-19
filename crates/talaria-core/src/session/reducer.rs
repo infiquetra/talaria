@@ -13,9 +13,18 @@ use super::{
 use hermes_contract::events::Notification;
 use serde_json::Value;
 
+/// Apply a live event with the elapsed milliseconds from the application clock.
+pub fn update_live(state: &mut SessionState, event: Event, now_ms: u64) -> Vec<Effect> {
+    apply(state, &event, Some(now_ms))
+}
+
 /// Apply one event. Total: it does not panic on a well-typed [`Event`], and it reads no clock.
 pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
-    let effects = match &event {
+    apply(state, &event, None)
+}
+
+fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<Effect> {
+    let effects = match event {
         Event::Session {
             session_id,
             frame,
@@ -116,6 +125,7 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
                 frame.execution_generation,
                 frame.admission_id.as_deref(),
                 matches!(frame.notification, Notification::Unknown(_)),
+                live_ms,
             );
             if name == "tool.complete" {
                 background_frame(state, name, &raw["payload"])
@@ -205,13 +215,13 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
         | Event::SideRefused { .. }
         | Event::SideNotSent { .. }
         | Event::SideUnknown { .. }
-        | Event::SideClock { .. } => crate::side::reduce::apply(state, &event),
+        | Event::SideClock { .. } => crate::side::reduce::apply(state, event),
         Event::QueueCallResult { .. }
         | Event::QueueCallRefused { .. }
         | Event::QueueCallUnknown { .. }
         | Event::SteerResult(_)
         | Event::QueueResumed { .. }
-        | Event::QueueReconcileDue { .. } => crate::queue::flow::on_event(state, &event),
+        | Event::QueueReconcileDue { .. } => crate::queue::flow::on_event(state, event),
         Event::HermesCommand { cell } => {
             state.hermes_command(cell.clone());
             Vec::new()
@@ -221,9 +231,9 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
             fold_background(state, produced)
         }
         _ => {
-            let before = approval_apply_snapshot(state, &event);
-            let effects = super::prompts::apply(state, &event);
-            record_approval_apply(state, &event, before);
+            let before = approval_apply_snapshot(state, event);
+            let effects = super::prompts::apply(state, event);
+            record_approval_apply(state, event, before);
             effects
         }
     };
@@ -392,6 +402,7 @@ fn session(
     generation: Option<i64>,
     admission: Option<&str>,
     unknown: bool,
+    live_ms: Option<u64>,
 ) {
     // The drafted tool name ends when the call starts (even while latched, so a stale name
     // never shows) or the turn ends. It is set only while no interrupt is latched.
@@ -442,12 +453,17 @@ fn session(
                 || generation
                     .zip(state.execution_generation)
                     .is_some_and(|(new, old)| new > old);
+            let started = if observed {
+                live_ms
+            } else {
+                state.turn_started_ms
+            };
             state.begin_turn();
+            state.turn_started_ms = started;
             state.observed_from_start = observed;
             state.execution_generation = generation;
             state.interrupted = false;
             state.activity = None;
-            state.usage.last_turn_tokens = None;
             // Hermes marks a turn it started itself with a display kind and text. That turn draws
             // one notice that keeps what Hermes handed the agent, and never a prompt cell.
             let injected = match crate::session::injected::classify_user_row(
@@ -564,7 +580,7 @@ fn session(
                 }
             }
         }
-        "message.complete" => complete(state, payload),
+        "message.complete" => complete(state, payload, live_ms),
         "tool.start" | "tool.complete" => tool(state, name, payload),
         "tool.progress" => {
             if let Some(index) = payload["tool_id"]
@@ -830,7 +846,7 @@ fn add_assistant(
     }));
 }
 
-fn complete(state: &mut SessionState, payload: &Value) {
+fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
     super::usage::merge_usage(&mut state.usage, payload, false);
     if matches!(state.turn, TurnState::Finished(_)) {
         return;
@@ -846,10 +862,7 @@ fn complete(state: &mut SessionState, payload: &Value) {
         })
         .collect();
     if state.interrupted {
-        state.seal_all();
-        interrupted_notice(state);
-        state.turn = TurnState::Finished(TurnOutcome::Interrupted);
-        state.end_step();
+        finish_turn(state, TurnOutcome::Interrupted, live_ms);
         return;
     }
     let (outcome, unknown) = match payload.get("status") {
@@ -889,7 +902,7 @@ fn complete(state: &mut SessionState, payload: &Value) {
             let start = state.turn_start.min(state.cells.len());
             super::cell::mark_unanswered_reasoning_except(&mut state.cells[start..], &sealed);
         }
-        TurnOutcome::Interrupted => interrupted_notice(state),
+        TurnOutcome::Interrupted => {}
         TurnOutcome::Failed => {
             // Hermes marks an error reply partial when its text is the answer produced before
             // the failure, not the error itself. Keep it ahead of the notice unless this turn
@@ -955,8 +968,28 @@ fn complete(state: &mut SessionState, payload: &Value) {
     if let Some(text) = nonblank(payload, "warning") {
         state.notice(NoticeKind::Warning, text.to_owned(), None);
     }
+    finish_turn(state, outcome, live_ms);
+}
+
+fn finish_turn(state: &mut SessionState, outcome: TurnOutcome, live_ms: Option<u64>) {
     state.seal_all();
     state.seal_read_run();
+    if let Some(now) = live_ms
+        && outcome != TurnOutcome::Failed
+    {
+        let elapsed = state
+            .turn_started_ms
+            .and_then(|start| now.checked_sub(start));
+        let text = super::cell::turn_receipt(
+            &state.cells[state.turn_start..],
+            outcome == TurnOutcome::Interrupted,
+            elapsed,
+            state.usage.last_turn_tokens,
+        );
+        state.notice(NoticeKind::TurnReceipt, text, None);
+    } else if outcome == TurnOutcome::Interrupted {
+        interrupted_notice(state);
+    }
     state.turn = TurnState::Finished(outcome);
     state.end_step();
 }

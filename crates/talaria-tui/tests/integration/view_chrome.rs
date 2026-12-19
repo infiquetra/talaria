@@ -3,6 +3,53 @@ use crate::view_colours_support as support;
 
 use talaria_app::theme_file::{BorderPreset, DividerPreset};
 
+#[test]
+fn only_shortcuts_receive_key_styling_in_a_footer_with_a_note() {
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+    use talaria_core::rewind::{RewindScreen, RewindState, text};
+    use talaria_tui::theme::{self, ColorDepth, DepthSource};
+    use unicode_width::UnicodeWidthStr;
+
+    let state = RewindState::default();
+    let mut view = state.view(0);
+    view.screen = RewindScreen::Turns;
+    view.footer = text::turns_footer(Some(text::FOOTER_CHECKPOINTS_OFF));
+    let mut file = support::full_file();
+    file.elements.entry("dialog.key".into()).or_default().bold = Some(true);
+    for depth in [ColorDepth::TrueColor, ColorDepth::None] {
+        let inputs = support::inputs((depth, DepthSource::Config));
+        let resolved = theme::resolve_with_theme_file(&inputs, Some(&file));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 3));
+        resolved.draw_rewind(&view, depth != ColorDepth::None, buf.area, &mut buf);
+        assert_eq!(support::text(&buf)[2].trim_end(), view.footer);
+        if depth == ColorDepth::None {
+            assert_eq!(support::no_colour(&buf), None);
+        }
+
+        let key = resolved.elements["dialog.key"];
+        let muted = resolved.elements["rewind.metadata"];
+        assert_ne!(key, muted);
+        let mut start = 0;
+        for (part, style) in [
+            ("↑↓", key),
+            (" choose · ", muted),
+            ("enter", key),
+            (" open · ", muted),
+            ("esc", key),
+            (" close · ", muted),
+            (text::FOOTER_CHECKPOINTS_OFF, muted),
+        ] {
+            let end = start + u16::try_from(part.width()).unwrap();
+            for x in start..end {
+                let cell = &buf[(x, 2)];
+                assert_eq!(cell.fg, style.fg.unwrap_or(Color::Reset), "{part} at {x}");
+                assert_eq!(cell.modifier, style.add_modifier, "{part} at {x}");
+            }
+            start = end;
+        }
+    }
+}
+
 fn fixtures(border: BorderPreset, divider: DividerPreset) -> Vec<support::Fixture> {
     support::warm_syntax();
     let mut file = support::full_file();

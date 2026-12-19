@@ -10,6 +10,7 @@ use crate::{
     history::{sanitize, word_wrapped},
     keys::{Action, KeyMap},
     theme::surfaces::{ViewStyles, tokens as t},
+    tool_cell::WrapRows,
 };
 use ratatui::{
     buffer::Buffer,
@@ -17,8 +18,9 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use std::cell::Cell;
+use std::{borrow::Cow, cell::Cell};
 use talaria_app::subagents::{ControlOutcome, SubagentAction, outcome_text};
+use talaria_core::subagents::transcript::{RowKind, StoredTranscriptRow, Transcript};
 use talaria_core::{
     directory::rows::RowKey,
     subagents::{
@@ -67,8 +69,16 @@ pub struct AgentsPanel {
     armed_at: Option<u64>,
     motion: crate::theme::Motion,
     next_frame_ms: Cell<Option<u64>>,
+    transcripts: bool,
+    reader: TranscriptViewport,
 }
 impl AgentsPanel {
+    pub fn set_transcripts(&mut self, enabled: bool) {
+        self.transcripts = enabled;
+        if !enabled {
+            self.reader = TranscriptViewport::default();
+        }
+    }
     pub fn new(key: RowKey) -> Self {
         Self {
             key,
@@ -92,6 +102,8 @@ impl AgentsPanel {
             armed_at: None,
             motion: crate::theme::Motion::Reduced,
             next_frame_ms: Cell::new(None),
+            transcripts: false,
+            reader: TranscriptViewport::default(),
         }
     }
     pub fn key(&self) -> &RowKey {
@@ -173,8 +185,18 @@ impl AgentsPanel {
             return tree.get(id);
         }
         let rows = tree.rows_in_order();
+        if self.transcripts && self.cursor >= rows.len() && tree.finished_children().len() > 0 {
+            return None;
+        }
         rows.get(self.cursor.min(rows.len().saturating_sub(1)))
             .map(|r| tree.row(r.index))
+    }
+    fn list_len(&self, tree: &SubagentTree, active: usize) -> usize {
+        if self.transcripts {
+            active + tree.finished_children().len()
+        } else {
+            active
+        }
     }
     pub fn backspace(&mut self) {
         self.flash = None;
@@ -231,9 +253,25 @@ impl AgentsPanel {
             }
             return None;
         }
-        let total = tree.rows_in_order().len();
+        let active = tree.rows_in_order().len();
+        let total = self.list_len(tree, active);
+        if self.mode == PanelMode::List {
+            self.cursor = self.cursor.min(total.saturating_sub(1));
+        }
         let step = self.viewport.get().max(1);
         match action {
+            Action::AgentsTranscript if self.transcripts => {
+                let id = if self.mode == PanelMode::List && self.cursor >= active {
+                    tree.finished_children()
+                        .nth(self.cursor - active)
+                        .map(|r| r.id.clone())
+                } else {
+                    self.selected_id(tree)
+                };
+                self.reader = TranscriptViewport::default();
+                self.armed_at = None;
+                return id.map(SubagentAction::OpenTranscript);
+            }
             Action::AgentsClose | Action::AgentsPanel => self.close = true,
             Action::AgentsBack => {
                 if self.mode == PanelMode::List {
@@ -383,6 +421,7 @@ impl AgentsPanel {
         let groups: [&[(Action, &str)]; 3] = [
             &[
                 (Action::AgentsTail, "tail"),
+                (Action::AgentsTranscript, "transcript"),
                 (Action::AgentsDetail, "detail"),
                 (Action::AgentsOpenInPane, "new pane"),
             ],
@@ -402,6 +441,7 @@ impl AgentsPanel {
             .map(|group| {
                 group
                     .iter()
+                    .filter(|(action, _)| self.transcripts || *action != Action::AgentsTranscript)
                     .filter_map(|(a, s)| self.hint(*a, s))
                     .collect::<Vec<_>>()
                     .join(" · ")
@@ -503,6 +543,7 @@ impl AgentsPanel {
             self.mode
         };
         let rows = tree.rows_in_order();
+        let total = self.list_len(tree, rows.len());
         let mut lines = vec![chrome::header(
             views,
             &panel_header(tree, header, width),
@@ -549,13 +590,14 @@ impl AgentsPanel {
                 .selected(tree)
                 .map(|r| tail_lines(r, tail, width))
                 .unwrap_or_default(),
-            _ => match &list {
-                None => vec![Line::styled(
-                    "No subagents in this session yet. They appear when the agent uses delegate_task.",
-                    views.inline(t::LIST_EMPTY, Style::new()),
-                )],
-                Some(list) => {
-                    let current = self.cursor.min(rows.len() - 1);
+            _ => {
+                if total == 0 {
+                    vec![Line::styled(
+                        "No subagents in this session yet. They appear when the agent uses delegate_task.",
+                        views.inline(t::LIST_EMPTY, Style::new()),
+                    )]
+                } else {
+                    let current = self.cursor.min(total - 1);
                     let start = current.saturating_sub(budget.saturating_sub(1));
                     if budget > 0 {
                         selected = Some(lines.len() + current - start);
@@ -567,16 +609,51 @@ impl AgentsPanel {
                             .filter_map(|entry| clock.signal(tree.row(entry.index)).wake_ms)
                             .min(),
                     );
-                    rows.iter()
-                        .enumerate()
-                        .skip(start)
-                        .take(budget)
-                        .map(|(i, entry)| {
-                            list.row(i, entry, tree.row(entry.index), i == current, width, style)
-                        })
-                        .collect()
+                    let mut visible = Vec::new();
+                    if let Some(list) = &list {
+                        visible.extend(rows.iter().enumerate().skip(start).take(budget).map(
+                            |(i, entry)| {
+                                list.row(
+                                    i,
+                                    entry,
+                                    tree.row(entry.index),
+                                    i == current,
+                                    width,
+                                    style,
+                                )
+                            },
+                        ));
+                    }
+                    if self.transcripts {
+                        for (i, child) in tree
+                            .finished_children()
+                            .enumerate()
+                            .skip(start.saturating_sub(rows.len()))
+                            .take(budget - visible.len())
+                        {
+                            let marker = if rows.len() + i == current {
+                                "▸"
+                            } else {
+                                " "
+                            };
+                            let label = if child.goal.is_empty() {
+                                &child.id
+                            } else {
+                                &child.goal
+                            };
+                            visible.push(Line::styled(
+                                format!(
+                                    "{marker} {} Finished · {}",
+                                    child.state.glyph(),
+                                    literal(label)
+                                ),
+                                views.style(t::LIST_ROW, style.task),
+                            ));
+                        }
+                    }
+                    visible
                 }
-            },
+            }
         };
         if mode == PanelMode::Tail && !body.is_empty() && budget > 0 {
             lines.push(body.remove(0));
@@ -647,6 +724,299 @@ impl AgentsPanel {
             .collect();
         (lines, selected)
     }
+}
+
+/// Rows are numbered from the newest end. Older pages keep the selection and
+/// expansion stable. A replacement page invalidates both.
+#[derive(Default)]
+struct TranscriptViewport {
+    revision: Option<u64>,
+    selected: usize,
+    expanded: bool,
+    awaiting_older: bool,
+    pages: Vec<BodyPosition>,
+    next: Option<BodyPosition>,
+}
+
+/// Byte positions let PageDown resume a large tool result without rewrapping
+/// everything above the viewport. The inner offset is in the sanitized line.
+#[derive(Clone, Copy, Default)]
+struct BodyPosition {
+    part: usize,
+    line: usize,
+    wrapped: usize,
+}
+
+impl TranscriptViewport {
+    fn sync(&mut self, transcript: &Transcript) {
+        if self.revision != transcript.revision() {
+            *self = Self {
+                revision: transcript.revision(),
+                selected: transcript.rows().len().saturating_sub(1),
+                ..Self::default()
+            };
+        } else if self.awaiting_older
+            && !transcript.loading()
+            && self.selected + 1 < transcript.rows().len()
+        {
+            self.select(self.selected + 1);
+        }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.expanded = false;
+        self.awaiting_older = false;
+        self.pages.clear();
+        self.next = None;
+    }
+}
+
+impl AgentsPanel {
+    pub fn handle_transcript(
+        &mut self,
+        action: Action,
+        transcript: &Transcript,
+        area: Rect,
+    ) -> Option<SubagentAction> {
+        let reader = &mut self.reader;
+        reader.sync(transcript);
+        let oldest = transcript.rows().len().saturating_sub(1);
+        let step = usize::from(area.height.saturating_sub(2)).max(1);
+        match action {
+            Action::AgentsBack | Action::AgentsClose | Action::AgentsPanel => {
+                self.reader = TranscriptViewport::default();
+                return Some(SubagentAction::CloseTranscript);
+            }
+            Action::AgentsTail
+                if transcript
+                    .rows()
+                    .get(reader.selected)
+                    .is_some_and(|r| r.role == "tool") =>
+            {
+                reader.expanded = !reader.expanded;
+                reader.pages.clear();
+                reader.next = None;
+            }
+            Action::AgentsPageDown if reader.next.is_some() => {
+                reader.pages.extend(reader.next.take());
+            }
+            Action::AgentsPageUp if !reader.pages.is_empty() => {
+                reader.pages.pop();
+                reader.next = None;
+            }
+            Action::AgentsUp | Action::AgentsPageUp if reader.selected == oldest => {
+                if transcript.has_older() && !transcript.loading() {
+                    reader.awaiting_older = true;
+                    return Some(SubagentAction::OlderTranscript);
+                }
+            }
+            Action::AgentsUp => reader.select(reader.selected + 1),
+            Action::AgentsDown if reader.selected > 0 => reader.select(reader.selected - 1),
+            Action::AgentsPageUp => reader.select((reader.selected + step).min(oldest)),
+            Action::AgentsPageDown if reader.selected > 0 => {
+                reader.select(reader.selected.saturating_sub(step));
+            }
+            Action::AgentsTop => reader.select(oldest),
+            Action::AgentsBottom => reader.select(0),
+            _ => {}
+        }
+        None
+    }
+
+    pub fn draw_transcript(
+        &mut self,
+        transcript: &Transcript,
+        area: Rect,
+        buf: &mut Buffer,
+        views: &ViewStyles,
+    ) {
+        self.next_frame_ms.set(None);
+        if area.is_empty() {
+            return;
+        }
+        let reader = &mut self.reader;
+        reader.sync(transcript);
+        reader.next = None;
+        let status = if transcript.loading() {
+            " · Loading…"
+        } else if transcript.has_older() && reader.selected + 1 >= transcript.rows().len() {
+            " · ↑ load older"
+        } else {
+            ""
+        };
+        let title = format!("Transcript{status} · {}", literal(transcript.child()));
+        let header = chrome::header(views, &title, t::AGENTS_HEADER, self.style.header);
+        buf.set_line(area.x, area.y, &header, area.width);
+        let end = area.bottom() - 1;
+        let mut y = area.y + 1;
+        let body = views.style(t::LIST_ROW, self.style.task);
+        if y < end && transcript.rows().is_empty() && !transcript.loading() {
+            let message = transcript.notice().unwrap_or("No stored messages yet.");
+            buf.set_stringn(
+                area.x,
+                y,
+                message,
+                usize::from(area.width),
+                views.style(t::LIST_EMPTY, self.style.hint),
+            );
+        }
+        for (n, row) in transcript
+            .rows()
+            .iter()
+            .take(reader.selected + 1)
+            .rev()
+            .enumerate()
+        {
+            if y >= end {
+                break;
+            }
+            let selected = n == 0;
+            let expanded = selected && reader.expanded;
+            let label = transcript_label(row, expanded);
+            let style = if row.row_kind == RowKind::Compaction {
+                views.style(t::LIST_DIVIDER, self.style.hint)
+            } else {
+                views.style(t::AGENTS_HEADER, self.style.header)
+            };
+            let marker = if selected { "▸" } else { " " };
+            buf.set_stringn(
+                area.x,
+                y,
+                format!("{marker} {label}"),
+                usize::from(area.width),
+                style,
+            );
+            if selected {
+                chrome::selected_row(
+                    buf,
+                    Rect::new(area.x, y, area.width, 1),
+                    views,
+                    t::LIST_SELECTED,
+                );
+            }
+            y += 1;
+            if row.role == "tool" && !expanded {
+                continue;
+            }
+            let start = if selected {
+                reader.pages.last().copied()
+            } else {
+                None
+            };
+            let (drawn, next) = draw_transcript_body(
+                row,
+                start.unwrap_or_default(),
+                Rect::new(area.x, y, area.width, end - y),
+                buf,
+                body,
+            );
+            y += drawn;
+            if selected {
+                reader.next = next;
+            }
+        }
+        if end > area.y {
+            let mut hints = vec!["Esc back".to_owned()];
+            hints.extend(self.hint(Action::AgentsTail, "toggle tool"));
+            hints.extend(self.hint(Action::AgentsUp, "older"));
+            hints.extend(self.hint(Action::AgentsDown, "newer"));
+            hints.extend(self.hint(Action::AgentsPageUp, "up"));
+            hints.extend(self.hint(Action::AgentsPageDown, "down"));
+            let footer = chrome::hints(views, &hints.join(" · "), t::AGENTS_HELP, self.style.hint);
+            buf.set_line(area.x, end, &footer, area.width);
+        }
+        views.finish(area, buf, t::LIST_BACKGROUND, true);
+    }
+}
+
+fn transcript_label(row: &StoredTranscriptRow, expanded: bool) -> String {
+    let mut label = if row.row_kind == RowKind::Compaction {
+        let count = row
+            .compacted_messages
+            .map(|n| format!(" · {n} messages"))
+            .unwrap_or_default();
+        format!("─ Compaction{count} ─")
+    } else if row.role == "tool" {
+        let marker = if expanded { "−" } else { "+" };
+        format!(
+            "[{marker}] {}",
+            literal(row.name.as_deref().unwrap_or("tool"))
+        )
+    } else {
+        literal(&row.role)
+    };
+    if row.truncated == Some(true) {
+        label.push_str(" · truncated");
+    }
+    label
+}
+
+fn draw_transcript_body(
+    row: &StoredTranscriptRow,
+    start: BodyPosition,
+    area: Rect,
+    buf: &mut Buffer,
+    style: Style,
+) -> (u16, Option<BodyPosition>) {
+    if area.is_empty() {
+        return (0, None);
+    }
+    let args = row
+        .args
+        .as_ref()
+        .and_then(|args| serde_json::to_string(args).ok())
+        .map(Cow::Owned);
+    let content = row.content.as_ref().map(|value| match value {
+        serde_json::Value::String(text) => Cow::Borrowed(text.as_str()),
+        _ => Cow::Owned(value.to_string()),
+    });
+    let parts = [
+        args.or_else(|| row.context.as_deref().map(Cow::Borrowed)),
+        row.reasoning.as_deref().map(Cow::Borrowed),
+        row.text.as_deref().map(Cow::Borrowed),
+        content,
+    ];
+    let mut drawn = 0;
+    for (part, text) in parts.iter().enumerate().skip(start.part) {
+        let Some(text) = text else { continue };
+        let mut line = if part == start.part { start.line } else { 0 };
+        for raw in text[line..].split_terminator('\n') {
+            if drawn == area.height {
+                return (
+                    drawn,
+                    Some(BodyPosition {
+                        part,
+                        line,
+                        wrapped: 0,
+                    }),
+                );
+            }
+            let text = sanitize(raw);
+            let offset = if (part, line) == (start.part, start.line) {
+                start.wrapped
+            } else {
+                0
+            };
+            let mut rows = WrapRows::new(&text[offset..], usize::from(area.width));
+            while let Some(piece) = rows.next() {
+                buf.set_string(area.x, area.y + drawn, piece.as_ref(), style);
+                drawn += 1;
+                if drawn == area.height && rows.has_more() {
+                    return (
+                        drawn,
+                        Some(BodyPosition {
+                            part,
+                            line,
+                            wrapped: text.len() - rows.rest_len(),
+                        }),
+                    );
+                }
+            }
+            line += raw.len() + 1;
+        }
+    }
+    (drawn, None)
 }
 
 fn panel_header(tree: &SubagentTree, header: &PanelHeader, width: u16) -> String {

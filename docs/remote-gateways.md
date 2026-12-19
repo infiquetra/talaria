@@ -13,7 +13,8 @@ talaria remote login work
 talaria --remote work --profile fixture
 ```
 
-`talaria --remote` opens an interactive session. It refuses `--print` (`-p`), `--bg`, `--worktree` (`-w`), and `--name`. For `--print` and `--bg` the process prints `talaria: --remote opens an interactive session; print and background commands are not supported` and exits 2. The same check refuses `--name` beside them, and that printed sentence does not name it. `--worktree` without `--bg` or `--print` is refused by name, because the worktree is made on this machine: the process prints `talaria: talaria --worktree makes its worktree on this machine; it cannot be combined with --remote.` and exits 2.
+`talaria --remote work` opens an interactive session. Use `--print` (`-p`) for one reply
+or `--bg` to return as soon as Hermes accepts the prompt.
 
 You can pair a gateway and save it as `[hermes] default_remote` with `talaria setup`. Use `talaria setup --paste` or `--no-browser` when signing in without a local browser. Bare `talaria` then attaches to that remote and `talaria doctor` checks it. Launching with `--profile fixture` selects that profile on the same gateway. Use `--remote <name>` for another gateway, or `--local` or `HERMES_HOME` for local Hermes. You cannot combine `--local` and `--remote`.
 
@@ -25,6 +26,32 @@ Without either, workflow commands exit 2 even with `--profile`. For a local run,
 omitting `--profile` uses the global `[hermes] default_profile` when configured.
 
 The startup badge marks the saved choice. If it disappears from the gateway, use `talaria --remote work --profile default` to reopen the picker and select a replacement. Switching with `c` or resuming another profile with `/resume` stays on the same gateway. If sign-in or connection fails, the current session stays attached.
+
+## Print and background commands
+
+```sh
+talaria --remote work -p "Summarize the last build"
+talaria --remote work --cwd /srv/project -p "List the failing tests" --output-format json
+talaria --remote work -p "Describe the project" --output-format stream-json
+talaria --remote work --bg "Run the tests" --output-format json
+```
+
+With `[hermes] default_remote = "work"`, you can omit `--remote work`. The same profile
+and folder rules apply. The default print format is text. The [print result](formats/print-result-v1.md)
+and [stream](formats/stream-v1.md) use the same formats and exit codes as local runs.
+Print mode submits one finite turn and detaches. A [background launch](formats/bg-result-v1.md)
+can keep running after Talaria exits. If its status is `unknown`, check the session with
+`talaria --remote work --resume <id>` before submitting the prompt again.
+
+Print and background commands never open a browser. Talaria refreshes a saved sign-in
+under a file lock. If you need to sign in, the command exits 4 with `not_started`.
+Run `talaria remote login work` separately and retry.
+
+Remote print and background commands refuse `-c` with exit 2. Use
+`talaria --remote work -p --resume <id> "Follow up"` to continue a specific session.
+Background commands always create a session. Worktrees belong to this machine, so
+`--worktree` (`-w`) and `--name` require a local gateway. Pass `--local` to override
+the saved remote.
 
 ## Manage hosts from chat
 
@@ -69,7 +96,8 @@ talaria --remote work -c
 
 The path is sent exactly as typed and is never resolved on this machine. It must start with
 `/` and contain no control characters or invisible marks; otherwise Talaria exits 2. If the gateway refuses the
-folder, Talaria exits 1 and names it. With `--cwd`, `-c` opens the newest session in that
+folder, interactive Talaria exits 1 and names it. Print and background commands report
+the folder refusal with `not_started` and exit 4. With `--cwd`, interactive `-c` opens the newest session in that
 folder or below it, compared as text; a folder with a `..` part never matches, since only the
 gateway can say where it leads. When the gateway's own lookup misses a session in a subfolder
 of a Git repository, Talaria reads one page of the gateway's session list and opens the newest
@@ -77,7 +105,7 @@ session whose folder matches. Without `--cwd`, `-c` opens the newest session of 
 that gateway. Later sessions started from this one, such as with `/clear`, also leave the
 folder to the gateway when it reported none. `--cwd` needs a remote gateway, either `--remote` or `[hermes] default_remote`; a
 local launch refuses it with exit 2. It cannot be combined with `--worktree` (`-w`),
-`--resume`, `--print` or `--bg`. After a quit, the resume commands name `--remote` unless a
+`--name` or `--resume`. After a quit, the resume commands name `--remote` unless a
 bare `talaria` reaches the same gateway. The commands include `--local` or
 `--profile default` when a saved choice would send you to another gateway or profile.
 
@@ -129,7 +157,7 @@ files from earlier releases (sign in once with `talaria remote login <name>` aft
 token file readable by other users is refused; its mode is never silently repaired. An unknown
 token file version appears signed out.
 
-Attach never opens a browser. Missing credentials or an expired refresh session fail with exit
+Interactive attach never opens a browser. Missing credentials or an expired refresh session fail with exit
 1 and a `talaria remote login <name>` next step. A temporarily unreachable provider keeps saved
 credentials. Each reconnect refreshes if needed, mints a new single-use ticket, and checks the
 selected profile. Long-lived tokens are sent only in HTTPS bodies or the Authorization header;

@@ -1280,8 +1280,8 @@ pub struct AppState {
     pub launch: Option<Launch>,
     /// The row a switch is running for.
     pub pending_switch: Option<RowKey>,
-    /// Target events received before its resume snapshot is installed.
-    pending_switch_events: Vec<(hermes_client::InboundEvent, bool)>,
+    /// Target events, replay flags and arrival times before the resume snapshot is installed.
+    pending_switch_events: Vec<(hermes_client::InboundEvent, bool, u64)>,
     /// The gateway's refusal reason of the last failed switch.
     pub switch_reason: Option<String>,
     /// The channel the loop reads; a new link forwards its events through it.
@@ -2701,6 +2701,12 @@ pub enum AppMessage {
     PrStatus(crate::review::PrStatusNotice),
     /// A fleet snapshot or attention. Stored; nothing is drawn for it.
     Fleet(crate::fleet::FleetNotice),
+    /// A fleet or workflow reply belongs to the host that started the task.
+    HostResult(u64, Box<AppMessage>),
+    ParkedPublished {
+        call: Box<talaria_core::fleet::ParkedCall>,
+        result: Result<&'static str, String>,
+    },
     User(UserAction),
     /// A key from the terminal.
     Input(InputKey),
@@ -3124,6 +3130,10 @@ pub enum AppEffect {
     },
     /// One peek effect for the peek worker; its results come back as [`AppMessage::FleetView`].
     FleetPeek(talaria_core::fleet_view::FleetViewEffect),
+    PublishParked(
+        Box<talaria_core::fleet::ParkedCall>,
+        talaria_core::fleet::ParkedAnswer,
+    ),
     /// The foreground row's reply or stop, through the foreground's own paths.
     FleetForeground(ForegroundJob),
     /// An input for the overlay, known without a call.
@@ -4913,6 +4923,11 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         };
     }
     let epoch = state.permissions_epoch;
+    let message = match message {
+        AppMessage::HostResult(host, message) if host == state.profiles_host_epoch => *message,
+        AppMessage::HostResult(..) => return Vec::new(),
+        message => message,
+    };
     let disconnected = matches!(
         &message,
         AppMessage::Link(LinkEvent::State(
@@ -5393,7 +5408,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 }
             }
         }
-        AppMessage::Fleet(_) | AppMessage::AcpChanged { .. } | AppMessage::AcpResult(_)
+        AppMessage::HostResult(..) => Vec::new(),
+        AppMessage::Fleet(_)
+        | AppMessage::ParkedPublished { .. }
+        | AppMessage::AcpChanged { .. }
+        | AppMessage::AcpResult(_)
             if state.remote_gateway =>
         {
             Vec::new()
@@ -5550,6 +5569,24 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             // window, whether or not the overlay is open.
             effects.extend(fleet_notice(state, &notice));
             effects
+        }
+        AppMessage::ParkedPublished { call, result } => {
+            let Some(view) = state.fleet.as_mut() else {
+                return vec![notice_lines(
+                    &result.map(str::to_owned).unwrap_or_else(|e| e),
+                )];
+            };
+            let text = match result {
+                Ok(notice) => notice.to_owned(),
+                Err(reason) => {
+                    view.parked_answer_failed(&call);
+                    reason
+                }
+            };
+            fleet_input(
+                state,
+                talaria_core::fleet_view::FleetViewInput::Notice(text),
+            )
         }
         AppMessage::FleetView(input) => {
             redraw = false;
@@ -6478,13 +6515,14 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.finish_switch();
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
-                for (event, replayed) in std::mem::take(&mut state.pending_switch_events) {
-                    effects.extend(link_event(
+                for (event, replayed, at) in std::mem::take(&mut state.pending_switch_events) {
+                    effects.extend(link_event_at(
                         state,
                         LinkEvent::Inbound {
                             item: Inbound::Event(event),
                             replayed,
                         },
+                        at,
                     ));
                 }
                 return effects;
@@ -12323,13 +12361,14 @@ fn switched(
         }
     };
     effects.extend(workflow_origin_settle(state, switched_in));
-    for (event, replayed) in pending_events {
-        effects.extend(link_event(
+    for (event, replayed, at) in pending_events {
+        effects.extend(link_event_at(
             state,
             LinkEvent::Inbound {
                 item: Inbound::Event(event),
                 replayed,
             },
+            at,
         ));
     }
     effects
@@ -15062,6 +15101,10 @@ fn bind_reclaimed_session(raw: &mut Value) {
 }
 
 fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
+    link_event_at(state, event, state.now_ms)
+}
+
+fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
     if matches!(
         &event,
@@ -15239,7 +15282,9 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                             == Some(target.session_id.as_str())
                         && !is_open_session(state, &target.session_id)
                 }) {
-                    state.pending_switch_events.push((inbound, replayed));
+                    state
+                        .pending_switch_events
+                        .push((inbound, replayed, arrived_ms));
                     return finish_request_cancel(Vec::new(), &mut request_cancel);
                 }
                 if inbound
@@ -15347,8 +15392,13 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     let is_reclaimed_event = event_type == Some("session.reclaimed");
                     let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
                     let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
-                    let produced =
-                        apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                    let produced = apply_inbound_at(
+                        &mut opened.state,
+                        &session_id,
+                        inbound.frame,
+                        inbound.raw,
+                        (!replayed).then_some(arrived_ms),
+                    );
                     if let Some(open_before) = open_before {
                         update_replayed_prompts(
                             &mut state.replayed_prompts,
@@ -15472,8 +15522,13 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 let cells_before = opened.state.cells().len();
                 let tracks_prompts = event_mutates_prompts(&type_name);
                 let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
-                let produced =
-                    apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                let produced = apply_inbound_at(
+                    &mut opened.state,
+                    &session_id,
+                    inbound.frame,
+                    inbound.raw,
+                    (!replayed).then_some(arrived_ms),
+                );
                 if let Some(open_before) = open_before {
                     update_replayed_prompts(
                         &mut state.replayed_prompts,
@@ -15941,6 +15996,45 @@ mod link_event_prompt_tests {
                 raw,
             }),
             replayed: false,
+        }
+    }
+
+    #[test]
+    fn turn_receipt_commits_on_live_events_without_drawing_and_skips_replay() {
+        use talaria_core::layout::ToolVerbosity;
+        for mode in [
+            ToolVerbosity::Compact,
+            ToolVerbosity::Quiet,
+            ToolVerbosity::Off,
+        ] {
+            let mut state = state_with_retained_session();
+            state.opened.as_mut().unwrap().state.abandon_turn();
+            state.layout.tool_verbosity = mode;
+            let mut send = |kind, seq, at, replay| {
+                state.now_ms = at;
+                let mut event = streaming_event("s2", kind, "Answer", seq);
+                if let LinkEvent::Inbound { replayed, .. } = &mut event {
+                    *replayed = replay;
+                }
+                update(&mut state, AppMessage::Link(event))
+            };
+            send("message.start", 7, 0, true);
+            send("message.complete", 8, 10, true);
+            send("message.start", 9, 100, false);
+            let ended = send("message.complete", 10, 12_100, false);
+            let duplicate = send("message.complete", 11, 13_000, false);
+            let cells = state.opened.as_ref().unwrap().state.cells();
+            let receipts =
+                |cell: &&Cell| matches!(cell, Cell::Notice(n) if n.kind == NoticeKind::TurnReceipt);
+            assert_eq!(cells.iter().filter(receipts).count(), 1);
+            assert!(matches!(cells.last(), Some(Cell::Notice(n)) if n.text == "✓ 12s"));
+            assert!(ended.iter().any(|effect| matches!(effect,
+                AppEffect::CommitCells(range) if cells[range.clone()].iter().filter(receipts).count() == 1)));
+            assert!(
+                !duplicate
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::CommitCells(_)))
+            );
         }
     }
 
@@ -17183,14 +17277,26 @@ pub fn apply_inbound(
     frame: EventFrame,
     raw: Value,
 ) -> Vec<Effect> {
-    talaria_core::session::update(
-        state,
-        Event::Session {
-            session_id: SessionId::new(session_id),
-            frame,
-            raw,
-        },
-    )
+    apply_inbound_at(state, session_id, frame, raw, None)
+}
+
+/// Only a live delivery has an arrival time on this application's monotonic clock.
+fn apply_inbound_at(
+    state: &mut SessionState,
+    session_id: &str,
+    frame: EventFrame,
+    raw: Value,
+    live_ms: Option<u64>,
+) -> Vec<Effect> {
+    let event = Event::Session {
+        session_id: SessionId::new(session_id),
+        frame,
+        raw,
+    };
+    match live_ms {
+        Some(now) => talaria_core::session::reducer::update_live(state, event, now),
+        None => talaria_core::session::update(state, event),
+    }
 }
 
 /// A new connection, for the reducer.
@@ -20697,6 +20803,7 @@ fn apply<S: Screen>(
             }
             AppEffect::WorkflowDiscover => {
                 let sender = executor.sender.clone();
+                let epoch = state.profiles_host_epoch;
                 let read_local_cache = !state.remote_gateway;
                 tokio::spawn(async move {
                     if let Ok(picker) = tokio::task::spawn_blocking(move || {
@@ -20704,12 +20811,16 @@ fn apply<S: Screen>(
                     })
                     .await
                     {
-                        let _ = sender.send(AppMessage::WorkflowDiscovered(picker));
+                        let _ = sender.send(AppMessage::HostResult(
+                            epoch,
+                            Box::new(AppMessage::WorkflowDiscovered(picker)),
+                        ));
                     }
                 });
             }
             AppEffect::WorkflowOpen(path) => {
                 let sender = executor.sender.clone();
+                let epoch = state.profiles_host_epoch;
                 let read_local_cache = !state.remote_gateway;
                 tokio::spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
@@ -20717,7 +20828,10 @@ fn apply<S: Screen>(
                     })
                     .await
                     .unwrap_or_else(|_| Err("workflow view task failed".into()));
-                    let _ = sender.send(AppMessage::WorkflowOpened(result));
+                    let _ = sender.send(AppMessage::HostResult(
+                        epoch,
+                        Box::new(AppMessage::WorkflowOpened(result)),
+                    ));
                 });
             }
             AppEffect::WorkflowResults(job) => {
@@ -20746,6 +20860,7 @@ fn apply<S: Screen>(
                 last_seq,
             } => {
                 let sender = executor.sender.clone();
+                let epoch = state.profiles_host_epoch;
                 tokio::spawn(async move {
                     let path = run.clone();
                     let result = tokio::task::spawn_blocking(move || {
@@ -20753,7 +20868,10 @@ fn apply<S: Screen>(
                     })
                     .await
                     .unwrap_or_else(|_| Err("workflow view task failed".into()));
-                    let _ = sender.send(AppMessage::WorkflowPolled { run, result });
+                    let _ = sender.send(AppMessage::HostResult(
+                        epoch,
+                        Box::new(AppMessage::WorkflowPolled { run, result }),
+                    ));
                 });
             }
             AppEffect::WorkflowExecute {
@@ -22287,6 +22405,9 @@ fn apply<S: Screen>(
                 bind_host_services(state, screen, executor);
                 attach_subagent_foreground(state);
             }
+            AppEffect::PublishParked(call, answer) => {
+                dispatch_parked(state, executor, call, answer)
+            }
             AppEffect::FleetPeek(effect) => {
                 use talaria_core::fleet_view::FleetViewEffect;
                 let closing = matches!(effect, FleetViewEffect::Close);
@@ -23388,6 +23509,36 @@ fn frame_has_request(view: &FleetViewState, frame: &crate::fleet_actions::PeekFr
         }
 }
 
+#[inline(never)]
+fn dispatch_parked(
+    state: &AppState,
+    executor: &Executor,
+    call: Box<talaria_core::fleet::ParkedCall>,
+    answer: talaria_core::fleet::ParkedAnswer,
+) {
+    if !state.fleet_enabled || state.remote_gateway {
+        return;
+    }
+    let epoch = state.profiles_host_epoch;
+    let sender = executor.sender.clone();
+    let pending = state
+        .fleet_service
+        .as_ref()
+        .map(|fleet| fleet.answer_parked((*call).clone(), answer));
+    executor.spawn(async move {
+        let result = match pending {
+            Some(reply) => reply
+                .await
+                .unwrap_or_else(|_| Err("The fleet closed before confirming the answer.".into())),
+            None => Err("Local fleet is unavailable.".into()),
+        };
+        let _ = sender.send(AppMessage::HostResult(
+            epoch,
+            Box::new(AppMessage::ParkedPublished { call, result }),
+        ));
+    });
+}
+
 /// Apply one overlay input and turn its effects into executor effects.
 pub(crate) fn fleet_input(
     state: &mut AppState,
@@ -23397,6 +23548,12 @@ pub(crate) fn fleet_input(
     let Some(view) = state.fleet.as_mut() else {
         return Vec::new();
     };
+    if let FleetViewInput::Snapshot { version, .. } = &input
+        && let Some(snapshot) = &state.fleet_snapshot
+        && snapshot.version == *version
+    {
+        view.set_runs(snapshot.runs.clone());
+    }
     // The worker's row status may precede its frame. Only the frame identifies the prompt.
     if let Some(item) = view.triage_request()
         && let FleetViewInput::Peek {
@@ -23617,6 +23774,37 @@ pub(crate) fn fleet_effect(
         .and_then(|view| view.peek())
         .is_some_and(|(key, _)| is_foreground(key));
     match effect {
+        FleetViewEffect::OpenRun(id) => {
+            if !state.fleet_enabled
+                || state.remote_gateway
+                || !state.fleet_snapshot.as_ref().is_some_and(|s| {
+                    s.runs
+                        .iter()
+                        .any(|r| r.run_id == id && r.status != "unreadable")
+                })
+            {
+                return vec![AppEffect::FleetInput(FleetViewInput::Notice(
+                    "This workflow is unavailable.".into(),
+                ))];
+            }
+            let mut effects = fleet_effect(state, FleetViewEffect::Close);
+            effects.extend(open_workflow(
+                state,
+                talaria_workflow::runner::runs_dir(None).join(id),
+            ));
+            effects
+        }
+        FleetViewEffect::AnswerParked(call, answer) => {
+            if !state.fleet_enabled
+                || state.remote_gateway
+                || state.fleet.as_ref().and_then(FleetViewState::parked_call) != Some(call.as_ref())
+            {
+                return vec![AppEffect::FleetInput(FleetViewInput::Notice(
+                    STALE_FLEET_ANSWER.into(),
+                ))];
+            }
+            vec![AppEffect::PublishParked(call, answer)]
+        }
         FleetViewEffect::OpenInPane(key) if is_external_row(state, &key) => {
             vec![AppEffect::FleetInput(FleetViewInput::Notice(
                 "External agents cannot be opened in a Hermes pane.".into(),
@@ -24034,7 +24222,15 @@ fn peek_report(state: &mut AppState, report: crate::fleet_actions::PeekReport) -
             detach_peek_subagent(state);
             vec![AppEffect::Redraw]
         }
-        PeekReport::Input(input) => fleet_input(state, input),
+        PeekReport::Input(input) => {
+            if let FleetViewInput::Peek { key, .. } = &input
+                && state.peek_subagent_key.as_ref() == Some(key)
+                && let Some(hub) = &mut state.subagents
+            {
+                hub.refresh_transcript_connection(key);
+            }
+            fleet_input(state, input)
+        }
         PeekReport::Notices(notices) => {
             let mut effects = Vec::new();
             for notice in notices {
@@ -24673,14 +24869,22 @@ fn bind_host_services<S: Screen>(state: &mut AppState, screen: &S, executor: &Ex
     if let Some(fleet) = state.fleet_service.take() {
         executor.spawn(fleet.close());
     }
-    if let Some(cfg) = state.local_fleet.as_deref().filter(|_| state.fleet_enabled) {
+    if let Some(cfg) = state
+        .local_fleet
+        .as_deref()
+        .filter(|_| state.fleet_enabled && !state.remote_gateway)
+    {
         let fleet_sender = executor.sender.clone();
+        let epoch = state.profiles_host_epoch;
         let fleet = crate::fleet::FleetService::start(
             state.hermes_home.clone(),
             state.profile.clone(),
             cfg.clone(),
             move |notice| {
-                let _ = fleet_sender.send(AppMessage::Fleet(notice));
+                let _ = fleet_sender.send(AppMessage::HostResult(
+                    epoch,
+                    Box::new(AppMessage::Fleet(notice)),
+                ));
             },
         );
         let acp_config = screen.acp_config();
@@ -29102,8 +29306,11 @@ fn workflow_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
         state.workflow_views.active = None;
         return vec![AppEffect::WorkflowDiscover];
     }
+    open_workflow(state, PathBuf::from(argument.trim()))
+}
+
+fn open_workflow(state: &mut AppState, run: PathBuf) -> Vec<AppEffect> {
     state.workflow_views.picker = None;
-    let run = PathBuf::from(argument.trim());
     if state.workflow_views.states.contains_key(&run) {
         state.workflow_views.active = Some(run.clone());
         state.workflow_views.last_poll_ms = state.now_ms;
@@ -30957,7 +31164,7 @@ mod hivecode_visibility_tests {
     }
 
     #[test]
-    fn an_interrupted_build_leaves_one_line_after_the_interrupted_notice() {
+    fn an_interrupted_build_leaves_one_line_after_the_turn_receipt() {
         let expected = [
             "\u{b7} Hyper stopped: interrupted while planning the workflow after 12s. No workflow started. Hyper is still on.",
         ];
@@ -30984,11 +31191,11 @@ mod hivecode_visibility_tests {
                 json!({"text": "", "status": "interrupted"}),
             );
             all.extend(lines(&ended));
-            // Hermes's own line goes into the scrollback first.
+            // The interrupted turn reaches scrollback before the Hyper notice.
             let cells = state.opened.as_ref().unwrap().state.cells();
             let committed = ended.iter().position(|effect| {
                 matches!(effect, AppEffect::CommitCells(range) if cells[range.clone()].iter().any(
-                    |cell| matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::Interrupted)))
+                    |cell| matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::TurnReceipt)))
             });
             let line = ended
                 .iter()
@@ -31002,10 +31209,18 @@ mod hivecode_visibility_tests {
                 )));
             }
             assert_eq!(all, expected, "reply first: {reply_first}");
-            let interrupted = state.opened.as_ref().unwrap().state.cells().iter().any(
-                |cell| matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::Interrupted),
-            );
-            assert!(interrupted, "Hermes's own line stays");
+            let receipts = state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .cells()
+                .iter()
+                .filter(|cell| {
+                    matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::TurnReceipt
+                    && notice.text == "interrupted · 12s")
+                });
+            assert_eq!(receipts.count(), 1);
         }
     }
 
@@ -32725,6 +32940,7 @@ mod external_fleet_route_tests {
                 link: FleetLinkState::Connected,
                 profiles: vec![],
                 rows: registry.rows().into_iter().cloned().collect(),
+                runs: Vec::new(),
                 queue: registry.queue().into_iter().cloned().collect(),
                 counts: registry.counts(),
                 diagnostics: vec![],

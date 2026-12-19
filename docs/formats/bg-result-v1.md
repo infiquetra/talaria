@@ -18,7 +18,7 @@ Keys appear in exactly this order.
 | `profile` | The profile the session was created in. |
 | `admission_id`, `admission_status` | The admission Hermes returned (`queued`, `started`, `unknown` or `terminal`); `null` unless `launched`. |
 | `model` | The model the session reported, or `null`. |
-| `cwd` | The folder the session works in: the worktree, or the launch folder. |
+| `cwd` | The local worktree or launch folder. On a remote, the folder Hermes reports, falling back to the explicit `--cwd` or `null` if neither is known. |
 | `worktree` | The tree this launch created, or a tree that was kept (`unknown`, or a tree the rollback guard kept); else `null`. |
 | `warnings` | Warnings that did not fail the launch, such as a fetch that fell back to the copy fetched earlier. |
 | `error` | `{"what":"...","next_step":"..."}` for every status but `launched`; else `null`. |
@@ -26,12 +26,19 @@ Keys appear in exactly this order.
 | Exit | `status` | Meaning |
 | --- | --- | --- |
 | 0 | `launched` | Hermes admitted the prompt; the session runs in the gateway after Talaria exits. |
-| 1 | `unknown` | The prompt was sent and its reply was lost; it may be running. Check `talaria fleet list` before launching it again. The tree is kept. |
+| 1 | `unknown` | The reply was lost and the prompt may be running. Check the local fleet or resume the remote session before launching again. The tree is kept. |
 | 4 | `not_started` | Nothing was admitted; any tree this launch made was removed unless the text names it as kept. Retrying is safe. |
 | 130 | `interrupted` | A signal arrived before the prompt was sent; nothing was started. A signal after that is ignored. |
 
-The launch never sends a title or a finite turn: approvals wait for an answer in the fleet view
-and fail closed after Hermes's `approvals.timeout`.
+For a [remote gateway](../remote-gateways.md), use `talaria --remote work --bg "Run the tests"`
+or set `[hermes] default_remote`. Talaria sends a folder only for an explicit `--cwd`.
+It never opens a browser. If sign-in is required, `error.next_step` names
+`talaria remote login work` and the command exits 4. For `unknown`, follow
+`error.next_step` to check `talaria --remote work --resume <id>`. For a local launch,
+check `talaria fleet list`.
+
+The launch sends neither a title nor a finite turn. Approvals wait for an answer and
+fail closed after Hermes's `approvals.timeout`.
 
 Version changes when a key is removed or its meaning changes. Adding a key keeps version 1;
 readers should tolerate additional keys.

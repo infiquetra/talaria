@@ -254,20 +254,58 @@ pub fn run(args: &[String]) -> u8 {
         }
     }
 }
+/// Use only a saved sign-in for scripted commands. The dial refreshes it under the token
+/// store lock and mints the same single-use ticket as an interactive attachment.
+pub(crate) async fn open_headless(
+    cli: &crate::args::Cli,
+    launch: &talaria_app::launch::Launch,
+    recorder: Option<hermes_client::Recorder>,
+) -> Result<talaria_app::connection::OpenConnection, talaria_app::failure::LaunchFailure> {
+    use talaria_app::connection::ConnectionService;
+    use talaria_app::failure::LaunchFailure;
+    let Some(name) = cli.remote.as_deref() else {
+        return ConnectionService::open(launch, &hermes_client::default_home(), recorder).await;
+    };
+    let unavailable = |_| LaunchFailure {
+        what: "could not load the selected remote gateway.".into(),
+        next_step: "Check talaria remote list.".into(),
+        exit_code: 4,
+    };
+    let home = talaria_home().map_err(unavailable)?;
+    let remotes = Remotes::load(&home).map_err(unavailable)?;
+    let cfg = remotes.get(name).map_err(unavailable)?;
+    let login = || LaunchFailure {
+        what: format!("not signed in to {name}."),
+        next_step: format!("talaria remote login {name}"),
+        exit_code: 4,
+    };
+    let store = remotes
+        .signed_in_store(&home, &cfg)
+        .map_err(|_| login())?
+        .ok_or_else(login)?;
+    hermes_client::remote::native_auth::ensure_signed_in(&cfg, &store)
+        .await
+        .map_err(|_| login())?;
+    let global = crate::run::user_config().config.hermes.default_profile;
+    let mut launch = launch.clone();
+    launch.profile = cli
+        .startup_profile(remotes.default_profile(name), global.as_deref())
+        .to_owned();
+    let mut dial = hermes_client::remote::RemoteDial::new(cfg, store, launch.profile.clone());
+    if let Some(recorder) = recorder {
+        dial = dial.with_recorder(recorder);
+    }
+    let connection = ConnectionService::open_with_dial(&launch, dial).await?;
+    Ok(connection.with_remote(talaria_app::launch::RemoteTarget {
+        remote_arg: Some(name.to_owned()),
+        cwd: cli.cwd.clone(),
+    }))
+}
+
 pub fn attach(mut cli: crate::args::Cli) -> std::process::ExitCode {
     let name = cli.remote.as_deref().unwrap_or_default();
     if let Err(e) = RemoteName::parse(name) {
         eprintln!("talaria: {e}");
-        return std::process::ExitCode::from(2);
-    }
-    if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
-        eprintln!(
-            "talaria: --remote opens an interactive session; print and background commands are not supported"
-        );
-        return std::process::ExitCode::from(2);
-    }
-    if let Err(error) = crate::args::validate_print_options(&cli) {
-        eprintln!("talaria: {}\nNext step: {}", error.what, error.next_step);
         return std::process::ExitCode::from(2);
     }
     let hivecode = cli.hivecode;

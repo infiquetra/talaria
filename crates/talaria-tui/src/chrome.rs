@@ -244,6 +244,24 @@ pub(crate) fn hints(
     line
 }
 
+/// Append a status note without treating words or separators in it as shortcuts.
+pub(crate) fn hints_with_note(
+    views: &ViewStyles,
+    shortcuts: &str,
+    note: Option<&str>,
+    token: Token,
+    fallback: Style,
+) -> Line<'static> {
+    let mut line = hints(views, shortcuts, token, fallback);
+    if let Some(note) = note {
+        if !shortcuts.is_empty() {
+            line.push_span(Span::styled(" · ", line.style));
+        }
+        line.push_span(Span::styled(sanitize(note).into_owned(), line.style));
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
