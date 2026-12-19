@@ -182,15 +182,12 @@ fn fail_handshake(err: HandshakeError, next_request_id: u64) -> ! {
         HandshakeError::BadFrame | HandshakeError::Closed(_) | HandshakeError::Io(_) => {
             match next_request_id {
                 1 => "gateway.ready",
-                2 => "client.capabilities",
+                2 | 3 => "client.capabilities",
                 _ => "runtime.describe",
             }
         }
-        HandshakeError::CallTimeout { method } if *method == "client.capabilities" => {
-            "client.capabilities"
-        }
-        HandshakeError::CallTimeout { .. }
-        | HandshakeError::IdentityChanged
+        HandshakeError::CallTimeout { method } => method,
+        HandshakeError::IdentityChanged
         | HandshakeError::BadDescribe
         | HandshakeError::DescribeFailed { .. } => "runtime.describe",
     };

@@ -2480,9 +2480,10 @@ fn plan_subagent_method(
 pub const SIDE_TASK_ID: &str = "btw_1a2b3c";
 
 /// The handshake, session, profile, finite-turn, model, rollback, context and export methods the mock answers.
-pub const SESSION_METHODS: [&str; 27] = [
+pub const SESSION_METHODS: [&str; 28] = [
     "runtime.describe",
     "client.capabilities",
+    "client.activity",
     "profiles.list",
     "session.create",
     "session.resume",
@@ -3082,7 +3083,14 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
             let keys = vec!["session_id", "text"];
             (keys.clone(), keys)
         }
-        "client.capabilities" => (Vec::new(), vec!["desktop_local", "server_requests"]),
+        "client.capabilities" => (
+            Vec::new(),
+            vec!["desktop_local", "server_requests", "client"],
+        ),
+        "client.activity" => (
+            vec!["sessions", "basis", "idle_seconds"],
+            vec!["sessions", "basis", "idle_seconds", "away", "can_alert"],
+        ),
         "profiles.list" => (vec!["include_sessions"], vec!["include_sessions"]),
         "commands.catalog" => (Vec::new(), vec!["profile", "session_id"]),
         "complete.slash" => (Vec::new(), vec!["profile", "session_id", "text"]),
@@ -4189,6 +4197,7 @@ fn plan_session_method(
         "config.set" if params["key"].as_str() == Some("skin") => {
             handle_skin_set(state, params, outgoing)
         }
+        "client.activity" => Ok(json!({})),
         "client.capabilities" => Ok(json!({
             "server_requests": contract_server_request_kinds(),
             "declines_not_shown": true,

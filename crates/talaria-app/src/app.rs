@@ -639,8 +639,22 @@ impl View<'_> {
     }
 }
 
+/// Terminal events relevant to presence. No key contents leave the screen.
+pub enum TerminalActivity {
+    /// A key press, repeat or paste while Talaria owns the terminal.
+    Key,
+    /// The terminal was released successfully. Stop after the away report.
+    Suspend(Box<dyn FnOnce() + Send>),
+    /// The terminal is available again.
+    Resume,
+}
+
 /// The terminal side of the loop.
 pub trait Screen: ComposerDeadline + StatusHost {
+    /// Take the activity associated with the input just handled.
+    fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
+        None
+    }
     fn flight_mark(&mut self, _note: String) {}
     fn flight_milestone(&mut self, _reason: &'static str) {}
     fn flight_after_draw(&mut self, _view: &View<'_>) {}
@@ -1275,6 +1289,9 @@ pub struct AppState {
     /// How many times a new link has replaced the foreground link. Each link's forwarder knows
     /// the count it was started for and stops forwarding once a later link is installed.
     pub link_epoch: Arc<AtomicU64>,
+    // The raw socket generation accepted by the foreground loop. The client
+    // can already be on a replacement while its Connected event is queued.
+    presence_generation: u64,
     /// The rewind overlay and the typed rewind commands. Issue #233.
     rewind: RewindState,
     /// Session that owns the rewind state and outstanding calls.
@@ -1696,6 +1713,7 @@ impl AppState {
             switch_reason: None,
             sender: None,
             link_epoch: Arc::new(AtomicU64::new(0)),
+            presence_generation: 0,
             rewind: RewindState::default(),
             rewind_owner: None,
             fork_prefill: None,
@@ -12588,6 +12606,7 @@ fn install_session(
         // From here the replaced link's events, its own closing among them, are not this
         // connection's: its forwarder stops passing them on.
         state.link_epoch.fetch_add(1, Ordering::SeqCst);
+        state.presence_generation = client_gen;
         if let Some(old) = state.link.replace(link) {
             effects.push(AppEffect::CloseLink(old));
         }
@@ -15098,6 +15117,7 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
     }
     match event {
         LinkEvent::State(LinkState::Connected { generation }) => {
+            state.presence_generation = generation;
             state.connection_generation = state
                 .connection_generation
                 .max(state.background_generation_base.saturating_add(generation));
@@ -22860,6 +22880,7 @@ fn install(
         .map(crate::background::BackgroundService::new)
         .map(Arc::new);
     let client_gen = service.client().map_or(0, |client| client.generation().0);
+    state.presence_generation = client_gen;
     state.permissions_connection_generation = state
         .background_generation_base
         .saturating_add(client_gen.max(1));
@@ -24394,14 +24415,305 @@ fn draw_current_view<S: Screen>(state: &AppState, screen: &mut S) {
     screen.flight_after_draw(&view);
 }
 
+/// Owned by the interactive loop, separate from working copies of AppState.
+#[derive(Default)]
+struct TerminalPresence {
+    tracker: talaria_core::presence::PresenceTracker,
+    binding: Option<(u64, hermes_client::Generation)>,
+    pending: tokio::task::JoinSet<()>,
+    can_alert: bool,
+    suspended: bool,
+}
+
+impl TerminalPresence {
+    fn new(config: &talaria_core::attention::AttentionConfig) -> Self {
+        Self {
+            can_alert: !config.bell.is_empty() || !config.desktop.is_empty(),
+            ..Self::default()
+        }
+    }
+
+    fn observe(&mut self, state: &AppState, input: Option<TerminalActivity>) {
+        let client = state.service.as_ref().and_then(SessionService::client);
+        let binding = client
+            .and_then(hermes_client::Client::activity_generation)
+            .filter(|generation| {
+                state.link_state == LinkView::Connected && generation.0 == state.presence_generation
+            })
+            .map(|generation| (state.link_epoch.load(Ordering::SeqCst), generation));
+        let now = Duration::from_millis(state.now_ms);
+        if self.binding != binding {
+            self.pending.abort_all();
+            self.binding = binding;
+            self.tracker.bind(binding.is_some());
+            if self.suspended {
+                self.tracker.set_away(now, true, self.can_alert);
+            }
+        }
+        while self.pending.try_join_next().is_some() {}
+
+        let foreground = state
+            .opened
+            .as_ref()
+            .filter(|_| {
+                !state.session_gone && state.opened_profile.as_ref() == Some(&state.profile)
+            })
+            .map(|opened| opened.session_id.as_str());
+        // Fleet rows can belong to other profiles. Only a rendered local peek
+        // on this profile shares the foreground gateway.
+        let peek = state
+            .fleet
+            .as_ref()
+            .filter(|_| !state.remote_gateway)
+            .and_then(|fleet| fleet.peek())
+            .filter(|(key, _)| {
+                key.profile == state.profile
+                    && state
+                        .peek_frame
+                        .as_ref()
+                        .is_some_and(|frame| &frame.key == *key)
+            })
+            .map(|(key, _)| key.session_id.as_str());
+        let view = self.tracker.view(now, foreground, peek, self.can_alert);
+        let report = match &input {
+            Some(TerminalActivity::Key) => self.tracker.key(now, self.can_alert),
+            Some(TerminalActivity::Suspend(_)) => {
+                self.suspended = true;
+                self.tracker.set_away(now, true, self.can_alert)
+            }
+            Some(TerminalActivity::Resume) => {
+                self.suspended = false;
+                self.tracker.set_away(now, false, self.can_alert)
+            }
+            None => None,
+        }
+        .or(view);
+        let mut wait = None;
+        if let (Some(client), Some((epoch, generation)), Some(params)) = (client, binding, report)
+            && state.link_epoch.load(Ordering::SeqCst) == epoch
+        {
+            // Enqueue synchronously on this exact client. Only the reply waits
+            // on a task, so a late task can never select a different host.
+            let reply = client.report_activity(generation, params);
+            let done = matches!(input, Some(TerminalActivity::Suspend(_))).then(|| {
+                let (done, receiver) = tokio::sync::oneshot::channel();
+                wait = Some(receiver);
+                done
+            });
+            self.pending.spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), reply).await;
+                drop(done);
+            });
+        }
+        if let Some(TerminalActivity::Suspend(stop)) = input {
+            crate::comforts::suspend::after_activity(wait, stop);
+        }
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::test_peer::Peer;
+    use super::*;
+    use hermes_client::Client;
+    use talaria_core::attention::{AlertKind, AttentionConfig};
+    use talaria_core::fleet_view::{FleetViewInput, PeekStatus};
+
+    fn foreground(client: Client) -> Box<AppState> {
+        let mut state = AppState::new_boxed("presence".into());
+        state.service = Some(SessionService::with_client("presence", client));
+        state.presence_generation = 1;
+        state.link_state = LinkView::Connected;
+        state.profile = "local".into();
+        state.opened_profile = Some(state.profile.clone());
+        state.opened = Some(OpenedSession::from_snapshot(
+            serde_json::from_str(include_str!("../tests/data/open_approval.json")).unwrap(),
+        ));
+        state
+    }
+
+    async fn receive(peer: &mut Peer) -> Value {
+        let frame = tokio::time::timeout(Duration::from_secs(5), peer.recv_json())
+            .await
+            .unwrap();
+        assert_eq!(frame["method"], "client.activity");
+        peer.reply_ok(frame["id"].clone(), json!({})).await;
+        frame["params"].clone()
+    }
+
+    #[test]
+    fn session_connect_reports_presence_from_the_initial_negotiation() {
+        let home = tempfile::tempdir().unwrap();
+        let gateway = switch_gateway::StandaloneGateway::start(home.path());
+        gateway.push_method_result(
+            "client.capabilities",
+            json!({"server_requests": [], "client_activity": true}),
+        );
+        gateway.block_on(async {
+            let mut state = AppState::new_boxed("presence".into());
+            let launch = host_switch_tests::launch(gateway.home());
+            let ready =
+                connect_and_open(launch, gateway.home().to_owned(), "presence".into(), None)
+                    .await
+                    .unwrap();
+            let id = ready.opened.session_id.clone();
+            let (sender, _inbox) = mpsc::unbounded_channel();
+            let (message, _) = install(&mut state, ready, &Executor::new(sender));
+            let _ = update(&mut state, message);
+            let mut presence = TerminalPresence::default();
+            presence.observe(&state, None);
+            let seen = gateway.wait_for_request("client.activity", 0).await;
+            assert_eq!(seen.params["sessions"], json!([id]));
+            assert_eq!(seen.params["basis"], "page");
+            let caps = gateway.requests("client.capabilities");
+            assert_eq!(caps.len(), 2);
+            assert!(caps[0].params.get("client").is_none());
+            assert_eq!(caps[1].params["client"]["name"], "talaria");
+            gateway.assert_no_duplicate_request_ids();
+            state.link.take().unwrap().close().await;
+        });
+    }
+
+    #[tokio::test]
+    async fn presence_changes_binding_even_when_the_new_link_reuses_session_and_generation() {
+        let (mut parts, mut first) = Peer::pair().await;
+        parts.client_activity = true;
+        let (client, _events) = Client::start(parts);
+        let mut state = foreground(client.clone());
+        let mut presence = TerminalPresence::default();
+        let key = RowKey {
+            profile: "local".into(),
+            session_id: "first-only".into(),
+        };
+        let mut fleet = FleetViewState::new(None, 0.0);
+        talaria_core::fleet_view::update(
+            &mut fleet,
+            FleetViewInput::Peek {
+                key: key.clone(),
+                status: PeekStatus::Open {
+                    has_open_prompt: false,
+                    running: false,
+                },
+            },
+            5,
+        );
+        state.fleet = Some(fleet);
+        state.peek_frame = Some(crate::fleet_actions::PeekFrame {
+            key,
+            state: SessionState::empty(SessionId::new("first-only")),
+            masked: vec![],
+            gateway_host: None,
+        });
+        presence.observe(&state, None);
+        assert_eq!(
+            receive(&mut first).await["sessions"],
+            json!(["local-session-1", "first-only"])
+        );
+
+        // Leave a request unanswered on the old link. The new host has its own
+        // generation one and the same foreground ID, but no local fleet view.
+        state.now_ms = 30_000;
+        presence.observe(&state, Some(TerminalActivity::Key));
+        assert_eq!(first.recv_json().await["method"], "client.activity");
+        let (mut parts, mut next) = Peer::pair().await;
+        parts.client_activity = true;
+        let (replacement, _events) = Client::start(parts);
+        state.service = Some(SessionService::with_client("new", replacement.clone()));
+        state.remote_gateway = true;
+        state.link_epoch.fetch_add(1, Ordering::SeqCst);
+        presence.observe(&state, None);
+        assert_eq!(
+            receive(&mut next).await["sessions"],
+            json!(["local-session-1"])
+        );
+        while presence.pending.join_next().await.is_some() {}
+        assert_eq!(client.stats().await.pending_calls, 0);
+
+        // A profile switch may keep the entire visible set and generation.
+        // The epoch alone must reset the key throttle and force a fresh view.
+        state.profile = "other".into();
+        state.opened_profile = Some(state.profile.clone());
+        state.link_epoch.fetch_add(1, Ordering::SeqCst);
+        presence.observe(&state, None);
+        assert_eq!(
+            receive(&mut next).await["sessions"],
+            json!(["local-session-1"])
+        );
+
+        let (mut parts, mut reconnected) = Peer::pair().await;
+        parts.client_activity = true;
+        let generation = replacement.replace_connection(parts).await.unwrap();
+        presence.observe(&state, Some(TerminalActivity::Key));
+        assert!(
+            presence.binding.is_none(),
+            "wait for the foreground Connected event"
+        );
+        state.presence_generation = generation.0;
+        presence.observe(&state, None);
+        assert_eq!(
+            receive(&mut reconnected).await["sessions"],
+            json!(["local-session-1"])
+        );
+        let (parts, silent) = Peer::pair().await;
+        state.presence_generation = replacement.replace_connection(parts).await.unwrap().0;
+        state.now_ms += 30_000;
+        presence.observe(&state, Some(TerminalActivity::Key));
+        assert!(presence.binding.is_none());
+        assert_eq!(replacement.stats().await.pending_calls, 0);
+        assert_eq!(silent.json_frames(), 0);
+    }
+
+    #[tokio::test]
+    async fn presence_brackets_suspend_and_uses_configured_alerts() {
+        let (mut parts, mut peer) = Peer::pair().await;
+        parts.client_activity = true;
+        let (client, _events) = Client::start(parts);
+        let mut state = foreground(client);
+        let mut config = AttentionConfig {
+            bell: vec![],
+            desktop: vec![],
+            speech: vec![AlertKind::Failed],
+            done_after: Duration::ZERO,
+        };
+        assert!(!TerminalPresence::new(&config).can_alert);
+        config.desktop.push(AlertKind::Done);
+        assert!(TerminalPresence::new(&config).can_alert);
+        config.desktop.clear();
+        config.bell.push(AlertKind::NeedsYou);
+        let mut presence = TerminalPresence::new(&config);
+        presence.observe(&state, None);
+        assert_eq!(receive(&mut peer).await["can_alert"], true);
+        state.now_ms = 1000;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        presence.observe(
+            &state,
+            Some(TerminalActivity::Suspend(Box::new(move || {
+                stop.send(()).unwrap();
+            }))),
+        );
+        assert_eq!(receive(&mut peer).await["away"], true);
+        stopped.await.unwrap();
+        state.now_ms = 20_000;
+        presence.observe(&state, Some(TerminalActivity::Resume));
+        let awake = receive(&mut peer).await;
+        assert_eq!(awake["away"], false);
+        assert_eq!(awake["idle_seconds"], 0.0);
+    }
+}
+
 #[inline(never)]
 fn route_screen_input<S: Screen>(
     state: &AppState,
+    presence: &mut TerminalPresence,
     screen: &mut S,
     input: S::Input,
     now: Instant,
 ) -> Vec<UserAction> {
-    screen.input(input, &state.view(), now)
+    let actions = screen.input(input, &state.view(), now);
+    if let Some(activity) = screen.take_terminal_activity() {
+        presence.observe(state, Some(activity));
+    }
+    actions
 }
 
 pub async fn run<S: Screen>(
@@ -24662,7 +24974,9 @@ async fn run_inner<S: Screen>(
         state.model_warnings.insert(warning.clone());
         setup.notices.push(warning);
     }
-    state.attention = talaria_core::attention::AttentionTracker::new(screen.attention_config());
+    let attention = screen.attention_config();
+    let mut presence = TerminalPresence::new(&attention);
+    state.attention = talaria_core::attention::AttentionTracker::new(attention);
     if let Some((colors, polarity)) = screen.startup_appearance() {
         state.appearance = AppearanceService::new(colors, polarity);
     }
@@ -24833,7 +25147,7 @@ async fn run_inner<S: Screen>(
                 sync_models(&mut state, screen);
                 sync_picker(&state, screen);
                 state.now_ms = executor.now_ms();
-                let actions = route_screen_input(&state, screen, input, Instant::now());
+                let actions = route_screen_input(&state, &mut presence, screen, input, Instant::now());
                 state.pane_size = screen.pane_size();
                 let previous_layout = state.layout;
                 state.layout.resize(state.pane_size.0, state.pane_size.1);
@@ -24927,7 +25241,8 @@ async fn run_inner<S: Screen>(
                 sync_models(&mut state, screen);
                 sync_picker(&state, screen);
                 state.now_ms = executor.now_ms();
-                let actions = route_screen_input(&state, screen, input, Instant::now());
+                let actions =
+                    route_screen_input(&state, &mut presence, screen, input, Instant::now());
                 state.pane_size = screen.pane_size();
                 let previous_layout = state.layout;
                 state.layout.resize(state.pane_size.0, state.pane_size.1);
@@ -24962,6 +25277,7 @@ async fn run_inner<S: Screen>(
             break Ending::Quit;
         }
         sync_fleet(&mut state);
+        presence.observe(&state, None);
         if redraw {
             sync_models(&mut state, screen);
             sync_picker(&state, screen);
@@ -24983,6 +25299,7 @@ async fn run_inner<S: Screen>(
         }
     };
 
+    drop(presence);
     state.hosts.close();
     for (_, task) in std::mem::take(&mut state.profiles_ticks) {
         task.abort();

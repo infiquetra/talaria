@@ -29,6 +29,7 @@ pub mod model_roles;
 pub mod models;
 pub mod mutation;
 pub mod permissions;
+pub mod presence;
 pub mod profiles;
 pub mod prompt_history;
 pub mod providers;

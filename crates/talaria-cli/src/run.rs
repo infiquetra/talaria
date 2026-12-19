@@ -25,7 +25,7 @@ use std::sync::{
 };
 use talaria_app::app::{
     self, AttachmentView, ComposerDeadline, InputCode, InputKey, LinkView, Outcome, RunSetup,
-    Screen, StatusHost, ToggleContext, TranscriptAction, UserAction, View,
+    Screen, StatusHost, TerminalActivity, ToggleContext, TranscriptAction, UserAction, View,
 };
 use talaria_app::appearance::{AppearanceView, ThemeFileSession};
 use talaria_app::attachments::{Action as AttachmentAction, LabelStyle};
@@ -527,6 +527,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     report_session: Option<(String, String)>,
     seat_sidecar: Option<talaria_app::herdr::SeatSidecar>,
     expected: Arc<AtomicBool>,
+    terminal_activity: Option<TerminalActivity>,
     released: Arc<AtomicBool>,
     editor_failure: Option<Outcome>,
     continued: Arc<AtomicBool>,
@@ -6523,7 +6524,24 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
+        self.terminal_activity.take()
+    }
+
     fn input(&mut self, input: ScreenInput, view: &View<'_>, now: Instant) -> Vec<UserAction> {
+        use crossterm::event::{Event, KeyEventKind};
+        self.terminal_activity = match &input {
+            ScreenInput::Terminal(Event::Key(key))
+                if !self.terminal.is_released() && key.kind != KeyEventKind::Release =>
+            {
+                Some(TerminalActivity::Key)
+            }
+            ScreenInput::Terminal(Event::Paste(_)) if !self.terminal.is_released() => {
+                Some(TerminalActivity::Key)
+            }
+            ScreenInput::Continued | ScreenInput::Resumed(_) => Some(TerminalActivity::Resume),
+            _ => None,
+        };
         let _ = self.take_flight_input_seq();
         self.sync_agents(view);
         self.sync_prompts(view, now);
@@ -8474,10 +8492,10 @@ impl<W: io::Write> TuiScreen<W> {
         }
         let flag = Arc::clone(&self.continued);
         let sender = self.sender.clone();
-        tokio::task::spawn_blocking(move || {
+        self.terminal_activity = Some(TerminalActivity::Suspend(Box::new(move || {
             let result = suspend::suspend_process(&flag);
             let _ = sender.send(ScreenInput::Resumed(result));
-        });
+        })));
         Vec::new()
     }
 }
@@ -9064,6 +9082,7 @@ fn session(
         report_session: None,
         seat_sidecar,
         expected: Arc::new(AtomicBool::new(false)),
+        terminal_activity: None,
         released: Arc::new(AtomicBool::new(false)),
         editor_failure: None,
         continued: Arc::new(AtomicBool::new(false)),
@@ -14044,6 +14063,7 @@ mod tests {
             report_session: None,
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            terminal_activity: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -14588,6 +14608,38 @@ mod tests {
             .collect();
         assert!(output.contains("seq 1 10"), "{output:?}");
         assert!(!output.contains("Arguments"), "{output:?}");
+    }
+
+    #[test]
+    fn presence_observes_terminal_activity_without_key_contents_or_releases() {
+        use crossterm::event::{Event, KeyEventKind};
+        use talaria_app::app::{Screen, TerminalActivity};
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let state = AppState::new("presence");
+        let mut input = |event| {
+            screen.input(event, &state.view(), Instant::now());
+            let activity = screen.take_terminal_activity();
+            assert!(screen.take_terminal_activity().is_none());
+            activity
+        };
+        for kind in [
+            KeyEventKind::Press,
+            KeyEventKind::Repeat,
+            KeyEventKind::Release,
+        ] {
+            let key = KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, kind);
+            let activity = input(super::ScreenInput::Terminal(Event::Key(key)));
+            assert_eq!(
+                matches!(activity, Some(TerminalActivity::Key)),
+                kind != KeyEventKind::Release
+            );
+        }
+        assert!(input(super::ScreenInput::Terminal(Event::FocusLost)).is_none());
+        assert!(matches!(
+            input(super::ScreenInput::Continued),
+            Some(TerminalActivity::Resume)
+        ));
     }
 
     #[test]
@@ -15194,6 +15246,7 @@ mod tests {
             report_session: None,
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            terminal_activity: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

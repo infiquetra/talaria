@@ -20,6 +20,20 @@ pub fn job_control_available() -> bool {
         && rustix::process::getsid(None).is_ok_and(|session| session != group)
 }
 
+/// Give the gateway a bounded chance to acknowledge away before the process
+/// stops. A silent or disconnected peer cannot hold job control indefinitely.
+pub(crate) fn after_activity(
+    reply: Option<tokio::sync::oneshot::Receiver<()>>,
+    stop: impl FnOnce() + Send + 'static,
+) {
+    tokio::spawn(async move {
+        if let Some(reply) = reply {
+            let _ = tokio::time::timeout(Duration::from_millis(150), reply).await;
+        }
+        tokio::task::spawn_blocking(stop);
+    });
+}
+
 /// Stop the process group, then wait for the resume. Blocking.
 pub fn suspend_process(continued: &AtomicBool) -> SuspendResult {
     if rustix::process::kill_current_process_group(rustix::process::Signal::TSTP).is_err() {
