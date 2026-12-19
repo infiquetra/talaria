@@ -42,6 +42,7 @@ pub mod queue;
 pub mod reply_commit;
 pub mod review_view;
 pub mod rewind;
+pub mod session_health;
 pub mod session_picker;
 pub mod side;
 pub mod status;

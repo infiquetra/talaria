@@ -49,8 +49,19 @@ pub struct OpenedSession {
 }
 
 impl OpenedSession {
+    /// Preserve an acknowledgement only when the rebuilt report is identical.
+    pub(crate) fn carry_startup_viewed_from(&mut self, old: &Self) {
+        if old.state.unread_startup_count() == 0
+            && !self.state.startup_problems().is_empty()
+            && self.state.startup_problems() == old.state.startup_problems()
+        {
+            self.state.mark_startup_viewed();
+        }
+    }
+
     /// Snapshots omit client background work and its final answer cells.
     pub(crate) fn carry_background_from(&mut self, old: &Self) {
+        self.carry_startup_viewed_from(old);
         talaria_core::background::carry_over(old.state.background(), self.state.background_mut());
         for cell in old.state.cells() {
             let Cell::Background(answer) = cell else {
@@ -91,6 +102,7 @@ impl OpenedSession {
         };
         let subscription_id = snapshot.subscription_id.clone();
         Self {
+            // The core extracts the startup report before consuming snapshot.info.
             state: SessionState::from_snapshot(snapshot),
             session_id,
             stored_session_id,

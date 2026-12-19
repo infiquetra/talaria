@@ -284,6 +284,23 @@ turn and explicit verdict, its task checklist, and its agents. The waiting reque
 the fleet queue used by Alt+A; running and queued agents come from the focused session's tree.
 The panel counts omitted items as `+N more`. Ctrl+T expands or collapses the checklist.
 
+## At session start
+
+When a session opens or resumes, the status bar shows a count such as
+`2 startup issues · F4` if Hermes reports a failed Model Context Protocol
+(MCP) server, an unavailable enabled toolset or a configuration warning.
+Press **F4** (`session_health`) in the composer to open **At session start**.
+Opening the report clears the count. Press F4 again from the composer to
+read it later. Each session has its own report, including after changing
+hosts or profiles.
+
+The report is a read-only snapshot. Use **Up**, **Down**, **Page Up** and
+**Page Down** to scroll and **Esc** to return to your draft. Use `/mcp`
+to check a server's current state. For a missing toolset, check the listed
+environment variable names in your configuration. The report omits their
+values and credential hints. Servers still connecting, tools that load
+on demand and gateway updates do not add to the count.
+
 ## Turn receipts
 
 When a live turn finishes, Talaria adds a muted line after the reply.

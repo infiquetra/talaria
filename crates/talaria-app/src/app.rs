@@ -307,6 +307,10 @@ pub enum UserAction {
     FleetAnswerEdited,
     /// Open or close the foreground subagents panel.
     ToggleAgents,
+    /// Acknowledge the startup report only for the session that opened it.
+    SessionHealthViewed {
+        source_epoch: u64,
+    },
     /// Open the foreground session's workflow run, or the run list when it has none.
     WorkflowView,
     /// A control from the subagents overlay.
@@ -9769,6 +9773,14 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             });
             workflow_command(state, run.as_deref().unwrap_or_default())
         }
+        UserAction::SessionHealthViewed { source_epoch } => {
+            if source_epoch == state.source_epoch
+                && let Some(opened) = state.opened.as_mut()
+            {
+                opened.state.mark_startup_viewed();
+            }
+            vec![AppEffect::Redraw]
+        }
         UserAction::ToggleAgents => {
             let key = foreground_row(state);
             if let Some(hub) = state.subagents.as_mut() {
@@ -16225,6 +16237,7 @@ fn opened_session(
             && old.session_id != opened.session_id
             && old.stored_session_id == opened.stored_session_id
     }) {
+        opened.carry_startup_viewed_from(old);
         let old = SessionId::new(old.session_id.clone());
         state
             .hivecode
@@ -17575,6 +17588,83 @@ pub async fn interrupt(state: &mut AppState) -> ExecuteOutcome {
         talaria_core::session::update(&mut opened.state, Event::InterruptFailed);
     }
     outcome
+}
+
+#[cfg(test)]
+mod session_health_tests {
+    use super::*;
+
+    fn snapshot(runtime: &str, warning: Option<&str>) -> OpenedSession {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/data/running_turn.json")).unwrap();
+        value["session_id"] = serde_json::json!(runtime);
+        value["info"]["config_warning"] = serde_json::json!(warning);
+        OpenedSession::from_snapshot(serde_json::from_value(value).unwrap())
+    }
+
+    #[test]
+    fn session_health_acknowledgement_stays_with_its_foreground_session() {
+        let mut state = AppState::new("fixture");
+        let count = |state: &AppState| state.view().state.unwrap().unread_startup_count();
+        let _ = opened_session(&mut state, snapshot("first", Some("Check settings")), None);
+        let source_epoch = state.source_epoch;
+        assert_eq!(count(&state), 1);
+        let _ = user_action(&mut state, UserAction::SessionHealthViewed { source_epoch });
+        assert_eq!(count(&state), 0);
+        let _ = opened_session(&mut state, snapshot("first", Some("Check settings")), None);
+        assert_eq!(
+            count(&state),
+            0,
+            "reconnect repeated an acknowledged report"
+        );
+        assert_eq!(state.view().state.unwrap().startup_problems().len(), 1);
+
+        let resumed = snapshot("new-runtime", Some("Check settings"));
+        let _ = opened_session(&mut state, resumed, None);
+        assert_eq!(
+            count(&state),
+            0,
+            "a new runtime id repeated the same report"
+        );
+        let _ = opened_session(
+            &mut state,
+            snapshot("new-runtime", Some("Changed warning")),
+            None,
+        );
+        assert_eq!(
+            count(&state),
+            1,
+            "a new report needs its own acknowledgement"
+        );
+
+        state.profile = "another".into();
+        let _ = opened_session(
+            &mut state,
+            snapshot("new-runtime", Some("Check settings")),
+            None,
+        );
+        let _ = user_action(&mut state, UserAction::SessionHealthViewed { source_epoch });
+        assert_eq!(
+            count(&state),
+            1,
+            "old acknowledgement reached the new profile"
+        );
+        let _ = opened_session(&mut state, snapshot("new-runtime", None), None);
+        assert_eq!(count(&state), 0);
+
+        forget_host_sessions(&mut state);
+        assert!(state.view().state.is_none());
+        let _ = opened_session(
+            &mut state,
+            snapshot("new-runtime", Some("Check settings")),
+            None,
+        );
+        assert_eq!(
+            count(&state),
+            1,
+            "matching ids on another host are independent"
+        );
+    }
 }
 
 #[cfg(test)]

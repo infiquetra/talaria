@@ -1236,6 +1236,8 @@ pub enum Action {
     /// In a workflow agent's session opened from the run view, go back to the session the
     /// person came from and open the run view again.
     WorkflowAgentBack,
+    /// Open the session's startup health card.
+    SessionHealth,
     /// Turn vim editing on or off. No default chord.
     ToggleVim,
 }
@@ -1269,7 +1271,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 236] = [
+    pub const ALL: [Self; 237] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1505,6 +1507,7 @@ impl Action {
         Self::McpPasteRedirect,
         Self::VoiceRecord,
         Self::WorkflowAgentBack,
+        Self::SessionHealth,
         Self::ToggleVim,
     ];
 
@@ -1746,6 +1749,7 @@ impl Action {
             Self::McpOpenLink => "mcp_open_link",
             Self::McpCopy => "mcp_copy",
             Self::McpPasteRedirect => "mcp_paste_redirect",
+            Self::SessionHealth => "session_health",
             Self::ToggleVim => "toggle_vim",
             Self::VoiceRecord => "voice_record",
             Self::WorkflowAgentBack => "workflow_agent_back",
@@ -2030,6 +2034,7 @@ impl Action {
             Self::WorkflowAgentBack => {
                 "Go back to the session you came from and open the run view again with that agent selected."
             }
+            Self::SessionHealth => "Open the session's startup health card.",
             Self::ToggleVim => "Turn Vim editing on or off in the composer.",
         }
     }
@@ -2118,6 +2123,7 @@ impl Action {
             | Self::ComposerSteer
             | Self::AgentsPanel
             | Self::WorkflowView
+            | Self::SessionHealth
             | Self::ToggleVim
             | Self::VoiceRecord => KeyContext::Composer,
             Self::AttentionNext => KeyContext::Composer,
@@ -2528,6 +2534,7 @@ impl Action {
             Self::McpOpenLink => &["o"],
             Self::McpCopy => &["c"],
             Self::McpPasteRedirect => &["p"],
+            Self::SessionHealth => &["f4"],
             Self::ToggleVim => &[],
             Self::VoiceRecord => &["alt+r"],
             Self::WorkflowAgentBack => &["left"],
@@ -3772,7 +3779,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 236);
+        assert_eq!(Action::ALL.len(), 237);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4410,6 +4417,30 @@ mod tests {
     }
 
     #[test]
+    fn session_health_opens_from_the_composer_with_a_configurable_key() {
+        let action = Action::from_config_name("session_health").expect("session health action");
+        assert_eq!(action.context(), KeyContext::Composer);
+        let f4 = Key::from(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE));
+        let f6 = Key::from(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE));
+
+        let map = KeyMap::defaults();
+        assert_eq!(map.label(action).as_deref(), Some("F4"));
+        assert_eq!(map.resolve(&f4, KeyContext::Composer), Some(action));
+        assert_eq!(map.resolve(&f4, KeyContext::Pager), None);
+
+        let (map, notices) = KeyMap::from_entries(&entries(&[("session_health", &["f6"])]));
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(map.label(action).as_deref(), Some("F6"));
+        assert_eq!(map.resolve(&f4, KeyContext::Composer), None);
+        assert_eq!(map.resolve(&f6, KeyContext::Composer), Some(action));
+
+        let (map, notices) = KeyMap::from_entries(&entries(&[("session_health", &[])]));
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(map.label(action), None);
+        assert_eq!(map.resolve(&f4, KeyContext::Composer), None);
+    }
+
+    #[test]
     fn a_fixed_key_keeps_the_default_and_reports_once() {
         let (map, notices) = KeyMap::from_entries(&entries(&[("picker_close", &["esc"])]));
         assert_eq!(notices.len(), 1);
@@ -4436,7 +4467,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 236);
+        assert_eq!(Action::ALL.len(), 237);
     }
 
     #[test]

@@ -138,6 +138,7 @@ The key acts only in a workflow agent's session opened from the run view, with a
 | Workflow view | Alt+W | Open the latest workflow run this window saw start after a Hyper-routed prompt in the foreground session, or the run list when it saw none. | `workflow_view` |
 | Attention next | Alt+A | Start with the oldest waiting background request. | `attention_next` |
 | Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
+| Session health | F4 | Open the session's startup health card. | `session_health` |
 | Toggle Vim editing | none | Turn Vim editing on or off in the composer. | `toggle_vim` |
 | Move left | Left | Move the caret left. | `move_left` |
 | Move right | Right | Move the caret right. | `move_right` |
