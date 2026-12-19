@@ -485,6 +485,7 @@ fn typed_query_ranks_by_use_inside_a_match_tier() {
             "/hyper",
             "/mcp",
             "/rewind",
+            "/second-opinion",
             "/stop",
         ]
     );

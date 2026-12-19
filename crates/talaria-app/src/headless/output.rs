@@ -13,6 +13,7 @@ pub enum RunStatus {
     Unknown,
     InputRequired,
     NotStarted,
+    BudgetExhausted,
     TimedOut,
     Interrupted,
 }
@@ -46,6 +47,8 @@ pub struct HeadlessResult {
     pub outcome: Option<String>,
     pub turn_exit_reason: Option<String>,
     pub usage: Usage,
+    /// Measured non-cache tokens across all turns of a budgeted invocation.
+    pub spent_tokens: Option<u64>,
     pub warnings: Vec<String>,
     pub error: Option<ErrorText>,
     /// A validated answer. JSON null is a successful value for some schemas.
@@ -99,10 +102,12 @@ pub fn judge(
     result: Option<&Value>,
 ) -> (RunStatus, u8) {
     if let Some((cause, point)) = stop
-        && (point != StopPoint::AfterStart
+        && (cause == StopCause::BudgetExhausted
+            || point != StopPoint::AfterStart
             || matches!(outcome, None | Some("cancelled" | "interrupted")))
     {
         return match cause {
+            StopCause::BudgetExhausted => (RunStatus::BudgetExhausted, 5),
             StopCause::Timeout => (RunStatus::TimedOut, 124),
             StopCause::Signal(1) => (RunStatus::Interrupted, 129),
             StopCause::Signal(15) => (RunStatus::Interrupted, 143),
@@ -165,6 +170,7 @@ pub fn render_json(result: &HeadlessResult) -> String {
         RunStatus::Unknown => "unknown",
         RunStatus::InputRequired => "input_required",
         RunStatus::NotStarted => "not_started",
+        RunStatus::BudgetExhausted => "budget_exhausted",
         RunStatus::TimedOut => "timed_out",
         RunStatus::Interrupted => "interrupted",
     };
@@ -189,6 +195,8 @@ pub fn render_json(result: &HeadlessResult) -> String {
         error: &'a Option<ErrorText>,
         structured: &'a Option<Value>,
         schema_errors: &'a [String],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spent_tokens: Option<u64>,
     }
     let value = ResultLine {
         kind: "result",
@@ -209,6 +217,7 @@ pub fn render_json(result: &HeadlessResult) -> String {
         error: &result.error,
         structured: &result.structured,
         schema_errors: &result.schema_errors,
+        spent_tokens: result.spent_tokens,
     };
     let mut line = serde_json::to_string(&value).expect("result fields serialize to JSON");
     line.push('\n');
@@ -332,6 +341,7 @@ mod tests {
             error: None,
             structured: None,
             schema_errors: Vec::new(),
+            spent_tokens: None,
             resume_hint: None,
         }
     }

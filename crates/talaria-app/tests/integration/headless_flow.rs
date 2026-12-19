@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use mock_gateway::{HeadlessScenario, StandaloneGateway};
 use serde_json::{Value, json};
-use talaria_app::headless::output::{HeadlessResult, render_json, render_text_stdout};
+use talaria_app::headless::output::{
+    HeadlessResult, RunStatus, render_json, render_stderr, render_text_stdout,
+};
 use talaria_app::headless::run::{
     CallReply, HeadlessEffect, HeadlessInput, HeadlessRun, StopCause, SubmitReply,
 };
@@ -126,6 +128,7 @@ fn options() -> PrintOptions {
         prompt_arg: Some("hello".to_string()),
         format: OutputFormat::Text,
         timeout: None,
+        budget_tokens: None,
         json_schema: None,
         no_correction: false,
     }
@@ -287,6 +290,115 @@ fn schema_options() -> PrintOptions {
         json_schema: Some(answer_schema()),
         format: OutputFormat::Json,
         ..options()
+    }
+}
+
+#[test]
+fn budget_counts_only_new_non_cache_tokens_and_stops_before_schema_correction() {
+    for (mode, spent) in [
+        (StartMode::Resume(Some("local-session-1".into())), 10),
+        (StartMode::Resume(Some("local-session-1".into())), 11),
+        (StartMode::Continue, 10),
+        (StartMode::New, 11),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.configure_headless(HeadlessScenario::StreamManual);
+        let mut launch = launch();
+        launch.mode = mode;
+        let (total, cache) = if matches!(launch.mode, StartMode::Resume(Some(_))) {
+            let mut snapshot = mock_gateway::recorded_resume_snapshot();
+            snapshot["prompts"] = json!([]);
+            snapshot["info"]["cwd"] = json!("/work/proj");
+            snapshot["info"]["usage"] = json!({
+                "total":1000, "cache_read":700, "prompt":900, "completion":100,
+                "input":200, "output":100, "reasoning":0, "calls":1, "model":"fixture",
+            });
+            gateway.set_resume_snapshot(snapshot);
+            (1000, 700)
+        } else if launch.mode == StartMode::Continue {
+            // The default resume snapshot has no counters. Use the mock's session.stats.
+            (30620, 18000)
+        } else {
+            (0, 0)
+        };
+        let mut options = if spent > 10 {
+            schema_options()
+        } else {
+            options()
+        };
+        options.budget_tokens = Some(10);
+        let result = gateway.block_on(async {
+            let (_tx, stops) = tokio::sync::mpsc::channel(1);
+            let run = run_headless(&launch, &options, "hello".into(), gateway.home(),
+                Instant::now(), stops, HeadlessTimings::scaled_for_tests());
+            let drive = async {
+                gateway.wait_for_request("prompt.submit", 0).await;
+                gateway.send_stream_event("message.start", "adm-1", 1, json!({})).await;
+                let usage = json!({"total_tokens":total + spent + 6, "cache_read_tokens":cache + 6});
+                for _ in 0..2 {
+                    gateway.send_stream_event("session.usage", "adm-1", 1, usage.clone()).await;
+                }
+                if spent == 10 {
+                    gateway.send_stream_event("message.complete", "adm-1", 1,
+                        json!({"admission_id":"adm-1", "outcome":"completed", "status":"complete", "text":"ok"})).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, drive).0 })
+                .await.expect("budgeted turn settled")
+        });
+        let line: Value = serde_json::from_str(&render_json(&result)).unwrap();
+        assert_eq!(line["spent_tokens"], spent, "{line}");
+        assert_eq!(
+            gateway.requests("session.stats").len(),
+            usize::from(launch.mode == StartMode::Continue)
+        );
+        assert_eq!(gateway.requests("prompt.submit").len(), 1);
+        assert!(gateway.violations().is_empty());
+        let interrupts = gateway.requests("session.interrupt");
+        if spent == 10 {
+            assert_eq!(result.status, RunStatus::Completed);
+            assert!(interrupts.is_empty());
+            assert!(result.warnings.is_empty());
+        } else {
+            assert_eq!(interrupts.len(), 1);
+            assert_eq!(interrupts[0].params["execution_generation"], 1);
+            assert_eq!(result.status, RunStatus::BudgetExhausted);
+            assert_eq!(line["status"], "budget_exhausted");
+            assert_eq!(result.exit_code, 5);
+            let diagnostic = String::from_utf8(render_stderr(&result)).unwrap();
+            assert!(diagnostic.contains("11") && diagnostic.contains("part-way"));
+        }
+    }
+}
+
+#[test]
+fn budget_without_live_usage_warns_and_checks_receipts_across_corrections() {
+    for (limit, replies, expected) in [
+        (15, &["{}"][..], RunStatus::BudgetExhausted),
+        (
+            31,
+            &["{}", r#"{"answer":42}"#][..],
+            RunStatus::BudgetExhausted,
+        ),
+        (32, &["{}", r#"{"answer":42}"#][..], RunStatus::Completed),
+    ] {
+        let result = run_schema(
+            PrintOptions {
+                budget_tokens: Some(limit),
+                ..schema_options()
+            },
+            replies,
+            None,
+        );
+        assert_eq!(result.status, expected, "{result:?}");
+        assert_eq!(result.spent_tokens, Some(16 * replies.len() as u64));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("budget could not be enforced mid-turn"))
+        );
     }
 }
 

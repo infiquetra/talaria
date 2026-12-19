@@ -1,8 +1,8 @@
 //! Commands Talaria handles itself. Issue #223. Later units append entries.
 //!
 //! A local command wins over a Hermes command of the same name: it is listed first, tagged
-//! `talaria`, and running it sends nothing to Hermes. `/help` is the one exception: with an
-//! argument it is Hermes's, see [`forwarded_to_hermes`].
+//! `talaria`, and handled by Talaria. [`forwarded_to_hermes`] delegates `/help` with an
+//! argument to Hermes.
 
 use super::parse::parse_slash_line;
 use crate::connectors::{ConnectorsOpen, ConnectorsTab};
@@ -22,6 +22,8 @@ pub enum LocalAction {
     Verbose,
     /// View a journaled workflow run.
     Workflows,
+    /// Preview a review of committed branch changes by other providers.
+    SecondOpinion,
     /// Send plain prompts to the talaria-workflows skill.
     Hivecode,
     /// Open the gateway health check.
@@ -107,6 +109,8 @@ pub enum LocalAction {
     Cron,
     /// Open the connectors and messaging overlay.
     Connectors(ConnectorsOpen),
+    /// Continue the attached session on a messaging platform.
+    Handoff,
     /// Propose configuration changes for review.
     Configure,
     /// View the shared task board.
@@ -466,6 +470,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "handoff",
+        aliases: &[],
+        summary: "Continue this session on a messaging platform",
+        args_hint: "[platform]",
+        takes_argument: true,
+        action: LocalAction::Handoff,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "configure",
         aliases: &[],
         summary: "Describe configuration changes, review them, then apply",
@@ -481,6 +494,15 @@ const BUILTIN: &[LocalCommand] = &[
         args_hint: "<run-folder>",
         takes_argument: true,
         action: LocalAction::Workflows,
+        tag: "talaria",
+    },
+    LocalCommand {
+        name: "second-opinion",
+        aliases: &[],
+        summary: "Preview a branch review by other providers",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::SecondOpinion,
         tag: "talaria",
     },
     LocalCommand {
@@ -700,10 +722,12 @@ const LISTED: &[&str] = &[
     "capabilities",
     "connectors",
     "messaging",
+    "handoff",
     "memory-settings",
     "cron",
     "kanban",
     "workflows",
+    "second-opinion",
     "hyper",
     "doctor",
     "rewind",
@@ -865,6 +889,21 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn second_opinion_is_local_and_takes_no_arguments() {
+        let table = LocalCommandTable::builtin();
+        assert!(table.listed().any(|entry| entry.name == "second-opinion"));
+        assert_eq!(
+            parse("/second-opinion"),
+            Ok((LocalAction::SecondOpinion, String::new()))
+        );
+        assert_eq!(
+            parse("/second-opinion yes"),
+            Err("/second-opinion does not take an argument.".to_owned())
+        );
+        assert_eq!(forwarded_to_hermes("/second-opinion"), None);
+    }
 
     #[test]
     fn tool_verbosity_is_a_local_command_with_a_tools_alias() {

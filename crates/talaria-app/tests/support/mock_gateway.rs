@@ -5992,7 +5992,13 @@ impl StandaloneGateway {
         F: Fn(&configure_rest::RecordedRequest) -> (u16, Value) + Send + Sync + 'static,
     {
         self.enable_configure_rest();
-        if let Some(mock) = plain(&self.configure_rest).as_ref() {
+        let mut rest = plain(&self.configure_rest);
+        if method == "GET" && path == "/api/messaging/platforms?profile=fixture" {
+            *rest = rest
+                .take()
+                .map(|mock| mock.allow_own_profile_selector("fixture"));
+        }
+        if let Some(mock) = rest.as_ref() {
             mock.set_route(method, path, handler);
         }
     }
@@ -6155,6 +6161,49 @@ impl StandaloneGateway {
     }
     pub fn doctor_http_requests(&self) -> Vec<DoctorHttpSeen> {
         plain(&self.info.doctor).http.clone()
+    }
+
+    /// Finish a scripted turn on its original socket even if a fleet poll connected later.
+    pub fn replay_on(&self, connection: u64, frames: &[Value]) {
+        let mut state = lock(&self.shared);
+        let sender = state.accepted[usize::try_from(connection - 1).unwrap()].clone();
+        for (text, meta) in replay_texts(&mut state, frames) {
+            assert!(
+                sender
+                    .send(Cmd::Send {
+                        text,
+                        meta,
+                        done: None
+                    })
+                    .is_ok()
+            );
+        }
+    }
+
+    /// Drop exactly the foreground socket with the last delivered sequence still in
+    /// the replay ring. A client resuming at that cursor has no missing events.
+    pub fn drop_session_socket(&self, connection: u64) -> (String, u64) {
+        let (sender, session, epoch, seq) = {
+            let state = lock(&self.shared);
+            (
+                state.accepted[usize::try_from(connection - 1).unwrap()].clone(),
+                state.session_id.clone(),
+                state.sess.replay_epoch.clone(),
+                state.next_seq - 1,
+            )
+        };
+        let profile = self
+            .ticket_records()
+            .into_iter()
+            .find(|t| t.purpose == "interactive")
+            .unwrap()
+            .profile_id;
+        self.set_fleet_session(&profile, json!({"id": session}));
+        self.set_fleet_ring(&profile, &session, &epoch, vec![json!({"seq": seq})], seq);
+        let (done, ack) = oneshot::channel();
+        assert!(sender.send(Cmd::Kill(done)).is_ok());
+        self.block_on(ack).expect("drop foreground socket");
+        (epoch, seq)
     }
 
     /// Run a future of the in-process mock's async API (`server_request`, `send_event`,
@@ -6406,6 +6455,7 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                 let target = line.split_whitespace().nth(1).unwrap_or("");
                 if target.starts_with("/api/config")
                     || target.starts_with("/api/model")
+                    || target == "/api/messaging/platforms?profile=fixture"
                     || target.starts_with("/api/memory")
                     || target.starts_with("/api/analytics/")
                     || target == "/api/curator"

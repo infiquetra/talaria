@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — An expected disconnect can hide a later flight error
+
+**Evidence.** The [interactive session test](../../crates/talaria-cli/tests/integration/long_session.rs#L23)
+injects an error notice after two successful reconnects. The flight summary
+identifies the first disconnect. The event stream also contains the notice.
+
+**Mechanism.** The summary reports only the first error. The test checks
+every recorded error and matches each deliberate drop to the preceding
+foreground submission and socket. It supplies successful startup replies
+for settings the mock normally refuses, so those errors need no exemption.
+
+**Generalizable rule.** Match each injected fault to its own evidence and check
+the remaining events for unrelated failures.
+
 ## 2026-12-19 — Bind terminal presence to the foreground link and its socket
 
 **Evidence.** The [socket replacement test](../../crates/hermes-client/tests/integration/connect.rs#L28)
@@ -15,6 +29,18 @@ client before yielding. The connection actor checks the generation and the
 socket's negotiated support again before writing.
 
 **Generalizable rule.** Scope pending work to both the owner of a counter and its value.
+
+## 2026-12-19 — A destination can claim a handoff while Escape is in flight
+
+**Evidence.** The [handoff cancellation test](../../crates/talaria-app/tests/integration/handoff.rs#L212)
+receives both a successful cancellation and a running handoff after the same pending notice.
+
+**Mechanism.** Hermes accepts `handoff.fail` only while the request is pending.
+The destination can claim it between the last status read and the cancellation.
+Talaria retires the outstanding poll and uses the gateway's reply to tell the user
+whether it cancelled the handoff or only stopped watching.
+
+**Generalizable rule.** Confirm cancellation from the write result before reporting it.
 
 ## 2026-12-19 — A simulated network delay can consume a pipelined request
 
@@ -41,6 +67,36 @@ and skips it when all its tools load on demand. A missing prerequisite can
 still affect the other tools in a mixed toolset.
 
 **Generalizable rule.** Compare availability at the level where the source reports each exception.
+
+## 2026-12-19 — A workflow name alone cannot identify an approved review
+
+**Evidence.** The [detached review test](../../crates/talaria-cli/tests/integration/second_opinion.rs)
+installs an edited `review-branch.js` and checks the script and private staffing
+file that reach the child process.
+
+**Mechanism.** Normal named runs prefer the installed copy. A detached runner
+also reads its staffing file again. The second opinion preview describes the
+embedded script, so the runner takes that source directly and checks the
+saved script and staffing against the approved run before admitting agents.
+
+**Generalizable rule.** Bind approval to the inputs the child will use and
+check them again when it starts.
+
+## 2026-12-19 — Count a print turn once across live updates and its receipt
+
+**Evidence.** The [print tests](../../crates/talaria-app/tests/integration/headless_flow.rs#L297)
+resume a session with 1,000 prior tokens, including 700 cache reads. Two
+identical reports of 1,016 tokens and 706 cache reads mean ten new tokens.
+The [stream test](../../crates/talaria-app/tests/integration/headless_stream.rs#L435)
+spends one more on the next turn and interrupts only that generation.
+
+**Mechanism.** Live counters cover the session. A receipt covers one turn,
+but its cache reads can still cover the session. Talaria subtracts the
+starting counters and reconciles the receipt with the live reading before
+advancing the baseline. A receipt can prevent another submission even
+when it arrives too late to stop the turn.
+
+**Generalizable rule.** Establish the scope of every counter before combining live and final reports.
 
 ## 2026-12-19 — A turn can finish between redraws
 

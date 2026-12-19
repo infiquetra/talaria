@@ -4,14 +4,14 @@
 newline. Every exit except a usage error (exit 2) produces this record. Standard
 error carries failure lines and warnings separately.
 
-All keys are present in the order below. Unknown optional values are `null`.
-The answer is `""` when empty; warnings are `[]` when absent.
+Keys appear in the order below. Unknown values are `null` except where noted.
+An empty answer is `""`. A result with no warnings has `[]`.
 
 | Key | Value |
 | --- | --- |
 | `type` | Always `"result"`. |
 | `version` | Always `1`. |
-| `status` | `completed`, `failed`, `unknown`, `input_required`, `not_started`, `timed_out`, or `interrupted`. |
+| `status` | `completed`, `failed`, `unknown`, `input_required`, `not_started`, `budget_exhausted`, `timed_out`, or `interrupted`. |
 | `exit_code` | The process exit code. |
 | `text` | The live answer, unchanged. After lost events, this may be the redacted stored answer, accompanied by a warning. |
 | `session_id` | The opened session's stored identifier, or `null`. |
@@ -27,6 +27,7 @@ The answer is `""` when empty; warnings are `[]` when absent.
 | `error` | `null` on success; otherwise an object with `what` and `next_step` strings. |
 | `structured` | The parsed answer after successful schema validation, otherwise `null`. |
 | `schema_errors` | Validation errors for the final mismatched answer, otherwise `[]`. |
+| `spent_tokens` | A nonnegative integer with the measured spending for this invocation after subtracting reported cache reads. Present only when a token budget is set and a measurement is available. |
 
 ## Check an answer against a schema
 
@@ -51,7 +52,8 @@ parsed value. A schema can accept JSON `null`, so check `status` for success.
 If a completed answer fails validation, Talaria sends the validation errors
 back to the same session for one correction. This can cost another turn.
 Pass `--no-correction` to stop after the first answer. The original timeout
-covers both turns. A stop signal or expired deadline prevents a correction.
+covers both turns, as does the token budget. A stop signal, expired deadline or
+exhausted budget prevents a correction.
 After a correction, the answer, admission identifier and usage describe the
 second turn. Duration covers the whole command. If Hermes refuses the correction,
 Talaria retains the first answer and its validation errors and exits 1. The
@@ -60,6 +62,26 @@ original prompt has already run.
 If the final answer still fails validation, the command exits 1 with status
 `failed`, `structured` set to `null` and up to ten messages in `schema_errors`.
 In text mode the rejected answer stays off standard output.
+
+## Token budget
+
+`--budget-tokens N` accepts a whole number from 1 to 18,446,744,073,709,551,615.
+The budget counts tokens spent by this invocation, including cache writes. It
+excludes reported cache reads and usage from earlier turns in a resumed
+session. It covers any schema correction and all turns in a streaming input
+run. A measured total equal to `N` can continue.
+
+When live usage goes above `N`, Talaria interrupts only the turn started by
+this invocation. The result has `status` set to `budget_exhausted`, `exit_code`
+set to 5, and an `error.what` that says Talaria requested a stop part-way
+through the turn. Inspect the session for partial work before resubmitting.
+
+If Hermes supplies no usable mid-turn usage readings, Talaria warns that it
+could not enforce the budget mid-turn. A final turn receipt can still supply
+usage for `spent_tokens`. If the receipt first shows that spending exceeded
+`N`, Talaria exits 5 with `budget_exhausted` after the turn has ended and skips
+any correction or later input turn. Warnings appear on standard error and in
+`warnings`.
 
 ## Usage and exit codes
 
@@ -70,11 +92,12 @@ integers; cost is a nonnegative number and cost status is a string. Each value
 comes only from the receipt's stored `result`. Missing or mistyped values become
 `null`, never a substituted zero. Numeric strings are not converted.
 
-Exit 0 means completed; 1 means failed or unknown; 3 means input required; 4 means
-nothing started and retry is safe; 124 means timed out. Signal exits are 129 for
+Exit 0 means completed. Exit 1 means failed or unknown. Exit 3 means input
+required. Exit 4 means nothing started and retry is safe. Exit 5 means the
+token budget was exceeded. Exit 124 means timed out. Signal exits are 129 for
 hangup, 130 for interrupt and 143 for termination. Another viewer interrupting
-the turn or withdrawing a queued prompt also produces exit 130. An unknown
-outcome must be checked before resubmitting: Talaria never automatically resends.
+the turn or withdrawing a queued prompt also produces exit 130. Check an
+unknown outcome before resubmitting. See the [exit code reference](exit-codes.md).
 
 Without `--timeout`, `talaria -p` waits as long as the turn runs; set `--timeout`
 in automated jobs. Pass `< /dev/null` when standard input is an open pipe you

@@ -14,6 +14,7 @@ const REMOTE: &str = "docs/remote-gateways.md";
 const PRIVACY: &str = "docs/privacy.md";
 const SECURITY: &str = "SECURITY.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
+const PRINT_GUIDE: &str = "docs/print-mode-in-scripts.md";
 
 const GUIDE_HEADINGS: [&str; 11] = [
     "## What Talaria is",
@@ -175,6 +176,22 @@ fn interactive_host_management_is_documented() {
     let hosts = section_until_next_h2(&keys, "## Hosts keys").expect("hosts key section");
     for term in ["Ctrl+U", "Tab", "Shift+Tab", "Enter", "Esc"] {
         assert!(hosts.contains(term), "{KEYS} does not explain {term}");
+    }
+}
+
+#[test]
+fn messaging_handoff_and_destination_summary_are_documented() {
+    let file = "docs/terminal-ui.md";
+    let doc = read(&root(), file);
+    let handoff = section_until_next_h2(&doc, "## Hand off a session to messaging")
+        .expect("messaging handoff section");
+    for term in [
+        "`/handoff`",
+        "`/handoff <platform>`",
+        "one summary turn on the destination platform",
+        "uses tokens",
+    ] {
+        assert!(handoff.contains(term), "{file} does not explain {term}");
     }
 }
 
@@ -415,35 +432,29 @@ fn privacy_explains_network_actions_storage_and_controls() {
 #[test]
 fn relative_links_and_anchors_resolve() {
     let root = root();
-    for file in [
+    let files = [
         GUIDE,
         KEYS,
         CONFIG,
         REMOTE,
         MIGRATION,
+        PRINT_GUIDE,
         PRIVACY,
         SECURITY,
         "README.md",
         "docs/00-index.md",
+        EXIT_CODES,
+        "docs/formats/print-result-v1.md",
+        "docs/formats/stream-v1.md",
         "llms.txt",
-    ] {
+    ];
+    for file in files {
         assert!(
             root.join(file).is_file(),
             "{file} does not exist: the pages and new links do not exist"
         );
     }
-    for file in [
-        GUIDE,
-        KEYS,
-        CONFIG,
-        REMOTE,
-        MIGRATION,
-        PRIVACY,
-        SECURITY,
-        "README.md",
-        "docs/00-index.md",
-        "llms.txt",
-    ] {
+    for file in files {
         let text = read(&root, file);
         let base = root.join(file).parent().unwrap().to_path_buf();
         let mut fenced = false;
@@ -1156,6 +1167,50 @@ fn workflow_list_stays_an_array_and_doctor_keeps_its_identifier() {
 
 const EXIT_CODES: &str = "docs/formats/exit-codes.md";
 
+#[test]
+fn print_mode_in_scripts_is_indexed_and_covers_the_automation_contract() {
+    let root = root();
+    let index = read(&root, "docs/00-index.md");
+    assert!(
+        link_targets_in(&index)
+            .iter()
+            .any(|target| target == "print-mode-in-scripts.md"),
+        "docs/00-index.md must link to print-mode-in-scripts.md"
+    );
+
+    let guide = read(&root, PRINT_GUIDE);
+    for term in [
+        "`--budget-tokens",
+        "`< /dev/null`",
+        "`--timeout",
+        "`--json-schema",
+        "`--remote",
+        "`budget_exhausted`",
+        "`not_started`",
+        "`spent_tokens`",
+        "formats/exit-codes.md",
+        "formats/print-result-v1.md",
+        "formats/stream-v1.md",
+    ] {
+        assert!(guide.contains(term), "print mode guide is missing {term}");
+    }
+}
+
+#[test]
+fn token_budget_exit_code_is_documented_for_print_and_stream() {
+    let table = read(&root(), EXIT_CODES);
+    for command in ["print", "stream"] {
+        assert!(
+            table
+                .lines()
+                .filter(|line| line.starts_with('|'))
+                .map(split_row)
+                .any(|cells| cells.starts_with(&[command.to_owned(), "5".to_owned()])),
+            "{EXIT_CODES} must document exit code 5 for {command}"
+        );
+    }
+}
+
 // Check the named test, not the whole source file. Exit expectations can be
 // assert_eq! arguments, values passed to a helper, or entries in a case table.
 fn exit_test_body<'a>(source: &'a str, name: &str) -> Option<&'a str> {
@@ -1350,6 +1405,16 @@ fn print_and_stream_stop_codes() {
         run::StopCause,
     };
     let stopped = |cause| judge(Some((cause, StopPoint::BeforeSubmit)), None, None, None).1;
+    assert_eq!(
+        judge(
+            Some((StopCause::BudgetExhausted, StopPoint::AfterStart)),
+            None,
+            None,
+            None,
+        )
+        .1,
+        5
+    );
     assert_eq!(stopped(StopCause::Timeout), 124);
     assert_eq!(stopped(StopCause::Signal(1)), 129);
     assert_eq!(stopped(StopCause::Signal(2)), 130);
