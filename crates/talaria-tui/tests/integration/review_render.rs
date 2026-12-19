@@ -124,6 +124,95 @@ fn contents(parser: &vt100::Parser) -> String {
     parser.screen().contents()
 }
 
+#[test]
+fn worktrees_show_sanitized_relative_folders_branches_and_goals_at_sixty_columns() {
+    use crate::view_colours_support::{at_text, full_file, resolve, text};
+    use ratatui::buffer::Buffer;
+    use talaria_core::review::model::ReviewCheckout;
+
+    let resolved = resolve(Some(&full_file()));
+    let (mut state, _) = ReviewState::open(target(), 0.0);
+    state.update(ReviewInput::Worktrees(vec![
+        ReviewCheckout {
+            path: "repo/.worktrees/a\u{1b}".into(),
+            canonical: Some("repo/.worktrees/a\u{1b}".into()),
+            branch: Some("fix/one\u{7}".into()),
+            goal: Some("Check routes\u{202e}".into()),
+        },
+        ReviewCheckout {
+            path: "/elsewhere/b".into(),
+            canonical: None,
+            branch: None,
+            goal: None,
+        },
+    ]));
+    let mut buf = Buffer::empty(Rect::new(0, 0, 60, 12));
+    resolved.draw_review(&state.view(), buf.area, &mut buf);
+    let rows = text(&buf).join("\n");
+    for (needle, token) in [
+        ("Where the agent worked", "review.header"),
+        (".worktrees/a␛", "list.row"),
+        ("fix/one␇", "dialog.muted"),
+        ("Check routes‹U+202E›", "dialog.muted"),
+        ("detached", "dialog.muted"),
+        ("outside folders Talaria may review", "dialog.warning"),
+    ] {
+        assert_eq!(
+            Some(at_text(&buf, needle).fg),
+            resolved.elements[token].fg,
+            "{needle}"
+        );
+    }
+    assert!(!rows.contains("repo/.worktrees") && !rows.contains(['\u{1b}', '\u{7}', '\u{202e}']));
+    assert!(rows.contains("Loading changes"));
+    state.update(ReviewInput::Key(ReviewKey::Top));
+    resolved.draw_review(&state.view(), buf.area, &mut buf);
+    assert_eq!(
+        Some(at_text(&buf, "Enter").fg),
+        resolved.elements["dialog.key"].fg
+    );
+    assert_eq!(
+        Some(at_text(&buf, ".worktrees/a␛").bg),
+        resolved.elements["review.selection"].bg
+    );
+}
+
+#[test]
+fn worktrees_scroll_to_the_choice_and_keep_the_active_checkout_visible() {
+    use crate::view_colours_support::text;
+    use ratatui::buffer::Buffer;
+    use talaria_core::review::model::ReviewCheckout;
+
+    let (mut state, _) = ReviewState::open(target(), 0.0);
+    let mut rows: Vec<_> = (1..=7)
+        .map(|i| ReviewCheckout {
+            path: format!("repo/lane-{i}").into(),
+            canonical: None,
+            branch: None,
+            goal: None,
+        })
+        .collect();
+    rows.push(ReviewCheckout {
+        path: "repo".into(),
+        canonical: Some("repo".into()),
+        branch: Some("main".into()),
+        goal: None,
+    });
+    state.update(ReviewInput::Worktrees(rows));
+    let mut buf = Buffer::empty(Rect::new(0, 0, 60, 12));
+    let mut draw = |state: &ReviewState| {
+        draw_review(&state.view(), &ToolTheme::default(), buf.area, &mut buf);
+        text(&buf).join("\n")
+    };
+    assert!(draw(&state).contains("* . · main"));
+    state.update(ReviewInput::Key(ReviewKey::Top));
+    let first = draw(&state);
+    assert!(first.contains("› lane-1") && first.contains("Loading changes"));
+    state.update(ReviewInput::Key(ReviewKey::Bottom));
+    let last = draw(&state);
+    assert!(last.contains("› . · main") && last.contains("7–8 of 8"));
+}
+
 /// The header names the repository path next to the session title, and a hostile
 /// path cannot inject terminal controls.
 #[test]

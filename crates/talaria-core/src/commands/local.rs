@@ -357,7 +357,7 @@ const BUILTIN: &[LocalCommand] = &[
     },
     LocalCommand {
         name: "config",
-        aliases: &[],
+        aliases: &["settings"],
         summary: "Show and change Hermes settings for this profile",
         args_hint: "[filter | key=value …]",
         takes_argument: true,

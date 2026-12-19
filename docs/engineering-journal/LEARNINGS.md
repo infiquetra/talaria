@@ -31,6 +31,21 @@ access and detaches the empty session if cancellation arrived during creation.
 **Generalizable rule.** When skipping a local check, preserve any cancellation
 point between receiving a reply and sending the next request.
 
+## 2026-12-19 — A file listing can arrive after switching checkouts
+
+**Evidence.** The [checkout switch test](../../crates/talaria-app/tests/integration/review_locate.rs#L174)
+holds a completed refresh from the main checkout until the review has opened
+a linked worktree. The [reopen test](../../crates/talaria-app/tests/integration/review_locate.rs#L290)
+delivers a delayed checkout list after reopening the same session.
+
+**Mechanism.** Both checkouts can have the same session, file names and
+review scope. The [review service](../../crates/talaria-app/src/review/service.rs)
+tags replies with a generation that changes whenever a review opens or
+switches folders. This keeps old results out of the new review.
+
+**Generalizable rule.** Bind asynchronous results to the specific view
+that requested them when several views can share the same identifiers.
+
 ## 2026-12-19 — Markdown can hide repeated link definitions in a skill preview
 
 **Evidence.** The [capabilities tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
@@ -47,6 +62,24 @@ code blocks as already visible. Drawing and scroll calculations share the
 
 **Generalizable rule.** When readers need to inspect source, test what the parser
 omits with repeated labels and with the same syntax inside code.
+
+## 2026-12-19 — Cancelling a host switch must leave the current session attached
+
+**Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs#L29476)
+recorded a detach on the previous gateway before the application received the
+new session. The [retry test](../../crates/talaria-app/src/app.rs#L29370)
+also found that pressing Esc left the application busy.
+
+**Mechanism.** The worker used to open the destination and detach the old
+session in one task. The application now checks the request number before
+starting a delayed dial and again when the result arrives. Only an accepted
+result retires the old link and changes which model catalog the picker reads.
+A cancelled attempt detaches its own candidate and closes that connection.
+
+The debug attachment test overflowed on a nested acknowledgement. The fix reduced each `apply` frame from 929,448 to 773,736 bytes on Linux.
+Keep large `AppMessage` and `AppEffect` payloads boxed through dispatch and [build working copies outside the dispatch frame](../../crates/talaria-app/src/app.rs#L11358).
+
+**Generalizable rule.** Keep the current session until the application accepts its replacement.
 
 ## 2026-12-19 — Wait for the transition that a test checks
 
@@ -84,6 +117,21 @@ The parent now forwards an explicit `--local` to the child. The profile
 selects a persona on the chosen gateway.
 
 **Generalizable rule.** Check the child's result when a launch option must survive detachment.
+
+## 2026-12-19 — Settings aliases need the same history protection
+
+**Evidence.** The [command test](../../crates/talaria-app/tests/integration/commands_mock.rs#L84)
+found that the composer kept a secret assignment under `/settings` while
+excluding the same assignment under `/config`. It checks both the composer
+and the saved history file.
+
+**Mechanism.** Talaria records prompt history before command dispatch. A
+literal prefix check missed aliases and mixed case. The [history guard](../../crates/talaria-core/src/settings/command.rs#L38)
+now looks up the command in the same table as dispatch. Both paths check the
+arguments for secret keys before parsing quotes.
+
+**Generalizable rule.** Resolve aliases before deciding which command arguments
+can enter history.
 
 ## 2026-12-16 — A hidden border still reserves space
 
@@ -233,6 +281,23 @@ keeping each credential's limits separate.
 
 **Generalizable rule.** Establish which account a session uses before
 attaching balances or interpreting percentages.
+
+### 2026-12-19 — Quota reset times can span a clock change
+
+**Evidence.** The [usage tests](../../crates/talaria-core/tests/integration/context_usage.rs)
+cover two resets one hour apart that display as 01:30 and 03:30 when the
+offset changes. In an unoptimized build, processing 80,000 mixed lines took
+3.035 seconds before the change and 2.92 milliseconds with the line limit
+and hash indexes on the same machine.
+
+**Mechanism.** Scanning all prior rows for each incoming line made the
+work grow quadratically. The report now indexes the ordered rows and reads
+at most 1,024 lines per list. The [context service](../../crates/talaria-app/src/context.rs)
+resolves the first 64 distinct resets on a blocking worker because each
+lookup can start a system process. Only the displayed timestamp needs the local offset.
+The countdown uses elapsed seconds and gateway prose stays intact.
+
+**Generalizable rule.** Bound work per reply and resolve local time at the instant being displayed.
 
 ## 2026-12-16 — Two gateways can assign the same session identifier
 

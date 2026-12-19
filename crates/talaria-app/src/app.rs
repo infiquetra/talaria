@@ -2113,6 +2113,14 @@ impl AppState {
         remote_target: Option<RemoteTarget>,
     ) {
         let remote = !matches!(target, HostTarget::Local);
+        if remote
+            && matches!(
+                self.review_origin,
+                Some(ReviewOrigin::Changes | ReviewOrigin::Fleet)
+            )
+        {
+            close_review(self);
+        }
         self.profiles_host_epoch = self.profiles_host_epoch.wrapping_add(1);
         self.set_display_name(None);
         self.fleet_enabled = !remote && self.local_fleet.is_some();
@@ -2658,6 +2666,11 @@ pub enum AppMessage {
     LaunchTick(u64),
     /// A review effect's result.
     Review(talaria_core::review::ReviewInput),
+    /// A reply for one specific checkout of the foreground session.
+    ChangesReply {
+        generation: u64,
+        input: talaria_core::review::ReviewInput,
+    },
     /// A notice from a review action that has no state input, such as the browser failing.
     ReviewNotice(String),
     /// A review's folder was looked up.
@@ -2801,7 +2814,10 @@ pub enum AppMessage {
     /// One input for the session picker (#231).
     Picker(talaria_core::directory::state::PickerInput),
     /// A host switch carries its unopened event stream until the application installs it.
-    HostSwitched(Result<Box<Ready>, String>),
+    HostSwitched {
+        generation: u64,
+        result: Result<Box<Ready>, String>,
+    },
     /// A switch finished.
     Switched {
         outcome: SwitchOutcome,
@@ -3266,6 +3282,10 @@ pub enum AppEffect {
         session_id: String,
         typed: String,
     },
+    /// Check whether Hermes suppresses routine tool receipts.
+    CheckToolProgress {
+        request_id: u64,
+    },
     /// `commands.catalog`, after `after`.
     FetchCatalog {
         request_id: u64,
@@ -3292,6 +3312,8 @@ pub enum AppEffect {
     /// Start a new session on another profile, then let go of the foreground session.
     StartInProfile {
         profile: String,
+        /// A host dial may still be waiting for the skin restore when Esc cancels it.
+        host_generation: Option<u64>,
         /// `None` lets the gateway choose: a remote gateway without a reported folder.
         cwd: Option<PathBuf>,
     },
@@ -3331,6 +3353,10 @@ pub enum AppEffect {
     },
     /// Close a link a switch replaced.
     CloseLink(Link),
+    /// Detach the previous foreground and close its link in order, off the event loop.
+    RetireHost(Box<AppState>),
+    /// An abandoned candidate never became the foreground.
+    DiscardHost(Box<Ready>),
     /// Bind the services that hold a client to the link a switch installed.
     BindLinkServices,
     /// Stop or start the local fleet as the foreground moves between hosts.
@@ -4857,6 +4883,17 @@ fn connectors_input(
 /// A session or profile switch, whichever path starts it, first closes an open `/theme` or
 /// `/skin` selector and waits for any skin write in flight.
 pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
+    // Reject late results before even the change-of-session bookkeeping runs.
+    if let AppMessage::HostSwitched { generation, .. } = &message
+        && state.host_dial(*generation).is_none()
+    {
+        return match message {
+            AppMessage::HostSwitched {
+                result: Ok(ready), ..
+            } => vec![AppEffect::DiscardHost(ready)],
+            _ => Vec::new(),
+        };
+    }
     let epoch = state.permissions_epoch;
     let disconnected = matches!(
         &message,
@@ -4916,7 +4953,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.state.background().version());
     let mut snapshot = attention_snapshot(state);
-    let changing_host = matches!(&message, AppMessage::HostSwitched(Ok(_)));
+    let changing_host = matches!(&message, AppMessage::HostSwitched { result: Ok(_), .. });
     let previous_session = state
         .opened
         .as_ref()
@@ -5100,6 +5137,22 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         } => {
             if generation != state.settings_generation || profile != state.profile {
                 return Vec::new();
+            }
+            // Settings discovers a local service. Its replies cannot describe a remote link.
+            if !state.remote_gateway
+                && state.settings.is_open()
+                && let Some(commands) = &mut state.command_service
+            {
+                use talaria_core::settings::SettingsInput;
+                let progress = commands.tool_progress(state.connection_generation);
+                match &input {
+                    SettingsInput::Loaded(snapshot) if snapshot.profile == profile => {
+                        progress.refresh(Some(&snapshot.effective));
+                    }
+                    SettingsInput::ReadBack { effective, .. } => progress.refresh(Some(effective)),
+                    SettingsInput::Written(_) => progress.refresh(None),
+                    _ => {}
+                }
             }
             if let Some(service) = service {
                 state.settings_service = Some(service);
@@ -5537,9 +5590,33 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 Vec::new()
             }
         }
+        AppMessage::ChangesReply { generation, input } => {
+            redraw = false;
+            let current = !state.remote_gateway
+                && state.review_origin == Some(ReviewOrigin::Changes)
+                && state.review_service.as_ref().is_some_and(|service| {
+                    service.changes_generation() == Some(generation)
+                        && service.state().and_then(|s| s.target().session.as_ref())
+                            == foreground_row(state).as_ref()
+                });
+            if current {
+                review_input(state, input)
+            } else {
+                Vec::new()
+            }
+        }
         AppMessage::Review(input) => {
             redraw = false;
-            review_input(state, input)
+            // An outstanding fleet or workflow read cannot populate /changes.
+            if state
+                .review_service
+                .as_ref()
+                .is_some_and(|s| s.changes_generation().is_some())
+            {
+                Vec::new()
+            } else {
+                review_input(state, input)
+            }
         }
         AppMessage::ReviewNotice(text) => {
             redraw = false;
@@ -6000,6 +6077,22 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::ForegroundKey(action) => foreground_key(state, action),
         AppMessage::Commands(CommandReply::Commands(input)) => commands_input(state, input),
+        AppMessage::Commands(CommandReply::ToolProgress {
+            request_id,
+            disabled,
+        }) => {
+            if let Some(commands) = &mut state.command_service
+                && commands
+                    .tool_progress(state.connection_generation)
+                    .accept(request_id, disabled)
+                && state.link_state == LinkView::Connected
+                && state.layout.tool_verbosity.shows_routine_receipts()
+            {
+                vec![notice_lines(TOOL_PROGRESS_OFF)]
+            } else {
+                Vec::new()
+            }
+        }
         AppMessage::Commands(CommandReply::Palette(input)) => {
             let (effects, _) = palette(state, input);
             effects
@@ -6355,7 +6448,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 SessionCleared::Skipped => Vec::new(),
             }
         }
-        AppMessage::HostSwitched(result) => host_switched(state, result),
+        AppMessage::HostSwitched { result, .. } => host_switched(state, result),
         AppMessage::Switched {
             outcome,
             install,
@@ -7820,6 +7913,9 @@ fn configure_command(state: &mut AppState, request: String, typed: String) -> Ve
     )
 }
 
+const TOOL_PROGRESS_OFF: &str =
+    "Gateway display.tool_progress is off. Enable routine tool updates in /settings.";
+
 fn settings_input(
     state: &mut AppState,
     input: talaria_core::settings::SettingsInput,
@@ -8131,6 +8227,81 @@ mod configure_wiring_tests {
 mod settings_wiring_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn verbose_uses_current_settings_and_ignores_late_replies() {
+        use talaria_core::settings::{ConfigSchemaView, SettingsInput, SettingsSnapshot};
+        let (parts, _peer) = test_peer::Peer::pair().await;
+        let (client, _events) = hermes_client::Client::start(parts);
+        let mut state = AppState::new("verbose-settings");
+        state.link_state = LinkView::Connected;
+        state.command_service = Some(CommandService::new(client));
+        let effects = submit(&mut state, "/verbose full".into());
+        let [
+            AppEffect::CommitLines(_),
+            AppEffect::Redraw,
+            AppEffect::CheckToolProgress { request_id },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(
+            state.view().layout.tool_verbosity,
+            talaria_core::layout::ToolVerbosity::Full
+        );
+        let late = || {
+            AppMessage::Commands(CommandReply::ToolProgress {
+                request_id: *request_id,
+                disabled: Some(true),
+            })
+        };
+        let check_late_reply = |state: &mut AppState| {
+            let effects = update(state, late());
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| matches!(effect, AppEffect::Redraw)),
+                "{effects:?}"
+            );
+        };
+        submit(&mut state, "/settings".into());
+        let profile = state.profile.clone();
+        let generation = state.settings_generation;
+        update(
+            &mut state,
+            AppMessage::Settings {
+                generation,
+                profile: profile.clone(),
+                service: None,
+                input: SettingsInput::Loaded(SettingsSnapshot {
+                    profile,
+                    schema: ConfigSchemaView {
+                        fields: vec![],
+                        category_order: vec![],
+                    },
+                    effective: json!({"display":{"tool_progress":"all"}}),
+                    raw: json!({}),
+                    defaults: json!({}),
+                }),
+            },
+        );
+        assert_eq!(
+            state.settings.view().screen,
+            talaria_core::settings::Screen::Browsing
+        );
+        check_late_reply(&mut state);
+        assert!(
+            matches!(submit(&mut state, "/verbose compact".into()).as_slice(),
+            [AppEffect::CommitLines(lines), AppEffect::Redraw] if lines.len() == 1)
+        );
+        state.connection_generation += 1;
+        assert!(
+            submit(&mut state, "/verbose full".into())
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::CheckToolProgress { .. }))
+        );
+        check_late_reply(&mut state);
+    }
+
     #[test]
     fn sensitive_submission_forgets_exact_line_without_loading() {
         let mut state = AppState::new("settings-history");
@@ -8428,12 +8599,27 @@ fn local_effect(
                         "off (hide routine successes when approvals are confirmed on)"
                     }
                 };
-                vec![
+                let mut effects = vec![
                     notice_lines(&format!(
                         "Talaria tool display: {display}. Existing native scrollback keeps its display."
                     )),
                     AppEffect::Redraw,
-                ]
+                ];
+                if verbosity.shows_routine_receipts() && state.link_state == LinkView::Connected {
+                    let request_id = state.next_op();
+                    if let Some(commands) = &mut state.command_service {
+                        let progress = commands.tool_progress(state.connection_generation);
+                        match progress.disabled {
+                            Some(true) => effects.push(notice_lines(TOOL_PROGRESS_OFF)),
+                            None if progress.pending.is_none() => {
+                                progress.pending = Some(request_id);
+                                effects.push(AppEffect::CheckToolProgress { request_id });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                effects
             }
             Err(notice) => vec![notice_lines(&notice)],
         };
@@ -9473,6 +9659,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let mut effects = vec![AppEffect::Redraw];
             if let Some(job) = state.hosts.input(input, active) {
                 effects.push(AppEffect::Hosts(job));
+            }
+            if state.hosts.overlay.is_none() && state.pending_host.take().is_some() {
+                state.finish_switch();
             }
             effects
         }
@@ -11329,6 +11518,19 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
 }
 
 impl AppState {
+    // apply can re-enter for a draft acknowledgement. Keep the working copy and
+    // its construction out of every dispatch frame, including unrelated events.
+    #[inline(never)]
+    fn boxed_working_copy(&self) -> Box<Self> {
+        Box::new(self.working_copy())
+    }
+
+    fn host_dial(&self, generation: u64) -> Option<&HostSwitch> {
+        self.pending_host
+            .as_deref()
+            .filter(|host| host.generation == generation)
+    }
+
     fn start_switch(&mut self, operation: SessionOperation) {
         self.switching = true;
         self.session_action = true;
@@ -11412,7 +11614,11 @@ fn begin_profile_start(state: &mut AppState, profile: String) -> Vec<AppEffect> 
         profile: profile.clone(),
         session_id: String::new(),
     });
-    vec![AppEffect::StartInProfile { profile, cwd }]
+    vec![AppEffect::StartInProfile {
+        profile,
+        cwd,
+        host_generation: None,
+    }]
 }
 
 /// A host switch is a fresh profile start. Keep the destination out of the live binding until
@@ -11448,7 +11654,8 @@ fn begin_host_switch(
     if let Some(text) = refusal {
         return host_switch_finished(state, Err(text.into()));
     }
-    let request = match HostSwitch::new(state, target, profiles, cwd) {
+    let generation = state.next_op();
+    let request = match HostSwitch::new(state, generation, target, profiles, cwd) {
         Ok(request) => request,
         Err(text) => return host_switch_finished(state, Err(text)),
     };
@@ -11461,7 +11668,11 @@ fn begin_host_switch(
         request.target.alias().unwrap_or("local"),
     ))));
     state.pending_host = Some(Box::new(request));
-    vec![AppEffect::StartInProfile { profile, cwd }]
+    vec![AppEffect::StartInProfile {
+        profile,
+        cwd,
+        host_generation: Some(generation),
+    }]
 }
 
 fn update_host_resume_hint(
@@ -11602,12 +11813,55 @@ fn forget_host_sessions(state: &mut AppState) {
     state.subagents = None;
 }
 
+// Construct the switch and teardown futures only on the paths that need them.
+#[inline(never)]
+fn spawn_profile_start(
+    executor: &Executor,
+    state: &AppState,
+    profile: String,
+    cwd: Option<PathBuf>,
+    host_generation: Option<u64>,
+) {
+    if let Some(generation) = host_generation {
+        let Some(host) = state.host_dial(generation) else {
+            return;
+        };
+        let host = Box::new(host.clone());
+        executor.send_later(async move {
+            AppMessage::HostSwitched {
+                generation,
+                result: host.open().await,
+            }
+        });
+    } else {
+        let mut copy = state.boxed_working_copy();
+        executor.send_later(async move {
+            let outcome = crate::switch::start_in_profile(&mut copy, profile, cwd).await;
+            AppMessage::Switched {
+                outcome,
+                install: copy.into_install(),
+                reason: None,
+            }
+        });
+    }
+}
+
+#[inline(never)]
+fn spawn_retire_host(executor: &Executor, mut previous: Box<AppState>) {
+    executor.spawn(async move {
+        quit(&mut previous).await;
+    });
+}
+
+#[inline(never)]
+async fn discard_host(ready: Box<Ready>) {
+    ready.service.detach(&ready.opened).await;
+    ready.connection.link.close().await;
+}
+
 fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Vec<AppEffect> {
     let Some(request) = state.pending_host.take() else {
-        return result.map_or_else(
-            |_| Vec::new(),
-            |ready| vec![AppEffect::CloseLink(ready.connection.link)],
-        );
+        return result.map_or_else(|_| Vec::new(), |ready| vec![AppEffect::DiscardHost(ready)]);
     };
     state.finish_switch();
     let ready = match result {
@@ -11623,7 +11877,14 @@ fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Ve
         remote,
         ..
     } = ready.connection;
-    let mut effects = vec![AppEffect::CloseSide, AppEffect::BindHostServices];
+    // Transfer the old link with its session so install_session cannot close it before detach.
+    let mut previous = state.boxed_working_copy();
+    previous.link = state.link.take();
+    let mut effects = vec![
+        AppEffect::RetireHost(previous),
+        AppEffect::CloseSide,
+        AppEffect::BindHostServices,
+    ];
     let owners: Vec<_> = state
         .retained_sessions
         .keys()
@@ -11644,6 +11905,7 @@ fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Ve
     state.gateway_version = gateway_version;
     state.launch = Some(request.launch);
     // Every guard, including the model service's local-cache guard, must see the new host.
+    state.model_service = None;
     state.set_host_target(request.target, None, remote);
     let skin = describe
         .skin
@@ -12876,16 +13138,14 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
     }
-    if talaria_core::settings::is_secret_config_line(&text) {
-        let args = text
-            .trim_start()
-            .strip_prefix("/config")
-            .unwrap_or_default()
-            .to_owned();
+    if let Some(args) = talaria_core::settings::secret_config_args(&text) {
         let profile = state.profile.clone();
         return settings_input(
             state,
-            talaria_core::settings::SettingsInput::Command { profile, args },
+            talaria_core::settings::SettingsInput::Command {
+                profile,
+                args: args.to_owned(),
+            },
             Some(text),
         );
     }
@@ -15842,6 +16102,9 @@ fn opened_session(
         .take()
         .unwrap_or_else(|| state.profile.clone());
     let same_session = old_profile == state.profile && is_open_session(state, &opened.session_id);
+    if !same_session && state.review_origin == Some(ReviewOrigin::Changes) {
+        background.extend(close_review(state));
+    }
     // A reconnect may reopen the same stored session under a new runtime id.
     if let Some(old) = state.opened.as_ref().filter(|old| {
         old_profile == state.profile
@@ -21695,6 +21958,11 @@ fn apply<S: Screen>(
                     AppMessage::CommandDone { typed, outcome }
                 });
             }
+            AppEffect::CheckToolProgress { request_id } => {
+                if let Some(commands) = &state.command_service {
+                    commands.start_tool_progress_check(request_id);
+                }
+            }
             AppEffect::FetchCatalog {
                 request_id,
                 session_id,
@@ -21802,22 +22070,11 @@ fn apply<S: Screen>(
                     }
                 });
             }
-            AppEffect::StartInProfile { profile, cwd } => {
-                let mut copy = state.working_copy();
-                let host = state.pending_host.clone();
-                executor.send_later(async move {
-                    if let Some(host) = host {
-                        return AppMessage::HostSwitched(host.open(&mut copy).await);
-                    }
-                    let outcome = crate::switch::start_in_profile(&mut copy, profile, cwd).await;
-                    let install = copy.into_install();
-                    AppMessage::Switched {
-                        outcome,
-                        install,
-                        reason: None,
-                    }
-                });
-            }
+            AppEffect::StartInProfile {
+                profile,
+                cwd,
+                host_generation,
+            } => spawn_profile_start(executor, state, profile, cwd, host_generation),
             AppEffect::ClearSession { skip_detach, cwd } => {
                 let mut copy = state.working_copy();
                 executor.send_later(async move {
@@ -21975,6 +22232,8 @@ fn apply<S: Screen>(
             AppEffect::CloseLink(link) => {
                 executor.spawn(async move { link.close().await });
             }
+            AppEffect::RetireHost(previous) => spawn_retire_host(executor, previous),
+            AppEffect::DiscardHost(ready) => executor.spawn(discard_host(ready)),
             AppEffect::BindLinkServices => bind_link_services(state, executor),
             AppEffect::BindHostServices => {
                 if let Some(service) = state.configure_service.take() {
@@ -22030,11 +22289,16 @@ fn apply<S: Screen>(
                 }
             }
             AppEffect::Review(effect) => {
-                if let Some(service) = &state.review_service {
+                if !state.remote_gateway
+                    && let Some(service) = &state.review_service
+                {
                     service.execute(effect, executor.sender.clone());
                 }
             }
             AppEffect::ReviewLocate { row, origin } => {
+                if state.remote_gateway {
+                    continue;
+                }
                 let job = review_locate_job(state, row, origin);
                 let sender = executor.sender.clone();
                 executor.spawn(async move {
@@ -24813,7 +25077,10 @@ fn review_notice(state: &mut AppState, text: String) -> Vec<AppEffect> {
 
 /// `/changes`: review the foreground session's folder.
 fn changes_command(state: &mut AppState) -> Vec<AppEffect> {
-    match fleet_foreground_key(state) {
+    if state.remote_gateway {
+        return notice_effect(state, "Reviewing changes requires a local gateway.".into());
+    }
+    match foreground_row(state) {
         Some(row) => vec![AppEffect::ReviewLocate {
             row,
             origin: ReviewOrigin::Changes,
@@ -24829,7 +25096,7 @@ fn review_tick(state: &mut AppState) -> Vec<AppEffect> {
     if let Some(pr) = state
         .review_pr
         .as_ref()
-        .filter(|_| !review_of_run_worktree(state))
+        .filter(|_| !state.remote_gateway && !review_of_run_worktree(state))
     {
         pr.tick();
     }
@@ -24904,6 +25171,9 @@ fn review_located(
     info: Option<Result<crate::review::SessionInfoReply, crate::review::SessionInfoError>>,
 ) -> Vec<AppEffect> {
     use talaria_core::review::ReviewInput;
+    if state.remote_gateway {
+        return Vec::new();
+    }
     let target = match located {
         crate::review::Located::Found(target) => target,
         crate::review::Located::NotFound(text) => {
@@ -24920,6 +25190,12 @@ fn review_located(
             return review_notice(state, text);
         }
     };
+    if origin == ReviewOrigin::Changes
+        && target.session.is_some()
+        && target.session != foreground_row(state)
+    {
+        return Vec::new();
+    }
     // The person closed the results screen while the folder was being looked up.
     if origin == ReviewOrigin::WorkflowResults && state.workflow_results.is_none() {
         return Vec::new();
@@ -24942,6 +25218,7 @@ fn review_located(
     }
     let working = review_working(state, target.session.as_ref());
     let has_session = target.session.is_some();
+    let changes_client = state.service.as_ref().and_then(|s| s.client()).cloned();
     let now = review_now(state);
     if state.review_service.is_none() {
         state.review_service = Some(
@@ -24958,6 +25235,15 @@ fn review_located(
     };
     let mut effects = if read_only {
         service.open_read_only(target, now)
+    } else if origin == ReviewOrigin::Changes
+        && has_session
+        && let Some(client) = changes_client
+    {
+        let roots = review_roots(
+            &state.review_repos,
+            std::slice::from_ref(&state.launch_folder),
+        );
+        service.open_changes(target, now, client, roots)
     } else {
         service.open(target, now)
     };
@@ -25022,30 +25308,30 @@ fn review_locate_job(state: &AppState, row: RowKey, origin: ReviewOrigin) -> Rev
         origin,
         roots: state.review_repos.clone(),
         folders,
-        foreground: fleet_foreground_key(state).map(|key| (key, foreground_cwd)),
+        foreground: foreground_row(state).map(|key| (key, foreground_cwd)),
         home: state.hermes_home.clone(),
         profile: state.profile.clone(),
     }
+}
+
+/// Discovery and switching have exactly the same operator-selected roots.
+fn review_roots(roots: &[PathBuf], folders: &[PathBuf]) -> crate::review::KnownRepos {
+    let mut known = crate::review::KnownRepos::new();
+    for folder in roots.iter().chain(folders) {
+        if !folder.as_os_str().is_empty() {
+            known.insert_explicit(folder.clone());
+        }
+    }
+    known
 }
 
 impl ReviewLocateJob {
     /// Find the folder: the worktree record, then the foreground's own folder, then
     /// `session.info`, which also decides whether the session can draft.
     async fn run(self) -> AppMessage {
-        use crate::review::{
-            KnownRepos, LinkInfoSource, LocateContext, Located, SessionInfoSource,
-        };
+        use crate::review::{LinkInfoSource, LocateContext, Located, SessionInfoSource};
         let git = crate::worktree::GitRunner::from_env();
-        let mut known = KnownRepos::new();
-        for root in self.roots {
-            known.insert_explicit(root);
-        }
-        for folder in &self.folders {
-            if folder.as_os_str().is_empty() {
-                continue;
-            }
-            known.insert_explicit(folder.clone());
-        }
+        let known = review_roots(&self.roots, &self.folders);
         let source = LinkInfoSource::new(self.home, self.profile);
         let ctx = LocateContext {
             git: &git,
@@ -27325,7 +27611,7 @@ mod profiles_action_tests {
         assert!(
             effects.iter().any(|effect| matches!(
                 effect,
-                AppEffect::StartInProfile { profile, cwd }
+                AppEffect::StartInProfile { profile, cwd, .. }
                     if profile == "default" && cwd.as_deref() == Some(Path::new("/work"))
             )),
             "the start runs on default in the session's folder"
@@ -29285,6 +29571,112 @@ mod host_switch_tests {
     }
 
     #[test]
+    fn hosts_busy_escape_keeps_the_foreground_even_when_a_cancelled_dial_finishes_during_retry() {
+        use talaria_core::hosts::{Host, Hosts, Input};
+        let homes = [(); 2].map(|_| tempfile::tempdir().unwrap());
+        let [local, candidate] = homes
+            .each_ref()
+            .map(|dir| StandaloneGateway::start(dir.path()));
+        local.block_on(async {
+            let mut state = AppState::new_boxed("cancel".into());
+            state.hermes_home = local.home().to_owned();
+            state.launch = Some(launch(local.home()));
+            let ready = connect_and_open(
+                launch(local.home()),
+                state.hermes_home.clone(),
+                "cancel".into(),
+                None,
+            )
+            .await
+            .unwrap();
+            state.set_session_service(ready.service, ready.connection.link);
+            let _ = opened_session(&mut state, ready.opened, None);
+            let (sender, _rx) = mpsc::unbounded_channel();
+            bind_link_services(&mut state, &Executor::new(sender));
+            let original_models = state.model_service.clone().unwrap();
+            let original = state.opened.as_ref().unwrap().session_id.clone();
+            let epoch = state.link_epoch.load(Ordering::SeqCst);
+            let busy = || {
+                let mut hosts = Hosts::new(vec![Host::default()]);
+                hosts.input(Input::Connect);
+                hosts
+            };
+            state.hosts.overlay = Some(busy());
+            let held = begin_host_switch(
+                &mut state,
+                remote(local.home(), "first"),
+                (None, None),
+                None,
+            );
+            let request = state.pending_host.clone().unwrap();
+            let generation = request.generation;
+            assert!(matches!(
+                held.as_slice(),
+                [AppEffect::StartInProfile { host_generation: Some(id), .. }] if *id == generation
+            ));
+            let connection = ConnectionService::open(&request.launch, candidate.home(), None)
+                .await
+                .unwrap();
+            let client = connection.link.client();
+            let ready = request.open_on(connection).await.unwrap();
+            update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Hosts(Input::Back)),
+            );
+            assert!(state.hosts.overlay.is_none());
+            assert!(!state.switching && !state.session_action && state.operation.is_none());
+            assert!(state.pending_host.is_none());
+            assert!(local.requests("session.detach").is_empty());
+
+            state.hosts.overlay = Some(busy());
+            begin_host_switch(
+                &mut state,
+                remote(local.home(), "retry"),
+                (None, None),
+                None,
+            );
+            // A start held by skin restoration cannot pick up the retry's destination.
+            assert!(state.host_dial(generation).is_none());
+            let failure = AppMessage::HostSwitched {
+                generation,
+                result: Err("late".into()),
+            };
+            assert!(update(&mut state, failure).is_empty());
+            let success = AppMessage::HostSwitched {
+                generation,
+                result: Ok(ready),
+            };
+            let mut effects = update(&mut state, success);
+            let Some(AppEffect::DiscardHost(stale)) = effects.pop() else {
+                panic!("missing candidate cleanup")
+            };
+            assert!(effects.is_empty());
+            discard_host(stale).await;
+            assert_eq!(candidate.requests("session.detach").len(), 1);
+            assert!(
+                client
+                    .call_raw("runtime.describe", json!({}), Default::default())
+                    .await
+                    .is_err()
+            );
+            assert!(state.switching && state.session_action);
+            assert_eq!(
+                state.pending_host.as_ref().unwrap().target.alias(),
+                Some("retry")
+            );
+            assert_eq!(state.current_host_alias(), None);
+            assert_eq!(state.opened.as_ref().unwrap().session_id, original);
+            assert!(Arc::ptr_eq(
+                &original_models,
+                state.model_service.as_ref().unwrap()
+            ));
+            assert_eq!(state.link_epoch.load(Ordering::SeqCst), epoch);
+            assert!(local.requests("session.detach").is_empty());
+            state.link.take().unwrap().close().await;
+        });
+    }
+
+    #[test]
     fn live_host_switch_opens_target_host_before_detaching_previous_session_and_rolls_back_on_dial_failure()
      {
         let homes = [(); 3].map(|_| tempfile::tempdir().unwrap());
@@ -29327,9 +29719,15 @@ mod host_switch_tests {
                 .await
                 .unwrap();
             let client = candidate.link.client();
-            let refusal = request.open_on(&mut state.working_copy(), candidate).await;
+            let refusal = request.open_on(candidate).await;
             assert!(refusal.is_err());
-            update(&mut state, AppMessage::HostSwitched(refusal));
+            update(
+                &mut state,
+                AppMessage::HostSwitched {
+                    generation: request.generation,
+                    result: refusal,
+                },
+            );
             assert!(local.requests("session.detach").is_empty());
             assert!(
                 client
@@ -29355,6 +29753,13 @@ mod host_switch_tests {
                     None,
                 ),
                 (None, &local, (None, None), "default", None),
+                (
+                    Some("first"),
+                    &first,
+                    (Some("fixture".to_owned()), None),
+                    "fixture",
+                    Some("/srv/project"),
+                ),
             ] {
                 let old_alias = state.current_host_alias().map(str::to_owned);
                 let old_worker = state.client_voice_worker.clone().unwrap();
@@ -29364,9 +29769,15 @@ mod host_switch_tests {
                 let failed = remote(local.home(), "unsigned");
                 begin_host_switch(&mut state, failed, (None, None), None);
                 let request = state.pending_host.as_ref().unwrap().clone();
-                let error = request.open(&mut state.working_copy()).await.err().unwrap();
+                let error = request.open().await.err().unwrap();
                 assert!(error.contains("Press l to sign in"), "{error}");
-                update(&mut state, AppMessage::HostSwitched(Err(error)));
+                update(
+                    &mut state,
+                    AppMessage::HostSwitched {
+                        generation: request.generation,
+                        result: Err(error),
+                    },
+                );
                 assert_eq!(previous.requests("session.detach").len(), detaches);
                 assert_eq!(state.current_host_alias(), old_alias.as_deref());
                 assert_eq!(state.opened.as_ref().unwrap().session_id, old_id);
@@ -29394,14 +29805,13 @@ mod host_switch_tests {
                     .await
                     .unwrap();
                 candidate.describe.profile_id = "/srv/custom-home/profiles/fixture".into();
-                let ready = request
-                    .open_on(&mut state.working_copy(), candidate)
-                    .await
-                    .unwrap();
+                let ready = request.open_on(candidate).await.unwrap();
                 let create = gateway.requests("session.create").pop().unwrap();
-                let detach = previous.requests("session.detach").pop().unwrap();
-                assert!(create.at < detach.at);
-                assert!(detach.params.get("end_reason").is_none());
+                assert_eq!(
+                    previous.requests("session.detach").len(),
+                    detaches,
+                    "the worker must leave the foreground attached until acceptance"
+                );
                 assert_eq!(
                     create.params.get("cwd").and_then(Value::as_str),
                     if alias.is_some() {
@@ -29416,7 +29826,13 @@ mod host_switch_tests {
                 if alias.is_some() {
                     assert_eq!(ready.opened.session_id, old_id);
                 }
-                let effects = update(&mut state, AppMessage::HostSwitched(Ok(ready)));
+                let effects = update(
+                    &mut state,
+                    AppMessage::HostSwitched {
+                        generation: request.generation,
+                        result: Ok(ready),
+                    },
+                );
                 assert!(
                     effects
                         .iter()
@@ -29444,6 +29860,12 @@ mod host_switch_tests {
                     alias.map(|name| format!("{name}.example.org:8443"))
                 );
                 assert_eq!(state.remote_gateway, alias.is_some());
+                let executor = Executor::new(state.sender.as_ref().unwrap().clone());
+                bind_link_services(&mut state, &executor);
+                assert_eq!(
+                    state.model_service.as_ref().unwrap().local_cache(),
+                    alias.is_none().then(|| local.home()),
+                );
                 assert_eq!(state.view().menu_fleet_enabled, alias.is_none());
                 assert_eq!(
                     state
@@ -29480,10 +29902,13 @@ mod host_switch_tests {
                     assert!(hint.contains(&format!("--remote {name}")), "{hint}");
                 }
                 for effect in effects {
-                    if let AppEffect::CloseLink(link) = effect {
-                        link.close().await;
+                    if let AppEffect::RetireHost(mut previous) = effect {
+                        quit(&mut previous).await;
                     }
                 }
+                let detach = previous.requests("session.detach").pop().unwrap();
+                assert!(create.at < detach.at);
+                assert!(detach.params.get("end_reason").is_none());
                 previous = gateway;
             }
             state.link.take().unwrap().close().await;

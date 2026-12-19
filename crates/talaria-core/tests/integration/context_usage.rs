@@ -1,10 +1,15 @@
 //! Red-run tests 8 to 14 (#234): the usage report.
 
-use hermes_contract::schemas::{SessionStats, UsageModel};
-use serde_json::Value;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use hermes_contract::schemas::{SessionAccountUsage, SessionStats, UsageModel};
+use serde_json::{Value, json};
 use talaria_core::context::text::ReadError;
-use talaria_core::context::usage::{CostLine, UsageReport, UsageSource};
+use talaria_core::context::usage::{CostLine, ProviderQuota, UsageReport, UsageSource};
 use talaria_core::session::Usage;
+use talaria_core::usage_report::AccountRead;
+use time::UtcOffset;
 
 fn stats_value() -> Value {
     serde_json::from_str(include_str!("../data/context/stats.json")).expect("test data parses")
@@ -16,6 +21,205 @@ fn stats(value: &Value) -> SessionStats {
 
 fn stored() -> Usage {
     Usage::default()
+}
+
+fn report() -> UsageReport {
+    UsageReport::build(Ok(&stats(&stats_value())), &stored(), None, false)
+}
+
+fn account(lines: Vec<String>, nous_lines: Vec<String>) -> AccountRead {
+    AccountRead::Read {
+        session_id: "s".into(),
+        usage: Box::new(SessionAccountUsage {
+            lines,
+            nous_route: true,
+            nous_lines,
+            nous_usage: None,
+        }),
+    }
+}
+
+#[test]
+fn oversized_quota_preserves_first_seen_rows_within_the_line_limit() {
+    let mut lines = Vec::with_capacity(80_000);
+    for id in (1..=10_000).rev() {
+        lines.extend([
+            format!("detail {id}"),
+            format!("window {id}: 30% used (70% remaining)"),
+            "Share of usage by model:".into(),
+            format!("model {id}: 50%"),
+            format!("model {id}: 25%"),
+            format!("window {id}: 60% used (40% remaining)"),
+            format!("detail {id}"),
+            String::new(),
+        ]);
+    }
+    assert_eq!(lines.len(), 80_000);
+    let reading = account(lines, vec![]);
+    let report = report();
+    let started = Instant::now();
+    let quota = report
+        .with_quotas(Some(reading), ProviderQuota::default(), 0)
+        .quota;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "80,000 lines took {elapsed:?}"
+    );
+    // Each group of eight lines contributes one distinct row of each kind.
+    let groups = 1024 / 8;
+    assert_eq!(quota.details.len(), groups);
+    assert_eq!(quota.windows.len(), groups);
+    assert_eq!(quota.shares.len(), groups);
+    for index in 0..groups {
+        let id = 10_000 - index;
+        assert_eq!(quota.details[index], format!("detail {id}"));
+        assert_eq!(quota.windows[index].label, format!("window {id}"));
+        assert_eq!(quota.windows[index].used, 30.0);
+        assert_eq!(quota.shares[index], (format!("model {id}"), 50.0));
+    }
+}
+
+#[test]
+fn quota_merges_both_line_lists_with_structured_rows_and_verbatim_resets() {
+    let provider = ProviderQuota {
+        usage: serde_json::from_value(json!({"windows":[{"label":"Weekly","used_percent":3.5}]}))
+            .unwrap(),
+        shares: vec![("first".into(), 12.5)],
+        ..ProviderQuota::default()
+    };
+    let reading = account(
+        vec![
+            "Weekly: 4% used (96% remaining) • Detail".into(),
+            "Weekly: 4% used (96% remaining) • resets in 2d (Friday 03:00 EST)".into(),
+            "Share of usage by model:".into(),
+            "first: 13%".into(),
+            "second: 50%".into(),
+        ],
+        vec![
+            "Weekly: 4% used (96% remaining) • Detail".into(),
+            "Daily: 25% used (75% remaining)".into(),
+            "Resets at noon tomorrow".into(),
+            "Share of usage by model:".into(),
+            "second: 51%".into(),
+            "Detail".into(),
+            "More".into(),
+        ],
+    );
+    let quota = report().with_quotas(Some(reading), provider, 0).quota;
+    assert_eq!(quota.windows.len(), 2);
+    assert_eq!(quota.windows[0].used, 3.5);
+    assert_eq!(
+        quota.windows[0].reset.as_deref(),
+        Some("in 2d (Friday 03:00 EST)")
+    );
+    assert_eq!(quota.windows[1].reset.as_deref(), Some("at noon tomorrow"));
+    assert_eq!(
+        quota.shares,
+        [("first".into(), 12.5), ("second".into(), 50.0)]
+    );
+    assert_eq!(quota.details, ["Detail", "More"]);
+}
+
+#[test]
+fn quota_resets_use_the_offset_at_each_instant_and_keep_gateway_prose() {
+    let provider = ProviderQuota {
+        usage: serde_json::from_value(json!({"windows":[
+            {"label":"Local","used_percent":5,"resets_at":"2027-01-01T09:00:00+01:00"},
+            {"label":"Unknown","used_percent":1,"resets_at":"2027-01-01T09:00:00Z"},
+            {"label":"Zero","used_percent":1,"resets_at":"2027-01-01T10:00:00Z"},
+            {"label":"Text","used_percent":1,"resets_at":"next billing cycle"}
+        ]}))
+        .unwrap(),
+        ..ProviderQuota::default()
+    };
+    let reading = account(
+        vec!["Prose: 50% used (50% remaining) • resets in 1h (2027-01-01 03:00 EST)".into()],
+        vec![],
+    );
+    let at = 1_798_790_400;
+    let offsets = HashMap::from([
+        (at, UtcOffset::from_hms(-5, 0, 0).unwrap()),
+        (at + 7200, UtcOffset::UTC),
+    ]);
+    let quota = report()
+        .with_quota_offsets(Some(reading), provider, at - 3600, &offsets)
+        .quota;
+    let resets: Vec<_> = quota
+        .windows
+        .iter()
+        .map(|w| w.reset.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        resets,
+        [
+            "in 1h 0m (2027-01-01 03:00 -05:00)",
+            "in 2h 0m (2027-01-01 09:00 UTC)",
+            "in 3h 0m (2027-01-01 10:00 UTC)",
+            "next billing cycle",
+            "in 1h (2027-01-01 03:00 EST)",
+        ]
+    );
+}
+
+#[test]
+fn account_and_window_resets_use_distinct_offsets_across_daylight_saving() {
+    let provider = ProviderQuota {
+        usage: serde_json::from_value(json!({
+            "accounts":[{"id":"a","state":"limited","resets_at":"2027-03-14T07:30:00Z",
+                "windows":[
+                    {"label":"Before","used_percent":100,"resets_at":"2027-03-14T06:30:00Z"},
+                    {"label":"After","used_percent":100,"resets_at":"2027-03-14T03:30:00-04:00"}
+                ]},
+                {"id":"b","state":"limited","resets_at":"2027-03-14T08:30:00Z"}],
+            "windows":[{"label":"Hidden","used_percent":50,"resets_at":"2027-01-01T08:00:00Z"}]
+        }))
+        .unwrap(),
+        ..ProviderQuota::default()
+    };
+    let before = 1_805_005_800;
+    let after = before + 3600;
+    let offsets = HashMap::from([
+        (before, UtcOffset::from_hms(-5, 0, 0).unwrap()),
+        (after, UtcOffset::from_hms(-4, 0, 0).unwrap()),
+    ]);
+    assert_eq!(
+        provider.reset_instants().collect::<Vec<_>>(),
+        [before, after, after + 3600]
+    );
+    let quota = report()
+        .with_quota_offsets(None, provider, before, &offsets)
+        .quota;
+    let account = &quota.accounts[0];
+    assert_eq!(
+        account.windows[0].reset.as_deref(),
+        Some("now (2027-03-14 01:30 -05:00)")
+    );
+    assert_eq!(
+        account.reset.as_deref(),
+        Some("in 1h 0m (2027-03-14 03:30 -04:00)")
+    );
+    assert_eq!(account.windows[1].reset, account.reset);
+}
+
+#[test]
+fn plan_reset_milliseconds_use_a_fractional_offset_across_midnight() {
+    let provider = ProviderQuota {
+        plan_usage: Some(serde_json::from_value(json!({"kind":"window","gauges":[
+            {"label":"day","style":"normal","left_fraction":0.5,"resets_at_ms":1_798_844_400_123_i64}
+        ]})).unwrap()),
+        ..ProviderQuota::default()
+    };
+    let at = 1_798_844_400;
+    let offsets = HashMap::from([(at, UtcOffset::from_hms(5, 30, 0).unwrap())]);
+    assert_eq!(provider.reset_instants().collect::<Vec<_>>(), [at]);
+    let quota = report()
+        .with_quota_offsets(None, provider, at - 60, &offsets)
+        .quota;
+    assert_eq!(
+        quota.windows[0].reset.as_deref(),
+        Some("in 1m (2027-01-02 04:30 +05:30)")
+    );
 }
 
 #[test]

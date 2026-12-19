@@ -42,6 +42,12 @@ pub enum ToolVerbosity {
 }
 
 impl ToolVerbosity {
+    /// These modes show individual receipts for routine successes when Hermes sends them.
+    #[must_use]
+    pub fn shows_routine_receipts(self) -> bool {
+        matches!(self, Self::Full | Self::Compact)
+    }
+
     /// Parse a mode name shared by the command and startup configuration.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {

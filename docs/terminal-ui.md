@@ -293,6 +293,16 @@ successful shell and code calls as headers. `full` adds output previews.
 Ctrl+O opens the transcript. The pager still shows the full arguments
 and output in its expanded view.
 
+`/verbose` changes only your view. If Hermes sets `display.tool_progress`
+to `off` or `false`, it can withhold routine tool completions. Talaria applies
+`/verbose full` or `/verbose compact` immediately and shows a notice when the
+gateway confirms that setting. If the gateway cannot report it, you see only
+the mode confirmation.
+
+To restore routine updates, open `/settings` (also called `/config`) on the
+gateway host and set `display.tool_progress` to `all`. Talaria checks the
+saved value after a settings change.
+
 Talaria shows a file inside the project relative to the session folder at the start of the call.
 Other absolute paths use `~` for your home folder. A relative argument stays as written.
 A restored call or a completion without a recorded start keeps its original path apart
@@ -420,6 +430,26 @@ always naming the key you bound to the transcript view. The transcript view stil
 text Hermes handed the agent. Only the turn Hermes marks as returned subagent results is
 shortened. A notice that arrives before its card, or whose delegation Talaria cannot read from
 Hermes's text, keeps Hermes's own label.
+
+## Reviewing changes across checkouts
+
+On a local gateway, `/changes` opens the session's checkout. You can review
+files while Talaria asks Hermes which other checkouts the session and its
+sub-agents used. **Where the agent worked** appears above the files when
+Hermes reports multiple checkouts or a different folder. If Hermes cannot
+provide the list, the file review stays available.
+
+Each row shows the folder, the branch or `detached`, and the sub-agent's
+goal when available. A dot means the main checkout and an asterisk marks
+the checkout under review. Press `Home` to select the first checkout or
+press `↑` from the first file to select the last checkout. Use `↑` and `↓`
+to choose, then `Enter` to review that checkout. Press `Esc` to return to
+the files without switching.
+
+Talaria checks each folder against the launch folder and repositories you
+selected locally. It follows symbolic links and checks again when you press
+`Enter`. Rows marked **outside folders Talaria may review** cannot be opened.
+Remote gateway sessions cannot use `/changes` to run Git on your computer.
 
 ## Optional workspace and work panel
 

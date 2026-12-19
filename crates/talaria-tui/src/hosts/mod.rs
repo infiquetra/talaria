@@ -24,7 +24,7 @@ pub fn key_action(map: &KeyMap, key: &Key, text_focus: bool) -> Option<Input> {
     }
     let plain = !key.mods.alt && !key.mods.super_key && !key.mods.other && !key.mods.ctrl;
     if plain && key.code == KeyCode::Esc {
-        return Some(Input::Back);
+        return (key.kind == KeyKind::Press).then_some(Input::Back);
     }
     if plain && key.code == KeyCode::Enter {
         return (key.kind == KeyKind::Press).then_some(Input::Enter);
@@ -48,7 +48,7 @@ pub fn key_action(map: &KeyMap, key: &Key, text_focus: bool) -> Option<Input> {
         return Some(Input::ClearLine);
     }
     match map.resolve(key, KeyContext::Hosts)? {
-        Action::HostsBack => Some(Input::Back),
+        Action::HostsBack => (key.kind == KeyKind::Press).then_some(Input::Back),
         _ if text_focus => None,
         Action::HostsUp => Some(Input::Up),
         Action::HostsDown => Some(Input::Down),
@@ -75,7 +75,7 @@ fn hints(mode: &Mode, map: &KeyMap, width: u16) -> Vec<String> {
         }
         Mode::Confirm(_) => "Enter confirm · Esc cancel",
         Mode::Login => "Paste redirect URL · Esc cancel",
-        Mode::Busy => return Vec::new(),
+        Mode::Busy => "Esc cancel",
         Mode::List => "",
     };
     let mut hints = Vec::new();
@@ -160,9 +160,11 @@ pub fn draw_with_theme(
     Paragraph::new(notices)
         .style(views.style(t::PICKER_DETAIL_WARNING, title))
         .render(notice, buffer);
-    Paragraph::new(hints.join("\n"))
-        .style(views.style(t::PICKER_FOOTER, Style::new()))
-        .render(footer, buffer);
+    let footer_lines: Vec<_> = hints
+        .iter()
+        .map(|line| crate::chrome::hints(views, line, t::PICKER_FOOTER, Style::new()))
+        .collect();
+    Paragraph::new(footer_lines).render(footer, buffer);
     let mut cursor = None;
     if view.mode == &Mode::Filter || !view.filter.is_empty() {
         cursor = field(
@@ -488,6 +490,57 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn hosts_busy_shows_themed_escape_hint_and_only_backs_out_on_press() {
+        use crate::theme::*;
+        let map = KeyMap::defaults();
+        let mut hosts = Hosts::new(vec![Host::default()]);
+        hosts.input(Input::Connect);
+        assert_eq!(hosts.view().mode, &Mode::Busy);
+        assert!(frame(&hosts, 36, 10, &map).contains("Esc cancel"));
+        for depth in [ColorDepth::TrueColor, ColorDepth::None] {
+            let inputs = ThemeInputs {
+                skin: None,
+                skipped: &[],
+                follow_hermes_skin: true,
+                polarity: (Polarity::Dark, PolaritySource::Config),
+                depth: (depth, DepthSource::Config),
+                motion: (Motion::Reduced, MotionSource::Config),
+                terminal: TerminalColors::default(),
+            };
+            let file = talaria_app::theme_file::builtin("dracula").unwrap();
+            let resolved = resolve_with_theme_file(&inputs, Some(&file));
+            let views = &resolved.theme.views;
+            let area = Rect::new(2, 1, 60, 24);
+            let mut buf = Buffer::empty(area);
+            draw_with_theme(&hosts.view(), area, &mut buf, views, None, &map);
+            let y = area.bottom() - 1;
+            let text: String = (area.x..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            assert_eq!(text.trim(), "Esc cancel");
+            if depth == ColorDepth::TrueColor {
+                for (offset, token) in [(0, t::DIALOG_KEY), (4, t::PICKER_FOOTER)] {
+                    assert_eq!(
+                        Some(buf[(area.x + offset, y)].fg),
+                        views.style(token, Style::new()).fg
+                    );
+                }
+            }
+        }
+        for kind in [KeyKind::Press, KeyKind::Repeat, KeyKind::Release] {
+            let esc = Key {
+                code: KeyCode::Esc,
+                kind,
+                ..key('x')
+            };
+            assert_eq!(
+                key_action(&map, &esc, false),
+                (kind == KeyKind::Press).then_some(Input::Back)
+            );
+        }
     }
 
     #[test]

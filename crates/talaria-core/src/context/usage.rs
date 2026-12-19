@@ -1,15 +1,20 @@
 //! The usage report: tokens, calls, cost and plan (#234).
 
+use std::collections::{HashMap, HashSet};
+
 use hermes_contract::schemas::{
     NousUsageBar, NousUsageDollars, PlanUsage, ProviderUsage, ProviderUsageWindow,
     ProviderUsageWindowScope, SessionStats, UsageModel,
 };
 use serde_json::{Map, Value};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::text::ReadError;
 use crate::session::Usage;
 use crate::usage_report::AccountRead;
+
+/// Maximum input lines per account or Nous list, including bars and reset prose.
+pub const MAX_QUOTA_LINES: usize = 1024;
 
 /// Where the report's figures came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,38 +288,105 @@ fn dollar_plan(dollars: NousUsageDollars) -> Plan {
     }
 }
 
-/// The caller supplies the clock so a replay keeps the same countdown.
-fn countdown(at: OffsetDateTime, now: i64) -> String {
-    let minutes = at.unix_timestamp().saturating_sub(now) / 60;
+fn gauge_reset(ms: i64) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000)).ok()
+}
+
+fn parse_reset(value: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(value, &Rfc3339).ok()
+}
+
+impl ProviderQuota {
+    /// Distinct reset seconds in display order. Account pools supersede aggregate
+    /// windows, and plan gauges supersede their mirrors in the model picker.
+    pub fn reset_instants(&self) -> impl Iterator<Item = i64> + '_ {
+        fn window_times(rows: &[ProviderUsageWindow]) -> impl Iterator<Item = OffsetDateTime> {
+            rows.iter()
+                .filter(|row| row.used_percent.is_finite())
+                .filter_map(|row| row.resets_at.as_deref().and_then(parse_reset))
+        }
+
+        let accounts = self.usage.accounts.as_deref().unwrap_or_default();
+        let gauges = self
+            .plan_usage
+            .as_ref()
+            .filter(|_| accounts.is_empty())
+            .map(|plan| plan.gauges.as_slice())
+            .unwrap_or_default();
+        let windows = if accounts.is_empty() && gauges.is_empty() {
+            self.usage.windows.as_slice()
+        } else {
+            &[]
+        };
+        let mut seen = HashSet::new();
+        accounts
+            .iter()
+            .flat_map(|account| {
+                window_times(&account.windows)
+                    .chain(account.resets_at.as_deref().and_then(parse_reset))
+            })
+            .chain(
+                gauges
+                    .iter()
+                    .filter_map(|gauge| gauge.resets_at_ms.and_then(gauge_reset)),
+            )
+            .chain(window_times(windows))
+            .map(|at| at.unix_timestamp())
+            .filter(move |at| seen.insert(*at))
+    }
+}
+
+/// The caller supplies both the clock and the offsets so a replay is deterministic.
+struct ResetTimes<'a> {
+    now: i64,
+    offsets: &'a HashMap<i64, UtcOffset>,
+}
+
+fn countdown(at: OffsetDateTime, times: &ResetTimes<'_>) -> String {
+    let seconds = at.unix_timestamp();
+    let minutes = seconds.saturating_sub(times.now) / 60;
     let when = match minutes {
         ..=0 => "now".into(),
         1..60 => format!("in {minutes}m"),
         60..1440 => format!("in {}h {}m", minutes / 60, minutes % 60),
         _ => format!("in {}d {}h", minutes / 1440, minutes / 60 % 24),
     };
-    let Some(utc) = at.checked_to_offset(time::UtcOffset::UTC) else {
+    let Some(local) = times
+        .offsets
+        .get(&seconds)
+        .and_then(|&offset| at.checked_to_offset(offset))
+        .or_else(|| at.checked_to_offset(UtcOffset::UTC))
+    else {
         return when;
     };
+    let offset = local.offset();
+    let zone = if offset.is_utc() {
+        "UTC".to_owned()
+    } else {
+        let sign = if offset.is_negative() { '-' } else { '+' };
+        let minutes = offset.whole_minutes().unsigned_abs();
+        format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+    };
     format!(
-        "{when} ({} {:02}:{:02} UTC)",
-        utc.date(),
-        utc.hour(),
-        utc.minute()
+        "{when} ({} {:02}:{:02} {zone})",
+        local.date(),
+        local.hour(),
+        local.minute()
     )
 }
 
-fn reset_at(value: String, now: i64) -> String {
-    OffsetDateTime::parse(&value, &Rfc3339).map_or(value, |at| countdown(at, now))
+fn reset_at(value: String, times: &ResetTimes<'_>) -> String {
+    parse_reset(&value).map_or(value, |at| countdown(at, times))
 }
 
-fn windows(rows: Vec<ProviderUsageWindow>, now: i64) -> Vec<Allowance> {
+fn windows(rows: Vec<ProviderUsageWindow>, times: &ResetTimes<'_>) -> Vec<Allowance> {
     rows.into_iter()
         .filter(|row| row.used_percent.is_finite())
         .map(|row| Allowance {
             label: row.label,
             used: row.used_percent.clamp(0.0, 100.0),
             model_only: row.scope == Some(ProviderUsageWindowScope::Model),
-            reset: row.resets_at.map(|value| reset_at(value, now)),
+            reset: row.resets_at.map(|value| reset_at(value, times)),
         })
         .collect()
 }
@@ -353,7 +425,22 @@ fn line_window(line: &str) -> Option<(&str, f64, Option<&str>)> {
 
 impl Quota {
     fn add_lines(&mut self, lines: Vec<String>) {
-        let mut lines = lines.iter().map(|line| line.trim()).peekable();
+        if lines.is_empty() {
+            return;
+        }
+        // Index the structured rows and any previous list. Only the vectors
+        // determine display order. Repeated windows update the first match.
+        let mut windows = HashMap::new();
+        for (index, window) in self.windows.iter().enumerate() {
+            windows.entry(window.label.clone()).or_insert(index);
+        }
+        let mut shares: HashSet<_> = self.shares.iter().map(|(id, _)| id.clone()).collect();
+        let mut details: HashSet<_> = self.details.iter().cloned().collect();
+        let mut lines = lines
+            .iter()
+            .take(MAX_QUOTA_LINES)
+            .map(|line| line.trim())
+            .peekable();
         while let Some(line) = lines.next() {
             if line.is_empty() || self.plan_name.as_deref() == Some(line) {
                 continue;
@@ -362,19 +449,15 @@ impl Quota {
                 && let Some((label, used, detail)) = line_window(line)
             {
                 // Prefer the structured value. The matching prose may round to a whole percent.
-                let index = self
-                    .windows
-                    .iter()
-                    .position(|w| w.label == label)
-                    .unwrap_or_else(|| {
-                        self.windows.push(Allowance {
-                            label: label.into(),
-                            used,
-                            model_only: false,
-                            reset: None,
-                        });
-                        self.windows.len() - 1
+                let index = *windows.entry(label.to_owned()).or_insert_with(|| {
+                    self.windows.push(Allowance {
+                        label: label.into(),
+                        used,
+                        model_only: false,
+                        reset: None,
                     });
+                    self.windows.len() - 1
+                });
                 lines.next_if(|s| {
                     s.strip_prefix('[')
                         .and_then(|s| s.strip_suffix(']'))
@@ -393,7 +476,9 @@ impl Quota {
                     reset.or_else(|| detail.and_then(|s| s.strip_prefix("resets ")))
                 {
                     window.reset.get_or_insert_with(|| value.to_owned());
-                } else if let Some(detail) = detail {
+                } else if let Some(detail) = detail
+                    && details.insert(detail.to_owned())
+                {
                     self.details.push(detail.to_owned());
                 }
                 continue;
@@ -402,7 +487,7 @@ impl Quota {
                 let mut found = false;
                 while let Some((model, percent)) = lines.peek().and_then(|s| line_share(s)) {
                     found = true;
-                    if !self.shares.iter().any(|(id, _)| id == model) {
+                    if shares.insert(model.to_owned()) {
                         self.shares.push((model.into(), percent));
                     }
                     lines.next();
@@ -411,13 +496,13 @@ impl Quota {
                     continue;
                 }
             }
-            if !self.details.iter().any(|detail| detail == line) {
+            if details.insert(line.to_owned()) {
                 self.details.push(line.to_owned());
             }
         }
     }
 
-    fn from_provider(provider: ProviderQuota, now: i64) -> Self {
+    fn from_provider(provider: ProviderQuota, times: &ResetTimes<'_>) -> Self {
         let mut quota = Self {
             precision: provider.precision,
             model_rate: provider.model_rate,
@@ -427,8 +512,8 @@ impl Quota {
             quota.accounts.push(QuotaAccount {
                 label: text(&account.label).unwrap_or_else(|| format!("Account {}", index + 1)),
                 state: account.state.to_string(),
-                reset: account.resets_at.map(|value| reset_at(value, now)),
-                windows: windows(account.windows, now),
+                reset: account.resets_at.map(|value| reset_at(value, times)),
+                windows: windows(account.windows, times),
             });
         }
         if !quota.accounts.is_empty() {
@@ -452,14 +537,14 @@ impl Quota {
                     model_only: gauge.scope == "top_tier",
                     reset: gauge
                         .resets_at_ms
-                        .and_then(|ms| OffsetDateTime::from_unix_timestamp(ms / 1000).ok())
-                        .map(|at| countdown(at, now)),
+                        .and_then(gauge_reset)
+                        .map(|at| countdown(at, times)),
                 });
             }
         }
         // Hermes mirrors window plan gauges into usage.windows for the model picker.
         if quota.windows.is_empty() {
-            quota.windows = windows(provider.usage.windows, now);
+            quota.windows = windows(provider.usage.windows, times);
             if let (Some(first), Some(label)) = (quota.windows.first_mut(), provider.summary_label)
             {
                 first.label = label;
@@ -473,12 +558,23 @@ impl UsageReport {
     /// Only an explicit Nous route or positive session.stats identification on
     /// a legacy gateway makes a Nous balance the session's plan.
     pub fn with_quotas(
-        mut self,
+        self,
         account: Option<AccountRead>,
         provider: ProviderQuota,
         now: i64,
     ) -> Self {
-        let mut quota = Quota::from_provider(provider, now);
+        self.with_quota_offsets(account, provider, now, &HashMap::new())
+    }
+
+    /// Format each reset with the offset at its Unix second, defaulting to UTC.
+    pub fn with_quota_offsets(
+        mut self,
+        account: Option<AccountRead>,
+        provider: ProviderQuota,
+        now: i64,
+        offsets: &HashMap<i64, UtcOffset>,
+    ) -> Self {
+        let mut quota = Quota::from_provider(provider, &ResetTimes { now, offsets });
         match account {
             Some(AccountRead::Read { usage, .. }) => {
                 quota.add_lines(usage.lines);
@@ -492,6 +588,7 @@ impl UsageReport {
                 } else {
                     quota.other_plan = balance.or(self.plan.take());
                     quota.other_lines = usage.nous_lines;
+                    quota.other_lines.truncate(MAX_QUOTA_LINES);
                 }
             }
             Some(AccountRead::Failed { reason }) => quota.note = Some(reason),

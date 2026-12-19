@@ -14,17 +14,23 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use git_fixture::{GitRepo, git_available};
-use mock_gateway::{Behavior, StandaloneGateway};
+use hermes_contract::schemas::SessionWorktree;
+use mock_gateway::{Behavior, MockGateway, StandaloneGateway};
 use serde_json::{Value, json};
+use talaria_app::app::{
+    AppEffect, AppMessage, AppState, ReviewOrigin, SwitchInstall, UserAction, update,
+};
 use talaria_app::bg::{CallFailure, LaunchConn, LaunchLink};
 use talaria_app::review::git_ops::list;
 use talaria_app::review::locate::{
     KnownRepos, LocateContext, Located, RunWorktrees, SessionInfoError, SessionInfoReply,
     SessionInfoSource, locate, locate_folder, locate_run_worktree,
 };
+use talaria_app::sessions::{OpenedSession, SessionService};
+use talaria_app::switch::SwitchOutcome;
 use talaria_app::worktree::GitRunner;
 use talaria_core::directory::rows::RowKey;
-use talaria_core::review::{RecordView, ReviewTarget, Scope};
+use talaria_core::review::{RecordView, ReviewEffect, ReviewKey, ReviewTarget, Scope};
 
 fn frames_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/frames")
@@ -43,6 +49,349 @@ fn row(profile: &str, session_id: &str) -> RowKey {
         profile: profile.to_owned(),
         session_id: session_id.to_owned(),
     }
+}
+
+const WORKTREES: &str = "session.worktrees";
+
+struct Changes {
+    app: AppState,
+    gateway: MockGateway,
+    replies: tokio::sync::mpsc::UnboundedReceiver<AppMessage>,
+}
+
+impl Changes {
+    async fn new(git: &GitRepo) -> Self {
+        let (gateway, client, _events) = MockGateway::start().await;
+        let mut app = AppState::new("changes");
+        app.profile = "fixture".into();
+        app.launch_folder = git.repo.clone();
+        let snapshot = mock_gateway::recorded_resume_snapshot();
+        let opened = OpenedSession::from_snapshot(serde_json::from_value(snapshot).unwrap());
+        let install = SwitchInstall {
+            opened,
+            service: SessionService::with_client("changes", client),
+            link: None,
+            profile_id: None,
+        };
+        update(
+            &mut app,
+            AppMessage::Switched {
+                outcome: SwitchOutcome::Switched {
+                    notice: "Opened".into(),
+                },
+                install: Some(install),
+                reason: None,
+            },
+        );
+        let (tx, replies) = tokio::sync::mpsc::unbounded_channel();
+        app.sender = Some(tx);
+        Self {
+            app,
+            gateway,
+            replies,
+        }
+    }
+
+    fn located(&mut self) -> Vec<AppEffect> {
+        let target = ReviewTarget {
+            folder: self.app.launch_folder.clone(),
+            main_root: self.app.launch_folder.clone(),
+            session: Some(row(
+                "fixture",
+                &self.app.opened.as_ref().unwrap().session_id,
+            )),
+            record: None,
+            title: "repo".into(),
+        };
+        update(
+            &mut self.app,
+            AppMessage::ReviewLocated {
+                located: Located::Found(target),
+                origin: ReviewOrigin::Changes,
+                info: None,
+            },
+        )
+    }
+
+    fn run(&self, effects: Vec<AppEffect>) {
+        for effect in effects {
+            if let AppEffect::Review(effect) = effect {
+                self.app
+                    .review_service
+                    .as_ref()
+                    .unwrap()
+                    .execute(effect, self.app.sender.clone().unwrap());
+            }
+        }
+    }
+
+    fn open(&mut self) {
+        let effects = self.located();
+        assert!(self.app.view().review.is_some());
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::Review(ReviewEffect::List(_))))
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| matches!(e, AppEffect::Review(_)))
+                .count(),
+            2,
+            "the listing and worktree discovery run independently"
+        );
+        self.run(effects);
+    }
+
+    fn press(&mut self, key: ReviewKey) -> Vec<AppEffect> {
+        update(
+            &mut self.app,
+            AppMessage::ForegroundKey(UserAction::Review(key)),
+        )
+    }
+
+    async fn next(&mut self) -> Vec<AppEffect> {
+        let message = tokio::time::timeout(Duration::from_secs(10), self.replies.recv())
+            .await
+            .expect("review task finished")
+            .unwrap();
+        update(&mut self.app, message)
+    }
+}
+
+fn checkout(path: PathBuf, branch: &str) -> SessionWorktree {
+    SessionWorktree {
+        repo: path.display().to_string(),
+        path: path.display().to_string(),
+        branch: Some(branch.into()),
+        goal: None,
+        subagent_id: None,
+    }
+}
+
+#[tokio::test]
+async fn changes_worktrees_do_not_delay_the_listing_and_enter_switches_checkouts() {
+    let git = GitRepo::new();
+    git.ok(
+        &git.repo,
+        &["worktree", "add", "-b", "lane", ".worktrees/lane"],
+    );
+    let lane = git.repo.join(".worktrees/lane");
+    std::fs::write(lane.join("lane.txt"), "new\n").unwrap();
+    let mut changes = Changes::new(&git).await;
+    let mut child = checkout(lane.clone(), "lane");
+    child.repo = git.repo.display().to_string();
+    child.goal = Some("Check routing".into());
+    child.subagent_id = Some("child".into());
+    changes
+        .gateway
+        .set_session_worktrees(vec![checkout(git.repo.clone(), "main"), child]);
+    changes.gateway.hold(WORKTREES);
+    changes.open();
+    let request = changes.gateway.wait_for_request(WORKTREES, 0).await;
+    assert_eq!(
+        request.params,
+        json!({"session_id": changes.app.opened.as_ref().unwrap().session_id})
+    );
+    changes.next().await;
+    assert!(changes.app.view().review.unwrap().loaded);
+    changes.gateway.release(WORKTREES);
+    changes.next().await;
+    let view = changes.app.view().review.unwrap();
+    assert_eq!(view.worktrees.len(), 2);
+    assert_eq!(view.worktrees[1].goal.as_deref(), Some("Check routing"));
+    // Hold a completed refresh from the original checkout until after the switch.
+    let refresh = changes.press(ReviewKey::Refresh);
+    changes.run(
+        refresh
+            .into_iter()
+            .filter(|e| matches!(e, AppEffect::Review(ReviewEffect::List(_))))
+            .collect(),
+    );
+    let stale = tokio::time::timeout(Duration::from_secs(10), changes.replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    changes.press(ReviewKey::Top);
+    changes.press(ReviewKey::Down);
+    // The terminal maps Enter to ShowDiff in the review key context.
+    let effects = changes.press(ReviewKey::ShowDiff);
+    changes.run(effects);
+    let effects = changes.next().await;
+    assert_eq!(changes.app.view().review.unwrap().folder, lane);
+    update(&mut changes.app, stale);
+    assert!(!changes.app.view().review.unwrap().loaded);
+    changes.run(effects);
+    changes.next().await;
+    let view = changes.app.view().review.unwrap();
+    assert_eq!(view.files[0].path, "lane.txt");
+    assert_eq!(view.worktrees.len(), 2);
+    assert_eq!(changes.gateway.requests(WORKTREES).len(), 1);
+}
+
+#[tokio::test]
+async fn changes_worktrees_recheck_a_directory_replaced_by_a_symlink_before_enter() {
+    use std::sync::Arc;
+    use std::time::Instant;
+    use talaria_app::review::{GhRunner, PrStatusService, ReviewService};
+
+    let git = GitRepo::new();
+    let mut changes = Changes::new(&git).await;
+    let stub = crate::gh_stub::write_arg_stub(git.path(), 0);
+    let runner = GitRunner::with_program(stub.program.clone());
+    let gh = GhRunner::with_binary(stub.program);
+    let pr = Arc::new(PrStatusService::new(
+        gh.clone(),
+        runner.clone(),
+        Arc::new(Instant::now),
+        |_| {},
+    ));
+    changes.app.review_service = Some(ReviewService::new(runner, gh, pr));
+    let path = git.repo.join("candidate");
+    std::fs::create_dir(&path).unwrap();
+    changes
+        .gateway
+        .set_session_worktrees(vec![checkout(path.clone(), "candidate")]);
+    let effects = changes.located();
+    changes.run(
+        effects
+            .into_iter()
+            .filter(|e| !matches!(e, AppEffect::Review(ReviewEffect::List(_))))
+            .collect(),
+    );
+    changes.next().await;
+    assert_eq!(
+        changes.app.view().review.unwrap().worktrees[0]
+            .canonical
+            .as_ref(),
+        Some(&path)
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::os::unix::fs::symlink(git.path().join("other"), &path).unwrap();
+    changes.press(ReviewKey::Top);
+    let effects = changes.press(ReviewKey::Enter);
+    changes.run(effects);
+    changes.next().await;
+    let view = changes.app.view().review.unwrap();
+    assert_eq!(view.folder, git.repo);
+    assert!(
+        view.notice
+            .unwrap()
+            .contains("outside folders Talaria may review")
+    );
+    assert!(
+        !stub.log.exists(),
+        "no Git invocation for discovery or a replaced folder"
+    );
+}
+
+#[tokio::test]
+async fn changes_worktrees_ignore_a_reply_after_closing_and_reopening_the_same_session() {
+    let git = GitRepo::new();
+    let mut changes = Changes::new(&git).await;
+    changes
+        .gateway
+        .set_session_worktrees(vec![checkout(git.path().join("other"), "other")]);
+    changes.gateway.hold(WORKTREES);
+    changes.open();
+    changes.gateway.wait_for_request(WORKTREES, 0).await;
+    changes.next().await;
+    changes.press(ReviewKey::Esc);
+    assert!(changes.app.view().review.is_none());
+    changes.located();
+    changes.gateway.release(WORKTREES);
+    changes.next().await;
+    assert!(changes.app.view().review.unwrap().worktrees.is_empty());
+}
+
+#[tokio::test]
+async fn changes_worktrees_unavailable_is_silent() {
+    let git = GitRepo::new();
+    for code in [-32601, 4001] {
+        let mut changes = Changes::new(&git).await;
+        changes
+            .gateway
+            .script_error(WORKTREES, None, code, "unavailable");
+        changes.open();
+        for _ in 0..2 {
+            let effects = changes.next().await;
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::CommitLines(_)))
+            );
+        }
+        assert_eq!(changes.gateway.requests(WORKTREES).len(), 1);
+        let view = changes.app.view().review.unwrap();
+        assert!(view.loaded && view.worktrees.is_empty() && view.notice.is_none());
+    }
+}
+
+#[tokio::test]
+async fn changes_worktrees_outside_roots_are_inert_even_when_the_gateway_names_a_repo() {
+    let git = GitRepo::new();
+    let link = git.repo.join("link");
+    std::os::unix::fs::symlink(git.path().join("other"), &link).unwrap();
+    let mut changes = Changes::new(&git).await;
+    changes.gateway.set_session_worktrees(vec![
+        checkout(link, "symlink"),
+        checkout(git.repo.join("../other"), "traversal"),
+        checkout(git.repo.join("gone"), "missing"),
+        checkout(git.path().join("other"), "outside"),
+    ]);
+    changes.open();
+    changes.next().await;
+    changes.next().await;
+    assert_eq!(changes.app.view().review.unwrap().worktrees.len(), 4);
+    changes.press(ReviewKey::Top);
+    for _ in 0..4 {
+        let effects = changes.press(ReviewKey::Enter);
+        assert!(!effects.iter().any(|e| matches!(e, AppEffect::Review(_))));
+        let view = changes.app.view().review.unwrap();
+        assert_eq!(view.folder, git.repo);
+        assert!(
+            view.notice
+                .unwrap()
+                .contains("outside folders Talaria may review")
+        );
+        changes.press(ReviewKey::Down);
+    }
+}
+
+#[tokio::test]
+async fn changes_worktrees_remote_attach_closes_review_and_ignores_pending_replies() {
+    let git = GitRepo::new();
+    let mut changes = Changes::new(&git).await;
+    changes.gateway.hold(WORKTREES);
+    changes.open();
+    changes.gateway.wait_for_request(WORKTREES, 0).await;
+    changes.next().await;
+    changes.app.attached_to_remote_gateway();
+    assert!(changes.app.view().review.is_none());
+    changes.gateway.release(WORKTREES);
+    assert!(changes.next().await.is_empty());
+    assert!(changes.app.view().review.is_none());
+}
+
+#[tokio::test]
+async fn changes_worktrees_remote_sessions_never_start_local_review() {
+    let git = GitRepo::new();
+    let mut changes = Changes::new(&git).await;
+    changes.app.attached_to_remote_gateway();
+    let effects = update(
+        &mut changes.app,
+        AppMessage::ForegroundKey(UserAction::Submit("/changes".into())),
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, AppEffect::ReviewLocate { .. }))
+    );
+    let effects = changes.located();
+    assert!(!effects.iter().any(|e| matches!(e, AppEffect::Review(_))));
+    assert!(changes.app.view().review.is_none());
+    assert!(changes.gateway.requests(WORKTREES).is_empty());
 }
 
 /// A source that reads `session.info` over a launch connection, adding
