@@ -12,7 +12,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use talaria_core::diff::parse_diff;
 use talaria_core::rewind::{
-    DiffDoc, LineStyle, RewindKey, RewindScreen, RewindView, ViewLine, ViewRow,
+    DiffDoc, LineStyle, RewindKey, RewindScreen, RewindView, ViewLine, ViewRow, text,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -134,13 +134,23 @@ pub fn draw_rewind_with_theme(
         }
     }
 
-    let footer = fit(&sanitize(&view.footer), width);
-    buf.set_line(
-        area.x,
-        area.bottom() - 1,
-        &chrome::hints(views, &footer, t::REWIND_METADATA, theme.dim),
-        area.width,
-    );
+    // The checkpoint note can itself contain separators. Split at the known
+    // shortcut prefix while it is still intact, then clip the styled line.
+    let (shortcuts, note) = if view.screen == RewindScreen::Turns
+        && let Some(tail) = view.footer.strip_prefix(text::TURNS_FOOTER)
+        && let Some(note) = tail.strip_prefix(" · ")
+    {
+        (text::TURNS_FOOTER, Some(note))
+    } else {
+        (view.footer.as_str(), None)
+    };
+    let footer = chrome::hints_with_note(views, shortcuts, note, t::REWIND_METADATA, theme.dim);
+    let clipped = footer.width() > width;
+    let columns = area.width - u16::from(clipped);
+    let (x, y) = buf.set_line(area.x, area.bottom() - 1, &footer, columns);
+    if clipped {
+        buf.set_string(x, y, "…", footer.style);
+    }
 }
 
 /// How many list rows fit in `area`.
