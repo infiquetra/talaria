@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use talaria_core::directory::rows::RowKey;
+use talaria_core::review::model::ReviewCheckout;
 use talaria_core::review::{RecordView, ReviewTarget};
 
 use crate::worktree::record::review_tree_is_contained;
@@ -44,11 +45,11 @@ pub async fn locate(row: &RowKey, ctx: &LocateContext<'_>) -> Located {
         && foreground == row
         && !cwd.is_empty()
     {
-        return open_trusted(ctx, cwd, title_row).await;
+        return open_trusted(ctx.git, ctx.known_roots, Path::new(cwd), title_row, None).await;
     }
     match ctx.info.info(row).await {
         Ok(SessionInfoReply { cwd: Some(cwd), .. }) if !cwd.is_empty() => {
-            open_trusted(ctx, &cwd, title_row).await
+            open_trusted(ctx.git, ctx.known_roots, Path::new(&cwd), title_row, None).await
         }
         Ok(_) | Err(SessionInfoError::Refused(_) | SessionInfoError::Other(_)) => {
             Located::NotFound(NO_FOLDER.to_owned())
@@ -57,25 +58,77 @@ pub async fn locate(row: &RowKey, ctx: &LocateContext<'_>) -> Located {
     }
 }
 
-/// Open `cwd` only when the candidate, its main checkout, and its git toplevel
-/// are each inside a locally trusted root. The review keeps the candidate's
-/// canonical path.
-async fn open_trusted(ctx: &LocateContext<'_>, cwd: &str, session: Option<RowKey>) -> Located {
-    let Some(folder) = trusted_canonical(Path::new(cwd), ctx.known_roots) else {
+/// The gateway's repository and branch are labels, never sources of trust.
+/// Discovery checks directories without starting Git.
+pub(super) fn session_worktrees(
+    reply: hermes_contract::schemas::SessionWorktreesResult,
+    roots: &KnownRepos,
+) -> Vec<ReviewCheckout> {
+    reply
+        .worktrees
+        .into_iter()
+        .map(|row| {
+            let path = PathBuf::from(row.path);
+            let canonical = if path.is_absolute() {
+                review_folder(&path, roots)
+            } else {
+                None
+            };
+            ReviewCheckout {
+                path,
+                canonical,
+                branch: row.branch.filter(|name| !name.is_empty()),
+                goal: row.goal.filter(|goal| !goal.is_empty()),
+            }
+        })
+        .collect()
+}
+
+fn review_folder(path: &Path, roots: &KnownRepos) -> Option<PathBuf> {
+    let folder = trusted_canonical(path, roots)?;
+    (folder.is_dir() && (!is_own_folder(&folder) || roots.explicit_operator_folder(&folder)))
+        .then_some(folder)
+}
+
+/// Check the original name again on Enter. A replacement must not redirect
+/// the review, even to another allowed checkout.
+pub(super) async fn open_checkout(
+    git: &GitRunner,
+    roots: &KnownRepos,
+    session: RowKey,
+    checkout: &ReviewCheckout,
+) -> Option<ReviewTarget> {
+    let expected = checkout.canonical.as_deref()?;
+    match open_trusted(git, roots, &checkout.path, Some(session), Some(expected)).await {
+        Located::Found(target) => Some(target),
+        Located::NotFound(_) => None,
+    }
+}
+
+/// The candidate, its main checkout and its Git toplevel must all be trusted.
+/// A reported checkout must be the root itself. A session cwd may be a subfolder.
+async fn open_trusted(
+    git: &GitRunner,
+    roots: &KnownRepos,
+    cwd: &Path,
+    session: Option<RowKey>,
+    expected: Option<&Path>,
+) -> Located {
+    let Some(folder) = review_folder(cwd, roots) else {
         return Located::NotFound(NO_FOLDER.to_owned());
     };
-    if is_own_folder(&folder) && !ctx.known_roots.explicit_operator_folder(&folder) {
+    if expected.is_some_and(|path| path != folder) {
         return Located::NotFound(NO_FOLDER.to_owned());
     }
-    let main = match main_root_of(ctx.git, &folder).await {
+    let main = match main_root_of(git, &folder).await {
         Ok(root) => root,
         Err(error) => return Located::NotFound(error.what),
     };
-    let Some(main) = trusted_canonical(&main, ctx.known_roots) else {
+    let Some(main) = trusted_canonical(&main, roots) else {
         return Located::NotFound(NO_FOLDER.to_owned());
     };
     let Some(toplevel) = git_text(
-        ctx.git,
+        git,
         &folder,
         &["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
     )
@@ -83,13 +136,13 @@ async fn open_trusted(ctx: &LocateContext<'_>, cwd: &str, session: Option<RowKey
     else {
         return Located::NotFound(NO_FOLDER.to_owned());
     };
-    let Some(toplevel) = trusted_canonical(Path::new(&toplevel), ctx.known_roots) else {
+    let Some(toplevel) = trusted_canonical(Path::new(&toplevel), roots) else {
         return Located::NotFound(NO_FOLDER.to_owned());
     };
-    if toplevel != folder && !folder.starts_with(&toplevel) {
+    if toplevel != folder && (expected.is_some() || !folder.starts_with(&toplevel)) {
         return Located::NotFound(NO_FOLDER.to_owned());
     }
-    open_folder(ctx.git, &folder, session, Some((main, None))).await
+    open_folder(git, &folder, session, Some((main, None))).await
 }
 
 /// Canonical path of `folder` when it is equal to or inside a trusted root.
@@ -103,7 +156,7 @@ fn trusted_canonical(folder: &Path, roots: &KnownRepos) -> Option<PathBuf> {
 
 /// Whether `canon` is equal to or inside a trusted root. `canon` is already canonical.
 fn canon_inside(canon: &Path, roots: &KnownRepos) -> bool {
-    roots.roots().iter().any(|root| {
+    roots.roots.iter().any(|root| {
         let Ok(root) = std::fs::canonicalize(root) else {
             return false;
         };

@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::diff::{DiffModel, parse_diff};
 use crate::directory::rows::RowKey;
 use crate::review::draft::DraftError;
-use crate::review::model::{BranchHead, ChangedFile, DIFF_MAX_LINES, FileStatus, REVIEW_FILE_CAP};
+use crate::review::model::{
+    BranchHead, ChangedFile, DIFF_MAX_LINES, FileStatus, REVIEW_FILE_CAP, ReviewCheckout,
+};
 use crate::review::pr::{PrLabel, PrStatus, ReviewDecision, pr_label};
 use crate::review::ship::{
     GhReady, ShipRefusal, can_commit, can_open_pr, can_push, counted, in_worktrees, refusal_text,
@@ -26,6 +28,8 @@ pub enum Scope {
 pub enum ReviewFocus {
     /// The file list, with the diff panel below.
     List,
+    /// The checkout selector above the file list.
+    Checkouts { index: usize, opening: bool },
     /// The diff fills the list's place. Windows under 24 rows.
     DiffOnly,
     /// Discard asks first. The path it names.
@@ -86,6 +90,10 @@ pub struct Listing {
 /// One input to the state machine.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReviewInput {
+    /// Checkouts reported by the current session.
+    Worktrees(Vec<ReviewCheckout>),
+    /// The selected directory was checked again before opening it.
+    CheckoutOpened(Option<ReviewTarget>),
     /// A review key.
     Key(ReviewKey),
     /// Pasted text for the editor.
@@ -201,6 +209,10 @@ pub enum GitAction {
 /// One effect for the service to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewEffect {
+    /// Read the session's checkouts independently of the Git listing.
+    LoadWorktrees,
+    /// Validate and open the selected checkout.
+    SwitchCheckout(usize),
     /// Read a listing.
     List(Scope),
     /// Read one file's diff.
@@ -240,6 +252,8 @@ const DIFF_PAGE: usize = 10;
 pub const LOADING: &str = "Loading changes\u{2026}";
 /// Shown in place of an untracked folder's diff.
 const UNTRACKED_FOLDER: &str = "Untracked folder: stage it to see its files.";
+/// Shown on a checkout that cannot be opened locally.
+pub const OUTSIDE_REVIEW_ROOTS: &str = "outside folders Talaria may review";
 
 /// A notice, with the time it goes away. Without a time it stays until replaced.
 #[derive(Clone, Debug)]
@@ -269,6 +283,7 @@ struct LoadedDiff {
 #[derive(Debug)]
 pub struct ReviewState {
     target: ReviewTarget,
+    worktrees: Vec<ReviewCheckout>,
     scope: Scope,
     uncommitted: Option<Listing>,
     branch: Option<Listing>,
@@ -308,6 +323,7 @@ impl ReviewState {
         let can_draft = target.session.is_some();
         let state = ReviewState {
             target,
+            worktrees: Vec::new(),
             scope: Scope::Uncommitted,
             uncommitted: None,
             branch: None,
@@ -338,6 +354,17 @@ impl ReviewState {
     /// Handle one input. The effects run outside the reducer.
     pub fn update(&mut self, input: ReviewInput) -> Vec<ReviewEffect> {
         match input {
+            ReviewInput::Worktrees(rows) => {
+                if !self.worktrees.is_empty()
+                    || rows.is_empty()
+                    || matches!(&rows[..], [row] if row.canonical.as_ref() == Some(&self.target.folder))
+                {
+                    return Vec::new();
+                }
+                self.worktrees = rows;
+                vec![ReviewEffect::Redraw]
+            }
+            ReviewInput::CheckoutOpened(target) => self.checkout_opened(target),
             ReviewInput::Key(key) => self.key(key),
             ReviewInput::Paste(text) => self.paste(&text),
             ReviewInput::Listed { scope, result } => self.listed(scope, result),
@@ -384,6 +411,18 @@ impl ReviewState {
     #[must_use]
     pub fn target(&self) -> &ReviewTarget {
         &self.target
+    }
+
+    /// The checkout awaiting local validation, only while its request is current.
+    #[must_use]
+    pub fn opening_checkout(&self, index: usize) -> Option<&ReviewCheckout> {
+        match self.focus {
+            ReviewFocus::Checkouts {
+                index: selected,
+                opening: true,
+            } if index == selected => self.worktrees.get(index),
+            _ => None,
+        }
     }
 
     /// Which changes the review shows now.
@@ -712,6 +751,7 @@ impl ReviewState {
     fn key(&mut self, key: ReviewKey) -> Vec<ReviewEffect> {
         match self.focus.clone() {
             ReviewFocus::List => self.list_key(key),
+            ReviewFocus::Checkouts { index, opening } => self.checkout_key(index, opening, key),
             ReviewFocus::DiffOnly => self.diff_only_key(key),
             ReviewFocus::ConfirmDiscard(path) => self.confirm_discard_key(&path, key),
             ReviewFocus::Commit => self.editor_key(key),
@@ -720,9 +760,105 @@ impl ReviewState {
         }
     }
 
+    fn checkout_key(&mut self, index: usize, opening: bool, key: ReviewKey) -> Vec<ReviewEffect> {
+        if opening {
+            return match key {
+                ReviewKey::Esc | ReviewKey::CtrlC => vec![ReviewEffect::Close],
+                _ => Vec::new(),
+            };
+        }
+        let mut effects = vec![ReviewEffect::Redraw];
+        let select = |index| ReviewFocus::Checkouts {
+            index,
+            opening: false,
+        };
+        self.focus = match key {
+            ReviewKey::Up => select(index.saturating_sub(1)),
+            ReviewKey::Top => select(0),
+            ReviewKey::Bottom => select(self.worktrees.len() - 1),
+            ReviewKey::Down if index + 1 < self.worktrees.len() => select(index + 1),
+            ReviewKey::Down | ReviewKey::Esc => ReviewFocus::List,
+            ReviewKey::CtrlC => return vec![ReviewEffect::Close],
+            ReviewKey::Enter | ReviewKey::ShowDiff => {
+                let Some(folder) = &self.worktrees[index].canonical else {
+                    self.notify(OUTSIDE_REVIEW_ROOTS);
+                    return effects;
+                };
+                if *folder == self.target.folder {
+                    ReviewFocus::List
+                } else if let Some(action) = self.busy {
+                    return self.refuse(&ShipRefusal::Busy(action));
+                } else {
+                    effects.push(ReviewEffect::SwitchCheckout(index));
+                    ReviewFocus::Checkouts {
+                        index,
+                        opening: true,
+                    }
+                }
+            }
+            _ => return Vec::new(),
+        };
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == OUTSIDE_REVIEW_ROOTS)
+        {
+            self.notice = None;
+        }
+        effects
+    }
+
+    fn checkout_opened(&mut self, target: Option<ReviewTarget>) -> Vec<ReviewEffect> {
+        let ReviewFocus::Checkouts {
+            index,
+            opening: true,
+        } = self.focus
+        else {
+            return Vec::new();
+        };
+        let Some(target) = target.filter(|target| {
+            target.session == self.target.session
+                && self.worktrees[index].canonical.as_ref() == Some(&target.folder)
+        }) else {
+            self.worktrees[index].canonical = None;
+            self.focus = ReviewFocus::Checkouts {
+                index,
+                opening: false,
+            };
+            self.notify(OUTSIDE_REVIEW_ROOTS);
+            return vec![ReviewEffect::Redraw];
+        };
+        // A different checkout can have the same branch and file names. Only
+        // session information and the choices belong to both reviews.
+        let (mut next, mut effects) = Self::open(target, self.now);
+        next.worktrees = std::mem::take(&mut self.worktrees);
+        next.working = self.working;
+        next.model = self.model.take();
+        next.can_draft = self.can_draft;
+        next.draft_hidden = self.draft_hidden;
+        *self = next;
+        effects.push(ReviewEffect::Redraw);
+        effects
+    }
+
     fn list_key(&mut self, key: ReviewKey) -> Vec<ReviewEffect> {
         let mut effects = Vec::new();
         match key {
+            ReviewKey::Top | ReviewKey::Up
+                if !self.worktrees.is_empty()
+                    && (key == ReviewKey::Top || self.cursor_index == 0) =>
+            {
+                let index = if key == ReviewKey::Top {
+                    0
+                } else {
+                    self.worktrees.len() - 1
+                };
+                self.focus = ReviewFocus::Checkouts {
+                    index,
+                    opening: false,
+                };
+                effects.push(ReviewEffect::Redraw);
+            }
             ReviewKey::Up => self.move_cursor_to(self.cursor_index.saturating_sub(1), &mut effects),
             ReviewKey::Down => self.move_cursor_to(self.cursor_index + 1, &mut effects),
             ReviewKey::Top => self.move_cursor_to(0, &mut effects),
@@ -1118,6 +1254,8 @@ impl ReviewState {
             )
         });
         ReviewView {
+            worktrees: &self.worktrees,
+            main_root: &self.target.main_root,
             title: &self.target.title,
             folder: &self.target.folder,
             scope: self.scope,
@@ -1127,7 +1265,7 @@ impl ReviewState {
             total: listing.map_or(0, |listing| listing.total.max(listing.files.len())),
             added,
             removed,
-            cursor: if files.is_empty() {
+            cursor: if files.is_empty() || matches!(self.focus, ReviewFocus::Checkouts { .. }) {
                 None
             } else {
                 Some(self.cursor_index.min(files.len() - 1))
@@ -1276,6 +1414,10 @@ impl ReviewState {
 
     fn footer(&self) -> Cow<'static, str> {
         match &self.focus {
+            ReviewFocus::Checkouts { opening: true, .. } => Cow::Borrowed("Esc close"),
+            ReviewFocus::Checkouts { .. } => {
+                Cow::Borrowed("↑↓ choose · Enter review · Esc back to files")
+            }
             ReviewFocus::List => match self.scope {
                 Scope::Uncommitted => Cow::Borrowed(
                     "Space stage \u{b7} a stage all \u{b7} c commit \u{b7} p push \u{b7} P pull request \u{b7} X discard \u{b7} Tab scope \u{b7} r refresh \u{b7} Esc close",
@@ -1406,6 +1548,10 @@ pub struct EditorView<'a> {
 /// What the drawing needs, borrowed from the state.
 #[derive(Clone, Debug)]
 pub struct ReviewView<'a> {
+    /// Other checkouts and the current one when there is a choice.
+    pub worktrees: &'a [ReviewCheckout],
+    /// The local main checkout for relative folder labels.
+    pub main_root: &'a Path,
     /// The header title.
     pub title: &'a str,
     /// The folder under review.
@@ -1462,6 +1608,25 @@ mod tests {
             record: None,
             title: "repo".to_owned(),
         }
+    }
+
+    #[test]
+    fn worktrees_suppress_only_a_single_matching_checkout() {
+        let (mut state, _) = ReviewState::open(target(true), 0.0);
+        let mut checkout = crate::review::model::ReviewCheckout {
+            path: "repo/alias".into(),
+            canonical: Some("repo".into()),
+            branch: None,
+            goal: None,
+        };
+        state.update(ReviewInput::Worktrees(vec![checkout.clone()]));
+        assert!(state.view().worktrees.is_empty());
+        checkout.canonical = Some("repo/other".into());
+        state.update(ReviewInput::Worktrees(vec![checkout]));
+        assert_eq!(state.view().worktrees.len(), 1);
+        press(&mut state, ReviewKey::Up);
+        assert!(press(&mut state, ReviewKey::StageAll).is_empty());
+        assert!(press(&mut state, ReviewKey::Enter).contains(&ReviewEffect::SwitchCheckout(0)));
     }
 
     fn file(path: &str) -> ChangedFile {

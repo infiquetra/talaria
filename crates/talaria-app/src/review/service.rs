@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use hermes_client::{CallOptions, Client};
+use hermes_contract::methods::canonical::session_worktrees;
 use talaria_core::review::{
     DraftError, GitAction, ReviewEffect, ReviewInput, ReviewState, ReviewTarget, ReviewView,
 };
@@ -13,7 +16,8 @@ use crate::bg::{LaunchConn, LaunchLink};
 use crate::review::draft::draft_message;
 use crate::review::gh::GhRunner;
 use crate::review::git_ops;
-use crate::review::pr_status::PrStatusService;
+use crate::review::locate::{self, KnownRepos};
+use crate::review::pr_status::{PrDemand, PrStatusService};
 use crate::worktree::GitRunner;
 
 /// Where a running effect sends its answer.
@@ -33,6 +37,9 @@ pub struct ReviewService {
     pr: Arc<PrStatusService>,
     link: Option<LinkConfig>,
     state: Option<ReviewState>,
+    // Only a foreground /changes review can discover or switch checkouts.
+    changes: Option<(Client, KnownRepos)>,
+    generation: u64,
     // What the open review may do in its folder.
     access: git_ops::Access,
     // The one mutation slot of this process: the running action's name, shared by every
@@ -59,6 +66,8 @@ impl ReviewService {
             pr,
             link: None,
             state: None,
+            changes: None,
+            generation: 0,
             access: git_ops::Access::Write,
             busy: Arc::new(Mutex::new(None)),
         }
@@ -84,8 +93,27 @@ impl ReviewService {
     pub fn open(&mut self, target: ReviewTarget, now: f64) -> Vec<ReviewEffect> {
         let (state, effects) = ReviewState::open(target, now);
         self.state = Some(state);
+        self.changes = None;
+        self.generation = self.generation.wrapping_add(1);
         self.access = git_ops::Access::Write;
         effects
+    }
+
+    pub(crate) fn open_changes(
+        &mut self,
+        target: ReviewTarget,
+        now: f64,
+        client: Client,
+        roots: KnownRepos,
+    ) -> Vec<ReviewEffect> {
+        let mut effects = self.open(target, now);
+        self.changes = Some((client, roots));
+        effects.push(ReviewEffect::LoadWorktrees);
+        effects
+    }
+
+    pub(crate) fn changes_generation(&self) -> Option<u64> {
+        self.changes.as_ref().map(|_| self.generation)
     }
 
     /// Open a review that only reads its folder: it lists the changes and shows their
@@ -112,6 +140,7 @@ impl ReviewService {
     /// Close the review. A running action still finishes and reports.
     pub fn close(&mut self) {
         self.state = None;
+        self.changes = None;
         self.access = git_ops::Access::Write;
     }
 
@@ -129,10 +158,29 @@ impl ReviewService {
 
     /// Apply one input to the open review.
     pub fn update(&mut self, input: ReviewInput) -> Vec<ReviewEffect> {
-        match self.state.as_mut() {
-            Some(state) => state.update(input),
-            None => Vec::new(),
+        let Some(state) = self.state.as_mut() else {
+            return Vec::new();
+        };
+        let previous =
+            matches!(input, ReviewInput::CheckoutOpened(Some(_))).then(|| state.target().clone());
+        let effects = state.update(input);
+        if let Some(previous) = previous
+            && state.target().folder != previous.folder
+        {
+            self.generation = self.generation.wrapping_add(1);
+            let target = state.target();
+            if previous.main_root != target.main_root {
+                self.pr.want(PrDemand::Review(previous.main_root, false));
+                self.pr.know(&target.main_root);
+                self.pr
+                    .want(PrDemand::Review(target.main_root.clone(), true));
+            }
+            if let Some(record) = &target.record {
+                self.pr
+                    .note_branch(&target.main_root, &record.branch, target.session.clone());
+            }
         }
+        effects
     }
 
     /// Run one effect. Answers go through `tx`; `Close` and `Redraw` belong to the app.
@@ -142,18 +190,19 @@ impl ReviewService {
         };
         let target = state.target().clone();
         let git = self.git.clone();
+        let tx = ReviewSender {
+            app: tx,
+            generation: self.changes_generation(),
+        };
         // A read-only review lists the changes and loads their diffs. Every git action is
         // answered as refused here, before a task starts, and nothing else leaves the
         // machine or the folder: no GitHub lookup, no browser and no draft.
         let effect = match (self.access, effect) {
             (git_ops::Access::ReadOnly, ReviewEffect::Run(action)) => {
-                send(
-                    &tx,
-                    ReviewInput::ActionDone {
-                        action,
-                        result: Err(git_ops::READ_ONLY.to_owned()),
-                    },
-                );
+                tx.send(ReviewInput::ActionDone {
+                    action,
+                    result: Err(git_ops::READ_ONLY.to_owned()),
+                });
                 return;
             }
             // Only the two reads go on. A draft, a GitHub lookup, a browser, and anything a
@@ -169,10 +218,55 @@ impl ReviewService {
             (_, effect) => effect,
         };
         match effect {
+            ReviewEffect::LoadWorktrees => {
+                let (Some((client, roots)), Some(row)) = (&self.changes, target.session) else {
+                    return;
+                };
+                let client = client.clone();
+                let generation = client.generation();
+                let roots = roots.clone();
+                tokio::spawn(async move {
+                    let params = session_worktrees::Params {
+                        session_id: row.session_id,
+                        profile: None,
+                    };
+                    let options = CallOptions {
+                        timeout: Some(Duration::from_secs(10)),
+                    };
+                    let rows = match client
+                        .call_with::<session_worktrees::Marker>(params, options)
+                        .await
+                    {
+                        Ok(reply) => tokio::task::spawn_blocking(move || {
+                            locate::session_worktrees(reply, &roots)
+                        })
+                        .await
+                        .unwrap_or_default(),
+                        Err(_) => Vec::new(),
+                    };
+                    if client.generation() == generation {
+                        tx.send(ReviewInput::Worktrees(rows));
+                    }
+                });
+            }
+            ReviewEffect::SwitchCheckout(index) => {
+                let (Some((_, roots)), Some(row), Some(checkout)) = (
+                    &self.changes,
+                    target.session,
+                    state.opening_checkout(index).cloned(),
+                ) else {
+                    return;
+                };
+                let roots = roots.clone();
+                tokio::spawn(async move {
+                    let target = locate::open_checkout(&git, &roots, row, &checkout).await;
+                    tx.send(ReviewInput::CheckoutOpened(target));
+                });
+            }
             ReviewEffect::List(scope) => {
                 tokio::spawn(async move {
                     let result = git_ops::list(&git, &target, scope).await;
-                    send(&tx, ReviewInput::Listed { scope, result });
+                    tx.send(ReviewInput::Listed { scope, result });
                 });
             }
             ReviewEffect::LoadDiff { path, scope } => {
@@ -185,14 +279,11 @@ impl ReviewService {
                         }
                         None => Err(format!("{path} is no longer changed.")),
                     };
-                    send(
-                        &tx,
-                        ReviewInput::DiffLoaded {
-                            path,
-                            scope,
-                            result,
-                        },
-                    );
+                    tx.send(ReviewInput::DiffLoaded {
+                        path,
+                        scope,
+                        result,
+                    });
                 });
             }
             ReviewEffect::Run(action) => self.run(action, target, self.access, tx),
@@ -200,7 +291,7 @@ impl ReviewService {
                 let link = self.link.clone();
                 tokio::spawn(async move {
                     let result = draft(&git, &target, link, &avoid).await;
-                    send(&tx, ReviewInput::Drafted { seq, result });
+                    tx.send(ReviewInput::Drafted { seq, result });
                 });
             }
             ReviewEffect::RefreshPr => self.pr.refresh_now(&target.main_root),
@@ -212,7 +303,7 @@ impl ReviewService {
                         None => Err(format!("no pull request number in {url}")),
                     };
                     if let Err(error) = opened {
-                        let _ = tx.send(AppMessage::ReviewNotice(format!(
+                        let _ = tx.app.send(AppMessage::ReviewNotice(format!(
                             "Could not open the browser: {error}"
                         )));
                     }
@@ -223,18 +314,21 @@ impl ReviewService {
     }
 
     /// One mutation: refused at once while another runs anywhere in this process.
-    fn run(&self, action: GitAction, target: ReviewTarget, access: git_ops::Access, tx: AppSender) {
+    fn run(
+        &self,
+        action: GitAction,
+        target: ReviewTarget,
+        access: git_ops::Access,
+        tx: ReviewSender,
+    ) {
         let name = action_name(&action);
         {
             let mut busy = lock(&self.busy);
             if let Some(running) = *busy {
-                send(
-                    &tx,
-                    ReviewInput::ActionDone {
-                        action,
-                        result: Err(format!("Wait for {running} to finish.")),
-                    },
-                );
+                tx.send(ReviewInput::ActionDone {
+                    action,
+                    result: Err(format!("Wait for {running} to finish.")),
+                });
                 return;
             }
             *busy = Some(name);
@@ -257,7 +351,7 @@ impl ReviewService {
                 pr.refresh_now(&target.main_root);
             }
             *lock(&busy) = None;
-            send(&tx, ReviewInput::ActionDone { action, result });
+            tx.send(ReviewInput::ActionDone { action, result });
         });
     }
 }
@@ -287,8 +381,20 @@ async fn draft(
     result
 }
 
-fn send(tx: &AppSender, input: ReviewInput) {
-    let _ = tx.send(AppMessage::Review(input));
+// Scope every asynchronous answer to the checkout that requested it. A file
+// path and scope alone cannot distinguish two worktrees of the same repository.
+struct ReviewSender {
+    app: AppSender,
+    generation: Option<u64>,
+}
+
+impl ReviewSender {
+    fn send(&self, input: ReviewInput) {
+        let _ = self.app.send(match self.generation {
+            Some(generation) => AppMessage::ChangesReply { generation, input },
+            None => AppMessage::Review(input),
+        });
+    }
 }
 
 /// The name a busy refusal gives a running action.

@@ -2480,7 +2480,7 @@ fn plan_subagent_method(
 pub const SIDE_TASK_ID: &str = "btw_1a2b3c";
 
 /// The handshake, session, profile, finite-turn, model, rollback, context and export methods the mock answers.
-pub const SESSION_METHODS: [&str; 26] = [
+pub const SESSION_METHODS: [&str; 27] = [
     "runtime.describe",
     "client.capabilities",
     "profiles.list",
@@ -2507,6 +2507,7 @@ pub const SESSION_METHODS: [&str; 26] = [
     "session.control.read",
     "llm.oneshot",
     "session.info",
+    "session.worktrees",
 ];
 
 /// Finite-turn scenarios, enabled only by headless flow tests.
@@ -2727,6 +2728,7 @@ struct SessionSide {
     oneshot_text: String,
     /// The `session.info` result the mock answers with. Issue #245.
     session_info: Value,
+    worktrees: hermes_contract::schemas::SessionWorktreesResult,
     /// Hold `session.list` replies until the test releases them. Other methods are
     /// never held: the handshake's `client.capabilities` reply must flow, or the
     /// side connection stalls. Issue #246.
@@ -2835,6 +2837,7 @@ impl SessionSide {
             held_automation: Vec::new(),
             oneshot_text: String::new(),
             session_info: json!({"cwd": Value::Null, "branch": Value::Null, "model": Value::Null, "lazy": true}),
+            worktrees: Default::default(),
             hold_lists: false,
             held_lists: Vec::new(),
         }
@@ -3159,7 +3162,7 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
             ],
         ),
         // Issue #245: exactly `session_id`, plus `profile` when routed.
-        "session.info" => (vec!["session_id"], vec!["session_id", "profile"]),
+        "session.info" | "session.worktrees" => (vec!["session_id"], vec!["session_id", "profile"]),
         _ => (Vec::new(), Vec::new()),
     }
 }
@@ -4229,6 +4232,7 @@ fn plan_session_method(
         "llm.oneshot" => Ok(json!({"text": state.sess.oneshot_text.clone()})),
         // Issue #245: the session folder the test scripted.
         "session.info" => Ok(state.sess.session_info.clone()),
+        "session.worktrees" => Ok(json!(state.sess.worktrees)),
         _ => handle_interrupt(state, params),
     };
     if matches!(behavior, Behavior::DropBeforeReply) {
@@ -5369,6 +5373,10 @@ impl MockGateway {
     /// Script the `session.info` result the mock answers with. Issue #245.
     pub fn set_session_info(&self, info: Value) {
         lock(&self.shared).sess.session_info = info;
+    }
+
+    pub fn set_session_worktrees(&self, worktrees: Vec<hermes_contract::schemas::SessionWorktree>) {
+        lock(&self.shared).sess.worktrees.worktrees = worktrees;
     }
 
     /// Script the two `model.options` catalogues. Each must decode as a model catalogue.

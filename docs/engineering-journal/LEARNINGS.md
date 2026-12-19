@@ -17,6 +17,21 @@ uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
 
+## 2026-12-19 — A file listing can arrive after switching checkouts
+
+**Evidence.** The [checkout switch test](../../crates/talaria-app/tests/integration/review_locate.rs#L174)
+holds a completed refresh from the main checkout until the review has opened
+a linked worktree. The [reopen test](../../crates/talaria-app/tests/integration/review_locate.rs#L290)
+delivers a delayed checkout list after reopening the same session.
+
+**Mechanism.** Both checkouts can have the same session, file names and
+review scope. The [review service](../../crates/talaria-app/src/review/service.rs)
+tags replies with a generation that changes whenever a review opens or
+switches folders. This keeps old results out of the new review.
+
+**Generalizable rule.** Bind asynchronous results to the specific view
+that requested them when several views can share the same identifiers.
+
 ## 2026-12-19 — Markdown can hide repeated link definitions in a skill preview
 
 **Evidence.** The [capabilities tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)

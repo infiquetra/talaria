@@ -421,6 +421,26 @@ text Hermes handed the agent. Only the turn Hermes marks as returned subagent re
 shortened. A notice that arrives before its card, or whose delegation Talaria cannot read from
 Hermes's text, keeps Hermes's own label.
 
+## Reviewing changes across checkouts
+
+On a local gateway, `/changes` opens the session's checkout. You can review
+files while Talaria asks Hermes which other checkouts the session and its
+sub-agents used. **Where the agent worked** appears above the files when
+Hermes reports multiple checkouts or a different folder. If Hermes cannot
+provide the list, the file review stays available.
+
+Each row shows the folder, the branch or `detached`, and the sub-agent's
+goal when available. A dot means the main checkout and an asterisk marks
+the checkout under review. Press `Home` to select the first checkout or
+press `↑` from the first file to select the last checkout. Use `↑` and `↓`
+to choose, then `Enter` to review that checkout. Press `Esc` to return to
+the files without switching.
+
+Talaria checks each folder against the launch folder and repositories you
+selected locally. It follows symbolic links and checks again when you press
+`Enter`. Rows marked **outside folders Talaria may review** cannot be opened.
+Remote gateway sessions cannot use `/changes` to run Git on your computer.
+
 ## Optional workspace and work panel
 
 Alt+D or `/layout panel` toggles the work panel for the current view. To start with

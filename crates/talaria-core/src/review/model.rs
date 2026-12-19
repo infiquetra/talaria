@@ -1,5 +1,20 @@
 //! Review data: changed files and the branch head. Issue #245.
 
+use std::path::PathBuf;
+
+/// One checkout reported by the session. Only the local lookup can admit a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewCheckout {
+    /// The original path, kept for display and revalidation.
+    pub path: PathBuf,
+    /// The admitted canonical directory, absent for a display-only row.
+    pub canonical: Option<PathBuf>,
+    /// The branch, absent for a detached checkout.
+    pub branch: Option<String>,
+    /// What the sub-agent worked on.
+    pub goal: Option<String>,
+}
+
 /// How many file rows the list keeps before it cuts with a notice.
 pub const REVIEW_FILE_CAP: usize = 2_000;
 /// How many bytes of `git status` tail the untracked count scan reads at most.

@@ -9,6 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
+use talaria_core::review::state::OUTSIDE_REVIEW_ROOTS;
 use talaria_core::review::{
     BranchHead, ChangedFile, DiffContent, EditorView, FileStatus, PrLabel, ReviewDecision,
     ReviewFocus, ReviewView, Scope,
@@ -114,6 +115,15 @@ fn draw_review_inner(
         draw_editor(editor, theme, body, buf, views);
         return;
     }
+    let body = if !view.worktrees.is_empty()
+        && matches!(
+            view.focus,
+            ReviewFocus::List | ReviewFocus::Checkouts { .. }
+        ) {
+        draw_checkouts(view, theme, body, buf, views)
+    } else {
+        body
+    };
     if !view.loaded {
         put(buf, body.x, body.y, LOADING, body.width, muted);
         return;
@@ -146,6 +156,103 @@ fn draw_review_inner(
     } else {
         draw_list(view, theme, body, buf, views, false);
     }
+}
+
+/// Reserve a file list even when every reported checkout needs a warning row.
+fn draw_checkouts(
+    view: &ReviewView<'_>,
+    theme: &ToolTheme,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+) -> Rect {
+    let selected = match view.focus {
+        ReviewFocus::Checkouts { index, .. } => Some(*index),
+        _ => None,
+    };
+    let count = view.worktrees.len();
+    let capacity = usize::from((area.height - 3) / 2).min(6);
+    let anchor = selected.or_else(|| {
+        view.worktrees
+            .iter()
+            .position(|row| row.canonical.as_deref() == Some(view.folder))
+    });
+    let start = (anchor.unwrap_or(0) + 1).saturating_sub(capacity);
+    let mut title = "Where the agent worked".to_owned();
+    if count > capacity {
+        title.push_str(&format!(" ({}–{} of {count})", start + 1, start + capacity));
+    }
+    let header = crate::chrome::header(views, &title, t::REVIEW_HEADER, theme.title);
+    put_line(buf, area.x, area.y, &header, area.width);
+    if selected.is_none() {
+        let hint = crate::chrome::hints(views, "Home checkouts", t::DIALOG_MUTED, theme.meta);
+        let width = u16::try_from(hint.width()).unwrap_or(0);
+        put_line(buf, area.right() - width, area.y, &hint, width);
+    }
+    let muted = views.style(t::DIALOG_MUTED, theme.meta);
+    let normal = views.style(t::LIST_ROW, theme.subject);
+    let warning = views.style(t::DIALOG_WARNING, theme.error);
+    let mut y = area.y + 1;
+    for (index, row) in view.worktrees.iter().enumerate().skip(start).take(capacity) {
+        let current = row.canonical.as_deref() == Some(view.folder);
+        let marker = if selected == Some(index) {
+            "› "
+        } else if current {
+            "* "
+        } else {
+            "  "
+        };
+        let path = row.path.strip_prefix(view.main_root).unwrap_or(&row.path);
+        let folder = if path.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            path.to_string_lossy()
+        };
+        let branch = sanitize(row.branch.as_deref().unwrap_or("detached"));
+        let width = usize::from(area.width);
+        let branch = cut_to(&branch, width / 3);
+        let available = width - 5 - text_width(&branch);
+        let room = if row.goal.is_some() {
+            available * 2 / 3
+        } else {
+            available
+        };
+        let mut line = Line::from(vec![
+            Span::styled(marker, muted),
+            Span::styled(cut_tail(&sanitize(&folder), room), normal),
+            Span::styled(" · ", muted),
+            Span::styled(branch, muted),
+        ]);
+        if let Some(goal) = &row.goal {
+            line.push_span(Span::styled(" · ", muted));
+            line.push_span(Span::styled(
+                cut_to(&sanitize(goal), width.saturating_sub(line.width())),
+                muted,
+            ));
+        }
+        put_line(buf, area.x, y, &line, area.width);
+        if selected == Some(index) {
+            crate::chrome::selected_row(
+                buf,
+                Rect::new(area.x, y, area.width, 1),
+                views,
+                t::REVIEW_SELECTION,
+            );
+        }
+        y += 1;
+        if row.canonical.is_none() {
+            put(
+                buf,
+                area.x + 2,
+                y,
+                OUTSIDE_REVIEW_ROOTS,
+                area.width - 2,
+                warning,
+            );
+            y += 1;
+        }
+    }
+    Rect::new(area.x, y, area.width, area.bottom() - y)
 }
 
 /// Draw one pull-request label, cut to `width` columns.
