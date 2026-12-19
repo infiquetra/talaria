@@ -89,18 +89,19 @@ async fn local(git: &GitRepo, gateway: &MockGateway, client: &hermes_client::Cli
 fn commit(git: &GitRepo) {
     std::fs::write(git.repo.join("review.txt"), "committed\n").unwrap();
     git.ok(&git.repo, &["add", "review.txt"]);
-    git.ok(
-        &git.repo,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-m",
-            "change",
-        ],
-    );
+    commit_as_test(git, &["-m", "change"]);
+}
+
+fn commit_as_test(git: &GitRepo, args: &[&str]) {
+    let mut command = vec![
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+    ];
+    command.extend_from_slice(args);
+    git.ok(&git.repo, &command);
 }
 
 fn job(effects: Vec<AppEffect>) -> Box<OpinionJob> {
@@ -280,7 +281,7 @@ async fn no_commits_lost_authentication_and_moved_head_cannot_launch() {
         plan(&mut state, effects, &client).await;
         let id = state.view().second_opinion.unwrap().id;
         if change_head {
-            git.ok(&git.repo, &["commit", "--allow-empty", "-m", "change head"]);
+            commit_as_test(&git, &["--allow-empty", "-m", "change head"]);
         } else {
             catalogue(&gateway, false);
         }
