@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use hermes_contract::events::{EventFrame, Notification};
 use serde_json::{Value, json};
+use talaria_core::session::reducer::update_live;
 use talaria_core::session::state::TurnStep;
 use talaria_core::session::{
     AnswerRefusal, Cell, Effect, Event, NoticeKind, PromptKind, PromptState, SessionState,
@@ -110,6 +111,220 @@ fn users(state: &SessionState) -> Vec<String> {
 
 fn start() -> Event {
     ev(1, "message.start", json!({}))
+}
+
+fn turn_receipts(state: &SessionState) -> Vec<&str> {
+    notices(state)
+        .into_iter()
+        .filter(|note| note.kind == NoticeKind::TurnReceipt)
+        .map(|note| {
+            assert!(note.body.is_none() && note.detail.is_none() && !note.refusal);
+            note.text.as_str()
+        })
+        .collect()
+}
+
+#[test]
+fn turn_receipt_follows_the_reply_and_counts_finished_calls_and_distinct_edits_once() {
+    let (mut state, _) = run(Vec::new());
+    update_live(&mut state, start(), 1_000);
+    for (seq, id, diff) in [
+        (
+            2,
+            "one",
+            "--- a/main.rs\n+++ b/main.rs\n@@ -1 +1,2 @@\n-old\n+one\n+two",
+        ),
+        (3, "two", "@@ -1 +1 @@\n-one\n+three"),
+    ] {
+        update(
+            &mut state,
+            ev(
+                seq,
+                "tool.complete",
+                json!({
+                    "tool_id":id, "name":"patch", "args":{"path":"main.rs"}, "inline_diff":diff
+                }),
+            ),
+        );
+    }
+    update(&mut state, tool_done(4, "two", "patch"));
+    update(&mut state, tool_start(5, "unfinished", "read_file"));
+    update(
+        &mut state,
+        ev(6, "session.usage", json!({"last_turn_tokens":321})),
+    );
+    let complete = ev(
+        7,
+        "message.complete",
+        json!({
+            "text":"Done", "usage":{"total":11000,"output":5000,"cost_usd":1.25}
+        }),
+    );
+    update_live(&mut state, complete.clone(), 66_000);
+    update_live(&mut state, complete, 67_000);
+    update_live(&mut state, ev(8, "message.complete", json!({})), 68_000);
+    assert_eq!(
+        turn_receipts(&state),
+        ["✓ 1m 05s · 2 tools · 1 file edited +3 -2 · 321 tok"]
+    );
+    assert!(
+        matches!(state.cells(), [.., Cell::Assistant(reply), Cell::Notice(receipt)]
+        if reply.text == "Done" && receipt.kind == NoticeKind::TurnReceipt)
+    );
+    assert_eq!(state.final_prefix_len(), state.cells().len());
+}
+
+#[test]
+fn turn_receipt_counts_foldable_and_failed_calls_and_all_paths_in_a_patch() {
+    let (mut state, _) = run(Vec::new());
+    update_live(&mut state, start(), 200);
+    update(&mut state, tool_done(2, "a", "read_file"));
+    update(&mut state, tool_done(3, "b", "read_file"));
+    update(
+        &mut state,
+        ev(
+            4,
+            "tool.complete",
+            json!({
+                "tool_id":"c", "name":"patch", "inline_diff":
+                "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n--- /dev/null\n+++ b/b.rs\n@@ -0,0 +1 @@\n+c"
+            }),
+        ),
+    );
+    update(
+        &mut state,
+        ev(
+            5,
+            "tool.complete",
+            json!({
+                "tool_id":"d", "name":"write_file", "is_error":true,
+                "inline_diff":"--- /dev/null\n+++ b/failed\n@@ -0,0 +1 @@\n+no"
+            }),
+        ),
+    );
+    update_live(&mut state, ev(6, "message.complete", json!({})), 1_400);
+    assert_eq!(
+        turn_receipts(&state),
+        ["✓ 1s · 4 tools · 2 files edited +2 -1"]
+    );
+}
+
+#[test]
+fn turn_receipt_omits_missing_readings_and_never_carries_totals_across_turns() {
+    let (mut state, _) = run(Vec::new());
+    update_live(&mut state, start(), 0);
+    update(
+        &mut state,
+        ev(2, "session.usage", json!({"last_turn_tokens":1})),
+    );
+    update_live(&mut state, ev(3, "message.complete", json!({})), 1_000);
+    update_live(&mut state, ev_gen(4, 2, "message.start", json!({})), 5_000);
+    update(&mut state, tool_done(5, "a", "write_file"));
+    update_live(
+        &mut state,
+        ev_gen(
+            6,
+            2,
+            "message.complete",
+            json!({
+                "usage":{"output":3500, "total":4000, "last_turn_tokens":340}
+            }),
+        ),
+        5_000,
+    );
+    update_live(&mut state, ev_gen(7, 3, "message.start", json!({})), 8_000);
+    update(
+        &mut state,
+        ev(8, "session.usage", json!({"last_turn_tokens":0})),
+    );
+    update_live(
+        &mut state,
+        ev_gen(9, 3, "message.complete", json!({})),
+        20_000,
+    );
+    assert_eq!(
+        turn_receipts(&state),
+        ["✓ 1s · 1 tok", "✓ <1s · 1 tool", "✓ 12s"]
+    );
+}
+
+#[test]
+fn turn_receipt_handles_local_and_remote_interrupts_without_a_reply_or_duplicate_notice() {
+    for local in [true, false] {
+        let (mut state, _) = run(Vec::new());
+        update_live(&mut state, start(), 700);
+        if local {
+            update(&mut state, Event::Interrupt);
+        }
+        let status = if local { "complete" } else { "interrupted" };
+        update_live(
+            &mut state,
+            ev(2, "message.complete", json!({"status":status})),
+            1_000,
+        );
+        assert_eq!(turn_receipts(&state), ["interrupted · <1s"]);
+        assert_eq!(notices(&state).len(), 1);
+        assert_eq!(state.final_prefix_len(), state.cells().len());
+    }
+}
+
+#[test]
+fn turn_receipt_reports_only_observed_changes_after_attaching_mid_turn() {
+    let mut snapshot = crate::snapshot_json::base(SESSION);
+    snapshot["running"] = json!(true);
+    snapshot["messages"] = json!([
+        {"role":"tool", "name":"read_file", "tool_call_id":"old", "content":"stored"}
+    ]);
+    snapshot["message_count"] = json!(1);
+    let mut state = SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot));
+    update_live(
+        &mut state,
+        ev(
+            1,
+            "tool.complete",
+            json!({
+                "tool_id":"live", "name":"write_file",
+                "inline_diff":"  ┊ review diff\na/lib.rs → b/lib.rs\n@@ -1 +1 @@\n-old\n+new\n… more lines"
+            }),
+        ),
+        10_000,
+    );
+    update_live(&mut state, ev(2, "message.complete", json!({})), 11_000);
+    assert_eq!(
+        turn_receipts(&state),
+        ["✓ 1 tool · 1 file edited +1 -1 partial"]
+    );
+}
+
+#[test]
+fn turn_receipt_skips_failed_turns_and_historical_snapshots() {
+    let mut snapshot = crate::snapshot_json::base(SESSION);
+    snapshot["messages"] = json!([
+        {"role":"user", "content":"question"}, {"role":"assistant", "content":"answer"}
+    ]);
+    snapshot["message_count"] = json!(2);
+    let mut state = SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot));
+    assert_eq!(assistant_text(&state), ["answer"]);
+    assert!(turn_receipts(&state).is_empty());
+    update_live(&mut state, start(), 500);
+    update_live(
+        &mut state,
+        ev(
+            2,
+            "message.complete",
+            json!({"status":"error", "error":"failed"}),
+        ),
+        2_000,
+    );
+    assert!(state.failed_turn().is_some());
+    assert!(turn_receipts(&state).is_empty());
+    update_live(&mut state, ev_gen(3, 2, "message.start", json!({})), 2_100);
+    update_live(
+        &mut state,
+        ev_gen(4, 2, "message.complete", json!({"text":"OK"})),
+        4_100,
+    );
+    assert_eq!(turn_receipts(&state), ["✓ 2s"]);
 }
 
 #[test]

@@ -1266,8 +1266,8 @@ pub struct AppState {
     pub launch: Option<Launch>,
     /// The row a switch is running for.
     pub pending_switch: Option<RowKey>,
-    /// Target events received before its resume snapshot is installed.
-    pending_switch_events: Vec<(hermes_client::InboundEvent, bool)>,
+    /// Target events, replay flags and arrival times before the resume snapshot is installed.
+    pending_switch_events: Vec<(hermes_client::InboundEvent, bool, u64)>,
     /// The gateway's refusal reason of the last failed switch.
     pub switch_reason: Option<String>,
     /// The channel the loop reads; a new link forwards its events through it.
@@ -6460,13 +6460,14 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.finish_switch();
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
-                for (event, replayed) in std::mem::take(&mut state.pending_switch_events) {
-                    effects.extend(link_event(
+                for (event, replayed, at) in std::mem::take(&mut state.pending_switch_events) {
+                    effects.extend(link_event_at(
                         state,
                         LinkEvent::Inbound {
                             item: Inbound::Event(event),
                             replayed,
                         },
+                        at,
                     ));
                 }
                 return effects;
@@ -12305,13 +12306,14 @@ fn switched(
         }
     };
     effects.extend(workflow_origin_settle(state, switched_in));
-    for (event, replayed) in pending_events {
-        effects.extend(link_event(
+    for (event, replayed, at) in pending_events {
+        effects.extend(link_event_at(
             state,
             LinkEvent::Inbound {
                 item: Inbound::Event(event),
                 replayed,
             },
+            at,
         ));
     }
     effects
@@ -15043,6 +15045,10 @@ fn bind_reclaimed_session(raw: &mut Value) {
 }
 
 fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
+    link_event_at(state, event, state.now_ms)
+}
+
+fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
     if matches!(
         &event,
@@ -15219,7 +15225,9 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                             == Some(target.session_id.as_str())
                         && !is_open_session(state, &target.session_id)
                 }) {
-                    state.pending_switch_events.push((inbound, replayed));
+                    state
+                        .pending_switch_events
+                        .push((inbound, replayed, arrived_ms));
                     return finish_request_cancel(Vec::new(), &mut request_cancel);
                 }
                 if inbound
@@ -15327,8 +15335,13 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     let is_reclaimed_event = event_type == Some("session.reclaimed");
                     let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
                     let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
-                    let produced =
-                        apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                    let produced = apply_inbound_at(
+                        &mut opened.state,
+                        &session_id,
+                        inbound.frame,
+                        inbound.raw,
+                        (!replayed).then_some(arrived_ms),
+                    );
                     if let Some(open_before) = open_before {
                         update_replayed_prompts(
                             &mut state.replayed_prompts,
@@ -15452,8 +15465,13 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 let cells_before = opened.state.cells().len();
                 let tracks_prompts = event_mutates_prompts(&type_name);
                 let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
-                let produced =
-                    apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                let produced = apply_inbound_at(
+                    &mut opened.state,
+                    &session_id,
+                    inbound.frame,
+                    inbound.raw,
+                    (!replayed).then_some(arrived_ms),
+                );
                 if let Some(open_before) = open_before {
                     update_replayed_prompts(
                         &mut state.replayed_prompts,
@@ -15921,6 +15939,45 @@ mod link_event_prompt_tests {
                 raw,
             }),
             replayed: false,
+        }
+    }
+
+    #[test]
+    fn turn_receipt_commits_on_live_events_without_drawing_and_skips_replay() {
+        use talaria_core::layout::ToolVerbosity;
+        for mode in [
+            ToolVerbosity::Compact,
+            ToolVerbosity::Quiet,
+            ToolVerbosity::Off,
+        ] {
+            let mut state = state_with_retained_session();
+            state.opened.as_mut().unwrap().state.abandon_turn();
+            state.layout.tool_verbosity = mode;
+            let mut send = |kind, seq, at, replay| {
+                state.now_ms = at;
+                let mut event = streaming_event("s2", kind, "Answer", seq);
+                if let LinkEvent::Inbound { replayed, .. } = &mut event {
+                    *replayed = replay;
+                }
+                update(&mut state, AppMessage::Link(event))
+            };
+            send("message.start", 7, 0, true);
+            send("message.complete", 8, 10, true);
+            send("message.start", 9, 100, false);
+            let ended = send("message.complete", 10, 12_100, false);
+            let duplicate = send("message.complete", 11, 13_000, false);
+            let cells = state.opened.as_ref().unwrap().state.cells();
+            let receipts =
+                |cell: &&Cell| matches!(cell, Cell::Notice(n) if n.kind == NoticeKind::TurnReceipt);
+            assert_eq!(cells.iter().filter(receipts).count(), 1);
+            assert!(matches!(cells.last(), Some(Cell::Notice(n)) if n.text == "✓ 12s"));
+            assert!(ended.iter().any(|effect| matches!(effect,
+                AppEffect::CommitCells(range) if cells[range.clone()].iter().filter(receipts).count() == 1)));
+            assert!(
+                !duplicate
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::CommitCells(_)))
+            );
         }
     }
 
@@ -17163,14 +17220,26 @@ pub fn apply_inbound(
     frame: EventFrame,
     raw: Value,
 ) -> Vec<Effect> {
-    talaria_core::session::update(
-        state,
-        Event::Session {
-            session_id: SessionId::new(session_id),
-            frame,
-            raw,
-        },
-    )
+    apply_inbound_at(state, session_id, frame, raw, None)
+}
+
+/// Only a live delivery has an arrival time on this application's monotonic clock.
+fn apply_inbound_at(
+    state: &mut SessionState,
+    session_id: &str,
+    frame: EventFrame,
+    raw: Value,
+    live_ms: Option<u64>,
+) -> Vec<Effect> {
+    let event = Event::Session {
+        session_id: SessionId::new(session_id),
+        frame,
+        raw,
+    };
+    match live_ms {
+        Some(now) => talaria_core::session::reducer::update_live(state, event, now),
+        None => talaria_core::session::update(state, event),
+    }
 }
 
 /// A new connection, for the reducer.
@@ -30640,7 +30709,7 @@ mod hivecode_visibility_tests {
     }
 
     #[test]
-    fn an_interrupted_build_leaves_one_line_after_the_interrupted_notice() {
+    fn an_interrupted_build_leaves_one_line_after_the_turn_receipt() {
         let expected = [
             "\u{b7} Hyper stopped: interrupted while planning the workflow after 12s. No workflow started. Hyper is still on.",
         ];
@@ -30667,11 +30736,11 @@ mod hivecode_visibility_tests {
                 json!({"text": "", "status": "interrupted"}),
             );
             all.extend(lines(&ended));
-            // Hermes's own line goes into the scrollback first.
+            // The interrupted turn reaches scrollback before the Hyper notice.
             let cells = state.opened.as_ref().unwrap().state.cells();
             let committed = ended.iter().position(|effect| {
                 matches!(effect, AppEffect::CommitCells(range) if cells[range.clone()].iter().any(
-                    |cell| matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::Interrupted)))
+                    |cell| matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::TurnReceipt)))
             });
             let line = ended
                 .iter()
@@ -30685,10 +30754,18 @@ mod hivecode_visibility_tests {
                 )));
             }
             assert_eq!(all, expected, "reply first: {reply_first}");
-            let interrupted = state.opened.as_ref().unwrap().state.cells().iter().any(
-                |cell| matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::Interrupted),
-            );
-            assert!(interrupted, "Hermes's own line stays");
+            let receipts = state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .cells()
+                .iter()
+                .filter(|cell| {
+                    matches!(cell, Cell::Notice(notice) if notice.kind == NoticeKind::TurnReceipt
+                    && notice.text == "interrupted · 12s")
+                });
+            assert_eq!(receipts.count(), 1);
         }
     }
 

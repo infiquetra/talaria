@@ -54,6 +54,55 @@ fn rows(lines: &[Line<'_>]) -> Vec<String> {
     lines.iter().map(row).collect()
 }
 
+#[test]
+fn turn_receipt_is_one_muted_line_and_drops_tokens_first_in_both_renderers() {
+    use crate::view_colours_support::{full_file, resolve};
+    use talaria_core::session::{NoticeCell, NoticeKind};
+    use talaria_tui::pager::{Details, PagerCellLines};
+    use talaria_tui::theme::cells::ThemedCells;
+
+    let short = "interrupted · 123m 45s · 1234 tools · 456 files edited +12345 -67890";
+    let full = format!("{short} · 123456789 tok");
+    let cell = Cell::Notice(NoticeCell {
+        id: CellId::new(1),
+        kind: NoticeKind::TurnReceipt,
+        text: full.clone(),
+        detail: None,
+        body: None,
+        refusal: false,
+    });
+    let resolved = resolve(Some(&full_file()));
+    let theme = &resolved.theme;
+    let inline = ThemedCells {
+        theme,
+        transcript_key: Some("Ctrl+O"),
+    };
+    let check = |renderer: &dyn CellLines| {
+        assert_eq!(rows(&renderer.lines(&cell, 120)), [full.as_str()]);
+        let lines = renderer.lines(&cell, 80);
+        assert_eq!(rows(&lines), [short]);
+        assert_eq!(lines[0].style.fg, resolved.elements["transcript.notice"].fg);
+        assert!(lines[0].style.fg.is_some() && lines[0].style.bg.is_none());
+        for width in [1, 12, 39, 60] {
+            let narrow = renderer.lines(&cell, width);
+            assert_eq!(narrow.len(), 1);
+            assert!(narrow[0].width() <= usize::from(width));
+            assert!(!row(&narrow[0]).contains("tok"));
+        }
+    };
+    check(&inline);
+    for details in [Details::Compact, Details::Expanded] {
+        let pager = PagerCellLines {
+            details,
+            markdown: Default::default(),
+            theme: theme.views.pager_theme(),
+            other: &PlainCellLines,
+        }
+        .with_theme(&theme.views);
+        check(&pager);
+    }
+}
+
 mod verbosity {
     use super::*;
     use talaria_core::layout::ToolVerbosity::{self, *};

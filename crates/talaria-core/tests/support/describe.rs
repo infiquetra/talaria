@@ -243,6 +243,7 @@ fn notice_line(cell: &NoticeCell) -> String {
 fn notice_word(kind: NoticeKind) -> &'static str {
     match kind {
         NoticeKind::Interrupted => "interrupted",
+        NoticeKind::TurnReceipt => "turn receipt",
         NoticeKind::Error => "error",
         NoticeKind::Warning => "warning",
         NoticeKind::Automation => "automation",
