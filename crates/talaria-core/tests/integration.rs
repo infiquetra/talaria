@@ -255,6 +255,8 @@ mod permissions_state;
 mod picker_state;
 #[path = "integration/pin_literals.rs"]
 mod pin_literals;
+#[path = "integration/presence.rs"]
+mod presence;
 #[path = "integration/profile_names.rs"]
 mod profile_names;
 #[path = "integration/profile_roster.rs"]

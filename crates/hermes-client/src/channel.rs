@@ -28,6 +28,7 @@ use crate::rpc::{
     parse_frame, recover_reply_id,
 };
 use futures_util::{SinkExt, StreamExt};
+use hermes_contract::methods::legacy::client_activity;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -460,9 +461,11 @@ impl Client {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (inbound, inbound_rx) = mpsc::unbounded_channel();
         let generation = Arc::new(AtomicU64::new(1));
+        let activity = Arc::new(AtomicU64::new(u64::from(parts.client_activity)));
         let handle = Arc::new(ClientHandle {
             sender,
             generation: generation.clone(),
+            activity: activity.clone(),
             token: AtomicU64::new(1),
         });
         tokio::spawn(Actor::run(
@@ -470,6 +473,7 @@ impl Client {
             receiver,
             inbound,
             generation,
+            activity,
             handle.sender.downgrade(),
             policy,
         ));
@@ -524,6 +528,30 @@ impl Client {
     /// The generation the client is on.
     pub fn generation(&self) -> Generation {
         Generation(self.handle.generation.load(Ordering::SeqCst))
+    }
+
+    /// The live socket generation that explicitly offered terminal activity.
+    pub fn activity_generation(&self) -> Option<Generation> {
+        let offered = self.handle.activity.load(Ordering::SeqCst);
+        (offered != 0 && offered == self.generation().0).then_some(Generation(offered))
+    }
+
+    /// Queue in display order, without waiting for a previous report's reply.
+    /// The actor checks the generation again immediately before writing.
+    pub fn report_activity(
+        &self,
+        generation: Generation,
+        params: client_activity::Params,
+    ) -> impl Future<Output = Result<client_activity::Result, CallError>> + use<> {
+        let reply = serde_json::to_value(params)
+            .map_err(|_| CallError::Encode)
+            .and_then(|params| self.queue_call(client_activity::NAME, params, Some(generation)));
+        async move {
+            serde_json::from_value(reply?.await?).map_err(|_| CallError::BadResult {
+                method: client_activity::NAME.into(),
+                reason: "result did not decode",
+            })
+        }
     }
 
     /// A snapshot. A `Forget` from a dropped caller is applied before this returns.
@@ -1377,6 +1405,7 @@ impl std::error::Error for ClientClosed {}
 struct ClientHandle {
     sender: mpsc::UnboundedSender<Command>,
     generation: Arc<AtomicU64>,
+    activity: Arc<AtomicU64>,
     token: AtomicU64,
 }
 
@@ -1401,6 +1430,7 @@ enum Command {
         token: u64,
         method: String,
         params: Value,
+        activity: Option<Generation>,
         result: oneshot::Sender<Result<Value, CallError>>,
     },
     Forget(u64),
@@ -1444,6 +1474,21 @@ impl Client {
         started: tokio::time::Instant,
     ) -> Result<Value, CallError> {
         let deadline = started.checked_add(timeout);
+        let activity = (method == client_activity::NAME).then(|| self.generation());
+        let reply = self.queue_call(method, params, activity)?;
+        tokio::select! {
+            biased;
+            _ = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending::<()>().await } } => Err(CallError::TimedOut { method: method.to_owned(), after: timeout }),
+            result = reply => result,
+        }
+    }
+
+    fn queue_call<'m>(
+        &self,
+        method: &'m str,
+        params: Value,
+        activity: Option<Generation>,
+    ) -> Result<impl Future<Output = Result<Value, CallError>> + use<'m>, CallError> {
         let token = self.handle.token.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.handle
@@ -1452,18 +1497,22 @@ impl Client {
                 token,
                 method: method.to_owned(),
                 params,
+                activity,
                 result: tx,
             })
             .map_err(|_| CallError::NotConnected)?;
-        let _guard = ForgetOnDrop {
+        let guard = ForgetOnDrop {
             sender: self.handle.sender.clone(),
             token,
         };
-        tokio::select! {
-            biased;
-            _ = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending::<()>().await } } => Err(CallError::TimedOut { method: method.to_owned(), after: timeout }),
-            result = rx => result.unwrap_or_else(|_| Err(CallError::Unknown { method: method.to_owned() })),
-        }
+        Ok(async move {
+            let _guard = guard;
+            rx.await.unwrap_or_else(|_| {
+                Err(CallError::Unknown {
+                    method: method.to_owned(),
+                })
+            })
+        })
     }
 }
 
@@ -1647,6 +1696,7 @@ struct Actor {
     stream_alive: bool,
     backlog: usize,
     generation: Arc<AtomicU64>,
+    activity: Arc<AtomicU64>,
     commands: mpsc::WeakUnboundedSender<Command>,
     recorder: Option<Recorder>,
     param_injector: Option<crate::remote::ParamInjector>,
@@ -1660,6 +1710,7 @@ impl Actor {
         mut commands: mpsc::UnboundedReceiver<Command>,
         inbound: mpsc::UnboundedSender<Inbound>,
         generation: Arc<AtomicU64>,
+        activity: Arc<AtomicU64>,
         sender: mpsc::WeakUnboundedSender<Command>,
         policy: ServerRequestPolicy,
     ) {
@@ -1676,6 +1727,7 @@ impl Actor {
             stream_alive: true,
             backlog: 0,
             generation,
+            activity,
             commands: sender,
             recorder: None,
             param_injector: None,
@@ -1707,6 +1759,17 @@ impl Actor {
             self.recorder = Some(recorder);
         }
         let generation = Generation(self.generation.load(Ordering::SeqCst));
+        // A replacement handshake may have needed an extra legacy retry. A late
+        // identity reply must never match the first call on the new socket.
+        self.state.next_id = self.state.next_id.max(parts.next_request_id);
+        self.activity.store(
+            if parts.client_activity {
+                generation.0
+            } else {
+                0
+            },
+            Ordering::SeqCst,
+        );
         let effects = self.state.begin_generation(generation);
         self.effects(effects);
         self.disconnect_writer(CloseReason::Replaced).await;
@@ -1797,8 +1860,17 @@ impl Actor {
                 token,
                 method,
                 mut params,
+                activity,
                 result,
             } => {
+                if method == client_activity::NAME
+                    && (activity != Some(self.state.stats.generation)
+                        || self.activity.load(Ordering::SeqCst) == 0
+                        || result.is_closed())
+                {
+                    let _ = result.send(Err(CallError::NotConnected));
+                    return;
+                }
                 if let Some(injector) = &self.param_injector {
                     injector(&method, &mut params);
                 }
@@ -1953,6 +2025,9 @@ impl Actor {
     }
 
     fn effects(&mut self, effects: Vec<Effect>) {
+        if !self.state.connected || self.state.closed {
+            self.activity.store(0, Ordering::SeqCst);
+        }
         for effect in effects {
             match effect {
                 Effect::Complete { id, outcome } => {
@@ -2214,6 +2289,7 @@ mod tests {
             stream_alive: true,
             backlog: 0,
             generation: Arc::new(AtomicU64::new(1)),
+            activity: Arc::new(AtomicU64::new(0)),
             commands: sender.downgrade(),
             recorder: None,
             param_injector: None,

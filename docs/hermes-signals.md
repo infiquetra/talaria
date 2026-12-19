@@ -35,11 +35,21 @@ The handshake reads frames until it sees an event of type `gateway.ready` whose 
 
 Next, when `GatewayReadyPayload.resumed_handshake` is `true` (Hermes v1.0.0), JSON-RPC id 1 calls canonical `client.hello` with `ClientHelloParams` carrying `capabilities` (`desktop_local: false`, `server_requests: true`) and decodes `SessionResumedResult.capabilities_result`. If `client.hello` answers JSON-RPC error `-32601` (method not found), Talaria falls back once to `client.capabilities` on id 2; any other `client.hello` error aborts the handshake. When `resumed_handshake` is absent or `false` (Hermes v0.23.x), JSON-RPC id 1 calls `client.capabilities` directly with `server_requests: true`, treating a timeout as "no capabilities".
 
-Then the next JSON-RPC id (id 2 normally, or id 3 after a `-32601` fallback) calls the canonical method `runtime.describe` with an empty parameter object (`RuntimeDescribeResult`). Because neither `GatewayReadyPayload` nor `SessionResumedResult` in Hermes v1.0.0 carries authenticated `instance_id` or `profile_id`, Talaria keeps this second call and enforces `HandshakeError::IdentityChanged` unconditionally. A result that lacks `session_create` fails the handshake.
+Talaria then identifies itself in a separate `client.capabilities` request (id 2, or id 3 after fallback). The request repeats the same flags and adds `client` with name `talaria`, Talaria's package version and kind `tui`. Older gateways may reject an unfamiliar field. Only the initial negotiation determines which server requests Talaria can receive and whether it can report terminal activity. Success, refusal or silence on the identity request leaves that negotiation intact.
 
-That is the only `runtime.describe` on the normal open path. `ConnectionService::open` keeps the describe result from the handshake (`connection.rs:182`). A second call exists only on `open_with_dial`, which asks the link client for `runtime.describe` again after the link starts (`connection.rs:160`).
+Talaria sends the mandatory `runtime.describe` immediately after the identity frame (id 3, or id 4 after fallback) without waiting for an identity reply. Transport and framing errors still fail the handshake. Because neither `GatewayReadyPayload` nor `SessionResumedResult` in Hermes v1.0.0 carries authenticated `instance_id` or `profile_id`, Talaria checks the gateway and profile identities against the describe result. A result that lacks `session_create` fails the handshake.
+
+That is the only `runtime.describe` on the normal open path. [ConnectionService](../crates/talaria-app/src/connection.rs) keeps the describe result from the handshake in `open`. The `open_with_dial` path asks the link client for `runtime.describe` again after the link starts.
 
 After `gateway.ready` is written, Hermes registers the socket for broadcasts to every live connection (`tui_gateway/ws.py` registers the transport once the ready frame has been sent; at Hermes v0.22.4 this is `tui_gateway/ws.py:546`).
+
+### Terminal presence
+
+The interactive client sends `client.activity` only to the connected Hermes gateway and only when the initial negotiation explicitly returns `client_activity: true`. Hermes can use this signal to avoid duplicate notifications on other devices. Missing or false support keeps the client silent.
+
+Each request reports the visible session identifiers, up to 16, with the foreground session first. A visible fleet preview on the same local profile also counts. The request includes `basis: "page"`, elapsed seconds since terminal input (`idle_seconds`), whether a bell or desktop notification is configured (`can_alert`), and `away`. Talaria sends no key contents in this report and does not monitor system idle time or window focus.
+
+Changes to the viewed sessions trigger an immediate update. Typing and pasting reset idle time, with at most one input-only report every 30 seconds. Ctrl+Z sends `away: true` before suspension and resuming sends a fresh report. Reconnecting or switching hosts or profiles discards pending reports and the previous view. The new connection must negotiate its own support, even when the same session identifier appears again.
 
 ### What the client calls
 
@@ -56,7 +66,8 @@ Examples the client really calls:
 | `session.interrupt` | canonical | [Session service](../crates/talaria-app/src/sessions.rs) |
 | `prompt.resume_queue` | canonical | [Queue service](../crates/talaria-app/src/queue.rs) |
 | `approval.respond` | canonical | `crates/talaria-app/src/prompts.rs:244` |
-| `client.capabilities` | older | `crates/hermes-client/src/connect.rs:531` |
+| `client.capabilities` | older | [Handshake](../crates/hermes-client/src/connect.rs) |
+| `client.activity` | older | [Interactive loop](../crates/talaria-app/src/app.rs) and [connection actor](../crates/hermes-client/src/channel.rs) |
 | `slash.exec` | older | `crates/talaria-app/src/commands.rs:245` |
 | `command.dispatch` | older | `crates/talaria-app/src/commands.rs:295` |
 | `voice.record` | older | `crates/talaria-app/src/voice.rs:198` |

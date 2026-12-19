@@ -788,10 +788,19 @@ pub fn frame_capabilities() -> String {
     .to_string()
 }
 
-pub fn frame_describe(profile_id: &str) -> String {
+pub fn frame_identity() -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
+        "result": {"server_requests": []}
+    })
+    .to_string()
+}
+
+pub fn frame_describe(profile_id: &str) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
         "result": {
             "instance_id": INSTANCE_ID,
             "profile_id": profile_id,
@@ -809,6 +818,8 @@ pub fn success_steps(profile_id: &str) -> Vec<WsStep> {
         WsStep::Send(frame_ready()),
         WsStep::Take,
         WsStep::Send(frame_capabilities()),
+        WsStep::Take,
+        WsStep::Send(frame_identity()),
         WsStep::Take,
         WsStep::Send(frame_describe(profile_id)),
     ]

@@ -26,8 +26,8 @@ use crate::record::{FlightRole, FlightSocket, Recorder};
 use crate::rpc::parse_frame;
 use crate::ticket::Ticket;
 use hermes_contract::schemas::{
-    ClientCapabilitiesParams, ClientCapabilitiesResult, ClientHelloParams, GatewayReadyPayload,
-    RuntimeDescribeResult, SessionResumedResult,
+    CanonicalClientIdentity, ClientCapabilitiesParams, ClientCapabilitiesResult, ClientHelloParams,
+    GatewayReadyPayload, RuntimeDescribeResult, SessionResumedResult,
 };
 
 pub type WsStreamInner =
@@ -184,6 +184,7 @@ pub async fn connect_with(
             stream,
             instance_id,
             profile_id,
+            client_activity: false,
             next_request_id: 1,
             buffered: Vec::new(),
             recorder: None,
@@ -332,14 +333,14 @@ enum FrameError {
 
 /// An open session socket after the WebSocket upgrade.
 ///
-/// Every text frame this unit sends goes through `send_text`. Every text
-/// frame it reads goes through `next_text`. A recording tap for the handshake
-/// frames belongs on `send_text` and `next_text`.
+/// Every text frame this unit sends goes through `queue_text`. Every text
+/// frame it reads goes through `next_text`. These are the recording taps.
 pub struct Connection {
     sink: WsSink,
     stream: WsStream,
     instance_id: String,
     profile_id: Option<ProfileId>,
+    client_activity: bool,
     next_request_id: u64,
     buffered: Vec<String>,
     recorder: Option<(Recorder, u64)>,
@@ -379,6 +380,7 @@ impl Connection {
             instance_id,
             profile_id,
             identity_unknown,
+            client_activity: false,
             param_injector: None,
             next_request_id: 1,
             buffered: Vec::new(),
@@ -440,6 +442,7 @@ impl Connection {
             stream: self.stream,
             instance_id: self.instance_id,
             profile_id: self.profile_id,
+            client_activity: self.client_activity,
             next_request_id: self.next_request_id,
             buffered: self.buffered,
             recorder: self.recorder.map(|(recorder, _)| recorder),
@@ -448,7 +451,7 @@ impl Connection {
         }
     }
 
-    async fn send_text(&mut self, text: String) -> Result<(), FrameError> {
+    async fn queue_text(&mut self, text: String) -> Result<(), FrameError> {
         if let Some((recorder, generation)) = &self.recorder {
             recorder.record_outbound(*generation, &text);
         }
@@ -457,13 +460,21 @@ impl Connection {
         }
         let result = self
             .sink
-            .send(Message::Text(text.into()))
+            .feed(Message::Text(text.into()))
             .await
             .map_err(frame_error);
         if result.is_err() {
             self.disconnect_flight("write_error");
         }
         result
+    }
+
+    async fn send_text(&mut self, text: String) -> Result<(), FrameError> {
+        self.queue_text(text).await?;
+        self.sink.flush().await.map_err(|error| {
+            self.disconnect_flight("write_error");
+            frame_error(error)
+        })
     }
 
     async fn next_text(&mut self) -> Result<Option<String>, FrameError> {
@@ -514,6 +525,8 @@ pub struct ConnectionParts {
     pub stream: WsStream,
     pub instance_id: String,
     pub profile_id: Option<ProfileId>,
+    /// Only the initial negotiation can opt this connection into activity reports.
+    pub client_activity: bool,
     pub next_request_id: u64,
     pub buffered: Vec<String>,
     /// The connection's recorder, passed on so the channel records after hand-over.
@@ -537,6 +550,7 @@ impl ConnectionParts {
             stream,
             instance_id: String::new(),
             profile_id: None,
+            client_activity: false,
             next_request_id,
             buffered,
             recorder: None,
@@ -621,6 +635,26 @@ pub async fn handshake_with(
         next_id += 1;
         legacy_capabilities(conn, caps_id, capabilities_params(), options.call_timeout).await?
     };
+    // Older gateways can reject the identity field. Keep it out of the negotiation
+    // and flush both requests together. The describe call skips unrelated replies,
+    // including identity errors, and its deadline also bounds a silent peer.
+    let identity_id = next_id;
+    next_id += 1;
+    let identity = request::<client_capabilities::Marker>(
+        identity_id,
+        ClientCapabilitiesParams {
+            client: Some(CanonicalClientIdentity {
+                name: "talaria".into(),
+                version: Some(env!("CARGO_PKG_VERSION").into()),
+                kind: Some("tui".into()),
+            }),
+            ..capabilities_params()
+        },
+    )?;
+    conn.next_request_id = next_id;
+    if let Ok(sent) = tokio::time::timeout(options.call_timeout, conn.queue_text(identity)).await {
+        sent?;
+    }
     let capabilities_time = started.elapsed();
     let started = tokio::time::Instant::now();
     let describe_id = next_id;
@@ -668,6 +702,9 @@ pub async fn handshake_with(
     if conn.profile_id.is_none() {
         conn.profile_id = Some(ProfileId::from(describe.profile_id.clone()));
     }
+    conn.client_activity = server_requests
+        .as_ref()
+        .is_some_and(|caps| caps.client_activity);
     Ok(Handshake {
         ready,
         describe,
@@ -727,12 +764,7 @@ async fn legacy_capabilities(
     }
 }
 
-async fn call<M: NativeMethod>(
-    conn: &mut Connection,
-    id: u64,
-    params: M::Params,
-    timeout: Duration,
-) -> Result<Value, HandshakeError> {
+fn request<M: NativeMethod>(id: u64, params: M::Params) -> Result<String, HandshakeError> {
     #[derive(serde::Serialize)]
     struct Request<P> {
         jsonrpc: &'static str,
@@ -740,15 +772,24 @@ async fn call<M: NativeMethod>(
         method: &'static str,
         params: P,
     }
+    serde_json::to_string(&Request {
+        jsonrpc: "2.0",
+        id,
+        method: M::NAME,
+        params,
+    })
+    .map_err(|_| HandshakeError::BadFrame)
+}
+
+async fn call<M: NativeMethod>(
+    conn: &mut Connection,
+    id: u64,
+    params: M::Params,
+    timeout: Duration,
+) -> Result<Value, HandshakeError> {
     tokio::time::timeout(timeout, async {
-        let request = Request {
-            jsonrpc: "2.0",
-            id,
-            method: M::NAME,
-            params,
-        };
         conn.next_request_id = id + 1;
-        let text = serde_json::to_string(&request).map_err(|_| HandshakeError::BadFrame)?;
+        let text = request::<M>(id, params)?;
         conn.send_text(text).await?;
         loop {
             let (raw, value) = read_frame(conn).await?;

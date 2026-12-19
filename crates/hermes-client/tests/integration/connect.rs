@@ -16,12 +16,59 @@ use serde_json::{Value, json};
 use support::{
     AttachMock, CODE_SHA, ControlReply, DeleteOnDrop, Echo, Home, INSTANCE_ID, WsPlan, WsStep,
     assert_plain_text, assert_step, bind_stale, canonical_temp, ensure_fixture, frame_capabilities,
-    frame_describe, frame_ready, pad_json, ready_identify, serve, set_mode, success_steps,
-    write_program,
+    frame_describe, frame_identity, frame_ready, pad_json, ready_identify, serve, set_mode,
+    success_steps, write_program,
 };
 
 fn text(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| panic!("json"))
+}
+
+#[tokio::test]
+async fn activity_is_bound_to_the_socket_that_opted_in() {
+    use hermes_client::{CallError, Client};
+    use support::peer::Peer;
+
+    let report = |id| {
+        serde_json::from_value(json!({
+            "sessions": [id], "basis": "page", "idle_seconds": 0.0,
+            "can_alert": false, "away": false
+        }))
+        .unwrap()
+    };
+    let (mut parts, _first) = Peer::pair().await;
+    parts.client_activity = true;
+    let (client, _inbound) = Client::start(parts);
+    let first = client.activity_generation().unwrap();
+    let pending = client.report_activity(first, report("previous"));
+    let (parts, silent) = Peer::pair().await;
+    let second = client.replace_connection(parts).await.unwrap();
+    assert!(pending.await.is_err());
+    assert_eq!(client.activity_generation(), None);
+    assert!(matches!(
+        client.report_activity(second, report("hidden")).await,
+        Err(CallError::NotConnected)
+    ));
+    assert_eq!(silent.json_frames(), 0);
+
+    let (mut parts, mut third) = Peer::pair().await;
+    parts.client_activity = true;
+    parts.next_request_id = 5;
+    let current = client.replace_connection(parts).await.unwrap();
+    assert_eq!(client.activity_generation(), Some(current));
+    assert!(matches!(
+        client.report_activity(first, report("same")).await,
+        Err(CallError::NotConnected)
+    ));
+    let viewed = client.report_activity(current, report("same"));
+    let frame = third.recv_json().await;
+    assert_eq!(frame["id"], 5);
+    assert_eq!(frame["method"], "client.activity");
+    assert_eq!(frame["params"]["sessions"], json!(["same"]));
+    third.reply_ok(frame["id"].clone(), json!({})).await;
+    viewed.await.unwrap();
+    client.close().await;
+    assert_eq!(client.activity_generation(), None);
 }
 
 fn identify_reply(home: &str, origin: &str) -> Value {
@@ -2286,7 +2333,7 @@ mod handshake {
 
     fn describe_frame() -> String {
         let name = hermes_contract::methods::canonical::runtime_describe::NAME;
-        format!(r#"{{"jsonrpc":"2.0","id":2,"method":"{name}","params":{{}}}}"#)
+        format!(r#"{{"jsonrpc":"2.0","id":3,"method":"{name}","params":{{}}}}"#)
     }
 
     pub(super) async fn opened(
@@ -2334,18 +2381,143 @@ mod handshake {
     }
 
     #[tokio::test]
-    async fn handshake_sends_capabilities_then_describe_in_order() {
+    async fn identity_refusal_preserves_negotiated_requests() {
+        for code in [-32602, -32601, 4000, 4001] {
+            let home = Home::new();
+            let fixture = format!("{}/profiles/fixture", home.canonical());
+            let mut caps: Value = serde_json::from_str(&frame_capabilities()).unwrap();
+            caps["result"]["client_activity"] = json!(true);
+            let steps = vec![
+                WsStep::Send(frame_ready()),
+                WsStep::Take,
+                WsStep::Send(caps.to_string()),
+                WsStep::Take,
+                WsStep::Send(
+                    json!({"jsonrpc":"2.0","id":2,"error":{"code":code,"message":"refused"}})
+                        .to_string(),
+                ),
+                WsStep::Take,
+                WsStep::Send(frame_describe(&fixture)),
+            ];
+            let (mock, mut connection) = opened(
+                &home,
+                WsPlan::Talk {
+                    echo: Echo::Version1,
+                    steps,
+                    guard: false,
+                },
+            )
+            .await;
+            let done = handshake(&mut connection)
+                .await
+                .expect("identity refusal is optional");
+            assert_eq!(
+                done.server_requests.unwrap().server_requests,
+                ["approval.request"]
+            );
+            assert_eq!(mock.frames().len(), 3);
+            assert!(connection.into_parts().client_activity);
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_silence_never_delays_describe_but_bad_frames_and_disconnects_fail() {
+        let home = Home::new();
+        let fixture = format!("{}/profiles/fixture", home.canonical());
+        for (reply, expected) in [
+            (WsStep::Send(frame_describe(&fixture)), None),
+            (
+                WsStep::Send(r#"{"jsonrpc":"2.0","id":2}"#.into()),
+                Some(HandshakeError::BadFrame),
+            ),
+            (
+                WsStep::Close {
+                    code: 1011,
+                    reason: String::new(),
+                },
+                Some(HandshakeError::Closed(Closed::Overloaded)),
+            ),
+        ] {
+            // Withhold all replies until both the identity and describe frames arrive.
+            let steps = vec![
+                WsStep::Send(frame_ready()),
+                WsStep::Take,
+                WsStep::Send(frame_capabilities()),
+                WsStep::Take,
+                WsStep::Take,
+                reply,
+            ];
+            let (mock, mut connection) = opened(
+                &home,
+                WsPlan::Talk {
+                    echo: Echo::Version1,
+                    steps,
+                    guard: false,
+                },
+            )
+            .await;
+            let result = tokio::time::timeout(Duration::from_secs(1), handshake(&mut connection))
+                .await
+                .expect("identity must not cost a separate round trip");
+            assert_eq!(mock.frames().len(), 3);
+            if let Some(error) = expected {
+                assert_eq!(result.unwrap_err(), error);
+            } else {
+                assert_eq!(
+                    result.unwrap().server_requests.unwrap().server_requests,
+                    ["approval.request"]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_initial_negotiation_enables_activity() {
+        for offered in [Some(true), Some(false), None] {
+            let home = Home::new();
+            let fixture = format!("{}/profiles/fixture", home.canonical());
+            let mut caps: Value = serde_json::from_str(&frame_capabilities()).unwrap();
+            if let Some(offered) = offered {
+                caps["result"]["client_activity"] = json!(offered);
+            }
+            let mut identity: Value = serde_json::from_str(&frame_identity()).unwrap();
+            identity["result"]["client_activity"] = json!(offered != Some(true));
+            let steps = vec![
+                WsStep::Send(frame_ready()),
+                WsStep::Take,
+                WsStep::Send(caps.to_string()),
+                WsStep::Take,
+                WsStep::Send(identity.to_string()),
+                WsStep::Take,
+                WsStep::Send(frame_describe(&fixture)),
+            ];
+            let (_mock, mut connection) = opened(
+                &home,
+                WsPlan::Talk {
+                    echo: Echo::Version1,
+                    steps,
+                    guard: false,
+                },
+            )
+            .await;
+            let done = handshake(&mut connection).await.unwrap();
+            assert_eq!(
+                done.server_requests.unwrap().server_requests,
+                ["approval.request"]
+            );
+            assert_eq!(
+                connection.into_parts().client_activity,
+                offered == Some(true)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_sends_capabilities_identity_then_describe_in_order() {
         let home = Home::new();
         let canonical = home.canonical();
         let fixture = format!("{canonical}/profiles/fixture");
-        let steps = vec![
-            WsStep::Wait(Duration::from_millis(100)),
-            WsStep::Send(frame_ready()),
-            WsStep::Take,
-            WsStep::Send(frame_capabilities()),
-            WsStep::Take,
-            WsStep::Send(frame_describe(&fixture)),
-        ];
+        let steps = success_steps(&fixture);
         let (mock, mut connection) = opened(
             &home,
             WsPlan::Talk {
@@ -2363,25 +2535,16 @@ mod handshake {
         let _ = done.timings.capabilities;
         let _ = done.timings.describe;
         let frames = mock.frames();
-        same(
-            frames.first().map(String::as_str).unwrap_or(""),
-            &caps_frame(),
-            "capabilities frame",
-        );
-        same(
-            frames.get(1).map(String::as_str).unwrap_or(""),
-            &describe_frame(),
-            "describe frame",
-        );
+        assert_eq!(frames.len(), 3);
+        same(&frames[0], &caps_frame(), "capabilities frame");
         assert_eq!(
-            frames
-                .iter()
-                .filter(|frame| frame
-                    .contains(hermes_contract::methods::legacy::client_capabilities::NAME))
-                .count(),
-            1,
-            "once"
+            serde_json::from_str::<Value>(&frames[1]).unwrap(),
+            json!({"jsonrpc":"2.0","id":2,"method":"client.capabilities","params":{
+                "client":{"name":"talaria","version":env!("CARGO_PKG_VERSION"),"kind":"tui"},
+                "desktop_local":false,"server_requests":true
+            }})
         );
+        same(&frames[2], &describe_frame(), "describe frame");
     }
 
     #[tokio::test]
@@ -2403,6 +2566,8 @@ mod handshake {
             WsStep::Send(server.to_string()),
             WsStep::Send(method_id.to_string()),
             WsStep::Take,
+            WsStep::Send(frame_identity()),
+            WsStep::Take,
             WsStep::Send(string_id.to_string()),
             WsStep::Send(late.to_string()),
             WsStep::Send(frame_describe(&fixture)),
@@ -2418,7 +2583,7 @@ mod handshake {
         .await;
         let _ = handshake(&mut connection).await.expect("handshake");
         let parts = connection.into_parts();
-        assert_eq!(parts.next_request_id, 3, "next id");
+        assert_eq!(parts.next_request_id, 4, "next id");
         if parts.buffered != [early, between, server, method_id] {
             panic!("buffered frames");
         }
@@ -2438,6 +2603,8 @@ mod handshake {
             WsStep::Send(extra.to_string()),
             WsStep::Take,
             WsStep::Send(frame_capabilities()),
+            WsStep::Take,
+            WsStep::Send(frame_identity()),
             WsStep::Take,
             WsStep::Send(describe.clone()),
         ];
@@ -2494,13 +2661,13 @@ mod handshake {
                         .map(|obj| obj.remove("session_create"));
                 }
                 "describe error" => {
-                    describe_frame = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no","data":{"reason":"not_ready"}}});
+                    describe_frame = json!({"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no","data":{"reason":"not_ready"}}});
                 }
                 "reason space" => {
-                    describe_frame = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no","data":{"reason":"not ready"}}});
+                    describe_frame = json!({"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no","data":{"reason":"not ready"}}});
                 }
                 "reason long" => {
-                    describe_frame = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no","data":{"reason":"a".repeat(81)}}});
+                    describe_frame = json!({"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no","data":{"reason":"a".repeat(81)}}});
                 }
                 _ => {}
             }
@@ -2508,6 +2675,8 @@ mod handshake {
                 WsStep::Send(ready.to_string()),
                 WsStep::Take,
                 WsStep::Send(frame_capabilities()),
+                WsStep::Take,
+                WsStep::Send(frame_identity()),
                 WsStep::Take,
                 WsStep::Send(describe_frame.to_string()),
             ];
@@ -2638,6 +2807,8 @@ mod handshake {
             WsStep::Take,
             WsStep::Send(frame_capabilities()),
             WsStep::Take,
+            WsStep::Send(frame_identity()),
+            WsStep::Take,
             WsStep::Send(frame_describe(&fixture)),
         ];
         let (_mock, mut connection) = opened(
@@ -2667,6 +2838,8 @@ mod handshake {
             ),
             WsStep::Take,
             WsStep::Send(frame_capabilities()),
+            WsStep::Take,
+            WsStep::Send(frame_identity()),
             WsStep::Take,
             WsStep::Send(frame_describe(&fixture)),
         ];
@@ -2728,6 +2901,8 @@ mod handshake {
             WsStep::Take,
             WsStep::Send(error_reply.to_string()),
             WsStep::Take,
+            WsStep::Send(frame_identity()),
+            WsStep::Take,
             WsStep::Send(frame_describe(&fixture)),
         ];
         let (_mock, mut connection) = opened(
@@ -2750,6 +2925,8 @@ mod handshake {
         let steps = vec![
             WsStep::Send(frame_ready()),
             WsStep::Take,
+            WsStep::Take,
+            WsStep::Send(frame_identity()),
             WsStep::Take,
             WsStep::Send(frame_describe(&fixture)),
         ];
@@ -2780,6 +2957,8 @@ mod handshake {
             WsStep::Send(frame_ready()),
             WsStep::Take,
             WsStep::Send(frame_capabilities()),
+            WsStep::Take,
+            WsStep::Send(frame_identity()),
             WsStep::Take,
             WsStep::Wait(Duration::from_secs(2)),
         ];
@@ -2845,14 +3024,16 @@ mod handshake {
 
         for name in ["neither", "bad code"] {
             let reply = if name == "neither" {
-                r#"{"jsonrpc":"2.0","id":2}"#.to_string()
+                r#"{"jsonrpc":"2.0","id":3}"#.to_string()
             } else {
-                r#"{"jsonrpc":"2.0","id":2,"error":{"code":"bad"}}"#.to_string()
+                r#"{"jsonrpc":"2.0","id":3,"error":{"code":"bad"}}"#.to_string()
             };
             let steps = vec![
                 WsStep::Send(frame_ready()),
                 WsStep::Take,
                 WsStep::Send(frame_capabilities()),
+                WsStep::Take,
+                WsStep::Send(frame_identity()),
                 WsStep::Take,
                 WsStep::Send(reply),
             ];
@@ -2895,7 +3076,7 @@ mod handshake {
             "capabilities name",
         );
         same(
-            frames.get(1).map(String::as_str).unwrap_or(""),
+            frames.get(2).map(String::as_str).unwrap_or(""),
             &describe_frame(),
             "describe name",
         );
@@ -3027,6 +3208,8 @@ async fn null_skin_colour_does_not_fail_describe() {
         WsStep::Send(ready.to_string()),
         WsStep::Take,
         WsStep::Send(frame_capabilities()),
+        WsStep::Take,
+        WsStep::Send(frame_identity()),
         WsStep::Take,
         WsStep::Send(describe.to_string()),
     ];

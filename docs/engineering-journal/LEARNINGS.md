@@ -2,6 +2,32 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — Bind terminal presence to the foreground link and its socket
+
+**Evidence.** The [socket replacement test](../../crates/hermes-client/tests/integration/connect.rs#L28)
+replaces an opted-in socket with a silent one. The [host switch test](../../crates/talaria-app/src/app.rs#L24382)
+uses two different links with the same session identifier and generation.
+
+**Mechanism.** A reconnect advances the socket generation, but each new host or
+profile starts its own counter at one. The interactive loop clears its view and
+pending replies when either counter changes. It queues reports on the current
+client before yielding. The connection actor checks the generation and the
+socket's negotiated support again before writing.
+
+**Generalizable rule.** Scope pending work to both the owner of a counter and its value.
+
+## 2026-12-19 — A simulated network delay can consume a pipelined request
+
+**Evidence.** The [hello handshake test](../../crates/hermes-client/tests/integration/handshake_hello.rs#L54)
+passed its frame assertions but spent two seconds waiting for another frame.
+
+**Mechanism.** The [mock's wait step](../../crates/hermes-client/tests/support/mod.rs#L628)
+reads and records incoming messages. It consumed `runtime.describe` during
+the delay before the identity reply. The next read then reached its timeout.
+The mock now takes both requests before delaying their replies.
+
+**Generalizable rule.** Check what a test double reads while simulating latency.
+
 ## 2026-12-19 — Classify workflow requests before expanding pasted text
 
 **Evidence.** In the [application tests](../../crates/talaria-app/tests/integration/hivecode_app.rs#L113),
