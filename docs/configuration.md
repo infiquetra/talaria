@@ -3,6 +3,9 @@
 Talaria reads `~/.talaria/config.toml` once at start; restart it to apply a change. A missing file
 is fine, and copying this default file changes nothing. There is no repository-level file.
 
+See [Privacy and data](privacy.md) to control recording and prompt history.
+To report a vulnerability privately, follow the [security policy](../SECURITY.md).
+
 ```toml
 [keys]
 # toggle_vim = ["ctrl+alt+v"]

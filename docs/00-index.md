@@ -5,6 +5,8 @@
 - [Guide](guide.md) to installing and using the Rust client
 - [Keybindings](keybindings.md)
 - [Configuration](configuration.md)
+- [Privacy and data](privacy.md)
+- [Security policy and private reporting](../SECURITY.md)
 - [Hermes compatibility](compatibility.md)
 - [Migrating from 0.6.5](migrating-from-0.6.5.md)
 
