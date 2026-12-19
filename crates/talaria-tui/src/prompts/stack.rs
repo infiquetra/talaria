@@ -1311,7 +1311,7 @@ impl PromptStack {
                 return consumed(None);
             }
         }
-        self.failure_focused = false;
+        self.failure_focused = choice == Some(FailureKey::WhatHappened);
         consumed(Some(PromptIntent::Failure {
             source_epoch: self.source.unwrap_or_default(),
             notice_id: *notice_id,
@@ -1552,6 +1552,7 @@ fn shortcut(key: FailureKey) -> (char, &'static str) {
         FailureKey::Compact => ('k', "Compact"),
         FailureKey::OpenProviders => ('p', "Open providers"),
         FailureKey::RunDoctor => ('d', "Run doctor"),
+        FailureKey::WhatHappened => ('w', "What happened?"),
     }
 }
 
@@ -1761,7 +1762,11 @@ impl PromptSection<'_> {
                     let mut hints = vec![focus.to_owned()];
                     for &action in &failure.keys {
                         let (key, label) = shortcut(action);
-                        hints.push(format!("{key} {label}"));
+                        hints.push(if action == FailureKey::WhatHappened {
+                            format!("{label} ({key})")
+                        } else {
+                            format!("{key} {label}")
+                        });
                     }
                     let token = if stack.failure_focused {
                         t::DIALOG_KEY

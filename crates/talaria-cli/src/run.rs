@@ -200,6 +200,8 @@ enum Overlay {
     Processes,
     /// The private saved approval rules and removal review.
     PermissionRules,
+    /// The local recording for the focused failure card.
+    FlightWhy,
     /// A review opened with `/changes`.
     Review,
     /// Profile settings.
@@ -240,6 +242,7 @@ impl Overlay {
             Self::Agents => "agents",
             Self::Processes => "processes",
             Self::PermissionRules => "permission_rules",
+            Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
             Self::Doctor => "doctor",
@@ -604,6 +607,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     overlay: Overlay,
     /// The open key sheet. It is there exactly while the overlay is the help overlay.
     key_sheet: Option<talaria_tui::key_sheet::KeySheet>,
+    flight_view: talaria_tui::flight_view::FlightView,
     mcp_view: Option<talaria_core::mcp::McpView>,
     mcp_wiring: crate::mcp_wiring::McpWiring,
     connectors_wiring: crate::connectors_wiring::ConnectorsWiring,
@@ -2559,7 +2563,12 @@ impl<W: io::Write> TuiScreen<W> {
     /// Snapshot of every terminal surface that determines whether the top prompt card
     /// receives Enter, Esc, and digit keys. Used by both key routing and seat sidecar focus.
     fn card_key_inputs(&self, view: &View<'_>) -> talaria_core::seat_status::CardKeyInputs {
-        self.card_key_inputs_under(view, self.overlay != Overlay::Live)
+        // The view owns the recording overlay even before its first draw and immediately
+        // after Escape. The last painted frame can lag behind a batch of keys.
+        self.card_key_inputs_under(
+            view,
+            !matches!(self.overlay, Overlay::Live | Overlay::FlightWhy),
+        )
     }
 
     /// [`Self::card_key_inputs`] with `overlay_open` in place of whether an overlay is open.
@@ -2569,6 +2578,7 @@ impl<W: io::Write> TuiScreen<W> {
         overlay_open: bool,
     ) -> talaria_core::seat_status::CardKeyInputs {
         let view_open = overlay_open
+            || view.flight_why.is_some()
             || view.permission_rules.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
@@ -3432,12 +3442,14 @@ impl<W: io::Write> TuiScreen<W> {
             self.composer.is_empty(),
             now,
         );
-        // A recovery card gives up the keyboard when another surface takes it. The key sheet
-        // is the exception: it opens over the card to describe it and returns to it, so the
-        // card is still focused when the sheet closes. The card does not get a key while the
-        // sheet is open, and it still loses focus if anything else here takes the keyboard.
-        let overlay_open = !matches!(self.overlay, Overlay::Live | Overlay::FocusHelp);
+        // The key sheet and flight viewer temporarily own input above the same card.
+        // Preserve its focus when they close, unless the draft or the card has changed.
+        let overlay_open = !matches!(
+            self.overlay,
+            Overlay::Live | Overlay::FocusHelp | Overlay::FlightWhy
+        );
         if self.prompts.failure_visible()
+            && view.flight_why.is_none()
             && !talaria_core::seat_status::card_owns_keys(
                 self.card_key_inputs_under(view, overlay_open),
             )
@@ -3784,7 +3796,9 @@ impl<W: io::Write> TuiScreen<W> {
             };
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
-                Event::Paste(_) if view.permission_rules.is_some() => None,
+                Event::Paste(_) if view.permission_rules.is_some() || view.flight_why.is_some() => {
+                    None
+                }
                 Event::Paste(text) => Some(flight_paste_input(
                     text,
                     self.composer.is_empty(),
@@ -3817,6 +3831,7 @@ impl<W: io::Write> TuiScreen<W> {
         match () {
             _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
+            _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
             _ if self.opinion_takes_keys(view) => "second_opinion",
@@ -4116,6 +4131,7 @@ impl<W: io::Write> TuiScreen<W> {
         }
         // An overlay may already own input in the current batch, before its first draw.
         let overlay = self.overlay != Overlay::Live
+            || view.flight_why.is_some()
             || view.hosts.is_some()
             || self.opinion_takes_keys(view)
             || view.kanban.is_some()
@@ -4360,6 +4376,16 @@ impl<W: io::Write> TuiScreen<W> {
                 .map(UserAction::Subagent)
                 .into_iter()
                 .collect();
+        }
+        if view.flight_why.is_some() && !matches!(event, Event::Resize(..)) {
+            if let Event::Key(raw) = event
+                && !self.terminal.is_released()
+                && self.flight_view.handle(Key::from(raw))
+            {
+                self.flight_view = Default::default();
+                return vec![UserAction::CloseFlightWhy];
+            }
+            return Vec::new();
         }
         if self.overlay == Overlay::FocusHelp {
             // The sheet takes every key while it is open. Nothing reaches the card, the queue
@@ -6093,6 +6119,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // workspace frame that currently draws unrecorded local output (such as `/permissions log`)
         // must never be captured into cast frames or screen snapshots.
         flight.private_frame = masked
+            || view.flight_why.is_some()
             || view.permission_rules.is_some()
             || view.settings.is_some()
             || flight.incognito
@@ -6793,6 +6820,17 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::Hosts);
+        if let Some(report) = view.flight_why {
+            self.open_overlay(Overlay::FlightWhy);
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                self.flight_view.draw(report, area, buf, &self.theme.views);
+            });
+            return;
+        }
+        if self.overlay == Overlay::FlightWhy {
+            self.flight_view = Default::default();
+            self.close_overlay(Overlay::FlightWhy);
+        }
         if let Some(rules) = view.permission_rules {
             self.open_overlay(Overlay::PermissionRules);
             let _ = self.terminal.draw_overlay(|area, buf| {
@@ -9371,6 +9409,7 @@ fn session(
         profiles: ProfilesRenderer::default(),
         overlay: Overlay::Live,
         key_sheet: None,
+        flight_view: Default::default(),
         mcp_view: None,
         mcp_wiring: crate::mcp_wiring::McpWiring::default(),
         cron: None,
@@ -14302,6 +14341,91 @@ mod tests {
     }
 
     #[test]
+    fn flight_why_owns_input_before_draw_and_keeps_the_report_out_of_the_recording() {
+        use crossterm::event::{Event, KeyEventKind};
+        use talaria_app::app::Screen;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture_with_failure();
+        let now = Instant::now();
+        let mut screen = key_sheet_screen_on_a_focused_recovery_card(&dir, &state, now);
+        let mut view = state.view();
+        view.flight_why = Some("private slice marker");
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(
+            screen
+                .terminal_input(Event::Key(ctrl('c')), &view, now)
+                .as_slice(),
+            [UserAction::Interrupt]
+        ));
+        for mut key in [ctrl('c'), ctrl('z'), esc] {
+            for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+                key.kind = kind;
+                assert!(
+                    screen
+                        .terminal_input(Event::Key(key), &view, now)
+                        .is_empty()
+                );
+            }
+        }
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            dir.path(),
+            flight_recorder::FlightConfig::for_app("talaria", "test"),
+        ));
+        screen.flight = Some(super::ScreenFlight::new(
+            writer.clone(),
+            &Default::default(),
+        ));
+        screen.draw(&view);
+        screen.flight_after_draw(&view);
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        assert!(
+            screen
+                .terminal_input(Event::Paste("ignored paste".into()), &view, now)
+                .is_empty()
+        );
+        assert!(screen.composer.is_empty());
+        let close = screen.input(super::ScreenInput::Terminal(Event::Key(esc)), &view, now);
+        assert!(
+            close
+                .iter()
+                .any(|a| matches!(a, UserAction::CloseFlightWhy))
+        );
+        view.flight_why = None;
+        // The next input in the batch can arrive before the overlay has been redrawn.
+        assert!(screen.prompts.takes_keys());
+        let dismiss = screen.input(super::ScreenInput::Terminal(Event::Key(esc)), &view, now);
+        assert!(
+            dismiss
+                .iter()
+                .any(|a| matches!(a, UserAction::Failure { key: None, .. }))
+        );
+        screen.flight = None;
+        writer.finish(0).unwrap();
+        let (path, manifest) = flight_recorder::query::select(dir.path(), writer.id()).unwrap();
+        for file in ["events.jsonl", "terminal.cast"] {
+            let contents = std::fs::read_to_string(path.join(file)).unwrap();
+            assert!(
+                !contents.contains("private slice marker") && !contents.contains("ignored paste")
+            );
+        }
+        let recording = flight_recorder::query::Recording::open(path, manifest).unwrap();
+        assert!(
+            recording
+                .events
+                .iter()
+                .any(|event| event.event_name == "screen.keyframe")
+        );
+        for event in &recording.events {
+            if let Some(snapshot) =
+                flight_recorder::scrub::read_snapshot(&recording.dir, event.seq).unwrap()
+            {
+                assert!(!snapshot.lines.join("\n").contains("private slice marker"));
+            }
+        }
+    }
+
+    #[test]
     fn stored_transcript_panel_owns_interrupt_before_first_draw() {
         use crossterm::event::KeyEventKind;
         use talaria_app::subagents::{SubagentHub, SubagentsConfig};
@@ -14450,6 +14574,7 @@ mod tests {
             profiles: super::ProfilesRenderer::default(),
             overlay: super::Overlay::Live,
             key_sheet: None,
+            flight_view: Default::default(),
             mcp_view: None,
             mcp_wiring: crate::mcp_wiring::McpWiring::default(),
             cron: None,
@@ -15719,6 +15844,7 @@ mod tests {
             profiles: super::ProfilesRenderer::default(),
             overlay: super::Overlay::Live,
             key_sheet: None,
+            flight_view: Default::default(),
             mcp_view: None,
             mcp_wiring: crate::mcp_wiring::McpWiring::default(),
             cron: None,

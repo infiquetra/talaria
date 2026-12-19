@@ -192,6 +192,14 @@ the composer. Starting another turn or switching sessions closes the card.
 | Authentication, endpoint or billing | **p** opens `/providers`. The billing address appears as text when available. No key buys credit. |
 | Gateway or disk | **d** runs `/doctor`. |
 
+With local recording enabled, **What happened? (w)** opens a read-only view
+from the start of this turn through its failure notice. The first line gives
+the `talaria flight slice` command for the same events. Full recordings can
+include message text and wire frames. Metadata mode shows structure and timing
+only. If events are missing, Talaria explains why it cannot show the slice.
+Press **Esc** to return to the card. The shortcut is hidden with `--no-flight`
+or `mode = "off"` under `[flight]`. Older notices in scrollback have no shortcut.
+
 Usage limits keep their own card. Safety refusals and failures without a recognized
 cause keep their usual notice.
 

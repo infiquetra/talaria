@@ -2024,7 +2024,15 @@ fn limit_rig(card: UsageLimitCard) -> Rig {
 }
 
 fn failure_stack(now: Instant) -> PromptStack {
+    failure_stack_with_recording(now, false)
+}
+
+fn failure_stack_with_recording(now: Instant, recording: bool) -> PromptStack {
     use talaria_core::session::{ErrorKind, FailureCard, FailureKey::*};
+    let mut keys = vec![Continue, Resend, SwitchModel];
+    if recording {
+        keys.push(WhatHappened);
+    }
     let mut stack = PromptStack::new();
     stack.follow_source(9);
     stack.set_failure(Some((
@@ -2035,7 +2043,7 @@ fn failure_stack(now: Instant) -> PromptStack {
             detail: "The provider is busy.".into(),
             billing_url: None,
             resets_at: Some("14:05 UTC".into()),
-            keys: vec![Continue, Resend, SwitchModel],
+            keys,
         },
     )));
     stack.sync(Some(MAIN), &[], &[], true, now);
@@ -2088,6 +2096,41 @@ fn failure_card_tab_requires_empty_draft_and_starts_a_fresh_key_guard() {
             ..
         })
     ));
+}
+
+#[test]
+fn only_the_focused_recorded_failure_offers_what_happened() {
+    use talaria_core::session::FailureKey::WhatHappened;
+    let now = Instant::now();
+    for recording in [false, true] {
+        let mut stack = failure_stack_with_recording(now, recording);
+        assert_eq!(
+            has_row_containing(&draw(&stack, 80, 24), "What happened? (w)"),
+            recording
+        );
+        assert!(matches!(
+            stack.handle_key(ch('w'), now),
+            KeyOutcome::NotHandled
+        ));
+        consumed(stack.handle_key(named(KeyCode::Tab), now)).nothing();
+        let choice = stack.handle_key(ch('w'), now + AFTER_GUARD);
+        if recording {
+            assert!(matches!(
+                consumed(choice).intent,
+                Some(PromptIntent::Failure {
+                    source_epoch: 9,
+                    key: Some(WhatHappened),
+                    ..
+                })
+            ));
+            assert!(
+                stack.takes_keys(),
+                "the viewer returns to the same focused card"
+            );
+        } else {
+            assert!(matches!(choice, KeyOutcome::NotHandled));
+        }
+    }
 }
 
 #[test]

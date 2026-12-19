@@ -43,6 +43,16 @@ const MIGRATION_HEADINGS: [&str; 8] = [
 ];
 
 #[test]
+fn failure_inspection_docs_cover_the_local_slice_and_disabled_recording() {
+    for file in [GUIDE, "docs/terminal-ui.md"] {
+        let page = read(&root(), file);
+        for phrase in ["What happened?", "talaria flight slice", "--no-flight"] {
+            assert!(page.contains(phrase), "{file} needs {phrase}");
+        }
+    }
+}
+
+#[test]
 fn hyper_is_linked_from_current_guides_and_the_historical_page() {
     for file in ["README.md", GUIDE] {
         assert!(read(&root(), file).contains("workflows/hyper.md"), "{file}");

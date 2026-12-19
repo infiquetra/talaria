@@ -20,6 +20,63 @@ const ROWS: u16 = 24;
 /// What the overlay tests draw into the alternate screen.
 const OVERLAY_TEXT: &str = "OVERLAY - press Esc";
 
+#[test]
+fn flight_view_wraps_and_scrolls_a_sanitized_read_only_slice_at_eighty_columns() {
+    use crate::view_colours_support::{at_text, full_file, resolve, text};
+    use talaria_tui::flight_view::FlightView;
+    use talaria_tui::keys::{Key, KeyCode, KeyKind, Mods};
+
+    let theme = resolve(Some(&full_file()));
+    let area = Rect::new(0, 0, 80, 9);
+    let mut buf = Buffer::empty(area);
+    let mut viewer = FlightView::default();
+    let command = "talaria flight slice abc123 --from-seq 2 --to-seq 9";
+    let report = format!(
+        "{command}\nturn.started\nwire.ws.inbound \u{1b}[2J\u{7}\u{202e}{}\napp.notice",
+        "長".repeat(500)
+    );
+    viewer.draw(&report, area, &mut buf, &theme.theme.views);
+    assert_eq!(
+        at_text(&buf, "What happened?").fg,
+        theme.elements["dialog.title"].fg.unwrap()
+    );
+    assert_eq!(
+        at_text(&buf, "Esc").fg,
+        theme.elements["dialog.key"].fg.unwrap()
+    );
+    assert_eq!(
+        at_text(&buf, command).fg,
+        theme.elements["dialog.text"].fg.unwrap()
+    );
+    let first = text(&buf).join("\n");
+    assert!(first.contains("wire.ws.inbound"));
+    assert!(!first.contains(['\u{1b}', '\u{7}', '\u{202e}']));
+    assert!(!first.contains("app.notice"));
+    let key = |code| Key {
+        code,
+        kind: KeyKind::Press,
+        mods: Mods::default(),
+    };
+    assert!(!viewer.handle(key(KeyCode::End)));
+    viewer.draw(&report, area, &mut buf, &theme.theme.views);
+    assert!(text(&buf).join("\n").contains("app.notice"));
+    assert!(viewer.handle(key(KeyCode::Esc)));
+
+    use talaria_tui::theme::{ColorDepth, DepthSource, resolve_with_theme_file};
+    let plain = resolve_with_theme_file(
+        &crate::view_colours_support::inputs((ColorDepth::None, DepthSource::Config)),
+        None,
+    );
+    viewer.draw(
+        "The recording is incomplete.",
+        area,
+        &mut buf,
+        &plain.theme.views,
+    );
+    assert!(text(&buf).join("\n").contains("incomplete"));
+    assert!(crate::view_colours_support::no_colour(&buf).is_none());
+}
+
 /// A live view that borrows the given sections.
 fn view_of(sections: &[PlainTextSection]) -> LiveView<'_> {
     LiveView {
