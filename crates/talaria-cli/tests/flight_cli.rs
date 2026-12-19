@@ -1346,7 +1346,9 @@ mod report_tests {
     fn target(case: Target, expected: [usize; 3]) -> Value {
         let f = Fixture::new();
         let home = f.home.path();
-        let listener = f.remote();
+        // The silent probe only uses the configured Unix socket. A TCP listener
+        // left open for the entire timeout can receive unrelated loopback traffic.
+        let listener = (!matches!(case, Target::Silent)).then(|| f.remote());
         let mut settings = String::from("[hermes]\nhome = '~/configured'\n");
         if matches!(case, Target::Remote | Target::Override) {
             settings.push_str(&format!("default_remote = '{REMOTE}'\n"));
@@ -1376,10 +1378,6 @@ mod report_tests {
             !home.join("invoked").exists(),
             "report started a child command"
         );
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
         let text = written(output);
         assert_eq!(
             counts, expected,
@@ -1387,7 +1385,14 @@ mod report_tests {
         );
         let doc = archive(&f.out);
         assert_eq!(doc["flight"]["id"], ID);
-        for marker in [REMOTE, &listener.local_addr().unwrap().to_string()] {
+        let address = listener.map(|listener| {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            listener.local_addr().unwrap().to_string()
+        });
+        for marker in std::iter::once(REMOTE).chain(address.as_deref()) {
             assert!(!doc.to_string().contains(marker), "archive leaked {marker}");
             assert!(!text.contains(marker), "command output leaked {marker}");
         }
@@ -1415,7 +1420,6 @@ mod report_tests {
                 f.home.path().join("private-doctor-path").display())}
         }});
         let mut counts = [0; 3];
-        let mut held = Vec::new();
         let child = std::thread::spawn(move || fork_terminal::captured(cmd, LIMIT));
         loop {
             // Drain even after exit, so a forbidden last-moment connection is counted.
@@ -1428,18 +1432,18 @@ mod report_tests {
                         Err(e) => panic!("accept: {e}"),
                     };
                     counts[index] += 1;
-                    if silent {
-                        held.push(socket);
-                        continue;
-                    }
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
+                    socket.set_read_timeout(Some(LIMIT)).unwrap();
                     let mut line = String::new();
-                    BufReader::new(&socket).read_line(&mut line).unwrap();
+                    let mut reader = BufReader::new(&socket);
+                    reader.read_line(&mut line).unwrap();
                     let request: Value = serde_json::from_str(&line).unwrap();
                     assert_eq!(request["verb"], "identify");
-                    writeln!(socket, "{reply}").unwrap();
+                    if silent {
+                        // Let the real doctor timeout close the connection.
+                        assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+                    } else {
+                        writeln!(socket, "{reply}").unwrap();
+                    }
                 }
             }
             if finished {
