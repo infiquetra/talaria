@@ -420,6 +420,8 @@ const CHECKED_PLACES: &[&str] = &[
     ".github/actions",
     "Cargo.toml",
     "README.md",
+    "SECURITY.md",
+    "docs/privacy.md",
     "CHANGELOG.md",
     "llms.txt",
     "docs/00-index.md",
@@ -438,6 +440,32 @@ const TRUSTED_CLASSIFY: &[&str] = &[
     r#"git show "${BASE_SHA}:tools/ci/change-scope.sh" > "$classifier""#,
     r#"sh "$classifier" "$BASE_SHA" >> "$GITHUB_OUTPUT""#,
 ];
+
+#[test]
+fn private_reporting_uses_the_repository_security_advisories() {
+    let root = workspace_root();
+    for file in ["docs/privacy.md", "SECURITY.md"] {
+        assert!(
+            CHECKED_PLACES.contains(&file),
+            "{file} needs the full checks"
+        );
+        assert!(
+            !read_repo_file(&root, file).trim().is_empty(),
+            "empty {file}"
+        );
+    }
+    let policy = read_repo_file(&root, "SECURITY.md");
+    for term in [
+        "GitHub Security Advisories",
+        "https://github.com/infiquetra/talaria/security/advisories/new",
+        "Security",
+        "Report a vulnerability",
+        "privately",
+        "public issue",
+    ] {
+        assert!(policy.contains(term), "SECURITY.md must include {term}");
+    }
+}
 
 #[test]
 fn docs_only_fast_path_keeps_the_required_checks_reporting() {

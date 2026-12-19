@@ -22,6 +22,22 @@ const DOMAIN_CRATES: [&str; 6] = [
 ];
 
 const TERMINAL_LIBRARIES: [&str; 2] = ["ratatui", "crossterm"];
+// The command line's only transport is the explicit release updater.
+const HTTPS_OWNERS: &[&str] = &["hermes-client", "talaria-cli"];
+const NETWORK_RULES: &[(&str, &[&str])] = &[
+    ("http", HTTPS_OWNERS),
+    ("http-body-util", HTTPS_OWNERS),
+    ("hyper", HTTPS_OWNERS),
+    ("hyper-util", HTTPS_OWNERS),
+    ("rustls", HTTPS_OWNERS),
+    ("rustls-native-certs", HTTPS_OWNERS),
+    ("tokio-rustls", HTTPS_OWNERS),
+    ("tokio-tungstenite", &["hermes-client"]),
+    ("reqwest", &[]),
+    ("ureq", &[]),
+    ("curl", &[]),
+];
+
 const FORENSICS_CRATES: [&str; 5] = [
     "flight-sql",
     "flight-mcp",
@@ -50,6 +66,20 @@ struct Graph {
 impl Graph {
     /// A missing crate is not this graph's concern: tests 5 to 7 judge only crates that are present.
     fn path(&self, from: &str, to: &str) -> Option<Vec<String>> {
+        self.path_outside(from, to, &[])
+    }
+
+    fn network_violations(&self, from: &str) -> Vec<String> {
+        NETWORK_RULES
+            .iter()
+            .filter_map(|(name, owners)| {
+                self.path_outside(from, name, owners)
+                    .map(|path| path.join(" -> "))
+            })
+            .collect()
+    }
+
+    fn path_outside(&self, from: &str, to: &str, owners: &[&str]) -> Option<Vec<String>> {
         if !self.edges.contains_key(from) {
             return None;
         }
@@ -58,6 +88,10 @@ impl Graph {
         let mut seen = BTreeSet::from([from.to_string()]);
         let mut reached = false;
         while let Some(current) = queue.pop_front() {
+            // Stop this branch only. A second path can bypass a permitted owner.
+            if owners.contains(&current.as_str()) {
+                continue;
+            }
             if current == to {
                 reached = true;
                 break;
@@ -404,6 +438,259 @@ fn domain_crates_never_reach_a_terminal_library() {
 fn talaria_core_never_reaches_hermes_client() {
     let graph = workspace_graph(&cargo_metadata(&workspace_root()));
     assert_no_path(&graph, "talaria-core", "hermes-client");
+    assert_no_path(&graph, "talaria-core", "talaria-workflow");
+    assert_no_path(&graph, "talaria-core", "flight-recorder");
+}
+
+#[test]
+fn network_dependencies_stay_with_the_gateway_and_the_explicit_updater() {
+    let root = workspace_root();
+    let metadata = cargo_metadata(&root);
+    let graph = workspace_graph(&metadata);
+    // The recorder is a pinned external package, so it is absent from workspace_members.
+    let mut violations = graph.network_violations("flight-recorder");
+    for member in workspace_members(&metadata, &root) {
+        violations.extend(graph.network_violations(&member.name));
+    }
+    assert!(
+        violations.is_empty(),
+        "forbidden network paths:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn network_checks_reject_normal_and_build_paths_but_allow_the_gateway() {
+    use serde_json::json;
+    let packages = [
+        "talaria-app",
+        "hermes-client",
+        "helper",
+        "hyper",
+        "rustls",
+        "http",
+        "tokio-tungstenite",
+        "talaria-cli",
+        "reqwest",
+    ]
+    .map(|name| json!({"id": name, "name": name}));
+    let graph = workspace_graph(&json!({
+        "packages": packages,
+        "resolve": {"nodes": [
+            {"id":"talaria-app","deps":[
+                {"pkg":"hermes-client","dep_kinds":[{"kind":null}]},
+                {"pkg":"hyper","dep_kinds":[{"kind":null}]},
+                {"pkg":"helper","dep_kinds":[{"kind":"build"}]},
+                {"pkg":"http","dep_kinds":[{"kind":"dev"}]}
+            ]},
+            {"id":"helper","deps":[{"pkg":"rustls","dep_kinds":[{"kind":null}]}]},
+            {"id":"hermes-client","deps":[
+                {"pkg":"http","dep_kinds":[{"kind":null}]},
+                {"pkg":"tokio-tungstenite","dep_kinds":[{"kind":null}]}
+            ]},
+            {"id":"talaria-cli","deps":[
+                {"pkg":"http","dep_kinds":[{"kind":null}]},
+                {"pkg":"tokio-tungstenite","dep_kinds":[{"kind":null}]},
+                {"pkg":"reqwest","dep_kinds":[{"kind":"build"}]}
+            ]}
+        ]}
+    }));
+    assert_eq!(
+        graph.network_violations("talaria-app"),
+        ["talaria-app -> hyper", "talaria-app -> helper -> rustls",]
+    );
+    assert!(graph.network_violations("hermes-client").is_empty());
+    assert_eq!(
+        graph.network_violations("talaria-cli"),
+        ["talaria-cli -> tokio-tungstenite", "talaria-cli -> reqwest",]
+    );
+}
+
+// Keep delimiters and identifiers, ignoring examples in comments and literals. Braces
+// inside a string must not change where a test module ends.
+fn rust_tokens(mut source: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    while !source.is_empty() {
+        source = source.trim_start();
+        let Some(first) = source.chars().next() else {
+            break;
+        };
+        if source.starts_with("//") {
+            source = source.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(mut comment) = source.strip_prefix("/*") {
+            let mut depth = 1;
+            while depth > 0 {
+                let end = comment.find("*/").expect("unclosed block comment");
+                if let Some(start) = comment[..end].find("/*") {
+                    depth += 1;
+                    comment = &comment[start + 2..];
+                } else {
+                    depth -= 1;
+                    comment = &comment[end + 2..];
+                }
+            }
+            source = comment;
+        } else if first == '"'
+            || source.starts_with("'\\")
+            || (first == '\'' && source[1..].chars().nth(1) == Some('\''))
+        {
+            let mut chars = source[1..].chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                } else if c == first {
+                    break;
+                }
+            }
+            source = chars.as_str();
+        } else if first == '_' || first.is_alphanumeric() {
+            let tail = source.trim_start_matches(|c: char| c == '_' || c.is_alphanumeric());
+            let word = &source[..source.len() - tail.len()];
+            let quoted = tail.trim_start_matches('#');
+            if matches!(word, "r" | "br" | "cr")
+                && let Some(body) = quoted.strip_prefix('"')
+            {
+                let end = format!("\"{}", &tail[..tail.len() - quoted.len()]);
+                source = body.split_once(&end).expect("unclosed raw string").1;
+            } else {
+                tokens.push(word);
+                source = tail;
+            }
+        } else {
+            let (token, tail) = source.split_at(first.len_utf8());
+            tokens.push(token);
+            source = tail;
+        }
+    }
+    tokens
+}
+
+// An outer test attribute applies to one item. An inner one applies to its enclosing module.
+fn after_test_code<'a, 's>(tokens: &'a [&'s str], inner: bool) -> &'a [&'s str] {
+    let mut depth = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        match *token {
+            "(" | "[" | "{" => depth += 1,
+            // A final field or parameter can end without a trailing comma.
+            ")" | "]" | "}" if depth == 0 => return &tokens[index + 1..],
+            ")" | "]" | "}" => depth -= 1,
+            _ => {}
+        }
+        if !inner && depth == 0 && matches!(*token, ";" | "}" | ",") {
+            return &tokens[index + 1..];
+        }
+    }
+    &[]
+}
+
+fn production_network_imports<'a>(source: &'a str, names: &BTreeSet<String>) -> Vec<&'a str> {
+    let tokens = rust_tokens(source);
+    let mut rest = tokens.as_slice();
+    let mut imports = Vec::new();
+    let mut in_use = false;
+    while let [word, tail @ ..] = rest {
+        match rest {
+            ["#", "[", "cfg", "(", "test", ")", "]", item @ ..] => {
+                rest = after_test_code(item, false);
+                continue;
+            }
+            ["#", "!", "[", "cfg", "(", "test", ")", "]", body @ ..] => {
+                rest = after_test_code(body, true);
+                continue;
+            }
+            ["use", ..] | ["extern", "crate", ..] => in_use = true,
+            [";", ..] => in_use = false,
+            _ if (in_use || tail.starts_with(&[":", ":"])) && names.contains(*word) => {
+                imports.push(*word);
+            }
+            _ => {}
+        }
+        rest = tail;
+    }
+    imports
+}
+
+fn network_names() -> BTreeSet<String> {
+    NETWORK_RULES
+        .iter()
+        .map(|(name, _)| name.replace('-', "_"))
+        .collect()
+}
+
+#[test]
+fn only_the_explicit_update_client_imports_network_crates_in_the_cli() {
+    let root = workspace_root();
+    let src = root.join("crates/talaria-cli/src");
+    let mut names = network_names();
+    // Cargo's import name can differ from the package name for a renamed dependency.
+    let metadata = cargo_metadata(&root);
+    let packages = package_names(&metadata);
+    let cli = metadata["resolve"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| packages[node["id"].as_str().unwrap()] == "talaria-cli")
+        .unwrap();
+    for dep in cli["deps"].as_array().unwrap() {
+        let package = &packages[dep["pkg"].as_str().unwrap()];
+        if NETWORK_RULES.iter().any(|(name, _)| *name == package) {
+            names.insert(dep["name"].as_str().unwrap().to_owned());
+        }
+    }
+    let mut pending = vec![src.clone()];
+    let mut violations = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && path != src.join("update_https.rs")
+            {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for name in production_network_imports(&source, &names) {
+                    violations.push(format!(
+                        "{} imports {name}",
+                        path.strip_prefix(&root).unwrap().display()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn network_imports_after_test_items_are_still_production_code() {
+    let source = r##"
+        #[cfg(test)]
+        mod fixtures {
+            use tokio_tungstenite::Message;
+            fn nested() { let _ = r#"} /*"#; }
+        }
+        // use ureq::Agent;
+        #[cfg(test)] use http::{Request, Response};
+        #[cfg(test)] fn fixture() { let _ = '{'; }
+        struct Options { #[cfg(test)] fixture: bool }
+        const EXAMPLE: &str = "use curl::easy;";
+        pub use hyper as transport;
+        fn live() { let _ = rustls::RootCertStore::empty(); }
+        use {
+            http_body_util::BodyExt,
+            tokio_rustls::TlsConnector,
+        };
+    "##;
+    assert_eq!(
+        production_network_imports(source, &network_names()),
+        ["hyper", "rustls", "http_body_util", "tokio_rustls"]
+    );
+    assert!(
+        production_network_imports(
+            "#![cfg(test)]\nuse tokio_tungstenite::Message;",
+            &network_names()
+        )
+        .is_empty()
+    );
 }
 
 #[test]

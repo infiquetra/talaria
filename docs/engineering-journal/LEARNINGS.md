@@ -119,6 +119,21 @@ arguments for secret keys before parsing quotes.
 **Generalizable rule.** Resolve aliases before deciding which command arguments
 can enter history.
 
+## 2026-12-19 — A network dependency can have two routes into the same crate
+
+**Evidence.** The [release updater](../../crates/talaria-cli/src/update_https.rs#L7)
+imports network libraries directly. A [setup test](../../crates/talaria-cli/src/setup_cmd.rs#L1506)
+also imports a WebSocket library behind a test gate. Adding a temporary direct
+edge from `talaria-app` to `hyper` made the [layering check](../../crates/talaria-core/tests/layering.rs#L446)
+report that path even though the app already reaches `hyper` through the gateway client.
+
+**Mechanism.** Cargo reports package edges. Stopping traversal at the permitted
+owners leaves independent paths visible. A separate source check restricts
+where the command line can use the release client’s dependencies.
+
+**Generalizable rule.** Stop a dependency search at each permitted owner and
+continue searching the other branches.
+
 ## 2026-12-16 — A hidden border still reserves space
 
 **Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)
