@@ -1,11 +1,17 @@
 //! Slash commands against the in-process gateway. Issue #223.
 
+use crate::directory_drive::{Rig, locked};
 use crate::mock_gateway;
 
 use std::time::Duration;
 
 use mock_gateway::{MockGateway, SESSION_ID};
-use talaria_app::commands::{AppAction, CommandService, outcome_actions};
+use serde_json::json;
+use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+use talaria_app::comforts::prompt_history::PromptHistory;
+use talaria_app::commands::{AppAction, CommandReply, CommandService, outcome_actions};
+use talaria_app::launch::StartMode;
+use talaria_app::settings::append_history;
 use talaria_core::commands::{CommandOutcome, CommandsInput};
 use talaria_core::session::{Event, NoticeKind, SessionId, SessionState};
 
@@ -33,6 +39,120 @@ fn no_nulls(value: &serde_json::Value) {
         assert!(!child.is_null(), "{key} is null");
         no_nulls(child);
     }
+}
+
+#[test]
+fn verbose_warns_about_disabled_gateway_progress_after_applying_the_local_mode() {
+    for (mode, disabled) in [("full", json!("off")), ("compact", json!(false))] {
+        let rig = Rig::start();
+        let gateway = &rig.gateway;
+        // Session open and link connection can each read the same configuration for voice.
+        // All readers see the same profile regardless of their arrival order.
+        for _ in 0..3 {
+            gateway.push_matched_result(
+                "config.get",
+                json!({"key":"full"}),
+                json!({"config":{"display":{"tool_progress":disabled}}}),
+            );
+        }
+        let (_, log) = gateway.block_on(rig.drive(StartMode::New, |driver| async move {
+            driver.opened().await;
+            gateway.hold("config.get");
+            driver.submit(&format!("/verbose {mode}"));
+            driver.line(&format!("Talaria tool display: {mode}")).await;
+            gateway.release("config.get");
+            driver.line("display.tool_progress").await;
+            for quiet in ["quiet", "off"] {
+                driver.submit(&format!("/verbose {quiet}"));
+                driver.line(&format!("Talaria tool display: {quiet}")).await;
+            }
+            driver.quit();
+        }));
+        let log = locked(&log);
+        let notices: Vec<_> = log
+            .lines
+            .iter()
+            .filter(|line| line.contains("display.tool_progress"))
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("off") && notices[0].contains("/settings"));
+        assert!(gateway.requests("config.set").is_empty());
+    }
+}
+
+#[test]
+fn verbose_settings_alias_protects_secret_history_like_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut history, _) = PromptHistory::open(dir.path(), true, "fixture");
+    let mut state = AppState::new("settings-history");
+    for name in ["config", "settings", "Settings"] {
+        let text = format!("/{name} delegation.api_key=example-secret");
+        append_history(&mut history, &text);
+        assert!(history.composer_seed().is_empty(), "/{name}");
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(text.clone())),
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect, AppEffect::UnrecordSubmit(line) if line == &text
+            )),
+            "/{name}"
+        );
+    }
+    let ordinary = "/settings display.tool_progress";
+    append_history(&mut history, ordinary);
+    let saved = std::fs::read_to_string(dir.path().join("history.jsonl")).unwrap();
+    assert!(saved.contains(ordinary));
+    assert!(!saved.contains("example-secret"));
+    update(
+        &mut state,
+        AppMessage::User(UserAction::Submit(ordinary.into())),
+    );
+    assert!(state.view().settings.is_some());
+}
+
+#[tokio::test]
+async fn verbose_does_not_warn_on_enabled_missing_or_refused_settings() {
+    let (gateway, client, _inbound) = MockGateway::start().await;
+    let mut service = CommandService::new(client);
+    let mut replies = service.take_replies().unwrap();
+    for (result, expected) in [
+        (
+            Some(json!({"config":{"display":{"tool_progress":"all"}}})),
+            Some(false),
+        ),
+        (
+            Some(json!({"config":{"display":{"tool_progress":"new"}}})),
+            Some(false),
+        ),
+        (
+            Some(json!({"config":{"display":{"tool_progress":"verbose"}}})),
+            Some(false),
+        ),
+        (
+            Some(json!({"config":{"display":{"tool_progress":"unknown"}}})),
+            None,
+        ),
+        (Some(json!({"config":{}})), None),
+        (None, None),
+    ] {
+        if let Some(result) = result {
+            gateway.push_matched_result("config.get", json!({"key":"full"}), result);
+        } else {
+            gateway.script_error("config.get", None, -32601, "method_not_found");
+        }
+        service.start_tool_progress_check(7);
+        let Some(CommandReply::ToolProgress {
+            request_id: 7,
+            disabled,
+        }) = replies.recv().await
+        else {
+            panic!("expected the tool progress reply");
+        };
+        assert_eq!(disabled, expected);
+    }
+    assert!(gateway.requests("config.set").is_empty());
 }
 
 #[tokio::test]

@@ -557,7 +557,7 @@ fn history_navigation_preserves_literal_policy_for_saved_draft_and_prior_entries
 
 #[test]
 fn startup_held_literal_prompt_skips_hivecode_routing() {
-    let keyword_prompt = "Please mention hyper in plain prose";
+    let keyword_prompt = "Please mention hivecode in plain prose";
 
     // Control: an ordinary (non-literal) held startup prompt with the activation keyword triggers Hivecode.
     let mut control = AppState::new("startup-hyper-control");

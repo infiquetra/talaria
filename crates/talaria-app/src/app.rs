@@ -3266,6 +3266,10 @@ pub enum AppEffect {
         session_id: String,
         typed: String,
     },
+    /// Check whether Hermes suppresses routine tool receipts.
+    CheckToolProgress {
+        request_id: u64,
+    },
     /// `commands.catalog`, after `after`.
     FetchCatalog {
         request_id: u64,
@@ -5101,6 +5105,22 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if generation != state.settings_generation || profile != state.profile {
                 return Vec::new();
             }
+            // Settings discovers a local service. Its replies cannot describe a remote link.
+            if !state.remote_gateway
+                && state.settings.is_open()
+                && let Some(commands) = &mut state.command_service
+            {
+                use talaria_core::settings::SettingsInput;
+                let progress = commands.tool_progress(state.connection_generation);
+                match &input {
+                    SettingsInput::Loaded(snapshot) if snapshot.profile == profile => {
+                        progress.refresh(Some(&snapshot.effective));
+                    }
+                    SettingsInput::ReadBack { effective, .. } => progress.refresh(Some(effective)),
+                    SettingsInput::Written(_) => progress.refresh(None),
+                    _ => {}
+                }
+            }
             if let Some(service) = service {
                 state.settings_service = Some(service);
             }
@@ -6000,6 +6020,22 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::ForegroundKey(action) => foreground_key(state, action),
         AppMessage::Commands(CommandReply::Commands(input)) => commands_input(state, input),
+        AppMessage::Commands(CommandReply::ToolProgress {
+            request_id,
+            disabled,
+        }) => {
+            if let Some(commands) = &mut state.command_service
+                && commands
+                    .tool_progress(state.connection_generation)
+                    .accept(request_id, disabled)
+                && state.link_state == LinkView::Connected
+                && state.layout.tool_verbosity.shows_routine_receipts()
+            {
+                vec![notice_lines(TOOL_PROGRESS_OFF)]
+            } else {
+                Vec::new()
+            }
+        }
         AppMessage::Commands(CommandReply::Palette(input)) => {
             let (effects, _) = palette(state, input);
             effects
@@ -7820,6 +7856,9 @@ fn configure_command(state: &mut AppState, request: String, typed: String) -> Ve
     )
 }
 
+const TOOL_PROGRESS_OFF: &str =
+    "Gateway display.tool_progress is off. Enable routine tool updates in /settings.";
+
 fn settings_input(
     state: &mut AppState,
     input: talaria_core::settings::SettingsInput,
@@ -8131,6 +8170,81 @@ mod configure_wiring_tests {
 mod settings_wiring_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn verbose_uses_current_settings_and_ignores_late_replies() {
+        use talaria_core::settings::{ConfigSchemaView, SettingsInput, SettingsSnapshot};
+        let (parts, _peer) = test_peer::Peer::pair().await;
+        let (client, _events) = hermes_client::Client::start(parts);
+        let mut state = AppState::new("verbose-settings");
+        state.link_state = LinkView::Connected;
+        state.command_service = Some(CommandService::new(client));
+        let effects = submit(&mut state, "/verbose full".into());
+        let [
+            AppEffect::CommitLines(_),
+            AppEffect::Redraw,
+            AppEffect::CheckToolProgress { request_id },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(
+            state.view().layout.tool_verbosity,
+            talaria_core::layout::ToolVerbosity::Full
+        );
+        let late = || {
+            AppMessage::Commands(CommandReply::ToolProgress {
+                request_id: *request_id,
+                disabled: Some(true),
+            })
+        };
+        let check_late_reply = |state: &mut AppState| {
+            let effects = update(state, late());
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| matches!(effect, AppEffect::Redraw)),
+                "{effects:?}"
+            );
+        };
+        submit(&mut state, "/settings".into());
+        let profile = state.profile.clone();
+        let generation = state.settings_generation;
+        update(
+            &mut state,
+            AppMessage::Settings {
+                generation,
+                profile: profile.clone(),
+                service: None,
+                input: SettingsInput::Loaded(SettingsSnapshot {
+                    profile,
+                    schema: ConfigSchemaView {
+                        fields: vec![],
+                        category_order: vec![],
+                    },
+                    effective: json!({"display":{"tool_progress":"all"}}),
+                    raw: json!({}),
+                    defaults: json!({}),
+                }),
+            },
+        );
+        assert_eq!(
+            state.settings.view().screen,
+            talaria_core::settings::Screen::Browsing
+        );
+        check_late_reply(&mut state);
+        assert!(
+            matches!(submit(&mut state, "/verbose compact".into()).as_slice(),
+            [AppEffect::CommitLines(lines), AppEffect::Redraw] if lines.len() == 1)
+        );
+        state.connection_generation += 1;
+        assert!(
+            submit(&mut state, "/verbose full".into())
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::CheckToolProgress { .. }))
+        );
+        check_late_reply(&mut state);
+    }
+
     #[test]
     fn sensitive_submission_forgets_exact_line_without_loading() {
         let mut state = AppState::new("settings-history");
@@ -8428,12 +8542,27 @@ fn local_effect(
                         "off (hide routine successes when approvals are confirmed on)"
                     }
                 };
-                vec![
+                let mut effects = vec![
                     notice_lines(&format!(
                         "Talaria tool display: {display}. Existing native scrollback keeps its display."
                     )),
                     AppEffect::Redraw,
-                ]
+                ];
+                if verbosity.shows_routine_receipts() && state.link_state == LinkView::Connected {
+                    let request_id = state.next_op();
+                    if let Some(commands) = &mut state.command_service {
+                        let progress = commands.tool_progress(state.connection_generation);
+                        match progress.disabled {
+                            Some(true) => effects.push(notice_lines(TOOL_PROGRESS_OFF)),
+                            None if progress.pending.is_none() => {
+                                progress.pending = Some(request_id);
+                                effects.push(AppEffect::CheckToolProgress { request_id });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                effects
             }
             Err(notice) => vec![notice_lines(&notice)],
         };
@@ -12876,16 +13005,14 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
     }
-    if talaria_core::settings::is_secret_config_line(&text) {
-        let args = text
-            .trim_start()
-            .strip_prefix("/config")
-            .unwrap_or_default()
-            .to_owned();
+    if let Some(args) = talaria_core::settings::secret_config_args(&text) {
         let profile = state.profile.clone();
         return settings_input(
             state,
-            talaria_core::settings::SettingsInput::Command { profile, args },
+            talaria_core::settings::SettingsInput::Command {
+                profile,
+                args: args.to_owned(),
+            },
             Some(text),
         );
     }
@@ -12901,7 +13028,10 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     {
         return vec![notice_lines(FLEET_ARGUMENT), AppEffect::LoadDraft(text)];
     }
-    if let Some(command) = local_line(&text) {
+    // A one-shot task follows normal prompt handling, including paste expansion and plan binding.
+    let slash = if talaria_core::hivecode::is_explicit_prompt(&text) {
+        Slash::NotSlash
+    } else if let Some(command) = local_line(&text) {
         return match command {
             Ok((action, argument)) => {
                 let typed = text.trim().to_owned();
@@ -12909,8 +13039,10 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             }
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
-    }
-    if matches!(slash_line(&text), Slash::Quit) {
+    } else {
+        slash_line(&text)
+    };
+    if matches!(slash, Slash::Quit) {
         state.quitting = true;
         return vec![AppEffect::Quit];
     }
@@ -12938,7 +13070,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
         }
         Submission::Prompt => {}
     }
-    match slash_line(&text) {
+    match slash {
         Slash::Btw(argument) => {
             let argument = match state.attachments.expand_pastes(&argument) {
                 Ok(argument) => argument,
@@ -21689,6 +21821,11 @@ fn apply<S: Screen>(
                     let outcome = runner.dispatch(&session_id, &typed).await;
                     AppMessage::CommandDone { typed, outcome }
                 });
+            }
+            AppEffect::CheckToolProgress { request_id } => {
+                if let Some(commands) = &state.command_service {
+                    commands.start_tool_progress_check(request_id);
+                }
             }
             AppEffect::FetchCatalog {
                 request_id,

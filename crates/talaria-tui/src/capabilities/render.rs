@@ -1,5 +1,5 @@
 use crate::history::{sanitize, word_wrapped};
-use crate::markdown::{MarkdownOptions, render_markdown_with_theme, sanitize_untrusted};
+use crate::markdown::{MarkdownOptions, highlight, render_skill_preview};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
@@ -7,7 +7,9 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use talaria_core::capabilities::{CapListRow, CapTab, CapView};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use talaria_core::capabilities::{CapListRow, CapTab, CapView, SkillMetadata};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -198,7 +200,27 @@ fn row_line(
     line
 }
 
-fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Vec<Line<'static>> {
+static SKILL_PREVIEW_RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn skill_preview_render_count() -> usize {
+    SKILL_PREVIEW_RENDERS.load(Ordering::Relaxed)
+}
+
+struct SkillPreview {
+    profile: String,
+    tab: CapTab,
+    selected: usize,
+    row: Option<CapListRow>,
+    detail: Vec<String>,
+    metadata: SkillMetadata,
+    width: u16,
+    views: ViewStyles,
+    syntax_ready: bool,
+    lines: Arc<[Line<'static>]>,
+}
+
+fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Arc<[Line<'static>]> {
     let style = |token| views.style(token, Style::new());
     let Some(metadata) = &view.skill_metadata else {
         let mut rows = Vec::new();
@@ -222,8 +244,52 @@ fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Vec<Line<'sta
                 }
             }
         }
-        return rows;
+        return rows.into();
     };
+    // Key routing and drawing receive separate snapshots. Keep just one
+    // document and compare its actual inputs before joining or parsing it.
+    static PREVIEW: Mutex<Option<SkillPreview>> = Mutex::new(None);
+    let row = view.rows.get(view.selected);
+    let syntax_ready = highlight::is_loaded();
+    let mut cached = PREVIEW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = cached.as_ref()
+        && entry.width == width
+        && entry.tab == view.tab
+        && entry.selected == view.selected
+        && entry.profile == view.profile
+        && entry.row.as_ref() == row
+        && entry.syntax_ready == syntax_ready
+        && &entry.views == views
+        && &entry.metadata == metadata
+        && entry.detail == view.detail
+    {
+        return Arc::clone(&entry.lines);
+    }
+    let lines = skill_lines(&view.detail, metadata, width, views);
+    *cached = Some(SkillPreview {
+        profile: view.profile.clone(),
+        tab: view.tab,
+        selected: view.selected,
+        row: row.cloned(),
+        detail: view.detail.clone(),
+        metadata: metadata.clone(),
+        width,
+        views: views.clone(),
+        syntax_ready,
+        lines: Arc::clone(&lines),
+    });
+    lines
+}
+
+fn skill_lines(
+    detail: &[String],
+    metadata: &SkillMetadata,
+    width: u16,
+    views: &ViewStyles,
+) -> Arc<[Line<'static>]> {
+    let style = |token| views.style(token, Style::new());
     let mut rows = Vec::new();
     let mut row = Line::default();
     let platforms = metadata.platforms.join(", ");
@@ -255,15 +321,14 @@ fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Vec<Line<'sta
         rows.push(row);
     }
     // Markdown can consume frontmatter as formatting or link definitions.
-    let (header, body) = view
-        .detail
-        .split_at(metadata.retained_frontmatter_lines.min(view.detail.len()));
+    let (header, body) = detail.split_at(metadata.retained_frontmatter_lines.min(detail.len()));
     rows.extend(
         header
             .iter()
             .flat_map(|line| word_wrapped(line, width))
             .map(|line| Line::styled(line, style(t::PICKER_DETAIL_VALUE))),
     );
+    SKILL_PREVIEW_RENDERS.fetch_add(1, Ordering::Relaxed);
     let source = body.join("\n");
     let options = MarkdownOptions {
         width,
@@ -271,12 +336,8 @@ fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Vec<Line<'sta
         color: views.color(),
         base_style: style(t::PICKER_DETAIL_VALUE),
     };
-    rows.extend(render_markdown_with_theme(
-        &sanitize_untrusted(&source),
-        &options,
-        views,
-    ));
-    rows
+    rows.extend(render_skill_preview(&source, &options, views));
+    rows.into()
 }
 
 struct Layout {

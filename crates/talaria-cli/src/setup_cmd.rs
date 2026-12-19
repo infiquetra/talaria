@@ -109,18 +109,12 @@ pub fn has_explicit_existing_hermes_home_clean() -> bool {
     true
 }
 
-/// True when the command line explicitly passes `--profile` before `--`.
+/// An explicit workflow profile overrides the configured profile on the selected host.
 #[must_use]
-pub fn has_explicit_profile_flag(args: &[String]) -> bool {
-    for arg in args {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--profile" || arg.starts_with("--profile=") {
-            return true;
-        }
-    }
-    false
+pub(crate) fn has_explicit_profile_flag(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--profile" || arg.starts_with("--profile="))
 }
 
 /// An explicit profile selects a persona on the chosen host.

@@ -12,6 +12,7 @@ use hermes_client::rest::{NativeHttpMinter, RestClient, RestError, RestOptions};
 use hermes_client::{CallError, CallOptions, Client, DiscoverOptions, EnsurePolicy, discover_with};
 use hermes_contract::{method::Method, native::NativeMethod, schemas};
 use serde_json::{Value, json};
+use talaria_core::profiles::names::is_profile_slug;
 use talaria_core::profiles::{
     Applied, CallFailure, CreatedProfile, DeleteOutcome, Description, DiscoveryFailure,
     GatewayView, HostTopology, ProfilesEffect, ProfilesInput, RegistryFailure, RescanFailure,
@@ -456,22 +457,22 @@ fn description_from_contract(reply: schemas::ProfilesDescribeResult) -> Descript
 /// Read only the four permitted topology fields and scrub the reason.
 pub fn parse_topology(reply: &Value, home: &Path) -> Result<HostTopology, String> {
     let reply = reply.as_object().ok_or("unreadable reply")?;
-    let stopped = names(reply.get("parked_profiles").ok_or("unreadable reply")?)?;
+    let parked = reply
+        .get("parked_profiles")
+        .and_then(Value::as_array)
+        .ok_or("unreadable reply")?;
+    let stopped = parked.iter().filter_map(profile_name).collect();
     let own_gateway = match reply.get("gateways") {
         None => None,
-        Some(value) => Some(
-            value
-                .as_array()
-                .ok_or("unreadable reply")?
-                .iter()
-                .map(|gateway| {
-                    gateway["profile"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "unreadable reply".to_owned())
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
+        Some(value) => {
+            let gateways = value.as_array().ok_or("unreadable reply")?;
+            Some(
+                gateways
+                    .iter()
+                    .filter_map(|row| profile_name(&row["profile"]))
+                    .collect(),
+            )
+        }
     };
     Ok(HostTopology {
         stopped,
@@ -487,17 +488,11 @@ pub fn parse_topology(reply: &Value, home: &Path) -> Result<HostTopology, String
     })
 }
 
-fn names(value: &Value) -> Result<Vec<String>, String> {
+fn profile_name(value: &Value) -> Option<String> {
     value
-        .as_array()
-        .ok_or("unreadable reply")?
-        .iter()
-        .map(|name| {
-            name.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "unreadable reply".to_owned())
-        })
-        .collect()
+        .as_str()
+        .filter(|name| is_profile_slug(name))
+        .map(str::to_owned)
 }
 
 #[must_use]
@@ -563,6 +558,41 @@ fn rescan_failure(error: ControlVerbError) -> RescanFailure {
 #[cfg(test)]
 mod display_name_tests {
     use super::*;
+
+    #[test]
+    fn topology_keeps_only_exact_profile_slugs_in_gateway_order() {
+        let topology = parse_topology(
+            &json!({
+                "parked_profiles": ["default", "../outside", " spaced", "UPPER", "mimir-engineer", "", "x".repeat(65), "a_b"],
+                "gateways": [
+                    {"profile":"mimir-engineer"}, {"profile":"-bad"}, {"profile":"invalid/name"},
+                    {"profile":"default"}, {"profile":"default "}, {"profile":"7_lab"}
+                ]
+            }),
+            Path::new("/home"),
+        ).unwrap();
+        assert_eq!(topology.stopped, ["default", "mimir-engineer", "a_b"]);
+        assert_eq!(
+            topology.own_gateway.unwrap(),
+            ["mimir-engineer", "default", "7_lab"]
+        );
+    }
+
+    #[test]
+    fn topology_skips_malformed_rows_but_requires_lists() {
+        let home = Path::new("/home");
+        let topology = parse_topology(
+            &json!({
+                "parked_profiles": [null, 4, "valid"],
+                "gateways": [{}, {"profile":false}, "bad", {"profile":"valid"}]
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(topology.stopped, ["valid"]);
+        assert_eq!(topology.own_gateway.unwrap(), ["valid"]);
+        assert!(parse_topology(&json!({"parked_profiles":[], "gateways":{}}), home).is_err());
+    }
 
     #[test]
     fn connected_display_name_looks_up_the_canonical_slug_in_profiles_list() {

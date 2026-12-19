@@ -293,6 +293,16 @@ successful shell and code calls as headers. `full` adds output previews.
 Ctrl+O opens the transcript. The pager still shows the full arguments
 and output in its expanded view.
 
+`/verbose` changes only your view. If Hermes sets `display.tool_progress`
+to `off` or `false`, it can withhold routine tool completions. Talaria applies
+`/verbose full` or `/verbose compact` immediately and shows a notice when the
+gateway confirms that setting. If the gateway cannot report it, you see only
+the mode confirmation.
+
+To restore routine updates, open `/settings` (also called `/config`) on the
+gateway host and set `display.tool_progress` to `all`. Talaria checks the
+saved value after a settings change.
+
 Talaria shows a file inside the project relative to the session folder at the start of the call.
 Other absolute paths use `~` for your home folder. A relative argument stays as written.
 A restored call or a completion without a recorded start keeps its original path apart

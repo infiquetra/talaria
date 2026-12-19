@@ -1,6 +1,9 @@
 use crate::mock_gateway;
 use serde_json::{Value, json};
+use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
 use talaria_app::hivecode::{Action, Foreground, HivecodeService};
+use talaria_app::launch::SessionRequest;
+use talaria_app::sessions::{ExecuteOutcome, SessionService};
 use talaria_core::session::ids::SessionId;
 use talaria_core::{
     commands::{CatalogResult, CommandCatalog, ErrorView},
@@ -87,6 +90,103 @@ fn on_checks_a_fresh_catalogue() {
             .any(|a| matches!(a,Action::Notice(v) if v.contains("offline")))
     );
 }
+
+async fn opened_app(service: &SessionService) -> AppState {
+    let opened = service
+        .open(SessionRequest::Latest {
+            workspace: "/work/proj".into(),
+        })
+        .await
+        .unwrap();
+    let mut state = AppState::new("fixture");
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened,
+            notice: None,
+        },
+    );
+    state
+}
+
+#[tokio::test]
+async fn mentioning_hyper_with_mode_off_submits_the_original_prompt() {
+    let (gateway, client, _inbound) = mock_gateway::MockGateway::start().await;
+    let service = SessionService::with_client("fixture", client);
+    let mut state = opened_app(&service).await;
+    let text = "why does hyper return 400?";
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit(text.into())),
+    );
+    for effect in effects {
+        match effect {
+            AppEffect::Hivecode { action, .. } => panic!("unexpected Hyper action: {action:?}"),
+            AppEffect::Send(send @ talaria_core::session::Effect::SendPrompt { .. }) => {
+                assert_eq!(service.execute(send).await, ExecuteOutcome::Sent);
+            }
+            _ => {}
+        }
+    }
+    let calls = gateway.requests("prompt.submit");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].params["text"], text);
+    assert!(gateway.requests("slash.exec").is_empty());
+}
+
+#[tokio::test]
+async fn explicit_hyper_tasks_leave_the_session_off_and_bare_commands_toggle() {
+    let (_gateway, client, _inbound) = mock_gateway::MockGateway::start().await;
+    let service = SessionService::with_client("fixture", client);
+    for command in ["/hyper", "/hivecode"] {
+        let mut state = opened_app(&service).await;
+        let id = SessionId::new(state.opened.as_ref().unwrap().session_id.clone());
+        let typed = format!("{command} fix the parser");
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(typed.clone())),
+        );
+        let (original, line) = effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Hivecode {
+                    action:
+                        Action::RunCommand {
+                            original_text,
+                            command_line,
+                            ..
+                        },
+                    ..
+                } => Some((original_text, command_line)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{typed}: {effects:?}"));
+        assert_eq!(original, &typed);
+        assert_eq!(
+            line.lines().next(),
+            Some("/talaria-workflows fix the parser")
+        );
+        assert!(!state.hivecode.status_input(Some(&id)));
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(command.into())),
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                AppEffect::Hivecode {
+                    action: Action::FetchCatalog {
+                        command: HivecodeCommand::Toggle,
+                        ..
+                    },
+                    ..
+                }
+            )),
+            "{command}: {effects:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn routed_submit_frames() {
     let frames: Vec<Value> = include_str!("../../../../fixtures/frames/p5-09-hivecode-skill.jsonl")
@@ -310,14 +410,13 @@ fn a_typed_draft_survives_a_failed_ultracode_command() {
 fn slash_shell_and_keyword_paths() {
     let id = session();
     let service = on();
-    // A slash line is never a workflow request: not Talaria's own `/help`, and not the forms
-    // of it that go on to Hermes.
+    // Both Talaria's own help and the forms forwarded to Hermes bypass Hyper.
     for line in ["/help", "/help hermes", "/help skills"] {
         assert!(service.intercept_submit(&id, line).is_none(), "{line}");
     }
     assert!(service.intercept_submit(&id, "!ls").is_none());
     let off = HivecodeService::new(false);
-    let actions = off.intercept_submit(&id, "please hyper this").unwrap();
+    let actions = off.intercept_submit(&id, "please hivecode this").unwrap();
     assert!(
         actions
             .iter()
@@ -596,7 +695,7 @@ fn routed_prompt_prints_no_interim_line() {
         "{actions:?}"
     );
     let off = HivecodeService::new(false);
-    let keyword = off.intercept_submit(&id, "please hyper this").unwrap();
+    let keyword = off.intercept_submit(&id, "please hivecode this").unwrap();
     assert!(
         matches!(&keyword[..], [Action::RunCommand { .. }]),
         "{keyword:?}"
@@ -709,7 +808,7 @@ fn keyword_prompt_always_loads_the_whole_skill() {
     let id = session();
     let mut off = HivecodeService::new(false);
     off.skill_sent(&id, epoch("stored", 0));
-    let actions = off.intercept_submit(&id, "please hyper this").unwrap();
+    let actions = off.intercept_submit(&id, "please hivecode this").unwrap();
     assert!(
         actions
             .iter()

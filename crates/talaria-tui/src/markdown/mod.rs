@@ -13,6 +13,7 @@ pub mod highlight;
 pub mod section;
 
 pub use highlight::warm_up;
+pub(crate) use render::render_skill_preview;
 pub use sanitize::sanitize_untrusted;
 pub use theme::MarkdownTheme;
 

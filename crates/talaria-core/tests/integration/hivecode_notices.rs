@@ -227,7 +227,7 @@ fn reinstall_confirms_in_one_line() {
     );
     assert_eq!(
         notice::USAGE,
-        "Usage: /hyper [on|off|status|reinstall|plan|from-plan <path>]"
+        "Usage: /hyper [on|off|status|reinstall|plan|from-plan <path>|<prompt>]"
     );
 }
 

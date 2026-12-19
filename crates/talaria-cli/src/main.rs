@@ -123,18 +123,8 @@ fn dispatch(
         }
     }
     if group == Some("workflow") {
-        // The workflow subcommand has its own local-only grammar.
-        if !talaria_cli::setup_cmd::has_hermes_home_env()
-            && !talaria_cli::setup_cmd::has_explicit_profile_flag(&args)
-            && let Some(remote_name) = hermes.default_remote.as_deref()
-        {
-            eprintln!(
-                "talaria: [hermes] default_remote is set to \"{remote_name}\", and workflow commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
-            );
-            return ExitCode::from(2);
-        }
         apply_hermes(&hermes);
-        return ExitCode::from(talaria_cli::workflow::entry(&args));
+        return ExitCode::from(talaria_cli::workflow::entry(&args, &hermes));
     }
     if group == Some("doctor") {
         apply_hermes(&hermes);

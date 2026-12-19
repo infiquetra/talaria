@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use hermes_client::{CallError, CallOptions, Client};
+use hermes_contract::methods::canonical::config_get;
 use hermes_contract::methods::legacy::{
     command_dispatch, commands_catalog, complete_slash, slash_exec,
 };
@@ -75,6 +76,11 @@ pub enum AppAction {
 /// What a background call of the service came back with.
 #[allow(clippy::large_enum_variant)]
 pub enum CommandReply {
+    /// Only the setting needed by the local verbosity command leaves the worker.
+    ToolProgress {
+        request_id: u64,
+        disabled: Option<bool>,
+    },
     /// A catalogue fetch finished.
     Commands(CommandsInput),
     /// A completion request finished.
@@ -333,6 +339,44 @@ impl CommandRunner {
     }
 }
 
+fn progress_disabled(display: &Value) -> Option<bool> {
+    match display.get("tool_progress")? {
+        Value::Bool(enabled) => Some(!enabled),
+        Value::String(mode) => match mode.as_str() {
+            "off" => Some(true),
+            "all" | "new" | "verbose" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A settings readback supersedes any older background check on this connection.
+#[derive(Default)]
+pub(crate) struct ToolProgress {
+    generation: u64,
+    pub(crate) disabled: Option<bool>,
+    pub(crate) pending: Option<u64>,
+}
+
+impl ToolProgress {
+    pub(crate) fn refresh(&mut self, effective: Option<&Value>) {
+        self.pending = None;
+        self.disabled = effective
+            .and_then(|config| config.get("display"))
+            .and_then(progress_disabled);
+    }
+
+    pub(crate) fn accept(&mut self, request_id: u64, disabled: Option<bool>) -> bool {
+        if self.pending != Some(request_id) {
+            return false;
+        }
+        self.pending = None;
+        self.disabled = disabled;
+        disabled == Some(true)
+    }
+}
+
 /// Runs catalogue fetches, completion, and `slash.exec`. Issue #223.
 ///
 /// [`handle_input`](Self::handle_input) and [`execute`](Self::execute) drive the service's own
@@ -340,6 +384,7 @@ impl CommandRunner {
 /// beside the session state and uses the call methods below.
 pub struct CommandService {
     client: Client,
+    tool_progress: ToolProgress,
     state: CommandsState,
     local: LocalCommandTable,
     replies: mpsc::UnboundedSender<CommandReply>,
@@ -361,6 +406,7 @@ impl CommandService {
         let (replies, receiver) = mpsc::unbounded_channel();
         Self {
             client,
+            tool_progress: ToolProgress::default(),
             state: CommandsState::default(),
             local: LocalCommandTable::builtin(),
             replies,
@@ -400,6 +446,42 @@ impl CommandService {
             }
         }
         actions
+    }
+
+    pub(crate) fn tool_progress(&mut self, generation: u64) -> &mut ToolProgress {
+        if self.tool_progress.generation != generation {
+            self.tool_progress = ToolProgress {
+                generation,
+                ..Default::default()
+            };
+        }
+        &mut self.tool_progress
+    }
+
+    /// Read the active profile's display settings without delaying the local mode change.
+    pub fn start_tool_progress_check(&self, request_id: u64) {
+        let client = self.client.clone();
+        let replies = self.replies.clone();
+        tokio::spawn(async move {
+            let params = config_get::Params {
+                key: "full".into(),
+                session_id: None,
+                profile: None,
+                cwd: None,
+            };
+            let options = CallOptions {
+                timeout: Some(Duration::from_secs(5)),
+            };
+            let disabled = client
+                .call_with::<config_get::Marker>(params, options)
+                .await
+                .ok()
+                .and_then(|result| progress_disabled(result.config.as_ref()?.get("display")?));
+            let _ = replies.send(CommandReply::ToolProgress {
+                request_id,
+                disabled,
+            });
+        });
     }
 
     /// Start a catalogue fetch, after `after`. A newer fetch cancels a delayed one.

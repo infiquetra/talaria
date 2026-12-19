@@ -19,6 +19,11 @@ You can pair a gateway and save it as `[hermes] default_remote` with `talaria se
 
 To save a profile just for `work`, add `default_profile = "fixture"` to the existing `[remotes.work]` table in `~/.talaria/remotes.toml`. You can also open `/profiles` on that gateway and press `D` (Shift+D) on a served row. Press it again to clear the override. A remote override takes precedence over the global `[hermes] default_profile`, which falls back to `default`. An explicit `--profile` wins over both. Save `"default"` as the remote override to bypass a global choice.
 
+Workflows run locally. If you have a `default_remote`, use
+`talaria workflow --local --profile fixture run review.js` or set `HERMES_HOME`.
+Without either, workflow commands exit 2 even with `--profile`. For a local run,
+omitting `--profile` uses the global `[hermes] default_profile` when configured.
+
 The startup badge marks the saved choice. If it disappears from the gateway, use `talaria --remote work --profile default` to reopen the picker and select a replacement. Switching with `c` or resuming another profile with `/resume` stays on the same gateway. If sign-in or connection fails, the current session stays attached.
 
 ## Manage hosts from chat

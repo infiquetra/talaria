@@ -47,6 +47,8 @@ fn hyper_is_linked_from_current_guides_and_the_historical_page() {
     for term in [
         "--hyper",
         "/hyper on",
+        "/hyper <prompt>",
+        "Mentioning `hyper` in a plain prompt leaves it in chat",
         "/hyper reinstall",
         "/hyper from-plan",
         "Hyper plan",
@@ -77,6 +79,7 @@ fn startup_profile_overrides_and_recovery_are_documented() {
         for term in [
             "default_profile",
             "--local",
+            "talaria workflow --local",
             "--profile default",
             "/profiles",
             "`D`",

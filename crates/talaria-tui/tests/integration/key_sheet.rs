@@ -539,7 +539,7 @@ fn hyper_help_hides_the_legacy_spelling_even_in_the_selected_detail() {
     type_text(&mut sheet, "/hyper", area(120, 30));
     let frame = screen(&sheet, 120, 30).join("\n");
     assert!(
-        frame.contains("/hyper [on|off|status|reinstall|plan|from-plan <path>]"),
+        frame.contains("/hyper [on|off|status|reinstall|plan|from-plan <path>|<prompt>]"),
         "{frame}"
     );
     assert!(!frame.to_lowercase().contains("hivecode"), "{frame}");

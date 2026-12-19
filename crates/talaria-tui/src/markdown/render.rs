@@ -1,5 +1,5 @@
 use crate::theme::surfaces::{ViewStyles, tokens as t};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Parser, Tag};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -67,10 +67,7 @@ pub(crate) fn render(
     views: &ViewStyles,
 ) -> Vec<Line<'static>> {
     cache.begin_render();
-    let parser = Parser::new_ext(
-        text,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
-    );
+    let parser = Parser::new_ext(text, super::blocks::options());
     let document = nodes(&mut parser.into_iter(), 0);
     Renderer {
         options,
@@ -83,6 +80,68 @@ pub(crate) fn render(
         0,
         Spacing::Blocks,
     )
+}
+
+/// Skill authors can put instructions in definitions that Markdown never emits.
+/// Retain their literal source, including later definitions of the same label
+/// (the parser's reference table only keeps the first).
+pub(crate) fn render_skill_preview(
+    source: &str,
+    options: &MarkdownOptions,
+    views: &ViewStyles,
+) -> Vec<Line<'static>> {
+    let text = super::sanitize_untrusted(source);
+    let parser = Parser::new_ext(&text, super::blocks::options());
+    let mut definitions = Vec::new();
+    let mut covered = 0;
+    let mut events = parser.into_offset_iter().map(|(event, span)| {
+        // Lists and quotes can contain omitted definitions. All other spans
+        // cover rendered content, including entire fenced and indented code.
+        if !matches!(
+            event,
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item) | Event::End(_)
+        ) {
+            if span.start > covered
+                && let Some((gap, _)) = text[covered..span.start].rsplit_once('\n')
+                && gap.contains("]:")
+            {
+                definitions.push(gap);
+            }
+            covered = covered.max(span.end);
+        }
+        event
+    });
+    let document = nodes(&mut events, 0);
+    if text[covered..].contains("]:") {
+        definitions.push(&text[covered..]);
+    }
+
+    let width = usize::from(options.width.max(8));
+    let mut renderer = Renderer {
+        options,
+        cache: &mut CodeCache::default(),
+        views,
+    };
+    let mut lines = renderer.sequence(&document, width, 0, Spacing::Blocks);
+    if !definitions.is_empty() {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.push(Line::styled(
+            "Link reference definitions",
+            renderer.style(options.theme.heading3),
+        ));
+        let style = renderer.style(Style::default());
+        for line in definitions.iter().flat_map(|gap| gap.lines()) {
+            if !line.trim().is_empty() {
+                lines.extend(wrap::hard(
+                    vec![Span::styled(line.to_owned(), style)],
+                    width,
+                ));
+            }
+        }
+    }
+    lines
 }
 
 struct Renderer<'a> {

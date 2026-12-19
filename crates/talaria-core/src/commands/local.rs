@@ -357,7 +357,7 @@ const BUILTIN: &[LocalCommand] = &[
     },
     LocalCommand {
         name: "config",
-        aliases: &[],
+        aliases: &["settings"],
         summary: "Show and change Hermes settings for this profile",
         args_hint: "[filter | key=value …]",
         takes_argument: true,
@@ -487,7 +487,7 @@ const BUILTIN: &[LocalCommand] = &[
         name: "hyper",
         aliases: &["hivecode"],
         summary: "Handle plain prompts as multi-agent workflows",
-        args_hint: "[on|off|status|reinstall|plan|from-plan <path>]",
+        args_hint: "[on|off|status|reinstall|plan|from-plan <path>|<prompt>]",
         takes_argument: true,
         action: LocalAction::Hivecode,
         tag: "talaria",

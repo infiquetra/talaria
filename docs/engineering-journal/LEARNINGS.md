@@ -2,6 +2,38 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — Classify workflow requests before expanding pasted text
+
+**Evidence.** In the [application tests](../../crates/talaria-app/tests/integration/hivecode_app.rs#L113),
+asking why `hyper` returned 400 dispatched a workflow with Hyper off. The explicit
+`/hyper fix the parser` command printed usage help. The
+[routing tests](../../crates/talaria-core/tests/integration/hivecode_route.rs#L98)
+also cover a paste that expands to a command.
+
+**Mechanism.** The plain prompt matcher treated a common crate name as a request
+to plan. The local command handler consumed slash commands before the prompt
+matcher ran. Talaria now recognizes an explicit task in the visible draft, then
+uses the regular prompt path to expand pastes and attach the plan details.
+
+**Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
+
+## 2026-12-19 — Markdown can hide repeated link definitions in a skill preview
+
+**Evidence.** The [capabilities tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+showed that Skills omitted a comment written as a link definition and Skill hub
+omitted a definition with an empty destination. Drawing twice, pressing End and
+drawing the scrolled preview parsed the same document four times.
+
+**Mechanism.** The Markdown parser emits no events for link definitions and
+keeps only the first definition of each label in its lookup table. The
+[preview renderer](../../crates/talaria-tui/src/markdown/render.rs) shows the
+omitted source literally. It looks inside lists and quotations while counting
+code blocks as already visible. Drawing and scroll calculations share the
+[last rendered preview](../../crates/talaria-tui/src/capabilities/render.rs).
+
+**Generalizable rule.** When readers need to inspect source, test what the parser
+omits with repeated labels and with the same syntax inside code.
+
 ## 2026-12-19 — Wait for the transition that a test checks
 
 **Evidence.** On the base revision of [issue #1015](https://github.com/infiquetra/talaria/issues/1015),
@@ -38,6 +70,34 @@ contain more dots, and a narrow terminal can show only `chec…`. Splitting at
 the end of the known shortcut list keeps the whole note in the muted style.
 
 **Generalizable rule.** Separate shortcuts from prose before clipping or styling the footer.
+
+## 2026-12-19 — A detached workflow selects its gateway twice
+
+**Evidence.** The [detached workflow test](../../crates/talaria-cli/tests/integration/workflow_cli.rs#L80)
+starts a local run with a saved remote and checks the configured profile in
+the manifest and the completion record in the journal.
+
+**Mechanism.** The [runner](../../crates/talaria-workflow/src/runner/execute.rs#L1060)
+starts a new Talaria process. That process reads the saved remote again.
+The parent now forwards an explicit `--local` to the child. The profile
+selects a persona on the chosen gateway.
+
+**Generalizable rule.** Check the child's result when a launch option must survive detachment.
+
+## 2026-12-19 — Settings aliases need the same history protection
+
+**Evidence.** The [command test](../../crates/talaria-app/tests/integration/commands_mock.rs#L84)
+found that the composer kept a secret assignment under `/settings` while
+excluding the same assignment under `/config`. It checks both the composer
+and the saved history file.
+
+**Mechanism.** Talaria records prompt history before command dispatch. A
+literal prefix check missed aliases and mixed case. The [history guard](../../crates/talaria-core/src/settings/command.rs#L38)
+now looks up the command in the same table as dispatch. Both paths check the
+arguments for secret keys before parsing quotes.
+
+**Generalizable rule.** Resolve aliases before deciding which command arguments
+can enter history.
 
 ## 2026-12-16 — A hidden border still reserves space
 
@@ -188,6 +248,23 @@ keeping each credential's limits separate.
 **Generalizable rule.** Establish which account a session uses before
 attaching balances or interpreting percentages.
 
+### 2026-12-19 — Quota reset times can span a clock change
+
+**Evidence.** The [usage tests](../../crates/talaria-core/tests/integration/context_usage.rs)
+cover two resets one hour apart that display as 01:30 and 03:30 when the
+offset changes. In an unoptimized build, processing 80,000 mixed lines took
+3.035 seconds before the change and 2.92 milliseconds with the line limit
+and hash indexes on the same machine.
+
+**Mechanism.** Scanning all prior rows for each incoming line made the
+work grow quadratically. The report now indexes the ordered rows and reads
+at most 1,024 lines per list. The [context service](../../crates/talaria-app/src/context.rs)
+resolves the first 64 distinct resets on a blocking worker because each
+lookup can start a system process. Only the displayed timestamp needs the local offset.
+The countdown uses elapsed seconds and gateway prose stays intact.
+
+**Generalizable rule.** Bound work per reply and resolve local time at the instant being displayed.
+
 ## 2026-12-16 — Two gateways can assign the same session identifier
 
 **Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs)
@@ -238,6 +315,22 @@ supply its creation date.
 
 **Generalizable rule.** Match catalog entries by provider and model together.
 Keep cache freshness separate from the dates a provider assigns to a build.
+
+### 2026-12-19 — A provider can have a partial catalog under its own name
+
+**Evidence.** The [model service tests](../../crates/talaria-app/tests/integration/model_service.rs)
+loaded an exact build for `openai-codex`. After a refresh left only a different
+model under that key, the picker lost the requested build even though the
+`openai` catalog still listed it.
+
+**Mechanism.** Hermes uses several provider names for one models.dev catalog.
+The [model service](../../crates/talaria-app/src/models.rs) looks up each model
+under its own provider first. Only a missing record can fall back to an
+explicit Hermes alias. Provider creation dates, prices and context limits
+stay with the original route.
+
+**Generalizable rule.** Test a partial catalog with the same model name on
+unrelated providers and check which provider supplies each displayed field.
 
 ## 2026-12-16 — Workflow aliases must resolve before installation
 
