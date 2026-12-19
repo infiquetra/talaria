@@ -170,6 +170,179 @@ fn params_of(gateway: &MockGateway, method: &str, index: usize) -> Value {
     gateway.requests(method)[index].params.clone()
 }
 
+fn stored_page(id: &str, text: &str, cursor: Option<&str>) -> Value {
+    json!({
+        "session_id": SESSION_ID, "subagent_id": id, "available": true,
+        "reset": false, "next_cursor": cursor,
+        "rows": [{"role":"assistant", "row_kind":"message", "text":text}]
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn stored_transcript_is_gated_on_the_attached_parents_description() {
+    for advertised in [false, true] {
+        let (gateway, client, mut hub, mut rx) = rig().await;
+        let mut ms = 0;
+        let key = key();
+        if advertised {
+            gateway.set_list_capabilities(&["session-transcript-v1"]);
+        }
+        hub.attach(key.clone(), client);
+        wait_call(&mut hub, &mut rx, &gateway, "subagent.list", &mut ms).await;
+        hub.open_panel(key.clone());
+        let traffic = settle(&mut hub, &mut rx, &mut ms).await;
+        assert!(traffic.notices.is_empty());
+        assert_eq!(hub.supports_transcripts(&key), advertised);
+        live_child(&mut hub, &key, "child", clock_ms(ms));
+        gateway.push_method_result(
+            "session.transcript",
+            stored_page("child", "new", Some("older")),
+        );
+        hub.act(
+            &key,
+            SubagentAction::OpenTranscript("child".into()),
+            clock_ms(ms),
+        );
+        if !advertised {
+            assert!(settle(&mut hub, &mut rx, &mut ms).await.notices.is_empty());
+            assert!(gateway.requests("session.transcript").is_empty());
+            assert!(hub.transcript(&key).is_none());
+            assert!(hub.flash().is_none());
+            continue;
+        }
+        wait_call(&mut hub, &mut rx, &gateway, "session.transcript", &mut ms).await;
+        let mut params = json!({
+            "session_id":SESSION_ID, "subagent_id":"child",
+            "order":"latest", "limit":100, "inline_images":false
+        });
+        assert_eq!(params_of(&gateway, "session.transcript", 0), params);
+        gateway.push_method_result("session.transcript", stored_page("child", "old", None));
+        hub.act(&key, SubagentAction::OlderTranscript, clock_ms(ms));
+        wait_call(&mut hub, &mut rx, &gateway, "session.transcript", &mut ms).await;
+        params["cursor"] = json!("older");
+        assert_eq!(params_of(&gateway, "session.transcript", 1), params);
+        hub.act(&key, SubagentAction::OlderTranscript, clock_ms(ms));
+        settle(&mut hub, &mut rx, &mut ms).await;
+        assert_eq!(gateway.requests("session.transcript").len(), 2);
+        assert_eq!(hub.transcript(&key).unwrap().rows().len(), 2);
+        hub.close_panel();
+        assert!(hub.transcript(&key).is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stored_transcript_is_hidden_on_a_replaced_fleet_connection() {
+    let (gateway, client, mut hub, mut rx) = rig().await;
+    gateway.set_list_capabilities(&["session-transcript-v1"]);
+    let mut ms = 0;
+    let key = key();
+    hub.attach(key.clone(), client.clone());
+    hub.open_panel(key.clone());
+    settle(&mut hub, &mut rx, &mut ms).await;
+    live_child(&mut hub, &key, "child", clock_ms(ms));
+    gateway.push_method_result(
+        "session.transcript",
+        stored_page("child", "first", Some("old")),
+    );
+    hub.act(
+        &key,
+        SubagentAction::OpenTranscript("child".into()),
+        clock_ms(ms),
+    );
+    let first = wait_call(&mut hub, &mut rx, &gateway, "session.transcript", &mut ms).await;
+    assert_eq!(hub.transcript(&key).unwrap().rows().len(), 1);
+    let previous = first
+        .hub_msgs
+        .into_iter()
+        .find(|m| matches!(m, SubagentMsg::Transcript(_)))
+        .unwrap();
+
+    gateway.set_list_capabilities(&[]);
+    gateway.replace_connection(&client).await;
+    assert!(hub.transcript(&key).is_none());
+    assert!(!hub.supports_transcripts(&key));
+    hub.refresh_transcript_connection(&key);
+    assert!(!hub.on_message(previous, clock_ms(ms)));
+    assert!(settle(&mut hub, &mut rx, &mut ms).await.notices.is_empty());
+    assert_eq!(gateway.requests("runtime.describe").len(), 2);
+    assert!(!hub.supports_transcripts(&key));
+    hub.act(&key, SubagentAction::OlderTranscript, clock_ms(ms));
+    settle(&mut hub, &mut rx, &mut ms).await;
+    assert_eq!(gateway.requests("session.transcript").len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stored_transcript_survives_batch_commit_and_rejects_stale_replies() {
+    let (gateway, client, mut hub, mut rx) = rig().await;
+    gateway.set_list_capabilities(&["session-transcript-v1"]);
+    let mut ms = 0;
+    let key = key();
+    hub.set_foreground(Some(key.clone()));
+    hub.attach(key.clone(), client);
+    wait_call(&mut hub, &mut rx, &gateway, "subagent.list", &mut ms).await;
+    hub.open_panel(key.clone());
+    settle(&mut hub, &mut rx, &mut ms).await;
+    let done = with(payload("finished"), "status", json!("completed"));
+    hub.on_notification(&key, &notification("subagent.complete", done), clock_ms(1));
+    assert_eq!(hub.take_finished_batches().len(), 1);
+    hub.on_notification(&key, &notification("message.start", json!({})), clock_ms(2));
+    assert!(hub.tree(&key).unwrap().get("finished").is_none());
+    live_child(&mut hub, &key, "live", clock_ms(3));
+    gateway.push_method_result(
+        "session.transcript",
+        stored_page("finished", "done", Some("stale")),
+    );
+    hub.act(
+        &key,
+        SubagentAction::OpenTranscript("finished".into()),
+        clock_ms(4),
+    );
+    let first = wait_call(&mut hub, &mut rx, &gateway, "session.transcript", &mut ms).await;
+    assert_eq!(
+        hub.transcript(&key).unwrap().rows()[0].text.as_deref(),
+        Some("done")
+    );
+    let previous = first
+        .hub_msgs
+        .into_iter()
+        .find(|m| matches!(m, SubagentMsg::Transcript(_)))
+        .unwrap();
+    for id in ["live", "finished"] {
+        hub.act(&key, SubagentAction::CloseTranscript, clock_ms(5));
+        gateway.push_method_result(
+            "session.transcript",
+            json!({
+                "session_id":SESSION_ID, "subagent_id":id, "rows":[], "available":false,
+                "reset":true, "next_cursor":null
+            }),
+        );
+        hub.act(&key, SubagentAction::OpenTranscript(id.into()), clock_ms(6));
+        assert!(!hub.on_message(previous.clone(), clock_ms(7)));
+        wait_call(&mut hub, &mut rx, &gateway, "session.transcript", &mut ms).await;
+        let view = hub.transcript(&key).unwrap();
+        assert!(view.rows().is_empty());
+        assert_eq!(
+            view.notice(),
+            Some("Hermes has no stored transcript for this sub-agent")
+        );
+    }
+    hub.act(&key, SubagentAction::CloseTranscript, clock_ms(8));
+    gateway.script_error("session.transcript", None, 404, "not_found");
+    hub.act(
+        &key,
+        SubagentAction::OpenTranscript("live".into()),
+        clock_ms(9),
+    );
+    wait_call(&mut hub, &mut rx, &gateway, "session.transcript", &mut ms).await;
+    assert_eq!(
+        hub.transcript(&key).unwrap().notice(),
+        Some("Hermes could not find the parent session.")
+    );
+    hub.detach(&key);
+    assert!(!hub.on_message(previous, clock_ms(10)));
+    assert!(hub.transcript(&key).is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn hydrate_sends_exact_list_params() {
     let (gateway, client, mut hub, mut rx) = rig().await;

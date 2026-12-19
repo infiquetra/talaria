@@ -23881,7 +23881,15 @@ fn peek_report(state: &mut AppState, report: crate::fleet_actions::PeekReport) -
             detach_peek_subagent(state);
             vec![AppEffect::Redraw]
         }
-        PeekReport::Input(input) => fleet_input(state, input),
+        PeekReport::Input(input) => {
+            if let FleetViewInput::Peek { key, .. } = &input
+                && state.peek_subagent_key.as_ref() == Some(key)
+                && let Some(hub) = &mut state.subagents
+            {
+                hub.refresh_transcript_connection(key);
+            }
+            fleet_input(state, input)
+        }
         PeekReport::Notices(notices) => {
             let mut effects = Vec::new();
             for notice in notices {

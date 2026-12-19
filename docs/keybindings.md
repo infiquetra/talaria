@@ -295,6 +295,7 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 | Agents up | Up, K | Move the selection up. | `agents_up` |
 | Agents down | Down, J | Move the selection down. | `agents_down` |
 | Agents tail | Enter | Open the tail view for the selected row. | `agents_tail` |
+| Agents transcript | T | Open the stored transcript for the selected row. | `agents_transcript` |
 | Agents detail | D, Right | Open the detail view for the selected row. | `agents_detail` |
 | Agents back | Esc, Left | Return to the previous view. | `agents_back` |
 | Agents close | Q | Close this view. | `agents_close` |
@@ -308,6 +309,20 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 | Agents top | G, Home | Go to the first item. | `agents_top` |
 | Agents bottom | Shift+G, End | Go to the last item. | `agents_bottom` |
 | Agents open in pane | O | Open the selected row's session in another pane. | `agents_open_in_pane` |
+
+In **Alt+S** or `/agents`, select a running or finished sub-agent and press
+**T** to read its stored transcript. The shortcut appears when Hermes
+offers stored transcripts. After a new turn starts, the panel keeps the
+last 32 finished children available while their parent stays attached.
+**Enter** on a live row still opens its live tail.
+
+The transcript opens on the latest page. Use **Up** and **Down** to move
+between entries. Move up past the first entry to load older messages.
+**PageUp** and **PageDown** scroll long entries. **Enter** expands or
+collapses the selected tool call, including any output Hermes stored.
+Compaction dividers mark summaries and `truncated` marks shortened rows.
+**Esc** returns to the panel. The transcript is read-only. **Ctrl+C**
+still interrupts the foreground turn and **Ctrl+Z** suspends Talaria.
 
 ## Review keys
 

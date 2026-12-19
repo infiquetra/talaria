@@ -3162,6 +3162,7 @@ impl<W: io::Write> TuiScreen<W> {
             self.agents_pause_pending = false;
         }
         panel.set_keymap(&self.keymap);
+        panel.set_transcripts(hub.supports_transcripts(key));
         panel.set_style(subagent_style(&self.theme));
         panel.set_motion(self.theme.motion);
         panel.set_spawning(hub.spawning(), hub.gateway_active());
@@ -3182,9 +3183,15 @@ impl<W: io::Write> TuiScreen<W> {
         let Some(hub) = view.subagents else {
             return;
         };
-        let Some(panel) = &self.agents else {
+        let Some(panel) = &mut self.agents else {
             return;
         };
+        if let Some(transcript) = hub.transcript(panel.key()) {
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                panel.draw_transcript(transcript, area, buf, &self.theme.views);
+            });
+            return;
+        }
         let Some(tree) = hub.tree(panel.key()) else {
             return;
         };
@@ -4057,6 +4064,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.doctor.is_some()
             || view.model_roles.is_some()
             || view.processes_open
+            || view.subagents.is_some_and(|hub| hub.panel_key().is_some())
             || view.review.is_some()
             || view.fleet.is_some()
             || view.rewind.is_some()
@@ -4182,6 +4190,30 @@ impl<W: io::Write> TuiScreen<W> {
             && let Some(actions) = self.overlay_control(Key::from(*raw), view)
         {
             return actions;
+        }
+        // The stored reader owns input above the panel and its parent session.
+        if self.overlay == Overlay::Agents
+            && let Some(panel) = &mut self.agents
+            && let Some(transcript) = view.subagents.and_then(|hub| hub.transcript(panel.key()))
+            && !matches!(event, Event::Resize(..))
+        {
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            let key = Key::from(raw);
+            if key.kind != KeyKind::Press || self.terminal.is_released() {
+                return Vec::new();
+            }
+            let action = if key.code == KeyCode::Esc {
+                Some(Action::AgentsBack)
+            } else {
+                self.keymap.resolve_in(&key, KeyContext::Agents)
+            };
+            return action
+                .and_then(|a| panel.handle_transcript(a, transcript, self.terminal.screen_area()))
+                .map(UserAction::Subagent)
+                .into_iter()
+                .collect();
         }
         if self.overlay == Overlay::FocusHelp {
             // The sheet takes every key while it is open. Nothing reaches the card, the queue
@@ -13722,6 +13754,45 @@ mod tests {
         assert!(!super::show_connecting_footer(true, false, true));
         assert!(super::show_connecting_footer(true, false, false));
         assert!(!super::show_connecting_footer(false, false, false));
+    }
+
+    #[test]
+    fn stored_transcript_panel_owns_interrupt_before_first_draw() {
+        use crossterm::event::KeyEventKind;
+        use talaria_app::subagents::{SubagentHub, SubagentsConfig};
+        use talaria_core::directory::rows::RowKey;
+
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("subagent-panel");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut hub = SubagentHub::new(SubagentsConfig::default(), tx);
+        hub.open_panel(RowKey {
+            session_id: "parent".into(),
+            profile: "fixture".into(),
+        });
+        state.subagents = Some(hub);
+        let view = state.view();
+        let ctrl = |c, kind| {
+            let mut event = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            event.kind = kind;
+            Key::from(event)
+        };
+        assert!(matches!(
+            screen
+                .overlay_control(ctrl('c', KeyEventKind::Press), &view)
+                .as_deref(),
+            Some([UserAction::Interrupt])
+        ));
+        for c in ['c', 'z'] {
+            for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+                assert!(matches!(
+                    screen.overlay_control(ctrl(c, kind), &view).as_deref(),
+                    Some([])
+                ));
+            }
+        }
+        assert!(view.subagents.unwrap().panel_key().is_some());
     }
 
     fn test_screen<W: std::io::Write>(
