@@ -880,8 +880,8 @@ fn the_rewind_screen_marks_the_rows_on_show_wherever_it_is_scrolled() {
 }
 
 /// A diff built to be slow to compare does not hold up the rewind screen: 512 replaced rows
-/// of 512 marks with none in common. The allowance is many times what an unoptimized build
-/// takes.
+/// of 512 marks with none in common. Keep the normal three-draw budget. Coverage
+/// instruments the per-character layout work on every row, even off screen.
 #[test]
 fn a_diff_built_to_be_slow_to_compare_does_not_hold_up_the_rewind_screen() {
     let mut diff = String::from("--- a/data.txt\n+++ b/data.txt\n@@ -1,512 +1,512 @@\n");
@@ -909,5 +909,10 @@ fn a_diff_built_to_be_slow_to_compare_does_not_hold_up_the_rewind_screen() {
     }
     let took = started.elapsed();
     println!("three draws: {took:?}");
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    let seconds = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        6
+    } else {
+        3
+    };
+    assert!(took < std::time::Duration::from_secs(seconds), "{took:?}");
 }

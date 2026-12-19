@@ -17,6 +17,30 @@ uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
 
+## 2026-12-19 — Wait for the transition that a test checks
+
+**Evidence.** On the base revision of [issue #1015](https://github.com/infiquetra/talaria/issues/1015),
+the workflow chooser was still visible in 9 of 12 parallel suite runs. In one
+of 12 mixed-backend runs, the gateway received eight frames where the test
+expected seven. See the [chat screen check](../../crates/talaria-cli/tests/integration/workflow_authoring.rs#L41)
+and the [fleet test](../../crates/talaria-app/tests/integration/acp_wire.rs#L560).
+
+**Mechanism.** Returning from the planner restores a screen that already
+contains the approval text. The next redraw clears the chooser. The test now
+requires both conditions in one frame. Likewise, listing a Hermes session
+schedules a separate roster read. The test waits for that request before
+counting frames and checks the external agent's cancellation outcome.
+
+The [silent gateway](../../crates/talaria-cli/tests/flight_cli.rs#L1434) explicitly clears inherited nonblocking mode so its read waits for the client to disconnect on macOS.
+
+Linux can also reject an executable with “Text file busy” if another child
+inherited a writable descriptor during a concurrent fork. The
+[Git fixture](../../crates/talaria-app/tests/integration/review_git.rs#L82)
+opens the script for writing only in a child process and publishes it after
+that child exits.
+
+**Generalizable rule.** Wait for the observable result of each operation before checking what changed.
+
 ## 2026-12-16 — A hidden border still reserves space
 
 **Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)

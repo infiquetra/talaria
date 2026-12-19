@@ -1356,7 +1356,11 @@ fn session_open_capacity_and_invalid_jsonrpc_ids_return_protocol_errors() {
     // Hold session.create and send MAX_PENDING_SESSION_OPENS + 1 opens: the extra call fails fast.
     rig.gateway.hold("session.create");
     let limit = talaria_app::acp::MAX_PENDING_SESSION_OPENS;
-    for idx in 0..=limit {
+    // Concurrent opens can reach Hermes out of order. The mock assigns
+    // SESSION_ID to the first create it sees, which we check below.
+    editor.request(100, "session/new", json!({"cwd": CWD, "mcpServers": []}));
+    rig.seen("session.create", 0);
+    for idx in 1..=limit {
         let req_id = 100 + idx as u64;
         editor.request(req_id, "session/new", json!({"cwd": CWD, "mcpServers": []}));
     }
@@ -2046,11 +2050,23 @@ fn cancelling_pre_ack_or_queued_prompt_uses_prompt_cancel_without_interrupting_o
 
     // 1. Cancel sent before prompt.submit ack arrives: retain cancel intent until admission_id is
     // known, then send prompt.cancel for our admission without calling session.interrupt.
+    let queued = |number: u64| {
+        json!({
+            "admission_id": format!("adm-{number}"),
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": number,
+            "status": "queued",
+            "outcome": null,
+            "authority_epoch": 1,
+            "execution_generation": null,
+        })
+    };
+    // Withhold only this reply. Holding the entire socket also blocks the
+    // other viewer's events and hides any premature cancellation requests.
     rig.gateway.queue_behavior(
         "prompt.submit",
-        capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(300)),
+        capabilities_fixture::mock_gateway::Behavior::Silent,
     );
-    rig.gateway.queue_submit_status("queued");
     rig.gateway.push_method_result(
         "prompt.cancel",
         json!({
@@ -2065,17 +2081,22 @@ fn cancelling_pre_ack_or_queued_prompt_uses_prompt_cancel_without_interrupting_o
     );
 
     editor.prompt(3, session, "Queued prompt cancelled pre-ack");
-    let _ = rig.seen("prompt.submit", 0);
+    let submit = rig.seen("prompt.submit", 0);
     editor.send(
         json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
     );
+    // This local reply proves the bridge has read the preceding notification.
+    editor.request(5, "authenticate", json!({}));
+    editor.result(5);
     rig.gateway.block_on(rig.gateway.send_stream_event(
         "message.delta",
         "adm-other",
         99,
         json!({"text": "Other viewer streaming."}),
     ));
-    std::thread::sleep(Duration::from_millis(120));
+    editor.until("other viewer delta before acknowledgement", |frame| {
+        chunk(frame, session) == Some("Other viewer streaming.")
+    });
     assert!(
         rig.gateway.requests("session.interrupt").is_empty(),
         "pre-ack cancel sent session.interrupt"
@@ -2085,6 +2106,9 @@ fn cancelling_pre_ack_or_queued_prompt_uses_prompt_cancel_without_interrupting_o
         "pre-ack cancel fired before admission_id arrived"
     );
 
+    rig.gateway.block_on(rig.gateway.send_raw_text(
+        &json!({"jsonrpc": "2.0", "id": submit.id, "result": queued(1)}).to_string(),
+    ));
     let cancel_1 = rig.seen("prompt.cancel", 0);
     assert_eq!(
         cancel_1.params,
@@ -2094,7 +2118,7 @@ fn cancelling_pre_ack_or_queued_prompt_uses_prompt_cancel_without_interrupting_o
     assert!(rig.gateway.requests("session.interrupt").is_empty());
 
     // 2. Cancel an already-acknowledged queued admission while another viewer's events stream.
-    rig.gateway.queue_submit_status("queued");
+    rig.gateway.push_method_result("prompt.submit", queued(2));
     rig.gateway.push_method_result(
         "prompt.cancel",
         json!({
