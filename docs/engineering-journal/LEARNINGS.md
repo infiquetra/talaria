@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — A workflow name alone cannot identify an approved review
+
+**Evidence.** The [detached review test](../../crates/talaria-cli/tests/integration/second_opinion.rs)
+installs an edited `review-branch.js` and checks the script and private staffing
+file that reach the child process.
+
+**Mechanism.** Normal named runs prefer the installed copy. A detached runner
+also reads its staffing file again. The second opinion preview describes the
+embedded script, so the runner takes that source directly and checks the
+saved script and staffing against the approved run before admitting agents.
+
+**Generalizable rule.** Bind approval to the inputs the child will use and
+check them again when it starts.
+
 ## 2026-12-19 — A turn can finish between redraws
 
 **Evidence.** The [live event test](../../crates/talaria-app/src/app.rs#L15686)

@@ -505,6 +505,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     flight: Option<ScreenFlight>,
     workspace_history: Vec<WorkspaceCommit>,
     workspace_private_visible: bool,
+    opinion_drawn: Option<u64>,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -2500,7 +2501,20 @@ impl<W: io::Write> TuiScreen<W> {
             && !(matches!(view.hivecode_plan, Some(PlanSurface::Choose { .. }))
                 && (Self::menu_takes_keys(view)
                     || view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen))
-            && !self.prompts.takes_keys()
+            && self.plan_input_available(view)
+    }
+
+    fn opinion_takes_keys(&self, view: &View<'_>) -> bool {
+        view.second_opinion.is_some()
+            && self.overlay == Overlay::Live
+            && view.hivecode_plan.is_none()
+            && !Self::menu_takes_keys(view)
+            && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
+            && self.plan_input_available(view)
+    }
+
+    fn plan_input_available(&self, view: &View<'_>) -> bool {
+        !self.prompts.takes_keys()
             && view.masked.is_empty()
             && !view.state.is_some_and(|state| {
                 state.open_prompts().any(|prompt| {
@@ -2653,6 +2667,7 @@ impl<W: io::Write> TuiScreen<W> {
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         view.permission_rules.is_none()
             && !self.plan_takes_keys(view)
+            && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !self.selector_takes_keys(view)
@@ -3783,6 +3798,7 @@ impl<W: io::Write> TuiScreen<W> {
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
+            _ if self.opinion_takes_keys(view) => "second_opinion",
             _ if view.kanban.is_some() => "kanban",
             _ if self.cron.is_some()
                 && self.mcp_view.is_none()
@@ -4080,6 +4096,7 @@ impl<W: io::Write> TuiScreen<W> {
         // An overlay may already own input in the current batch, before its first draw.
         let overlay = self.overlay != Overlay::Live
             || view.hosts.is_some()
+            || self.opinion_takes_keys(view)
             || view.kanban.is_some()
             || view.workflow_picker.is_some()
             || view.workflow_progress.is_some()
@@ -4195,6 +4212,34 @@ impl<W: io::Write> TuiScreen<W> {
                 .map(UserAction::PermissionRules)
                 .into_iter()
                 .collect();
+        }
+        if let Some(opinion) = view.second_opinion
+            && self.opinion_takes_keys(view)
+        {
+            use crossterm::event::{KeyCode, KeyEventKind};
+            use talaria_app::app::OpinionInput;
+            if matches!(event, Event::Resize(..)) {
+                self.opinion_drawn = None;
+            } else {
+                let Event::Key(raw) = event else {
+                    return Vec::new();
+                };
+                if let Some(actions) = self.overlay_control(Key::from(raw), view) {
+                    return actions;
+                }
+                if raw.kind != KeyEventKind::Press || !raw.modifiers.is_empty() {
+                    return Vec::new();
+                }
+                let input = match raw.code {
+                    KeyCode::Esc => OpinionInput::Decline,
+                    _ if self.opinion_drawn != Some(opinion.id) => return Vec::new(),
+                    KeyCode::Char(c) => OpinionInput::Type(c),
+                    KeyCode::Backspace => OpinionInput::Backspace,
+                    KeyCode::Enter => OpinionInput::Enter,
+                    _ => return Vec::new(),
+                };
+                return vec![UserAction::SecondOpinion(opinion.id, input)];
+            }
         }
         if self.plan_takes_keys(view) && !matches!(event, Event::Resize(..)) {
             use talaria_app::hivecode_plan::Input;
@@ -6289,6 +6334,26 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn launch_second_opinion(
+        cwd: PathBuf,
+        profile: String,
+        plan: talaria_app::app::SecondOpinionPlan,
+    ) -> impl std::future::Future<Output = Result<PathBuf, String>> + Send + 'static {
+        let table = plan.staffing();
+        crate::workflow::launch_second_opinion(
+            cwd,
+            profile,
+            plan.base,
+            plan.head,
+            table,
+            plan.budget_tokens,
+        )
+    }
+
+    fn can_offer_review(&self) -> bool {
+        self.composer.is_empty() && !self.composer.is_collecting_burst() && self.editing.is_none()
+    }
+
     fn save_default_profile(
         remote: Option<&hermes_client::remote::RemoteConfig>,
         profile: Option<&str>,
@@ -6588,6 +6653,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn draw(&mut self, view: &View<'_>) {
+        self.opinion_drawn = None;
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -7334,6 +7400,16 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .as_ref()
             .filter(|_| self.mention_list_open())
             .map(|mention| MentionSection::new(mention).with_theme(self.theme.views.clone()));
+        let painted = std::cell::Cell::new(false);
+        let opinion_card = view
+            .second_opinion
+            .filter(|_| self.opinion_takes_keys(view))
+            .map(|opinion| talaria_tui::second_opinion::Card {
+                plan: opinion.plan,
+                views: &self.theme.views,
+                answer: opinion.answer,
+                drawn: &painted,
+            });
         let plan_chooser = match &view.hivecode_plan {
             Some(PlanSurface::Choose { plan, selected }) if self.plan_takes_keys(view) => {
                 Some(talaria_tui::hivecode_plan::Chooser {
@@ -7577,6 +7653,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let empty_conversation = no_messages || self.connecting;
         let transient_surface_open = view.palette.open
             || plan_chooser.is_some()
+            || opinion_card.is_some()
             || mention.is_some()
             || prompts.is_some()
             || confirmation.is_some()
@@ -7695,7 +7772,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             if !composer_is_empty && let Some(question) = question {
                 sections.push(question);
             }
-            if plan_chooser.is_none() && (question.is_none() || !composer_is_empty) {
+            if plan_chooser.is_none()
+                && opinion_card.is_none()
+                && (question.is_none() || !composer_is_empty)
+            {
                 if self.rows >= SHORT_TERMINAL_ROWS && !transient_surface_open {
                     sections.push(&ComposerGap);
                 }
@@ -7717,6 +7797,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
         }
         sections.push(&automation);
+        if let Some(card) = &opinion_card {
+            sections.push(card);
+        }
         if let Some(chooser) = &plan_chooser {
             sections.push(chooser);
             // Later sections keep their rows first. Keep the inactive draft intact
@@ -7935,7 +8018,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 talaria_tui::live::StartupDensity::Off
             };
             let mut workspace_drawn = false;
-            let _ = self
+            let result = self
                 .terminal
                 .draw_workspace_with_mouse(question_mouse, |area, buffer| {
                     workspace_drawn = true;
@@ -7952,6 +8035,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                         workspace_header,
                     );
                 });
+            if result.is_err() {
+                painted.set(false);
+            }
             if workspace_drawn
                 && let Some(first_visible) = self.workspace_renderer.first_visible_entry()
             {
@@ -7967,10 +8053,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             {
                 self.subagent_wake = Some(now + Duration::from_millis(wait));
             }
-        } else {
-            let _ = self
-                .terminal
-                .draw_live_with_mouse(&LiveView { sections }, question_mouse);
+        } else if self
+            .terminal
+            .draw_live_with_mouse(&LiveView { sections }, question_mouse)
+            .is_err()
+        {
+            painted.set(false);
+        }
+        if painted.get() {
+            self.opinion_drawn = view.second_opinion.map(|opinion| opinion.id);
         }
         if question_mouse && let Some(mut rows) = question.and_then(|s| s.take_question_rows()) {
             if !workspace_enabled {
@@ -9040,6 +9131,7 @@ fn session(
         flight: writer.map(|writer| ScreenFlight::new(writer, &config.flight)),
         workspace_history: Vec::new(),
         workspace_private_visible: false,
+        opinion_drawn: None,
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
@@ -14020,6 +14112,7 @@ mod tests {
             flight: None,
             workspace_history: Vec::new(),
             workspace_private_visible: false,
+            opinion_drawn: None,
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -14588,6 +14681,91 @@ mod tests {
             .collect();
         assert!(output.contains("seq 1 10"), "{output:?}");
         assert!(!output.contains("Arguments"), "{output:?}");
+    }
+
+    #[test]
+    fn second_opinion_accepts_only_presses_after_the_complete_plan_is_drawn() {
+        use crossterm::event::{Event, KeyEventKind};
+        use talaria_app::app::{OpinionInput, OpinionView, Screen, SecondOpinionPlan};
+        use talaria_core::providers::OpinionReviewer;
+
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let state = AppState::new("second-opinion");
+        let plan = SecondOpinionPlan {
+            base: "a".repeat(40),
+            head: "b".repeat(40),
+            files: 2,
+            diff_bytes: 123,
+            budget_tokens: 100_000,
+            cost: "unknown".into(),
+            reviewers: ["correctness", "security", "simplicity"].map(|lens| OpinionReviewer {
+                lens,
+                provider: "other".into(),
+                model: "reviewer".into(),
+            }),
+        };
+        let mut view = state.view();
+        view.second_opinion = Some(OpinionView {
+            id: 7,
+            plan: &plan,
+            answer: "",
+        });
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let now = Instant::now();
+        assert!(
+            screen
+                .terminal_input(key(KeyCode::Enter), &view, now)
+                .is_empty()
+        );
+        assert!(matches!(
+            screen
+                .terminal_input(key(KeyCode::Esc), &view, now)
+                .as_slice(),
+            [UserAction::SecondOpinion(7, OpinionInput::Decline)]
+        ));
+        screen.draw(&view);
+        assert_eq!(screen.opinion_drawn, Some(7));
+        assert!(
+            screen
+                .terminal_input(Event::Paste("yes".into()), &view, now)
+                .is_empty()
+        );
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            let held = Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+                kind,
+            ));
+            assert!(screen.terminal_input(held, &view, now).is_empty());
+        }
+        assert!(matches!(
+            screen
+                .terminal_input(key(KeyCode::Char('y')), &view, now)
+                .as_slice(),
+            [UserAction::SecondOpinion(7, OpinionInput::Type('y'))]
+        ));
+        assert!(matches!(
+            screen
+                .terminal_input(key(KeyCode::Enter), &view, now)
+                .as_slice(),
+            [UserAction::SecondOpinion(7, OpinionInput::Enter)]
+        ));
+        view.second_opinion.as_mut().unwrap().id = 8;
+        assert!(
+            screen
+                .terminal_input(key(KeyCode::Enter), &view, now)
+                .is_empty()
+        );
+        screen.terminal.resize(40, 10).unwrap();
+        screen.draw(&view);
+        assert_eq!(screen.opinion_drawn, None);
+        assert!(
+            screen
+                .terminal_input(key(KeyCode::Enter), &view, now)
+                .is_empty()
+        );
+        assert!(screen.composer.is_empty());
     }
 
     #[test]
@@ -15170,6 +15348,7 @@ mod tests {
             flight: Some(super::ScreenFlight::new(writer.clone(), &flight_settings)),
             workspace_history: Vec::new(),
             workspace_private_visible: false,
+            opinion_drawn: None,
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,

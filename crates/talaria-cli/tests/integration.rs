@@ -92,6 +92,8 @@ mod profiles_cmd;
 mod remote_cli;
 #[path = "integration/reply_scrollback.rs"]
 mod reply_scrollback;
+#[path = "integration/second_opinion.rs"]
+mod second_opinion;
 #[path = "integration/stream_args.rs"]
 mod stream_args;
 #[path = "integration/stream_process.rs"]
