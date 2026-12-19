@@ -297,6 +297,13 @@ max_in_flight = 5               # 1..=64; default 5
         Ok(table)
     }
     pub fn load(path: &Path) -> Result<Self, StaffingError> {
+        Self::read(path, false)
+    }
+    /// An explicit --staffing path must still exist when the detached child starts.
+    pub(crate) fn load_override(path: &Path) -> Result<Self, StaffingError> {
+        Self::read(path, true)
+    }
+    fn read(path: &Path, required: bool) -> Result<Self, StaffingError> {
         match std::fs::read_to_string(path) {
             Ok(s) => Self::parse(&s).map_err(|e| match e {
                 StaffingError::Toml {
@@ -314,7 +321,7 @@ max_in_flight = 5               # 1..=64; default 5
                 },
                 e => e,
             }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::parse(""),
+            Err(e) if !required && e.kind() == std::io::ErrorKind::NotFound => Self::parse(""),
             Err(e) => Err(StaffingError::Io {
                 path: path.display().to_string(),
                 message: e.to_string(),

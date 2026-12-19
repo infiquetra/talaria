@@ -56,6 +56,7 @@ fn run_print_inner(
             .as_ref()
             .and_then(|s| s.parse::<u64>().ok())
             .map(Duration::from_secs),
+        budget_tokens: cli.token_budget(),
         json_schema: schema,
         no_correction: cli.no_correction,
     };

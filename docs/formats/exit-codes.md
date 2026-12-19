@@ -36,6 +36,7 @@ function that selects its status.
 | `print` | 2 | Invalid input or options. | [usage_errors_leave_stdout_empty](../../crates/talaria-cli/tests/integration/print_process.rs) |
 | `print` | 3 | The session needs input. | [blocked_session_refused_before_submit](../../crates/talaria-app/src/headless/run.rs) |
 | `print` | 4 | No turn started. It is safe to retry. | [json_mode_one_object_on_failure](../../crates/talaria-cli/tests/integration/print_process.rs) |
+| `print` | 5 | The token budget was exceeded. The turn may have stopped part-way. Do not retry automatically. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `print` | 124 | The time limit expired. | [stop_while_reading_stdin](../../crates/talaria-cli/tests/integration/print_process.rs) |
 | `print` | 129 | Hangup signal. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `print` | 130 | The turn was interrupted or the queued prompt was withdrawn. | [stop_while_reading_stdin](../../crates/talaria-cli/tests/integration/print_process.rs) |
@@ -45,6 +46,7 @@ function that selects its status.
 | `stream` | 2 | Invalid arguments or input records. | [input_errors_end_run_with_exit_2](../../crates/talaria-app/tests/integration/headless_stream.rs) |
 | `stream` | 3 | The session needs input before another turn. | [second_turn_blocked_by_live_state](../../crates/talaria-app/tests/integration/headless_stream.rs) |
 | `stream` | 4 | The stream could not start a turn. | [not_started_writes_one_result_record](../../crates/talaria-cli/tests/integration/stream_process.rs) |
+| `stream` | 5 | The token budget was exceeded and the stream ends. The turn may have stopped part-way. Do not retry automatically. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `stream` | 124 | The time limit expired. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `stream` | 129 | Hangup signal. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `stream` | 130 | The last turn was interrupted. | [queued_interrupt_before_submission_stops_without_sending](../../crates/talaria-app/tests/integration/headless_stream.rs) |

@@ -3,7 +3,8 @@
 `staffing.toml` maps workflow tiers to Hermes models. Talaria reads it from
 `$TALARIA_CONFIG_DIR/staffing.toml`, or `~/.talaria/staffing.toml` when that variable
 is absent or empty.
-A missing file means no tiers, five simultaneous agents and no budget.
+A missing default file means no tiers, five simultaneous agents and no budget.
+When you supply `--staffing`, the file must exist when the runner starts.
 The library never creates or rewrites your staffing file.
 
 ```toml
@@ -34,6 +35,30 @@ from 1 through 64. Budgets are positive; dollars must also be finite. CLI budget
 values override the corresponding file values. `StaffingTable::TEMPLATE` has
 only the version and default global limit active, with the tier, provider and
 budget examples commented out.
+
+## Second opinion
+
+The [`/second-opinion` preview](builtins.md#second-opinion-in-a-session)
+reads the session's current `model.options` catalogue. Talaria needs a known
+active provider and at least one other provider with `authenticated = true`
+and an available model. Missing authentication evidence never qualifies.
+
+Talaria selects the first available model on each eligible provider in
+catalogue order. It assigns correctness, security and simplicity in turn,
+cycling back to the first provider if fewer than three qualify. With one
+alternative, all three lenses use that provider. The diff collector uses the
+correctness route. Verification and synthesis use the simplicity route.
+
+The run has a **100,000 token** budget across all roles. The preview shows a
+price range for that budget, or `unknown` if any selected price is missing or
+pending. The range is an estimate. [Budget enforcement](#spend-and-budgets) depends on
+usage reported by Hermes.
+
+After you confirm, Talaria creates a private `staffing.toml` (mode `0600`) in
+the new run folder and passes that exact file to the detached runner. Neither
+your project nor your global staffing file changes. The runner checks the
+approved script, revisions, profile, checkout, budget and staffing. Each
+approval starts at most one run. To run again, request a fresh preview.
 
 ## Roster and routing
 

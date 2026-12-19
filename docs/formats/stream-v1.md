@@ -24,6 +24,15 @@ and an `interrupt` stops the most recent turn before it in the input order.
 An idle interrupt produces a warning. An invalid line stops an active turn,
 then produces an `input_error`; no later input is processed.
 
+`--budget-tokens N` applies to the whole invocation, including all `user` turns.
+If measured spending goes above `N`, Talaria writes a final `result` with
+`status` set to `budget_exhausted` and `exit_code` set to 5. If it detects the
+overshoot during a turn, Talaria requests an interrupt and `error.what` warns
+that the turn may have stopped part-way. If the final receipt first shows the
+overshoot, the turn has already ended. In both cases the stream ends and no
+later turn starts.
+Check for partial work before retrying. See the [print result token budget](print-result-v1.md#token-budget).
+
 ## Records
 
 Keys appear in the order shown. Every record other than `result` has an
@@ -41,7 +50,7 @@ illustrate individual record shapes; they do not form a single run.
 {"type":"warning","turn":1,"text":"Hermes did not return the turn's usage figures.","elapsed_ms":2600}
 {"type":"gap","turn":1,"elapsed_ms":2000}
 {"type":"input_error","turn":null,"line":1,"what":"line 1 is not valid JSON.","elapsed_ms":200}
-{"type":"result","version":1,"status":"completed","exit_code":0,"text":"a.txt","session_id":"session-1","profile":"fixture","model":null,"provider":null,"admission_id":"adm-1","duration_ms":2800,"outcome":"completed","turn_exit_reason":null,"usage":{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null,"total_tokens":null,"api_calls":null,"estimated_cost_usd":null,"cost_status":null},"warnings":[],"error":null}
+{"type":"result","version":1,"status":"completed","exit_code":0,"text":"a.txt","session_id":"session-1","profile":"fixture","model":null,"provider":null,"admission_id":"adm-1","duration_ms":2800,"outcome":"completed","turn_exit_reason":null,"usage":{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null,"total_tokens":null,"api_calls":null,"estimated_cost_usd":null,"cost_status":null},"warnings":[],"error":null,"structured":null,"schema_errors":[]}
 ```
 
 `submitted.status` is `queued`, `started`, or `terminal`. Records for events
@@ -63,19 +72,23 @@ tracked; later calls still produce records and a warning.
 
 Each `result` has exactly the [print result version 1](print-result-v1.md)
 shape. Its `duration_ms` is the time from process start to that turn's end,
-not the duration of that turn alone. Turn warnings appear as `warning` records
-just before the result, remain in `result.warnings`, and appear on standard
-error. Stream-specific warnings appear immediately and on standard error, but
-are not included in `result.warnings`. An `input_error` includes the line number,
-or `null` when no user record arrived before end of input.
+not the duration of that turn alone. With a token budget, `spent_tokens` is
+the measured spending across the invocation so far, when available. Turn
+warnings appear as `warning` records just before the result, remain in
+`result.warnings`, and appear on standard error. This includes a warning when
+Hermes supplied no usable mid-turn usage for the budget. Stream-specific
+warnings appear immediately and on standard error. Only turn warnings appear
+in `result.warnings`. An `input_error` includes the line number, or `null` when
+no user record arrived before end of input.
 
 ## Exit and compatibility
 
 Usage errors exit 2 without writing standard output. A failure to start exits 4.
 A signal or timeout ends the run with 129, 130, 143, or 124; a closed output
-stops the owned turn and exits 141. An input error exits 2. A failed turn ends
-the run with its exit code; an interrupt record can stop a turn with 130 while
-allowing the next input turn to run. At end of input, the last turn's exit code
+stops the owned turn and exits 141. Budget exhaustion ends the run with 5.
+An input error exits 2. A failed turn ends the run with its exit code. An interrupt
+record can stop a turn with 130 while allowing the next input turn to run. At
+end of input, the last turn's exit code
 is returned. These cases take precedence in the order listed. The last output
 line is normally a `result`, `input_error`, or idle-interrupt `warning`; usage
 errors, closed output, and a signal or timeout between turns are exceptions.

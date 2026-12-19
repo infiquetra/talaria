@@ -27,6 +27,8 @@ pub struct PrintOptions {
     pub prompt_arg: Option<String>,
     pub format: OutputFormat,
     pub timeout: Option<std::time::Duration>,
+    /// One non-cache token limit for the entire invocation.
+    pub budget_tokens: Option<u64>,
     /// A schema checked before opening either a local or a remote gateway.
     pub json_schema: Option<Value>,
     pub no_correction: bool,

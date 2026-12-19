@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use talaria_workflow::tokens::{Reading, Tokens, turn_total};
 
 use crate::failure::LaunchFailure;
 use crate::headless::output::{
@@ -12,6 +13,7 @@ use crate::headless::output::{
 /// What asked the run to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopCause {
+    BudgetExhausted,
     Timeout,
     Signal(i32),
     Record,
@@ -149,6 +151,72 @@ pub struct HeadlessRun {
     interrupted: bool,
     stop: Option<StopCause>,
     stop_applies: bool,
+    token_budget: Option<TokenBudget>,
+}
+
+/// Usage events are cumulative session counters. A receipt, by contrast,
+/// reports one turn's total with a cumulative cache-read counter.
+#[derive(Debug)]
+struct TokenBudget {
+    limit: u64,
+    before: Option<Tokens>,
+    prior_spend: u64,
+    live: Option<Reading>,
+}
+
+impl TokenBudget {
+    fn reading(payload: &Value) -> Option<Reading> {
+        serde::Deserialize::deserialize(payload)
+            .ok()
+            .and_then(|p| Reading::from_payload(&p))
+            .or_else(|| Reading::from_status_view(&payload["usage"]))
+    }
+
+    fn observe(&mut self, payload: &Value) -> Option<u64> {
+        let before = self.before?;
+        let reading = Self::reading(payload)?;
+        if reading.total < before.total() {
+            return None;
+        }
+        let latest = Reading::latest(self.live, reading);
+        self.live = Some(latest);
+        Some(
+            self.prior_spend
+                .saturating_add(latest.tokens().beyond(before).counted),
+        )
+    }
+
+    /// Advance exactly once per turn. Never add a receipt to the same turn's live spend.
+    fn settle(&mut self, receipt: &Value, usage: &Value) -> Option<u64> {
+        let live = self
+            .live
+            .zip(self.before)
+            .map(|(reading, before)| reading.tokens().beyond(before));
+        let result = &receipt["result"];
+        let total = turn_total(&receipt["usage"]).or_else(|| turn_total(result));
+        let delta =
+            if let Some(total) = total.filter(|&n| live.is_none_or(|seen| n >= seen.total())) {
+                let cache_read = self
+                    .before
+                    .and_then(|before| {
+                        let running = result["cache_read_tokens"]
+                            .as_u64()
+                            .or_else(|| usage["cache_read"].as_u64())?;
+                        Some(running.saturating_sub(before.cache_read))
+                    })
+                    .or_else(|| live.map(|seen| seen.cache_read));
+                Reading { total, cache_read }.tokens()
+            } else if let Some(live) = live {
+                live
+            } else {
+                Reading::from_status_view(usage)?
+                    .tokens()
+                    .beyond(self.before?)
+            };
+        self.before = self.before.map(|before| before.plus(delta));
+        self.prior_spend = self.prior_spend.saturating_add(delta.counted);
+        Some(self.prior_spend)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +270,7 @@ impl HeadlessRun {
         Self {
             text,
             remote_name: None,
+            token_budget: None,
             phase: Phase::Starting,
             result: HeadlessResult {
                 status: RunStatus::Unknown,
@@ -216,6 +285,7 @@ impl HeadlessRun {
                 outcome: None,
                 turn_exit_reason: None,
                 usage: Usage::default(),
+                spent_tokens: None,
                 warnings: Vec::new(),
                 error: None,
                 structured: None,
@@ -240,11 +310,51 @@ impl HeadlessRun {
         }
     }
 
+    pub(crate) fn set_token_budget(&mut self, limit: u64, before: Option<Tokens>) {
+        self.token_budget = Some(TokenBudget {
+            limit,
+            before,
+            prior_spend: 0,
+            live: None,
+        });
+    }
+
+    pub(crate) fn next_turn(&mut self, text: String) {
+        let mut next = Self::new(text);
+        next.remote_name = self.remote_name.take();
+        next.token_budget = self.token_budget.take();
+        if let Some(budget) = &mut next.token_budget {
+            budget.live = None;
+            next.result.spent_tokens = self.result.spent_tokens;
+        }
+        *self = next;
+    }
+
     pub(crate) fn admission_id(&self) -> Option<&str> {
         self.admission.as_deref()
     }
 
     pub fn step(&mut self, input: HeadlessInput) -> Vec<HeadlessEffect> {
+        // Another admission can run ahead of our queued prompt or between
+        // stream records. Its session counters belong to the next baseline.
+        if let Some(budget) = &mut self.token_budget
+            && (matches!(self.phase, Phase::Starting | Phase::Done)
+                || (self.phase == Phase::Waiting && !self.started))
+            && let HeadlessInput::Event {
+                admission_id: Some(id),
+                execution_generation: Some(_),
+                event_type,
+                payload,
+            } = &input
+            && event_type == "session.usage"
+            && self.admission.as_ref() != Some(id)
+            && let Some(reading) = TokenBudget::reading(payload)
+            && budget
+                .before
+                .is_none_or(|before| reading.total > before.total())
+        {
+            budget.before = Some(reading.tokens());
+        }
         if self.phase == Phase::Done {
             return match input {
                 HeadlessInput::Stop(cause) if self.stop.is_some() => self.stop(cause),
@@ -380,7 +490,7 @@ impl HeadlessRun {
             HeadlessInput::StopBudgetExpired => {
                 self.warn(BUDGET_WARNING.into());
                 if self.completion.is_some() {
-                    self.settled(None, None, false)
+                    self.settled(None, false)
                 } else {
                     self.finish_stop(self.stop_point(), false)
                 }
@@ -438,6 +548,16 @@ impl HeadlessRun {
     }
 
     fn finish(&mut self, detach: bool) -> Vec<HeadlessEffect> {
+        if (self.started
+            || self.completion.is_some()
+            || matches!(self.result.outcome.as_deref(), Some("completed" | "failed")))
+            && self
+                .token_budget
+                .as_ref()
+                .is_some_and(|budget| budget.live.is_none())
+        {
+            self.warn("The token budget could not be enforced mid-turn because Talaria had no usable session.usage reading.".into());
+        }
         self.phase = Phase::Done;
         let mut effects = Vec::new();
         if detach && self.opened {
@@ -488,7 +608,19 @@ impl HeadlessRun {
                         self.unknown("Hermes could not tell whether the prompt ran.", false)
                     };
                 }
-                self.phase = Phase::Waiting;
+                // A fast turn can already have ended while its submit reply
+                // was in flight. Count buffered usage without sending a late interrupt.
+                let finished = self.token_budget.is_some()
+                    && (status == "terminal"
+                        || self.held.iter().any(|input| {
+                            matches!(input, HeadlessInput::Event { admission_id, event_type, .. }
+                                if admission_id == &self.admission && event_type == "message.complete")
+                        }));
+                self.phase = if finished {
+                    Phase::Reading
+                } else {
+                    Phase::Waiting
+                };
                 let mut effects = Vec::new();
                 for event in std::mem::take(&mut self.held) {
                     effects.extend(self.step(event));
@@ -594,6 +726,23 @@ impl HeadlessRun {
             return Vec::new();
         }
         match kind.as_str() {
+            "session.usage"
+                if self.completion.is_none()
+                    && self.stop.is_none()
+                    && self.started
+                    && self.generation.is_some()
+                    && generation == self.generation =>
+            {
+                if let Some(budget) = &mut self.token_budget
+                    && let Some(spent) = budget.observe(&payload)
+                {
+                    self.result.spent_tokens = Some(spent);
+                    if spent > budget.limit && self.phase == Phase::Waiting {
+                        return self.stop(StopCause::BudgetExhausted);
+                    }
+                }
+                Vec::new()
+            }
             "message.delta" | "tool.start" | "tool.complete" => vec![HeadlessEffect::Observed {
                 event_type: kind,
                 payload,
@@ -769,15 +918,7 @@ impl HeadlessRun {
             _ => None,
         };
         if self.completion.is_some() {
-            return self.settled(
-                terminal
-                    .and_then(|v| v.get("result"))
-                    .filter(|v| v.is_object()),
-                terminal
-                    .and_then(|v| v.get("outcome"))
-                    .and_then(Value::as_str),
-                true,
-            );
+            return self.settled(terminal, true);
         }
         if self.reading == ReadKind::Settle {
             if let Some(receipt) = terminal
@@ -789,11 +930,7 @@ impl HeadlessRun {
                     .unwrap_or("")
                     .into();
                 self.warn(STORED_WARNING.into());
-                return self.settled(
-                    Some(result),
-                    receipt.get("outcome").and_then(Value::as_str),
-                    true,
-                );
+                return self.settled(terminal, true);
             }
             self.warn(USAGE_WARNING.into());
             return self.finish_stop(StopPoint::AfterStart, true);
@@ -807,10 +944,10 @@ impl HeadlessRun {
                     .unwrap_or("")
                     .into();
                 self.warn(STORED_WARNING.into());
-                return self.settled(Some(result), outcome, true);
+                return self.settled(terminal, true);
             }
             if matches!(outcome, Some("cancelled" | "interrupted" | "failed")) {
-                return self.settled(None, outcome, true);
+                return self.settled(terminal, true);
             }
             self.lost_end()
         } else if matches!(reply, CallReply::Ok(_)) {
@@ -820,17 +957,14 @@ impl HeadlessRun {
         }
     }
 
-    fn settled(
-        &mut self,
-        result: Option<&Value>,
-        receipt_outcome: Option<&str>,
-        detach: bool,
-    ) -> Vec<HeadlessEffect> {
+    fn settled(&mut self, terminal: Option<&Value>, detach: bool) -> Vec<HeadlessEffect> {
+        let receipt = terminal.unwrap_or(&Value::Null);
+        let result = receipt.get("result").filter(|v| v.is_object());
         let completion = self.completion.clone().unwrap_or(Value::Null);
         let status = completion.get("status").and_then(Value::as_str);
         let outcome = effective_outcome(
             completion.get("outcome").and_then(Value::as_str),
-            receipt_outcome,
+            receipt["outcome"].as_str(),
             status,
         );
         self.result.outcome = outcome.clone();
@@ -849,6 +983,20 @@ impl HeadlessRun {
         } else {
             self.warn(USAGE_WARNING.into());
         }
+        if self.stop != Some(StopCause::BudgetExhausted)
+            && let Some(budget) = &mut self.token_budget
+            && let Some(spent) = budget.settle(receipt, &completion["usage"])
+        {
+            self.result.spent_tokens = Some(spent);
+            if spent > budget.limit && matches!(self.stop, None | Some(StopCause::Record)) {
+                // The turn has already ended. Suppress later admissions without
+                // interrupting whatever execution might have started since.
+                self.stop = Some(StopCause::BudgetExhausted);
+            }
+        }
+        if self.stop == Some(StopCause::BudgetExhausted) {
+            return self.finish_stop(StopPoint::AfterStart, detach);
+        }
         let own_stop = self.stop.filter(|_| self.stop_applies).map(|cause| {
             (
                 cause,
@@ -861,6 +1009,7 @@ impl HeadlessRun {
         });
         let (state, code) = judge(own_stop, status, outcome.as_deref(), result);
         let stop_code = self.stop.map(|cause| match cause {
+            StopCause::BudgetExhausted => 5,
             StopCause::Timeout => 124,
             StopCause::Signal(signal) => (128 + signal) as u8,
             StopCause::Record => 130,
@@ -937,6 +1086,9 @@ impl HeadlessRun {
     }
 
     fn stop(&mut self, cause: StopCause) -> Vec<HeadlessEffect> {
+        if self.stop == Some(StopCause::BudgetExhausted) && cause == StopCause::Record {
+            return Vec::new();
+        }
         if self.stop.is_some() {
             self.stop = Some(cause);
             let mut result = self.stop_result(self.stop_point());
@@ -1001,6 +1153,21 @@ impl HeadlessRun {
         let mut result = self.result.clone();
         let cause = self.stop.unwrap_or(StopCause::Timeout);
         let (prefix, next, code) = match cause {
+            StopCause::BudgetExhausted => {
+                let spent = result.spent_tokens.unwrap_or_default();
+                let detail = if self.interrupted {
+                    "Talaria requested a stop part-way through the turn"
+                } else {
+                    "The turn had already ended"
+                };
+                (result.status, result.exit_code) = judge(Some((cause, point)), None, None, None);
+                result.error = Some(ErrorText {
+                    what: format!("Token budget exhausted after {spent} tokens. {detail}."),
+                    next_step: "Check the session for partial work before continuing.".into(),
+                });
+                result.resume_hint = self.opened.then(|| self.resume_hint());
+                return result;
+            }
             StopCause::Timeout => (
                 "the time limit passed",
                 match point {
@@ -1058,7 +1225,7 @@ impl HeadlessRun {
 
     fn link_failed(&mut self, failure: Option<(String, String)>) -> Vec<HeadlessEffect> {
         if self.completion.is_some() {
-            return self.settled(None, None, false);
+            return self.settled(None, false);
         }
         if self.stop.is_some() {
             self.warn(piece(
@@ -1105,8 +1272,9 @@ mod tests {
     use super::{
         CallReply, HeadlessEffect, HeadlessInput, HeadlessRun, OpenPrompt, StopCause, SubmitReply,
     };
-    use crate::headless::output::HeadlessResult;
+    use crate::headless::output::{HeadlessResult, RunStatus};
     use serde_json::json;
+    use talaria_workflow::tokens::Tokens;
 
     fn opened() -> HeadlessInput {
         HeadlessInput::Opened {
@@ -1160,6 +1328,148 @@ mod tests {
             HeadlessEffect::Finish(done) | HeadlessEffect::ExitNow(done) => Some(done),
             _ => None,
         })
+    }
+
+    #[test]
+    fn budget_waits_for_ownership_and_does_not_charge_unknown_history() {
+        let usage = || {
+            event(
+                Some("adm-1"),
+                "session.usage",
+                json!({"total_tokens": 3000}),
+            )
+        };
+        for baseline in [None, Some(Tokens::default())] {
+            let mut run = HeadlessRun::new("hello".into());
+            run.set_token_budget(20, baseline);
+            run.step(opened());
+            assert!(run.step(usage()).is_empty());
+            assert!(run.step(admitted("queued")).is_empty());
+            assert!(run.step(usage()).is_empty());
+            run.step(start("adm-1"));
+            let effects = run.step(usage());
+            if baseline.is_some() {
+                assert!(effects.contains(&HeadlessEffect::Interrupt {
+                    execution_generation: 7
+                }));
+                assert!(run.step(HeadlessInput::Stop(StopCause::Record)).is_empty());
+            } else {
+                assert!(effects.is_empty());
+            }
+            assert!(run.step(usage()).is_empty());
+            run.step(completion("adm-1"));
+            let effects = run.step(HeadlessInput::ReceiptRead(CallReply::Ok(json!({
+                "status": "terminal", "outcome":"completed", "result":{"total_tokens":12}
+            }))));
+            let result = finish_of(&effects).unwrap();
+            if baseline.is_some() {
+                assert_eq!(result.status, RunStatus::BudgetExhausted);
+                assert_eq!(result.spent_tokens, Some(3000));
+            } else {
+                assert_eq!(result.status, RunStatus::Completed);
+                assert_eq!(result.spent_tokens, Some(12));
+                assert!(result.warnings.iter().any(|line| line.contains("mid-turn")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_queued_prompt_excludes_the_preceding_admissions_spending() {
+        let mut run = HeadlessRun::new("hello".into());
+        run.set_token_budget(
+            10,
+            Some(Tokens {
+                counted: 100,
+                cache_read: 0,
+            }),
+        );
+        run.step(opened());
+        run.step(admitted("queued"));
+        run.step(event(
+            Some("ahead"),
+            "session.usage",
+            json!({"total_tokens":150}),
+        ));
+        run.step(start("adm-1"));
+        assert!(
+            run.step(event(
+                Some("adm-1"),
+                "session.usage",
+                json!({"total_tokens":151})
+            ))
+            .is_empty()
+        );
+        assert_eq!(run.result.spent_tokens, Some(1));
+    }
+
+    #[test]
+    fn a_terminal_submit_without_events_still_checks_the_receipt_and_warns() {
+        let mut run = HeadlessRun::new("hello".into());
+        run.set_token_budget(
+            10,
+            Some(Tokens {
+                counted: 40,
+                cache_read: 100,
+            }),
+        );
+        run.step(opened());
+        assert_eq!(
+            run.step(admitted("terminal")),
+            vec![HeadlessEffect::ReadReceipt]
+        );
+        let effects = run.step(HeadlessInput::ReceiptRead(CallReply::Ok(json!({
+            "status":"terminal", "outcome":"completed", "usage":{"total_tokens":18},
+            "result":{"cache_read_tokens":107, "final_response":"done"}
+        }))));
+        let result = finish_of(&effects).unwrap();
+        assert_eq!(result.status, RunStatus::BudgetExhausted);
+        assert_eq!(result.spent_tokens, Some(11));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("mid-turn"))
+        );
+    }
+
+    #[test]
+    fn a_later_receipt_can_exhaust_the_budget_without_interrupting_a_finished_turn() {
+        for buffered in [true, false] {
+            let mut run = HeadlessRun::new("hello".into());
+            run.set_token_budget(10, Some(Tokens::default()));
+            run.step(opened());
+            if !buffered {
+                run.step(admitted("started"));
+            }
+            run.step(start("adm-1"));
+            let total = if buffered { 18 } else { 12 };
+            let usage = json!({"usage":{"total":total, "cache_read":4}});
+            assert!(
+                run.step(event(Some("adm-1"), "session.usage", usage))
+                    .is_empty()
+            );
+            run.step(completion("adm-1"));
+            if buffered {
+                assert_eq!(
+                    run.step(admitted("terminal")),
+                    vec![HeadlessEffect::ReadReceipt]
+                );
+            }
+            let effects = run.step(HeadlessInput::ReceiptRead(CallReply::Ok(json!({
+                "status":"terminal", "outcome":"completed", "usage":{"total_tokens":18}
+            }))));
+            let result = finish_of(&effects).unwrap();
+            assert_eq!(result.status, RunStatus::BudgetExhausted);
+            assert_eq!(result.spent_tokens, Some(14));
+            assert!(
+                result
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .what
+                    .contains("already ended")
+            );
+        }
     }
 
     #[test]

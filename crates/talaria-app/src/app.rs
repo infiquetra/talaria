@@ -223,6 +223,7 @@ pub enum LinkView {
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum UserAction {
+    SecondOpinion(u64, OpinionInput),
     HivecodePlan(crate::hivecode_plan::Input),
     /// In a workflow agent's session opened from the run view: go back to the session the
     /// person came from and open the run view again.
@@ -607,6 +608,7 @@ pub struct View<'a> {
     pub fleet_counts: StatusCounts,
     pub hivecode: bool,
     pub hivecode_plan: Option<crate::hivecode_plan::Surface<'a>>,
+    pub second_opinion: Option<OpinionView<'a>>,
     /// The foreground session's active workflow run, for the dock line and the status bar.
     pub workflow_run: Option<&'a talaria_workflow::runner::RunSummary>,
     /// What the journal says about the foreground session, when it is a workflow agent's.
@@ -656,6 +658,21 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// Take the activity associated with the input just handled.
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         None
+    }
+    /// Only the command-line client owns detached workflow startup.
+    fn launch_second_opinion(
+        _cwd: PathBuf,
+        _profile: String,
+        _plan: SecondOpinionPlan,
+    ) -> impl Future<Output = Result<PathBuf, String>> + Send + 'static
+    where
+        Self: Sized,
+    {
+        async { Err("This screen cannot launch a branch review.".into()) }
+    }
+    fn can_offer_review(&self) -> bool {
+        self.draft_snapshot()
+            .is_some_and(|(text, _)| text.is_empty())
     }
     fn flight_mark(&mut self, _note: String) {}
     fn flight_milestone(&mut self, _reason: &'static str) {}
@@ -1094,6 +1111,7 @@ pub struct AppState {
     pub(crate) workflow_runs_dir: PathBuf,
     pub hivecode: crate::hivecode::HivecodeService,
     planner: crate::hivecode_plan::Planner,
+    opinion: Option<Box<Opinion>>,
     hivecode_requests: std::collections::HashMap<SessionId, u64>,
     /// Where the per-session switch is saved; none in tests.
     hivecode_file: Option<crate::hivecode_files::ModeFile>,
@@ -1691,6 +1709,7 @@ impl AppState {
             skin_preview: None,
             hivecode: crate::hivecode::HivecodeService::default(),
             planner: crate::hivecode_plan::Planner::default(),
+            opinion: None,
             hivecode_requests: std::collections::HashMap::new(),
             hivecode_file: None,
             hivecode_saves: 0,
@@ -2022,6 +2041,10 @@ impl AppState {
             }),
             fleet_counts: self.status_counts,
             hivecode_plan: plan_owner(self).and_then(|owner| self.planner.view(&owner)),
+            second_opinion: self
+                .opinion
+                .as_deref()
+                .and_then(|opinion| opinion.view(self)),
             hivecode: self.hivecode.status_input(
                 self.opened
                     .as_ref()
@@ -2565,6 +2588,7 @@ pub enum AppMessage {
         outcome: Result<Value, talaria_core::commands::ErrorView>,
     },
     HivecodePlan(crate::hivecode_plan::Finished),
+    SecondOpinion(Box<OpinionReply>),
     HivecodeNotice {
         text: String,
     },
@@ -3311,6 +3335,7 @@ pub enum AppEffect {
         request_id: u64,
     },
     HivecodePlan(crate::hivecode_plan::Job),
+    SecondOpinion(Box<OpinionJob>),
     /// Read the local runs folder for runs that started at or after `since_ms`.
     HivecodeScan {
         since_ms: i64,
@@ -4954,10 +4979,12 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     crate::handoff::clear_stale(state, state.connection_generation);
     crate::flight_why::clear_stale(state);
     let mut closed = close_stale_rules(state, disconnected);
+    discard_stale_opinion(state, disconnected);
     let cards = choice::cards(state);
     let mut effects = update_message(state, message);
     crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
+    discard_stale_opinion(state, false);
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
     if let Some(text) = closed {
         effects.push(notice_lines(text));
@@ -5051,6 +5078,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
         | AppMessage::HivecodePlan(_)
+        | AppMessage::SecondOpinion(_)
         | AppMessage::BackgroundDone { .. }
         | AppMessage::DoctorFacts(_)
         | AppMessage::DoctorRestart(_)
@@ -6233,6 +6261,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
         }
         AppMessage::HivecodeNotice { text } => vec![notice_lines(&text)],
+        AppMessage::SecondOpinion(reply) => opinion_reply(state, *reply),
         AppMessage::HivecodePlan(finished) => {
             let owner = plan_owner(state);
             let reply = state.planner.finish(owner.as_ref(), finished);
@@ -8758,6 +8787,9 @@ fn local_effect(
     if action == LocalAction::Workflows {
         return workflow_command(state, &argument);
     }
+    if action == LocalAction::SecondOpinion {
+        return begin_opinion(state);
+    }
     if action == LocalAction::Hivecode {
         if let Some(path) = crate::hivecode_plan::import_argument(&argument) {
             let Some(owner) = plan_owner(state) else {
@@ -9643,6 +9675,7 @@ fn cd_input(state: &mut AppState, input: CdInput) -> Vec<AppEffect> {
 
 fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
     match action {
+        UserAction::SecondOpinion(id, input) => opinion_input(state, id, input),
         UserAction::HivecodePlan(input) => {
             let Some(owner) = plan_owner(state) else {
                 return Vec::new();
@@ -20084,10 +20117,13 @@ fn capture_effect_notices<S: Screen>(
 #[inline(never)]
 fn apply<S: Screen>(
     state: &mut AppState,
-    message: AppMessage,
+    mut message: AppMessage,
     screen: &mut S,
     executor: &Executor,
 ) -> bool {
+    if let AppMessage::SecondOpinion(reply) = &mut message {
+        reply.defer_draft = !screen.can_offer_review();
+    }
     let message = match message {
         AppMessage::ForwardedLink(epoch, event) => {
             let Some(event) = current_link_event(&state.link_epoch, epoch, event) else {
@@ -21983,6 +22019,9 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Quit => state.quitting = true,
+            AppEffect::SecondOpinion(job) => {
+                spawn_opinion::<S>(state, executor, job);
+            }
             AppEffect::HivecodePlan(job) => {
                 let client = state
                     .service
@@ -39537,4 +39576,591 @@ mod permissions_log_app_tests {
             None
         );
     }
+}
+
+mod opinion_plan {
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use hermes_contract::schemas::ModelOptionsResult;
+    use serde::Deserialize;
+    use serde_json::Value;
+    use talaria_core::providers::{OpinionReviewer, second_opinion_reviewers};
+    use talaria_workflow::staffing::{
+        CostEstimate, Roster, StaffingTable, TierSpec, estimate_run_cost,
+    };
+
+    const BUDGET_TOKENS: u64 = 100_000;
+    const NO_CHECKOUT: &str = "/second-opinion requires a local Git checkout with commits ahead of base. Commit your changes first.";
+    const DIFF_FAILED: &str = "/second-opinion could not measure the committed Git diff.";
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SecondOpinionPlan {
+        pub base: String,
+        pub head: String,
+        pub files: usize,
+        pub diff_bytes: u64,
+        pub reviewers: [OpinionReviewer; 3],
+        pub budget_tokens: u64,
+        pub cost: String,
+    }
+
+    impl SecondOpinionPlan {
+        /// Run on a blocking worker. Only the pinned revisions go into the workflow arguments.
+        pub fn prepare(cwd: &Path, profile: &str, options: &Value) -> Result<Self, String> {
+            let (base, head, files, diff_bytes) = committed_diff(cwd)?;
+            let catalog = ModelOptionsResult::deserialize(options)
+                .map_err(|_| "/second-opinion could not read the provider catalogue.")?;
+            let reviewers = second_opinion_reviewers(&catalog)?;
+            let mut plan = Self {
+                base,
+                head,
+                files,
+                diff_bytes,
+                reviewers,
+                budget_tokens: BUDGET_TOKENS,
+                cost: "unknown".into(),
+            };
+            let roster =
+                Roster::from_model_options(options, profile, time::OffsetDateTime::now_utc())
+                    .map_err(|_| "/second-opinion could not read the provider roster.")?;
+            let pending = roster.providers().iter().any(|provider| {
+                provider.pricing_pending
+                    && plan.reviewers.iter().any(|r| r.provider == provider.slug)
+            });
+            let estimate = estimate_run_cost(&plan.staffing(), &roster, Some(plan.budget_tokens));
+            // A partial range would only price some of the approved roles.
+            if !pending
+                && let CostEstimate::Range {
+                    unpriced_tiers,
+                    high_usd,
+                    ..
+                } = &estimate
+                && unpriced_tiers.is_empty()
+                && high_usd.is_finite()
+            {
+                plan.cost = estimate.to_string();
+            }
+            Ok(plan)
+        }
+
+        /// Every tier used by the embedded review-branch script has an explicit route.
+        pub fn staffing(&self) -> StaffingTable {
+            // Empty TOML is the parser's built-in defaults, with no file or user input.
+            let mut table = StaffingTable::parse("").expect("empty staffing is valid");
+            table.budget.tokens = Some(self.budget_tokens);
+            let [first, second, third] = &self.reviewers;
+            for (tier, reviewer) in [
+                ("survey", first),
+                ("reviewer-1", first),
+                ("reviewer-2", second),
+                ("reviewer-3", third),
+                ("judge", third),
+            ] {
+                table.tiers.insert(
+                    tier.into(),
+                    TierSpec {
+                        provider: reviewer.provider.clone(),
+                        model: reviewer.model.clone(),
+                        effort: None,
+                        note: None,
+                    },
+                );
+            }
+            table
+        }
+    }
+
+    fn local_git(cwd: &Path) -> Command {
+        // Inherited GIT_DIR and related variables can redirect the review to a different
+        // checkout. Disallow transports too, including lazy fetching in partial clones.
+        let mut git = Command::new("git");
+        git.current_dir(cwd)
+            .env_clear()
+            .envs(crate::worktree::git_env(&Default::default(), true))
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["-c", "core.fsmonitor=false"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(path) = std::env::var_os("PATH") {
+            git.env("PATH", path);
+        }
+        git
+    }
+
+    fn git_text(cwd: &Path, args: &[&str]) -> Option<String> {
+        let out = local_git(cwd).args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8(out.stdout).ok()?.trim().to_owned())
+    }
+
+    fn committed_diff(cwd: &Path) -> Result<(String, String, usize, u64), &'static str> {
+        if git_text(cwd, &["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
+            return Err(NO_CHECKOUT);
+        }
+        let is_commit =
+            |id: &String| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let head = git_text(cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .filter(is_commit)
+            .ok_or(NO_CHECKOUT)?;
+        // Match the embedded workflow's base precedence, resolving HEAD just once.
+        let base = [
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+            "refs/heads/master",
+        ]
+        .into_iter()
+        .find_map(|candidate| git_text(cwd, &["merge-base", &head, candidate]))
+        .filter(is_commit)
+        .ok_or(NO_CHECKOUT)?;
+        if base == head {
+            return Err(NO_CHECKOUT);
+        }
+        let diff = || {
+            let mut git = local_git(cwd);
+            git.args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-relative",
+            ]);
+            git
+        };
+        let names = diff()
+            .args(["--name-only", "-z", &base, &head, "--"])
+            .output()
+            .map_err(|_| DIFF_FAILED)?;
+        if !names.status.success() {
+            return Err(DIFF_FAILED);
+        }
+        let files = names.stdout.iter().filter(|&&byte| byte == 0).count();
+        if files == 0 {
+            return Err(NO_CHECKOUT);
+        }
+        // Count raw bytes without retaining or decoding the contents of the patch.
+        let mut patch = diff()
+            .args(["--patch", &base, &head, "--"])
+            .spawn()
+            .map_err(|_| DIFF_FAILED)?;
+        let bytes = patch
+            .stdout
+            .take()
+            .ok_or(DIFF_FAILED)
+            .and_then(|mut stdout| {
+                std::io::copy(&mut stdout, &mut std::io::sink()).map_err(|_| DIFF_FAILED)
+            });
+        let status = patch.wait().map_err(|_| DIFF_FAILED)?;
+        let bytes = bytes?;
+        if !status.success() || bytes == 0 {
+            return Err(DIFF_FAILED);
+        }
+        Ok((base, head, files, bytes))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn second_opinion_pins_commits_and_only_counts_committed_changes() {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = dir.path();
+            let git = |args: &[&str]| {
+                let output = local_git(cwd)
+                    .args([
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                    ])
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{args:?}");
+                String::from_utf8(output.stdout).unwrap()
+            };
+            let mut options = json!({"provider":"current", "model":"m", "providers":[
+                {"name":"Current","slug":"current","authenticated":true,"models":["m"]},
+                {"name":"One","slug":"one","authenticated":true,"models":["m1"],
+                    "pricing":{"m1":{"free":false,"input":"$1","output":"$3"}}},
+                {"name":"Two","slug":"two","authenticated":true,"models":["m2"]}
+            ]});
+            let prepare = |options: &Value| SecondOpinionPlan::prepare(cwd, "default", options);
+            assert!(prepare(&options).is_err());
+            git(&["init", "-b", "main"]);
+            git(&["commit", "--allow-empty", "-m", "base"]);
+            let base = git(&["rev-parse", "HEAD"]);
+            git(&["checkout", "-b", "feature"]);
+            std::fs::write(cwd.join("two\nlines"), "committed\n").unwrap();
+            git(&["add", "."]);
+            assert!(prepare(&options).unwrap_err().contains("commit"));
+            git(&["commit", "-m", "change"]);
+            let head = git(&["rev-parse", "HEAD"]);
+            let expected = git(&["diff", "main..HEAD"]);
+            // The base branch has moved since the feature branched off.
+            git(&["checkout", "main"]);
+            git(&["commit", "--allow-empty", "-m", "advance main"]);
+            git(&["checkout", "feature"]);
+            std::fs::write(cwd.join("staged"), "pending\n").unwrap();
+            git(&["add", "staged"]);
+            std::fs::write(cwd.join("two\nlines"), "dirty\n").unwrap();
+            let plan = prepare(&options).unwrap();
+            assert_eq!(plan.base, base.trim());
+            assert_eq!(plan.head, head.trim());
+            assert_eq!(plan.files, 1);
+            assert_eq!(plan.diff_bytes, expected.len() as u64);
+            assert_eq!(plan.cost, "unknown");
+            let table = plan.staffing();
+            assert_eq!(table.budget.tokens, Some(100_000));
+            assert_eq!(table.tiers.len(), 5);
+            assert_eq!(table.tiers["survey"], table.tiers["reviewer-1"]);
+            assert_eq!(table.tiers["judge"], table.tiers["reviewer-3"]);
+            for (index, reviewer) in plan.reviewers.iter().enumerate() {
+                let tier = &table.tiers[&format!("reviewer-{}", index + 1)];
+                assert_eq!(tier.provider, reviewer.provider);
+                assert_eq!(tier.model, reviewer.model);
+                assert_eq!(tier.effort, None);
+            }
+            options["providers"][2]["pricing"] =
+                json!({"m2":{"free":false,"input":"$2","output":"$4"}});
+            assert!(
+                prepare(&options)
+                    .unwrap()
+                    .cost
+                    .starts_with("$0.10 to $0.40")
+            );
+            options["providers"][2]["pricing_pending"] = json!(true);
+            assert_eq!(prepare(&options).unwrap().cost, "unknown");
+
+            // A remote default already at HEAD takes priority over local main.
+            git(&["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
+            assert!(prepare(&options).unwrap_err().contains("commit"));
+        }
+    }
+}
+pub use opinion_plan::SecondOpinionPlan;
+
+pub enum OpinionInput {
+    Type(char),
+    Backspace,
+    Enter,
+    Decline,
+}
+
+#[derive(Clone, Copy)]
+pub struct OpinionView<'a> {
+    pub id: u64,
+    pub plan: &'a SecondOpinionPlan,
+    pub answer: &'a str,
+}
+
+struct Opinion {
+    id: u64,
+    owner: RowKey,
+    cwd: PathBuf,
+    generation: u64,
+    epoch: u64,
+    provider: Option<String>,
+    phase: OpinionPhase,
+}
+
+enum OpinionPhase {
+    Planning,
+    Confirm(Box<SecondOpinionPlan>, String),
+    Rechecking(Box<SecondOpinionPlan>),
+    Running,
+    Held(String),
+}
+
+impl Opinion {
+    fn current(&self, state: &AppState) -> bool {
+        !state.remote_gateway
+            && state.remote_target.is_none()
+            && !state.switching
+            && !state.session_gone
+            && !state.link_failed
+            && self.epoch == state.link_epoch.load(Ordering::SeqCst)
+            && self.generation == state.connection_generation
+            && state.profile == self.owner.profile
+            && state.opened.as_ref().is_some_and(|s| {
+                s.session_id == self.owner.session_id && s.info.provider == self.provider
+            })
+            && state.launch_folder == self.cwd
+            && state
+                .folder
+                .cwd
+                .as_deref()
+                .is_none_or(|cwd| Path::new(cwd) == self.cwd)
+    }
+
+    fn view(&self, state: &AppState) -> Option<OpinionView<'_>> {
+        if let OpinionPhase::Confirm(plan, answer) = &self.phase
+            && self.current(state)
+        {
+            Some(OpinionView {
+                id: self.id,
+                plan,
+                answer,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn job(&self, approved: Option<Box<SecondOpinionPlan>>) -> AppEffect {
+        AppEffect::SecondOpinion(Box::new(OpinionJob {
+            id: self.id,
+            owner: self.owner.clone(),
+            cwd: self.cwd.clone(),
+            provider: self.provider.clone(),
+            approved,
+        }))
+    }
+}
+
+#[inline(never)]
+fn discard_stale_opinion(state: &mut AppState, disconnected: bool) {
+    if state
+        .opinion
+        .as_ref()
+        .is_some_and(|opinion| disconnected || !opinion.current(state))
+    {
+        state.opinion = None;
+    }
+}
+
+#[inline(never)]
+fn begin_opinion(state: &mut AppState) -> Vec<AppEffect> {
+    if let Some(opinion) = state.opinion.take() {
+        if let OpinionPhase::Held(summary) = opinion.phase {
+            return load_literal_draft(state, summary);
+        }
+        state.opinion = Some(opinion);
+        return vec![notice_lines("A second opinion is already in progress.")];
+    }
+    const LOCAL: &str = "/second-opinion requires a local Git checkout with commits ahead of base.";
+    let Some(owner) = plan_owner(state) else {
+        return vec![notice_lines(LOCAL)];
+    };
+    let opinion = Box::new(Opinion {
+        id: state.counter.fetch_add(1, Ordering::SeqCst),
+        owner,
+        cwd: state.launch_folder.clone(),
+        generation: state.connection_generation,
+        epoch: state.link_epoch.load(Ordering::SeqCst),
+        provider: state.opened.as_ref().and_then(|s| s.info.provider.clone()),
+        phase: OpinionPhase::Planning,
+    });
+    // A gateway's reported path alone never authorizes reading the local filesystem.
+    if !opinion.current(state) || !opinion.cwd.is_absolute() {
+        return vec![notice_lines(
+            "Open Talaria in the session's local Git checkout with commits ahead of base.",
+        )];
+    }
+    let job = opinion.job(None);
+    state.opinion = Some(opinion);
+    vec![job, AppEffect::Redraw]
+}
+
+#[inline(never)]
+fn opinion_input(state: &mut AppState, id: u64, input: OpinionInput) -> Vec<AppEffect> {
+    let Some(opinion) = state.opinion.as_mut().filter(|o| o.id == id) else {
+        return Vec::new();
+    };
+    let OpinionPhase::Confirm(plan, answer) = &mut opinion.phase else {
+        return Vec::new();
+    };
+    match input {
+        OpinionInput::Decline => {
+            state.opinion = None;
+            return vec![notice_lines("Second opinion declined."), AppEffect::Redraw];
+        }
+        OpinionInput::Enter if answer == "yes" => {
+            opinion.phase = OpinionPhase::Rechecking(plan.clone());
+            return vec![opinion.job(None), AppEffect::Redraw];
+        }
+        OpinionInput::Enter => answer.clear(),
+        OpinionInput::Backspace => {
+            answer.pop();
+        }
+        OpinionInput::Type(c) if c.is_ascii_graphic() && answer.len() < 16 => answer.push(c),
+        OpinionInput::Type(_) => {}
+    }
+    vec![AppEffect::Redraw]
+}
+
+pub struct OpinionJob {
+    id: u64,
+    owner: RowKey,
+    cwd: PathBuf,
+    provider: Option<String>,
+    approved: Option<Box<SecondOpinionPlan>>,
+}
+
+pub struct OpinionReply {
+    id: u64,
+    result: Result<OpinionResult, String>,
+    defer_draft: bool,
+}
+
+enum OpinionResult {
+    Plan(Box<SecondOpinionPlan>),
+    Summary(String),
+}
+
+impl OpinionJob {
+    /// Preview and consent revalidation use the live session's catalogue, never cached routes.
+    async fn prepare(
+        &self,
+        client: Option<hermes_client::Client>,
+    ) -> Result<OpinionResult, String> {
+        const NO_CATALOGUE: &str = "/second-opinion could not verify the session's providers.";
+        let (options, raw) = crate::models::load_options(
+            &client.ok_or(NO_CATALOGUE)?,
+            Some(self.owner.session_id.clone()),
+            false,
+            true,
+        )
+        .await
+        .map_err(|_| NO_CATALOGUE)?;
+        if self
+            .provider
+            .as_deref()
+            .is_some_and(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&options.provider))
+        {
+            return Err(
+                "The session provider changed. Check /model before requesting another review."
+                    .into(),
+            );
+        }
+        let cwd = self.cwd.clone();
+        let profile = self.owner.profile.clone();
+        tokio::task::spawn_blocking(move || SecondOpinionPlan::prepare(&cwd, &profile, &raw))
+            .await
+            .map_err(|_| "Could not prepare the second opinion.")?
+            .map(|plan| OpinionResult::Plan(Box::new(plan)))
+    }
+
+    pub async fn run<F: Future<Output = Result<PathBuf, String>>>(
+        self: Box<Self>,
+        client: Option<hermes_client::Client>,
+        launch: impl FnOnce(PathBuf, String, SecondOpinionPlan) -> F,
+    ) -> AppMessage {
+        let result = if let Some(plan) = self.approved {
+            match launch(self.cwd, self.owner.profile, *plan).await {
+                Ok(path) => review_summary(path).await.map(OpinionResult::Summary),
+                Err(reason) => Err(reason),
+            }
+        } else {
+            self.prepare(client).await
+        };
+        AppMessage::SecondOpinion(Box::new(OpinionReply {
+            id: self.id,
+            result,
+            defer_draft: false,
+        }))
+    }
+}
+
+#[inline(never)]
+fn spawn_opinion<S: Screen>(state: &AppState, executor: &Executor, job: Box<OpinionJob>) {
+    let client = state
+        .service
+        .as_ref()
+        .and_then(SessionService::client)
+        .cloned();
+    // The task only needs a function pointer. The screen can borrow its terminal.
+    let launch: fn(PathBuf, String, SecondOpinionPlan) -> _ = S::launch_second_opinion;
+    executor.send_later(job.run(client, launch));
+}
+
+/// The detached runner holds its startup or run lock until it has published the outcome.
+async fn review_summary(path: PathBuf) -> Result<String, String> {
+    use talaria_workflow::runner::{evidence::run_document, runs::runner_alive};
+    const FAILED: &str = "Second opinion ended without a report. Check /workflows for details.";
+    loop {
+        let folder = path.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            if runner_alive(&folder)? {
+                Ok(None)
+            } else {
+                run_document(&folder).map(Some)
+            }
+        })
+        .await
+        .map_err(|_| FAILED)?
+        .map_err(|_| FAILED)?;
+        if let Some(report) = result {
+            if report["status"] != "reviewed" {
+                return Err(FAILED.into());
+            }
+            if let Some(text) = report["summary"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Ok(talaria_core::text::sanitize(text).into_owned());
+            }
+            // The embedded workflow skips synthesis when there are no surviving findings.
+            let count = |key: &str| report[key].as_array().map_or(0, Vec::len);
+            return Ok(format!(
+                "Second opinion: {} confirmed, {} uncertain, {} not verified, {} reviewers failed.",
+                count("confirmed"),
+                count("uncertain"),
+                count("not_verified"),
+                count("reviewers_failed")
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[inline(never)]
+fn opinion_reply(state: &mut AppState, reply: OpinionReply) -> Vec<AppEffect> {
+    let Some(opinion) = state.opinion.as_mut().filter(|o| o.id == reply.id) else {
+        return Vec::new();
+    };
+    let reason = match (reply.result, &opinion.phase) {
+        (Ok(OpinionResult::Plan(plan)), OpinionPhase::Planning) => {
+            opinion.phase = OpinionPhase::Confirm(plan, String::new());
+            return vec![AppEffect::Redraw];
+        }
+        (Ok(OpinionResult::Plan(plan)), OpinionPhase::Rechecking(approved))
+            if approved == &plan =>
+        {
+            opinion.phase = OpinionPhase::Running;
+            return vec![
+                opinion.job(Some(plan)),
+                notice_lines("Starting second opinion. Follow the review in /workflows."),
+                AppEffect::Redraw,
+            ];
+        }
+        (Ok(OpinionResult::Plan(_)), OpinionPhase::Rechecking(_)) => {
+            "The review plan changed. Run /second-opinion to check the new plan.".into()
+        }
+        (Ok(OpinionResult::Summary(summary)), OpinionPhase::Running) => {
+            if !state.draft.is_empty() || reply.defer_draft {
+                opinion.phase = OpinionPhase::Held(summary);
+                return vec![notice_lines(
+                    "Review ready. Run /second-opinion after finishing your draft to load the summary.",
+                )];
+            }
+            state.opinion = None;
+            return load_literal_draft(state, summary);
+        }
+        (Err(reason), _) => reason,
+        _ => return Vec::new(),
+    };
+    state.opinion = None;
+    vec![
+        notice_lines(
+            &talaria_core::text::sanitize(&reason)
+                .lines()
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        AppEffect::Redraw,
+    ]
 }

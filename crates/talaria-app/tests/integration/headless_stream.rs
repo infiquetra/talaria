@@ -89,6 +89,7 @@ fn options() -> PrintOptions {
         prompt_arg: None,
         format: OutputFormat::StreamJson,
         timeout: None,
+        budget_tokens: None,
         json_schema: None,
         no_correction: false,
     }
@@ -109,13 +110,14 @@ where
     ) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    run_observed_case(scenario, input, max_lines, None, driver)
+    run_observed_case(scenario, input, max_lines, &options(), None, driver)
 }
 
 fn run_observed_case<F, Fut>(
     scenario: HeadlessScenario,
     input: Input,
     max_lines: Option<usize>,
+    options: &PrintOptions,
     observer: Option<ObservedHook>,
     driver: F,
 ) -> Report
@@ -162,7 +164,7 @@ where
                 Some(observer) => {
                     run_stream_with_observer(
                         &launch(),
-                        &options(),
+                        options,
                         source,
                         gateway.home(),
                         Instant::now(),
@@ -176,7 +178,7 @@ where
                 None => {
                     run_stream(
                         &launch(),
-                        &options(),
+                        options,
                         source,
                         gateway.home(),
                         Instant::now(),
@@ -427,6 +429,91 @@ fn two_turns_one_session_in_order() {
     assert_eq!(a.trim_end_matches("-1"), b.trim_end_matches("-2"));
     assert_eq!(lines(&report, "result").len(), 2);
     assert!(report.violations.is_empty());
+}
+
+#[test]
+fn token_budget_spans_turns_and_stops_only_the_owned_generation() {
+    let input = concat!(
+        "{\"type\":\"user\",\"text\":\"one\"}\n",
+        "{\"type\":\"user\",\"text\":\"two\"}\n",
+        "{\"type\":\"user\",\"text\":\"never\"}\n",
+    );
+    let report = run_observed_case(
+        HeadlessScenario::StreamManual,
+        Input::Lines(input),
+        None,
+        &PrintOptions {
+            budget_tokens: Some(10),
+            ..options()
+        },
+        None,
+        |mock, _, _, _| async move {
+            start(&mock, 1).await;
+            let usage = |total: u64| json!({"total_tokens":total, "cache_read_tokens":6});
+            for (admission, generation) in [("adm-foreign", 1), ("adm-1", 9)] {
+                mock.send_stream_event("session.usage", admission, generation, usage(100))
+                    .await;
+            }
+            // Ten non-cache tokens exactly consume the limit without exceeding it.
+            mock.send_stream_event("session.usage", "adm-1", 1, usage(16))
+                .await;
+            // Select the next execution before the mock answers the second submit.
+            mock.hold("prompt.receipt");
+            complete(&mock, 1, "completed").await;
+            mock.wait_for_request("prompt.receipt", 0).await;
+            mock.track_generation(&mock.session_id(), 2);
+            mock.release("prompt.receipt");
+            start(&mock, 2).await;
+            mock.send_stream_event("session.usage", "adm-2", 2, usage(17))
+                .await;
+            wait_for(|| !mock.requests("session.interrupt").is_empty()).await;
+        },
+    );
+    assert_eq!(report.code, 5);
+    assert_eq!(report.submissions.len(), 2);
+    assert_eq!(report.interrupts.len(), 1);
+    assert_eq!(report.interrupts[0].params["execution_generation"], 2);
+    assert!(report.violations.is_empty());
+    let results = lines(&report, "result");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["status"], "completed");
+    let last = report.records.last().expect("terminal result");
+    assert_eq!(last["type"], "result");
+    assert_eq!(last["version"], 1);
+    assert_eq!(last["admission_id"], "adm-2");
+    assert_eq!(last["status"], "budget_exhausted");
+    assert_eq!(last["spent_tokens"], 11);
+    assert_eq!(last["exit_code"], 5);
+    assert!(last["error"]["what"].as_str().unwrap().contains("part-way"));
+}
+
+#[test]
+fn token_budget_warns_when_no_usage_arrives() {
+    let report = run_observed_case(
+        HeadlessScenario::StreamManual,
+        Input::Prompt,
+        None,
+        &PrintOptions {
+            budget_tokens: Some(100),
+            ..options()
+        },
+        None,
+        |mock, _, _, _| async move {
+            ordinary_turn(&mock, 1).await;
+        },
+    );
+    assert_eq!(report.code, 0);
+    assert!(report.interrupts.is_empty());
+    let result = report.records.last().expect("completed result");
+    assert_eq!(result["status"], "completed");
+    let warnings = result["warnings"].as_array().expect("result warnings");
+    assert!(lines(&report, "warning").iter().any(|warning| {
+        let text = warning["text"].as_str().unwrap();
+        text.contains("budget")
+            && text.contains("could not be enforced")
+            && text.contains("mid-turn")
+            && warnings.contains(&warning["text"])
+    }));
 }
 
 #[test]
@@ -759,6 +846,7 @@ fn records_flushed_within_50ms() {
         HeadlessScenario::StreamManual,
         Input::Prompt,
         None,
+        &options(),
         Some(timed_observer(observed.clone())),
         |mock, _, _, _| async move {
             start(&mock, 1).await;
@@ -779,6 +867,7 @@ fn records_flushed_within_50ms() {
         HeadlessScenario::StreamManual,
         Input::Prompt,
         None,
+        &options(),
         Some(timed_observer(held.clone())),
         move |mock, capture, _, _| async move {
             mock.set_behavior(

@@ -374,6 +374,9 @@ mod rewind_service;
 #[path = "integration/saved_default_launch.rs"]
 mod saved_default_launch;
 
+#[path = "integration/second_opinion.rs"]
+mod second_opinion;
+
 #[path = "integration/session_flow.rs"]
 mod session_flow;
 
