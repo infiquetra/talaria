@@ -311,6 +311,31 @@ async fn catalog_metadata_refresh_reloads_both_local_caches_after_model_options(
 }
 
 #[tokio::test]
+async fn catalog_metadata_follows_remote_local_remote_host_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("models_dev_cache.json"),
+        registry().to_string(),
+    )
+    .unwrap();
+    let mut state = picker();
+    for (remote, name) in [(true, "East"), (false, "Local"), (true, "West")] {
+        let (gateway, client, _stream) = MockGateway::start().await;
+        let mut options = deepseek();
+        options["providers"][0]["model_metadata"] = json!({(MODEL): {"name": name}});
+        gateway.set_model_options(options.clone(), options);
+        let service = ModelService::new(client, path(&dir), dir.path(), remote, "default");
+        let shown = details(&service, &mut state, false).await;
+        assert!(shown.contains(name), "{shown}");
+        assert_eq!(
+            shown.contains("Local catalog description."),
+            !remote,
+            "{shown}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn catalog_metadata_remote_and_named_sessions_never_inherit_the_default_cache() {
     let (gateway, client, _stream) = MockGateway::start().await;
     let mut options = deepseek();

@@ -49,6 +49,24 @@ code blocks as already visible. Drawing and scroll calculations share the
 **Generalizable rule.** When readers need to inspect source, test what the parser
 omits with repeated labels and with the same syntax inside code.
 
+## 2026-12-19 — Cancelling a host switch must leave the current session attached
+
+**Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs#L29476)
+recorded a detach on the previous gateway before the application received the
+new session. The [retry test](../../crates/talaria-app/src/app.rs#L29370)
+also found that pressing Esc left the application busy.
+
+**Mechanism.** The worker used to open the destination and detach the old
+session in one task. The application now checks the request number before
+starting a delayed dial and again when the result arrives. Only an accepted
+result retires the old link and changes which model catalog the picker reads.
+A cancelled attempt detaches its own candidate and closes that connection.
+
+The debug attachment test overflowed on a nested acknowledgement. The fix reduced each `apply` frame from 929,448 to 773,736 bytes on Linux.
+Keep large `AppMessage` and `AppEffect` payloads boxed through dispatch and [build working copies outside the dispatch frame](../../crates/talaria-app/src/app.rs#L11358).
+
+**Generalizable rule.** Keep the current session until the application accepts its replacement.
+
 ## 2026-12-19 — Wait for the transition that a test checks
 
 **Evidence.** On the base revision of [issue #1015](https://github.com/infiquetra/talaria/issues/1015),

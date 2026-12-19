@@ -4045,6 +4045,7 @@ impl<W: io::Write> TuiScreen<W> {
         }
         // An overlay may already own input in the current batch, before its first draw.
         let overlay = self.overlay != Overlay::Live
+            || view.hosts.is_some()
             || view.kanban.is_some()
             || view.workflow_picker.is_some()
             || view.workflow_progress.is_some()
@@ -4079,7 +4080,12 @@ impl<W: io::Write> TuiScreen<W> {
                 ));
             }
             if interrupt {
-                if !view.turn_running() && view.configure.is_some() {
+                if let Some(hosts) = view.hosts {
+                    if hosts.login_active() {
+                        actions.push(UserAction::Hosts(talaria_core::hosts::Input::Back));
+                    }
+                    actions.push(UserAction::Interrupt);
+                } else if !view.turn_running() && view.configure.is_some() {
                     actions.push(UserAction::Configure(Box::new(ConfigureInput::Interrupt)));
                 } else {
                     actions.push(UserAction::Interrupt);
@@ -4105,6 +4111,14 @@ impl<W: io::Write> TuiScreen<W> {
         if let Some(hosts) = view.hosts
             && !matches!(event, Event::Resize(..))
         {
+            if self.terminal.is_released() {
+                return Vec::new();
+            }
+            if let Event::Key(raw) = &event
+                && let Some(actions) = self.overlay_control(Key::from(*raw), view)
+            {
+                return actions;
+            }
             return match event {
                 Event::Key(raw) => talaria_tui::hosts::key_action(
                     &self.keymap,
@@ -14286,6 +14300,82 @@ mod tests {
             .collect();
         assert!(output.contains("seq 1 10"), "{output:?}");
         assert!(!output.contains("Arguments"), "{output:?}");
+    }
+
+    #[test]
+    fn hosts_controls_take_precedence_before_draw_and_only_on_press() {
+        use crossterm::event::{Event, KeyEventKind as Kind};
+        use talaria_core::hosts::{Host, Hosts, Input, Remote};
+
+        // Exercise the real suspend route without stopping an interactive test runner.
+        if super::suspend::job_control_available() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("hosts_controls_take_precedence_before_draw_and_only_on_press")
+                .stdin(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("hosts-controls");
+        for focus in [Input::Filter, Input::New, Input::SetDefault, Input::Login] {
+            let mut hosts = Hosts::new(vec![Host {
+                remote: Some(Remote {
+                    name: "lab".into(),
+                    ..Remote::default()
+                }),
+                ..Host::default()
+            }]);
+            hosts.input(focus);
+            let mut view = state.view();
+            view.hosts = Some(&hosts);
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            assert!(matches!(screen.overlay, super::Overlay::Live));
+            let ctrl = |c, kind| {
+                Event::Key(KeyEvent::new_with_kind(
+                    KeyCode::Char(c),
+                    KeyModifiers::CONTROL,
+                    kind,
+                ))
+            };
+            let esc = |kind| {
+                Event::Key(KeyEvent::new_with_kind(
+                    KeyCode::Esc,
+                    KeyModifiers::NONE,
+                    kind,
+                ))
+            };
+            let now = Instant::now();
+            let actions = screen.terminal_input(ctrl('c', Kind::Press), &view, now);
+            if hosts.login_active() {
+                assert!(matches!(
+                    actions.as_slice(),
+                    [UserAction::Hosts(Input::Back), UserAction::Interrupt]
+                ));
+            } else {
+                assert!(matches!(actions.as_slice(), [UserAction::Interrupt]));
+            }
+            assert!(matches!(
+                screen.terminal_input(ctrl('z', Kind::Press), &view, now).as_slice(),
+                [UserAction::Notice(text)] if text.contains("Ctrl+Z")
+            ));
+            assert!(matches!(
+                screen
+                    .terminal_input(esc(Kind::Press), &view, now)
+                    .as_slice(),
+                [UserAction::Hosts(Input::Back)]
+            ));
+            for kind in [Kind::Repeat, Kind::Release, Kind::Press] {
+                if kind == Kind::Press {
+                    screen.terminal.release().unwrap();
+                }
+                for event in [ctrl('c', kind), ctrl('z', kind), esc(kind)] {
+                    assert!(screen.terminal_input(event, &view, now).is_empty());
+                }
+            }
+            assert!(screen.composer.is_empty());
+        }
     }
 
     #[test]

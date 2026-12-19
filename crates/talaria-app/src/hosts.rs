@@ -262,6 +262,7 @@ impl Panel {
     }
 
     pub fn close(&mut self) {
+        // Closing a busy panel also invalidates pending resolve and save replies.
         self.generation = self.generation.wrapping_add(1);
         self.login = None;
         self.overlay = None;
@@ -562,6 +563,50 @@ mod tests {
                 .resolve(Some("lab"), Some("/work/\u{202e}"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn hosts_busy_escape_discards_late_destination_and_save_replies_after_reopen() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".talaria");
+        fs::create_dir(&dir).unwrap();
+        let roster = Arc::new(Roster::read(home.path(), &dir, false).unwrap());
+        let mut panel = Panel::default();
+        for input in [Input::Connect, Input::SetDefault] {
+            let load = panel.open(None);
+            panel.receive(
+                Reply {
+                    generation: load.generation,
+                    result: Answer::Roster(roster.clone(), None),
+                },
+                Some("lab"),
+            );
+            let job = panel.input(input.clone(), Some("lab".into())).unwrap();
+            panel.input(Input::Back, Some("lab".into()));
+            assert!(panel.overlay.is_none());
+            panel.open(None);
+            let result = if input == Input::Connect {
+                Answer::Destination(roster.resolve(None, None).unwrap(), roster.clone())
+            } else {
+                Answer::Roster(roster.clone(), Some("Host saved.".into()))
+            };
+            assert!(
+                panel
+                    .receive(
+                        Reply {
+                            generation: job.generation,
+                            result
+                        },
+                        Some("lab")
+                    )
+                    .is_none()
+            );
+            assert!(panel.roster.is_none());
+            assert_eq!(
+                panel.overlay.as_ref().unwrap().selected().unwrap().status,
+                "Loading hosts…"
+            );
+        }
     }
 
     #[test]

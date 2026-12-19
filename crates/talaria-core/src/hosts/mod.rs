@@ -183,7 +183,7 @@ impl Hosts {
             });
         }
         if matches!(self.mode, Mode::Busy) {
-            return None;
+            return (input == Input::Back).then_some(Effect::Close);
         }
         if input == Input::Back {
             if self.mode == Mode::List && self.filter.is_empty() {
@@ -439,6 +439,18 @@ mod tests {
         let mut state = Hosts::new(roster());
         state.input(Input::Down);
         state
+    }
+
+    #[test]
+    fn hosts_busy_escape_dismisses_a_dial_or_save_and_ignores_other_input() {
+        for start in [Input::Connect, Input::SetDefault] {
+            let mut hosts = Hosts::new(vec![Host::default()]);
+            assert!(hosts.input(start).is_some());
+            assert_eq!(hosts.view().mode, &Mode::Busy);
+            assert_eq!(hosts.input(Input::Enter), None);
+            assert_eq!(hosts.input(Input::New), None);
+            assert_eq!(hosts.input(Input::Back), Some(Effect::Close));
+        }
     }
 
     #[test]
