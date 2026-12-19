@@ -16,6 +16,8 @@ requires both conditions in one frame. Likewise, listing a Hermes session
 schedules a separate roster read. The test waits for that request before
 counting frames and checks the external agent's cancellation outcome.
 
+The [silent gateway](../../crates/talaria-cli/tests/flight_cli.rs#L1434) explicitly clears inherited nonblocking mode so its read waits for the client to disconnect on macOS.
+
 Linux can also reject an executable with “Text file busy” if another child
 inherited a writable descriptor during a concurrent fork. The
 [Git fixture](../../crates/talaria-app/tests/integration/review_git.rs#L82)

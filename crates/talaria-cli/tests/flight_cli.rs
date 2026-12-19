@@ -1431,6 +1431,7 @@ mod report_tests {
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(e) => panic!("accept: {e}"),
                     };
+                    socket.set_nonblocking(false).unwrap();
                     counts[index] += 1;
                     socket.set_read_timeout(Some(LIMIT)).unwrap();
                     let mut line = String::new();
