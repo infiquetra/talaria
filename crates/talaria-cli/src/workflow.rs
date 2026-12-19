@@ -143,8 +143,19 @@ mod file_input_tests {
 }
 
 #[derive(Clone, Debug, Parser)]
-#[command(name="talaria workflow",bin_name="talaria workflow",color=ColorChoice::Never,about="Run, resume, list, stop, and resolve durable workflow runs")]
+#[command(
+    name = "talaria workflow",
+    bin_name = "talaria workflow",
+    color = ColorChoice::Never,
+    about = "Manage local workflow runs. Use --local when a default remote is configured."
+)]
 pub struct WorkflowArgs {
+    /// Use local Hermes even when a default remote is configured.
+    #[arg(long, global = true)]
+    pub local: bool,
+    /// Select a local Hermes profile for commands that use one.
+    #[arg(long, global = true, value_parser = required_text)]
+    pub profile: Option<String>,
     #[command(subcommand)]
     pub command: WorkflowCommand,
 }
@@ -219,8 +230,8 @@ pub struct CompileArgs {
     /// The script's arguments, as a JSON object.
     #[arg(long)]
     pub args: Option<String>,
-    /// Hermes profile whose gateway holds the board. Without it, the profile the script names,
-    /// then default.
+    /// Hermes profile whose gateway holds the board. A saved default profile takes
+    /// precedence over the script's fallback profile.
     #[arg(long, value_parser = required_text)]
     pub profile: Option<String>,
     /// The git repository that calls using a worktree are tied to.
@@ -491,12 +502,26 @@ fn typed_run(run: &clap::Command) -> clap::Command {
 }
 
 pub fn parse(args: &[String]) -> Result<WorkflowArgs, clap::Error> {
+    parse_with_profile(args, None)
+}
+
+fn parse_with_profile(
+    args: &[String],
+    default_profile: Option<&str>,
+) -> Result<WorkflowArgs, clap::Error> {
     let input = args
         .strip_prefix(&["talaria".into(), "workflow".into()])
         .or_else(|| args.strip_prefix(&["workflow".into()]))
         .unwrap_or(args);
+    // Pass the saved choice through the same global option as a typed name so
+    // nested commands receive it ahead of their built-in defaults.
+    let fallback = default_profile
+        .filter(|_| !crate::setup_cmd::has_explicit_profile_flag(input))
+        .map(|name| format!("--profile={name}"));
     WorkflowArgs::try_parse_from(
-        std::iter::once("talaria workflow".into()).chain(input.iter().cloned()),
+        std::iter::once("talaria workflow".into())
+            .chain(fallback)
+            .chain(input.iter().cloned()),
     )
 }
 fn absolute(path: PathBuf) -> io::Result<PathBuf> {
@@ -1578,7 +1603,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             let exit = runner::run_resume(req, &mut |event| renderer.emit(event)).await;
             if renderer.failed { 1 } else { exit_code(exit) }
         }
-        WorkflowCommand::Run(args) => run_command(*args).await,
+        WorkflowCommand::Run(run) => run_command(*run, args.local).await,
         WorkflowCommand::Builtins(args) => builtins::execute(args),
         WorkflowCommand::Compile(args) => compile_command::execute(args).await,
         WorkflowCommand::Check(args) => crate::workflow_check::execute(args).await,
@@ -1780,7 +1805,7 @@ fn result_command(args: ResultArgs) -> u8 {
         failed => failed,
     }
 }
-async fn run_command(args: RunArgs) -> u8 {
+async fn run_command(args: RunArgs, local: bool) -> u8 {
     let mut renderer = Renderer::new(args.json && !args.foreground_child);
     if let Some(dir) = args.run_dir {
         let exit = execute::run_child_with_options(
@@ -1833,6 +1858,10 @@ async fn run_command(args: RunArgs) -> u8 {
         Err((message, code)) => return fail(message, code),
     };
     let mut extra = Vec::new();
+    // The detached child starts a fresh CLI and reads the same default remote.
+    if local {
+        extra.push("--local".to_owned());
+    }
     for (flag, value) in [
         ("--staffing", args.staffing.as_ref()),
         ("--workflows-dir", Some(&workflows_dir)),
@@ -1953,11 +1982,15 @@ async fn run_command(args: RunArgs) -> u8 {
 /// Prints the help a command line asks for and returns the exit code. `None` when the line
 /// asks for anything else.
 pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
-    crate::args::is_help(&parse(args)).then(|| entry(args).into())
+    let error = parse(args).err()?;
+    (error.kind() == clap::error::ErrorKind::DisplayHelp).then(|| {
+        print!("{error}");
+        std::process::ExitCode::SUCCESS
+    })
 }
 
-pub fn entry(args: &[String]) -> u8 {
-    let args = match parse(args) {
+pub fn entry(args: &[String], hermes: &talaria_app::config::HermesConfig) -> u8 {
+    let args = match parse_with_profile(args, hermes.default_profile.as_deref()) {
         Ok(args) => args,
         Err(error) => {
             let code = if error.use_stderr() { 2 } else { 0 };
@@ -1969,6 +2002,15 @@ pub fn entry(args: &[String]) -> u8 {
             return code;
         }
     };
+    if !args.local
+        && !crate::setup_cmd::has_hermes_home_env()
+        && let Some(remote_name) = hermes.default_remote.as_deref()
+    {
+        eprintln!(
+            "talaria: [hermes] default_remote is set to \"{remote_name}\", and workflow commands require a local Hermes gateway.\nNext step: pass --local or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
+        );
+        return 2;
+    }
     crate::args::start_flight("workflow");
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

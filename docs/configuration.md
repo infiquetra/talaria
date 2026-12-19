@@ -1322,6 +1322,12 @@ reports the run's own status.
 
 Talaria reads `[hermes]` only from `~/.talaria/config.toml`. The configured binary and home take precedence over `PATH` and `~/.hermes`. A launch uses `default_remote` unless you pass `--remote <name>`, pass `--local`, or set `HERMES_HOME`. An explicit `--remote` wins over the environment and conflicts with `--local`. For local print, background and worktree launches with a saved remote, use `--local` or set `HERMES_HOME`.
 
+Workflow commands run only on this machine. With a saved remote, run
+`talaria workflow --local list` or set `HERMES_HOME` to your local Hermes home.
+Passing `--profile` alone leaves the remote selected and the command exits 2.
+For example, `talaria workflow --local --profile fixture skill status` checks
+the local `fixture` profile. Omit `--profile` to use `[hermes] default_profile`.
+
 Open `/hosts` or `/remotes` to manage saved gateways and switch hosts from chat. Press `D`
 (Shift+D) on a remote to save it as `default_remote`. Press `D` again on that remote or press
 `D` on `local` to clear the setting. Press `c` to switch for the current launch. The status bar

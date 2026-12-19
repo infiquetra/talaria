@@ -689,6 +689,101 @@ fn explicit_profile_keeps_the_default_remote_and_local_overrides_select_the_loca
 }
 
 #[test]
+fn workflow_profile_never_overrides_a_saved_remote() {
+    let f = Fixture::new();
+    f.remote_default();
+    let (_, gateway) = f.mock_home(".hermes");
+    for args in [
+        &[
+            "workflow",
+            "skill",
+            "status",
+            "--profile",
+            "fixture",
+            "--json",
+        ][..],
+        &["workflow", "roster", "--profile=fixture"],
+        &["workflow", "--profile", "fixture", "list"],
+        &["workflow", "list"],
+        &["workflow", "run", "--", "--local"],
+    ] {
+        let output = support::captured(f.command(args), WAIT);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", text(&output));
+        for term in [
+            "default_remote",
+            "work",
+            "Next step: pass --local",
+            "HERMES_HOME",
+        ] {
+            assert!(error.contains(term), "{args:?}: {error}");
+        }
+        assert!(!error.contains("pass --profile"), "{error}");
+    }
+    assert!(gateway.control_requests().is_empty());
+}
+
+#[test]
+fn workflow_local_target_applies_the_configured_profile_unless_overridden() {
+    let f = Fixture::new();
+    f.remote_default();
+    fs::write(
+        &f.config,
+        "[hermes]\ndefault_remote = 'work'\ndefault_profile = 'fixture'\n",
+    )
+    .unwrap();
+    let (home, gateway) = f.mock_home(".hermes");
+    for (args, home_set, expected) in [
+        (
+            &["workflow", "--local", "skill", "status", "--json"][..],
+            false,
+            "fixture",
+        ),
+        (
+            &[
+                "workflow",
+                "skill",
+                "status",
+                "--local",
+                "--profile=default",
+                "--json",
+            ],
+            false,
+            "default",
+        ),
+        (
+            &[
+                "workflow",
+                "--local",
+                "--profile",
+                "default",
+                "skill",
+                "status",
+                "--json",
+            ],
+            false,
+            "default",
+        ),
+        (&["workflow", "skill", "status", "--json"], true, "fixture"),
+    ] {
+        let mut cmd = f.command(args);
+        if home_set {
+            cmd.env("HERMES_HOME", &home);
+        }
+        let output = support::captured(cmd, WAIT);
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["profile"], expected, "{args:?}: {value}");
+    }
+    assert!(
+        gateway
+            .control_requests()
+            .iter()
+            .any(|r| r.verb == "identify")
+    );
+}
+
+#[test]
 fn explicit_local_uses_local_hermes_even_with_default_remote() {
     for args in [
         &["--local", "--profile", "fixture", "-p", "ping"][..],
@@ -705,6 +800,7 @@ fn explicit_local_uses_local_hermes_even_with_default_remote() {
         ],
         &[
             "workflow",
+            "--local",
             "skill",
             "status",
             "--profile",
