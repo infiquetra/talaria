@@ -174,6 +174,13 @@ Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, and Neovim) c
 
 ## When something goes wrong
 
+To inspect a turn that just failed, clear the draft, press **Tab** to focus
+the failure card, then press **w** to open **What happened?** The viewer shows
+the local events for that turn and the `talaria flight slice` command to read
+them again. Press **Esc** to return without retrying. Check full recordings for
+private text before sharing. The shortcut is absent if you used `--no-flight`
+or turned recording off in settings.
+
 To investigate a recorded session, list the flights and inspect the chain of events that led to the first error. For a bookmarked problem, use `--at-mark` in place of `--around-error`.
 
 ```bash

@@ -274,6 +274,24 @@ impl SessionState {
         self.failed_turn.as_ref().map(|(id, _)| *id)
     }
 
+    /// Attach the inclusive sequence bounds only to the card that produced this notice.
+    pub fn record_failure_window(
+        &mut self,
+        notice: CellId,
+        from_seq: Option<u64>,
+        to_seq: Option<u64>,
+    ) {
+        if let Some((id, turn)) = &mut self.failed_turn
+            && *id == notice
+            && turn.recording.is_none()
+        {
+            turn.recording = Some(Box::new(super::failure_card::FailureRecording {
+                from_seq,
+                to_seq,
+            }));
+        }
+    }
+
     pub fn dismiss_failure(&mut self) {
         self.failed_turn = None;
     }

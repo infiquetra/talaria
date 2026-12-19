@@ -16,6 +16,18 @@ socket's negotiated support again before writing.
 
 **Generalizable rule.** Scope pending work to both the owner of a counter and its value.
 
+## 2026-12-19 — A continuous flight sequence can still contain a dropped event
+
+**Evidence.** The [active recording test](../../crates/talaria-app/tests/integration/flight_why.rs#L70)
+exercises two failed turns, an unavailable start and a drop marker between the bounds.
+
+**Mechanism.** A full recorder queue can reject either boundary. When recording
+resumes, `flight.dropped` gets its own sequence number. The [slice reader](../../crates/talaria-app/src/flight_why.rs#L183)
+checks both endpoints, sequence continuity and drop markers while reading the
+flushed event log under a shared lock. The writer retains its separate activity lock.
+
+**Generalizable rule.** Check the recorder's explicit loss signals before presenting a sequence range as complete.
+
 ## 2026-12-19 — A destination can claim a handoff while Escape is in flight
 
 **Evidence.** The [handoff cancellation test](../../crates/talaria-app/tests/integration/handoff.rs#L212)

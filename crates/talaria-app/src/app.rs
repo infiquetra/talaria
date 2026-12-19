@@ -247,6 +247,7 @@ pub enum UserAction {
         notice_id: CellId,
         key: Option<FailureKey>,
     },
+    CloseFlightWhy,
     /// Dismiss only the narrow work-panel overlay.
     DismissWorkPanel,
     Kanban(talaria_core::kanban::BoardKey),
@@ -524,6 +525,7 @@ pub struct View<'a> {
     pub fleet_snapshot: Option<&'a crate::fleet::FleetSnapshot>,
     /// The foreground session's background-process overlay is open.
     pub processes_open: bool,
+    pub flight_why: Option<&'a str>,
     pub state: Option<&'a SessionState>,
     pub session_id: Option<&'a str>,
     pub title: Option<&'a str>,
@@ -1025,6 +1027,7 @@ struct CronBinding {
 pub struct AppState {
     flight_delta: Option<DeltaSpan>,
     flight_turn: Option<String>,
+    pub(crate) flight_why: Box<crate::flight_why::State>,
     pub gateway_version: Option<String>,
     /// The card offered after a turn Hermes refused for a usage limit.
     pub usage_limit: Option<UsageLimitCard>,
@@ -1507,6 +1510,7 @@ impl AppState {
         Self {
             flight_delta: None,
             flight_turn: None,
+            flight_why: Box::default(),
             gateway_version: None,
             usage_limit: None,
             usage_limit_request: None,
@@ -1834,6 +1838,7 @@ impl AppState {
         let opened = self.opened.as_ref();
         View {
             operation: self.operation.as_ref().filter(|_| self.switching),
+            flight_why: self.flight_why.text(),
             layout: &self.layout,
             usage_limit: usage_limit_in_front(self),
             corrections: correction_views(self),
@@ -2142,6 +2147,7 @@ impl AppState {
             close_review(self);
         }
         self.profiles_host_epoch = self.profiles_host_epoch.wrapping_add(1);
+        self.flight_why.reset_source();
         self.set_display_name(None);
         self.fleet_enabled = !remote && self.local_fleet.is_some();
         self.host_target = target;
@@ -2477,6 +2483,10 @@ pub enum InterruptNotice {
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum AppMessage {
+    FlightWhy {
+        request: u64,
+        text: String,
+    },
     Handoff(Box<crate::handoff::Reply>),
     Kanban {
         board: String,
@@ -2962,6 +2972,7 @@ pub enum AppEffect {
         text: String,
     },
     FlightMark(String),
+    FlightWhy(crate::flight_why::Work),
     PrepareKanban {
         board: String,
     },
@@ -4941,9 +4952,11 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     // Check before processing input as well as after a switch. A change of profile can
     // arrive between the fresh read and its reply, before the new session is installed.
     crate::handoff::clear_stale(state, state.connection_generation);
+    crate::flight_why::clear_stale(state);
     let mut closed = close_stale_rules(state, disconnected);
     let cards = choice::cards(state);
     let mut effects = update_message(state, message);
+    crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
     if let Some(text) = closed {
@@ -5032,7 +5045,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             !target.is_some_and(|id| !is_open_session(state, id))
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
-        AppMessage::Handoff(_)
+        AppMessage::FlightWhy { .. }
+        | AppMessage::Handoff(_)
         | AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
@@ -5057,6 +5071,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         _ => true,
     };
     let mut effects = match message {
+        AppMessage::FlightWhy { request, text } => state.flight_why.reply(request, text),
         AppMessage::Handoff(reply) => crate::handoff::reply(state, &reply),
         AppMessage::Configure {
             generation,
@@ -10340,11 +10355,18 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             {
                 return Vec::new();
             }
+            if key == Some(FailureKey::WhatHappened) {
+                return crate::flight_why::open(state, notice_id);
+            }
             opened.state.dismiss_failure();
-            match key {
-                Some(key) => user_action(state, UserAction::MenuCommand(key.command().into())),
+            match key.and_then(FailureKey::command) {
+                Some(command) => user_action(state, UserAction::MenuCommand(command.into())),
                 None => vec![AppEffect::Redraw],
             }
+        }
+        UserAction::CloseFlightWhy => {
+            state.flight_why.close();
+            vec![AppEffect::Redraw]
         }
         UserAction::MenuCommand(command) => submit(state, command),
         UserAction::DismissWorkPanel => {
@@ -16550,6 +16572,7 @@ fn opened_session(
     ));
     effects.extend(config_check_effect(state));
     state.source_epoch += 1;
+    state.flight_why.reset_source();
     if state.pager_open {
         effects.push(AppEffect::Transcript(TranscriptAction::Changed));
     }
@@ -19975,7 +19998,7 @@ fn capture_notice(
     level: &'static str,
     text: &str,
     kind: Option<ErrorKind>,
-) {
+) -> Option<u64> {
     let message = if hermes_client::record::flight_content_hidden() {
         "[redacted]"
     } else {
@@ -19995,7 +20018,7 @@ fn capture_notice(
     } else {
         event.notices.push(json!(message));
     }
-    writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
+    writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()))
 }
 
 fn capture_effect_notices<S: Screen>(
@@ -20004,7 +20027,8 @@ fn capture_effect_notices<S: Screen>(
     state: &AppState,
     effects: &[AppEffect],
     screen: &mut S,
-) {
+) -> Option<(CellId, Option<u64>)> {
+    let mut failure = None;
     for effect in effects {
         match effect {
             AppEffect::CommitCells(range) => {
@@ -20016,13 +20040,16 @@ fn capture_effect_notices<S: Screen>(
                                 NoticeKind::Warning => "warn",
                                 _ => "info",
                             };
-                            capture_notice(
+                            let notice_seq = capture_notice(
                                 writer,
                                 seq,
                                 level,
                                 &notice.text,
                                 opened.state.notice_error_kind(notice.id),
                             );
+                            if opened.state.failure_notice_id() == Some(notice.id) {
+                                failure = Some((notice.id, notice_seq));
+                            }
                             screen.flight_milestone(if level == "error" {
                                 "error"
                             } else {
@@ -20050,6 +20077,7 @@ fn capture_effect_notices<S: Screen>(
             _ => {}
         }
     }
+    failure
 }
 
 /// Apply one message and run its effects. Returns whether the screen needs a draw.
@@ -20154,10 +20182,15 @@ fn apply<S: Screen>(
             },
             _ => None,
         };
-        Some((event, turn_running(state), turn_id))
+        let generation = state
+            .opened
+            .as_ref()
+            .and_then(|o| o.state.execution_generation());
+        Some((event, turn_running(state), turn_id, generation))
     });
     let effects = update(state, message);
-    if let (Some(writer), Some((mut event, was_running, turn_id))) = (&writer, envelope) {
+    if let (Some(writer), Some((mut event, was_running, turn_id, generation))) = (&writer, envelope)
+    {
         let running = turn_running(state);
         event.attrs["state_summary"] = if state.opened.is_none() {
             "opening"
@@ -20172,7 +20205,19 @@ fn apply<S: Screen>(
         }
         event.effect_kinds = effects.iter().map(Into::into).collect();
         let seq = writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
-        if was_running != running {
+        // Hermes can start a newer generation without settling the previous turn.
+        // A replay of the same generation must keep the original start sequence.
+        let replacement = running
+            && was_running
+            && generation
+                .zip(
+                    state
+                        .opened
+                        .as_ref()
+                        .and_then(|o| o.state.execution_generation()),
+                )
+                .is_some_and(|(old, new)| new > old);
+        if was_running != running || replacement {
             if running {
                 state.flight_turn = turn_id.or_else(|| seq.map(|n| format!("turn-{n}")));
             }
@@ -20183,13 +20228,21 @@ fn apply<S: Screen>(
             });
             turn.cause_seq = seq;
             turn.attrs = json!({"turn_id":state.flight_turn, "session_id":state.opened.as_ref().map(|s| &s.session_id)});
-            writer.enqueue(flight_recorder::FlightRedactor::event(turn, writer.mode()));
-            if !running {
+            let turn_seq =
+                writer.enqueue(flight_recorder::FlightRedactor::event(turn, writer.mode()));
+            if running {
+                crate::flight_why::started(state, turn_seq);
+            } else {
                 state.flight_turn = None;
                 screen.flight_milestone("turn_settle");
             }
         }
-        capture_effect_notices(writer, seq, state, &effects, screen);
+        let failure = capture_effect_notices(writer, seq, state, &effects, screen);
+        if writer.mode() != flight_recorder::FlightMode::Off
+            && (failure.is_some() || (was_running && !running))
+        {
+            crate::flight_why::settled(state, failure);
+        }
     }
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     let epoch = state.profiles_host_epoch;
@@ -21314,6 +21367,7 @@ fn apply<S: Screen>(
                 }
             },
             AppEffect::FlightMark(note) => screen.flight_mark(note),
+            AppEffect::FlightWhy(work) => executor.send_later(work.run()),
             AppEffect::FailureNotice { text, .. } => screen.commit_lines(vec![format!("· {text}")]),
             AppEffect::CommitLines(lines) => screen.commit_lines(lines),
             AppEffect::CommitUnrecordedLines(lines) => screen.commit_unrecorded_lines(lines),

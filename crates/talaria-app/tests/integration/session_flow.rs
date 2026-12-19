@@ -3066,7 +3066,7 @@ fn failure_card_keys_dispatch_the_same_actions_as_typed_commands() {
                 .failed_turn()
                 .is_none()
         );
-        assert_eq!(key.command(), command);
+        assert_eq!(key.command(), Some(command));
     }
 }
 

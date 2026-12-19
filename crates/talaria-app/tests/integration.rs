@@ -187,6 +187,9 @@ mod fleet_view_flow;
 #[path = "integration/fleet_wire.rs"]
 mod fleet_wire;
 
+#[path = "integration/flight_why.rs"]
+mod flight_why;
+
 #[path = "integration/handoff.rs"]
 mod handoff;
 

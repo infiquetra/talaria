@@ -7,6 +7,12 @@ use talaria_app::config::parse;
 use talaria_tui::keys::{Action, KeyMap, ModelAction};
 
 #[test]
+fn focused_failure_card_documents_the_local_recording_shortcut() {
+    let keys = include_str!("../../../../docs/keybindings.md");
+    assert!(keys.contains("What happened?") && keys.contains("`w`"));
+}
+
+#[test]
 fn profiles_startup_key_is_documented() {
     let action = Action::from_config_name("profiles_set_default").unwrap();
     assert_eq!(labels(&KeyMap::defaults(), action), ["Shift+D"]);

@@ -438,6 +438,15 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 | Mcp copy | C | Copy the sign-in link, login command or install command. | `mcp_copy` |
 | Mcp paste redirect | P | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
 
+## Turn failure card
+
+With an empty draft, press `Tab` to focus the current failure card. After the
+quarter-second key guard, press `w` for **What happened?** when local recording
+is enabled. Up and Down scroll the recording. PageUp and PageDown move a page,
+and Home and End jump to either end. `Esc` returns to the card. A second `Esc`
+dismisses it. Ctrl+C interrupts the foreground turn and Ctrl+Z suspends Talaria
+where the shell supports job control.
+
 ## Approval card controls
 
 When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` pick the numbered option directly (with the last displayed row opening the correction editor when `deny` is offered on the main conversation stack), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` backs out of the note or correction editor, sends `deny` when Hermes offered it, or dismisses the card locally without sending an answer when `deny` is not offered, and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection (a card whose sole offered choice is `always` starts unselected until you select it explicitly).

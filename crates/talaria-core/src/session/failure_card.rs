@@ -56,12 +56,20 @@ impl ErrorKind {
 /// Evidence retained when a turn fails, independent of the visible transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailedTurn {
+    /// Present only when the application recorded this failure. Either enqueue can fail.
+    pub recording: Option<Box<FailureRecording>>,
     pub kind: ErrorKind,
     pub surface: Option<Value>,
     pub billing: Option<Value>,
     pub observed_from_start: bool,
     pub tool_events: u32,
     pub queued_behind: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailureRecording {
+    pub from_seq: Option<u64>,
+    pub to_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,18 +80,20 @@ pub enum FailureKey {
     Compact,
     OpenProviders,
     RunDoctor,
+    WhatHappened,
 }
 
 impl FailureKey {
-    pub const fn command(self) -> &'static str {
-        match self {
+    pub const fn command(self) -> Option<&'static str> {
+        Some(match self {
             Self::Continue => "continue",
             Self::Resend => "/retry",
             Self::SwitchModel => "/model",
             Self::Compact => "/compact",
             Self::OpenProviders => "/providers",
             Self::RunDoctor => "/doctor",
-        }
+            Self::WhatHappened => return None,
+        })
     }
 }
 
@@ -114,7 +124,7 @@ pub fn failure_card(state: &SessionState) -> Option<FailureCard> {
         Cell::Notice(n) if n.id == id => Some(n),
         _ => None,
     })?;
-    let (cause, keys) = match surface.layer.as_str() {
+    let (cause, mut keys) = match surface.layer.as_str() {
         "provider" | "streaming" => {
             let overflow = surface.layer == "provider" && surface.code == "context_overflow";
             let mut keys = Vec::new();
@@ -149,6 +159,9 @@ pub fn failure_card(state: &SessionState) -> Option<FailureCard> {
         "disk" => ("Disk error", vec![RunDoctor]),
         _ => return None,
     };
+    if failed.recording.is_some() {
+        keys.push(WhatHappened);
+    }
     let billing = failed.billing.as_ref();
     let provider = present(raw.get("provider_label"))
         .or_else(|| present(raw.get("provider")))

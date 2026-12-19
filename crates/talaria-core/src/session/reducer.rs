@@ -940,6 +940,7 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
                     state.failed_turn = Some((
                         state.next_id(),
                         FailedTurn {
+                            recording: None,
                             kind,
                             surface: detail.clone(),
                             billing: payload
