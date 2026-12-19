@@ -12,6 +12,78 @@ use serde_json::{Value, json};
 use talaria_core::session::{Cell, NoticeKind, PromptKind, SessionState, ToolStatus, TurnState};
 
 use events::{SESSION, ev, ev_noseq};
+use talaria_core::session::health::StartupProblem;
+
+fn with_startup(info: Value) -> SessionState {
+    let mut value = snapshot_json::base(SESSION);
+    value["info"]
+        .as_object_mut()
+        .unwrap()
+        .extend(info.as_object().unwrap().clone());
+    SessionState::from_snapshot(snapshot_json::snapshot(value))
+}
+
+#[test]
+fn session_health_counts_only_failed_servers_and_strips_terminal_sequences() {
+    let state = with_startup(json!({
+        "mcp_servers": [
+            {"name":"\u{1b}[1msearch\u{1b}[m", "status":"failed",
+             "error":"\u{1b}]0;hidden\u{7}\u{1b}[31mtimeout\u{1b}[0m\u{0}"},
+            {"name":"waiting", "status":"connecting", "error":"not ready"},
+            {"name":"calendar", "status":"lazy"}, {"name":"notes", "status":"configured"},
+            {"name":"travel", "status":"disabled"}, {"name":"new", "status":"unknown"}
+        ]
+    }));
+    assert_eq!(
+        state.startup_problems(),
+        [StartupProblem::Mcp {
+            name: "search".into(),
+            error: Some("timeout".into())
+        }]
+    );
+}
+
+#[test]
+fn session_health_reports_enabled_unavailable_toolsets_and_config_without_values() {
+    let state = with_startup(json!({
+        "enabled_toolsets":["weather","memory"],
+        "tool_availability":{
+            "unavailable_toolsets":[
+                {"id":"weather","name":"Weather","tools":["forecast"],
+                 "env_vars":["WEATHER_KEY","TOKEN=never-echo","bad key","2bad",42,{"key":"hidden"}],
+                 "credential_hint":"private", "error":"never-echo"},
+                {"name":"memory","tools":["remember"]}, {"name":"disabled"}
+            ],
+            "lazy_tools":["remember"],"disabled_tools":["forecast"]
+        },
+        "config_warning": "\u{1b}[33mCheck\u{1b}[0m\nsettings\u{7}",
+        "credential_hint":"private", "update_behind":2, "update_command":"never-echo"
+    }));
+    assert_eq!(
+        state.startup_problems(),
+        [
+            StartupProblem::Toolset {
+                name: "Weather".into(),
+                env_vars: vec!["WEATHER_KEY".into()]
+            },
+            StartupProblem::Warning("Check settings".into())
+        ]
+    );
+}
+
+#[test]
+fn session_health_ignores_missing_fields_lazy_tools_hints_and_gateway_age() {
+    for info in [
+        json!({}),
+        json!({"update_behind": 99, "update_command":"upgrade", "credential_hint":"private"}),
+        json!({"config_warning":"\u{1b}[31m \u{7}\u{1b}[0m", "tool_availability":{
+            "unavailable_toolsets":[{"name":"memory", "tools":["remember"]}],
+            "lazy_tools":["remember"]}}),
+        json!({"tool_availability":{"unavailable_toolsets":[null,{},{"name":"off","enabled":false}]}}),
+    ] {
+        assert!(with_startup(info).startup_problems().is_empty());
+    }
+}
 
 fn data_file(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

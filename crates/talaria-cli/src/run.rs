@@ -218,6 +218,10 @@ enum Overlay {
     /// The configuration assistant.
     Configure,
     FocusHelp,
+    SessionHealth {
+        source_epoch: u64,
+        scroll: usize,
+    },
 }
 
 impl Overlay {
@@ -247,6 +251,7 @@ impl Overlay {
             Self::Connectors => "connectors",
             Self::Configure => "configure",
             Self::FocusHelp => "focus_help",
+            Self::SessionHealth { .. } => "session_health",
         }
     }
 }
@@ -4299,6 +4304,39 @@ impl<W: io::Write> TuiScreen<W> {
         {
             return actions;
         }
+        if let Overlay::SessionHealth {
+            source_epoch,
+            scroll,
+        } = self.overlay
+            && !matches!(event, Event::Resize(..))
+        {
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            let key = Key::from(raw);
+            if key.kind != KeyKind::Press || self.terminal.is_released() {
+                return Vec::new();
+            }
+            let page = usize::from(self.terminal.screen_area().height.saturating_sub(2));
+            let position = match key.code {
+                KeyCode::Esc => {
+                    self.close_overlay(self.overlay);
+                    return Vec::new();
+                }
+                KeyCode::Up => scroll.saturating_sub(1),
+                KeyCode::Down => scroll.saturating_add(1),
+                KeyCode::PageUp => scroll.saturating_sub(page),
+                KeyCode::PageDown => scroll.saturating_add(page),
+                KeyCode::Home => 0,
+                KeyCode::End => usize::MAX,
+                _ => return Vec::new(),
+            };
+            self.overlay = Overlay::SessionHealth {
+                source_epoch,
+                scroll: position,
+            };
+            return Vec::new();
+        }
         // The stored reader owns input above the panel and its parent session.
         if self.overlay == Overlay::Agents
             && let Some(panel) = &mut self.agents
@@ -4858,6 +4896,22 @@ impl<W: io::Write> TuiScreen<W> {
                         }
                     }
                     return actions;
+                }
+                if key.kind == KeyKind::Press
+                    && action == Some(Action::SessionHealth)
+                    && self.overlay == Overlay::Live
+                    && !self.terminal.is_released()
+                    && view.state.is_some()
+                    && !view.pager_open
+                    && view.rewind.is_none()
+                    && self.composer_gets_keys(view)
+                {
+                    let source_epoch = view.source_epoch;
+                    self.open_overlay(Overlay::SessionHealth {
+                        source_epoch,
+                        scroll: 0,
+                    });
+                    return vec![UserAction::SessionHealthViewed { source_epoch }];
                 }
                 if key.kind == KeyKind::Press
                     && action == Some(Action::FlightMark)
@@ -6102,6 +6156,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ToolApprovals::Unknown => ApprovalDisplay::Unknown,
             ToolApprovals::Off(ApprovalsOffSource::Session)
                 if StatusSection::new(&self.inputs, self.external.segment(), &self.palette)
+                    .with_session_health(
+                        view.state.map_or(0, |state| state.unread_startup_count()),
+                        self.keymap.label(Action::SessionHealth),
+                    )
                     .in_conversation()
                     .shows_approvals(self.terminal.viewport().width) =>
             {
@@ -6748,6 +6806,32 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::PermissionRules);
+        if let Overlay::SessionHealth {
+            source_epoch,
+            scroll,
+        } = self.overlay
+        {
+            if source_epoch == view.source_epoch
+                && let Some(state) = view.state
+            {
+                let _ = self.terminal.draw_overlay(|area, buf| {
+                    let scroll = talaria_tui::session_health::draw(
+                        state.startup_problems(),
+                        scroll,
+                        &self.tool_theme,
+                        &self.theme.views,
+                        area,
+                        buf,
+                    );
+                    self.overlay = Overlay::SessionHealth {
+                        source_epoch,
+                        scroll,
+                    };
+                });
+                return;
+            }
+            self.close_overlay(self.overlay);
+        }
         if self.overlay != Overlay::FocusHelp {
             // Another overlay took the screen, so the sheet is gone with it.
             self.key_sheet = None;
@@ -7372,6 +7456,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
         }
         let status = StatusSection::new(&self.inputs, self.external.segment(), &self.palette)
+            .with_session_health(
+                view.state.map_or(0, |state| state.unread_startup_count()),
+                self.keymap.label(Action::SessionHealth),
+            )
             .in_conversation()
             .with_conversation_hints(&conversation_hints);
         let prompts = self
@@ -12391,6 +12479,79 @@ mod tests {
                     .to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn session_health_card_owns_input_and_clears_the_chip_for_only_its_session() {
+        use crossterm::event::KeyEventKind;
+        let mut state = opened_fixture(|snapshot| {
+            snapshot["info"]["config_warning"] = serde_json::json!("First session warning");
+        });
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let before = draw_rows(&mut screen, &state).join("\n");
+        assert!(before.contains("1 startup issue · F4"), "{before}");
+        let actions = key_sheet_press(&mut screen, &state, plain(KeyCode::F(4)), now);
+        for action in actions {
+            let _ = update(&mut state, AppMessage::User(action));
+        }
+        let card = draw_rows(&mut screen, &state).join("\n");
+        assert!(
+            card.contains("At session start") && card.contains("First session warning"),
+            "{card}"
+        );
+        for c in ['c', 'z'] {
+            for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+                let mut key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+                key.kind = kind;
+                assert!(key_sheet_press(&mut screen, &state, key, now).is_empty());
+            }
+        }
+        let interrupt = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            key_sheet_press(&mut screen, &state, interrupt, now).as_slice(),
+            [UserAction::Interrupt]
+        ));
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Char('x')), now).is_empty());
+        assert!(screen.composer.is_empty());
+        assert!(
+            draw_rows(&mut screen, &state)
+                .join("\n")
+                .contains("At session start")
+        );
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now).is_empty());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(
+            !draw_rows(&mut screen, &state)
+                .join("\n")
+                .contains("startup issue")
+        );
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(4)), now);
+        assert!(
+            draw_rows(&mut screen, &state)
+                .join("\n")
+                .contains("First session warning")
+        );
+        let other = opened_fixture(|snapshot| {
+            snapshot["session_id"] = serde_json::json!("another");
+            snapshot["stored_session_id"] = serde_json::json!("another");
+            snapshot["info"]["config_warning"] = serde_json::json!("Second session warning");
+        });
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened: other.opened.unwrap(),
+                notice: None,
+            },
+        );
+        let after = draw_rows(&mut screen, &state).join("\n");
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(
+            after.contains("1 startup issue") && !after.contains("First session warning"),
+            "{after}"
+        );
     }
 
     #[test]

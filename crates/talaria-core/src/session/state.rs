@@ -163,6 +163,7 @@ pub enum TurnStep {
 /// The whole transcript model for one session.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionState {
+    pub(super) startup_health: Option<Box<super::health::SessionHealth>>,
     pub(crate) connection_card: Option<ConnectionCard>,
     pub(crate) session_id: SessionId,
     pub(crate) cells: Vec<Cell>,
@@ -287,6 +288,7 @@ impl SessionState {
     /// An empty session. No cells, idle turn, no cursor epoch.
     pub fn empty(session_id: SessionId) -> Self {
         Self {
+            startup_health: None,
             connection_card: None,
             session_id,
             cells: Vec::new(),
@@ -350,7 +352,9 @@ impl SessionState {
     /// Open prompts come from `prompts`. `pending` is not turned into cells.
     pub fn from_snapshot(snapshot: CanonicalSnapshot) -> Self {
         let held = snapshot.queue_held.unwrap_or(false);
+        let startup_health = super::health::SessionHealth::from_info(&snapshot.info);
         let mut state = super::snapshot::from_snapshot(snapshot);
+        state.startup_health = startup_health;
         state.queue.set_held(held);
         state
     }

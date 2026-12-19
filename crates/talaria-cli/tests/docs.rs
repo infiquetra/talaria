@@ -597,6 +597,21 @@ fn commands_in_docs_exist_in_help() {
 }
 
 #[test]
+fn session_health_explains_the_startup_report_and_its_shortcut() {
+    let doc = read(&root(), "docs/terminal-ui.md");
+    for term in [
+        "At session start",
+        "F4",
+        "startup issues",
+        "/mcp",
+        "environment variable names",
+    ] {
+        assert!(doc.contains(term), "missing {term}");
+    }
+    assert!(read(&root(), KEYS).contains("`session_health`"));
+}
+
+#[test]
 fn keybinding_tables_equal_default_key_map() {
     let root = root();
     assert!(

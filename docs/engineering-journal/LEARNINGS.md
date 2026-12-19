@@ -54,6 +54,20 @@ The mock now takes both requests before delaying their replies.
 
 **Generalizable rule.** Check what a test double reads while simulating latency.
 
+## 2026-12-19 — Lazy tools can appear in the unavailable list
+
+**Evidence.** The [startup snapshot test](../../crates/talaria-core/tests/integration/session_snapshot.rs#L47)
+includes a toolset that loads on demand alongside one missing a prerequisite.
+The [mixed toolset test](../../crates/talaria-core/src/session/health.rs#L177)
+also covers a toolset containing both kinds of tools.
+
+**Mechanism.** Hermes lists unavailable toolsets together and identifies lazy
+tools individually. Talaria checks the member tools of each enabled toolset
+and skips it when all its tools load on demand. A missing prerequisite can
+still affect the other tools in a mixed toolset.
+
+**Generalizable rule.** Compare availability at the level where the source reports each exception.
+
 ## 2026-12-19 — A workflow name alone cannot identify an approved review
 
 **Evidence.** The [detached review test](../../crates/talaria-cli/tests/integration/second_opinion.rs)

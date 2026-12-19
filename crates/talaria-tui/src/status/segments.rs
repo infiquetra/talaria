@@ -324,6 +324,8 @@ pub struct LinePlan {
     pub notice: Option<(String, Tone)>,
     /// The current warning count, when nonzero.
     pub warnings: Option<(String, Tone)>,
+    /// Unread startup issues are independent of the live notice log.
+    pub startup: Option<(String, Tone)>,
     /// The segments, left to right.
     pub pieces: Vec<(Segment, String, Tone)>,
 }
@@ -359,6 +361,7 @@ impl LinePlan {
         self.notice
             .iter()
             .chain(self.warnings.iter())
+            .chain(self.startup.iter())
             .map(|(text, tone)| (text.as_str(), *tone))
             .chain(
                 self.pieces
@@ -370,7 +373,7 @@ impl LinePlan {
 
 /// The line for `inputs` at `cols` columns, with the external segment when there is one.
 pub fn plan(inputs: &StatusInputs, external: Option<&ExternalSegment>, cols: u16) -> LinePlan {
-    plan_status(inputs, external, cols, false)
+    plan_status(inputs, external, cols, false, None)
 }
 
 fn plan_status(
@@ -378,6 +381,7 @@ fn plan_status(
     external: Option<&ExternalSegment>,
     cols: u16,
     keep_model: bool,
+    startup: Option<&str>,
 ) -> LinePlan {
     let warnings = (inputs.warning_count > 0).then(|| {
         let suffix = if inputs.warning_count == 1 {
@@ -387,16 +391,24 @@ fn plan_status(
         };
         (format!("{} {suffix}", inputs.warning_count), Tone::Muted)
     });
+    let warnings_width = warnings.as_ref().map_or(0, |(text, _)| text.width() + 3);
+    let startup = startup
+        .filter(|label| {
+            label.width() + warnings_width + 4 + model_floor(inputs) <= usize::from(cols)
+        })
+        .map(|label| (label.to_owned(), Tone::Warning));
     let notice = inputs.notice.as_ref().and_then(|notice| {
         if cols == 0 {
             return None;
         }
         let text = sanitize(&notice.text);
         let mut cap = usize::from(cols / 2);
-        if keep_model {
-            let warnings_width = warnings.as_ref().map_or(0, |(text, _)| text.width() + 3);
-            cap =
-                cap.min(usize::from(cols).saturating_sub(4 + warnings_width + model_floor(inputs)));
+        if keep_model || startup.is_some() {
+            let startup_width = startup.as_ref().map_or(0, |(text, _)| text.width() + 3);
+            cap = cap.min(
+                usize::from(cols)
+                    .saturating_sub(4 + warnings_width + startup_width + model_floor(inputs)),
+            );
         }
         let text = if UnicodeWidthStr::width(text.as_ref()) > cap {
             cut_to_width(text.as_ref(), cap)
@@ -437,10 +449,13 @@ fn plan_status(
     add(&mut pieces, Segment::External, external_segment(external));
 
     // One blank column on the left is reserved, so the line never reaches the last column.
-    let prefix_count = usize::from(notice.is_some()) + usize::from(warnings.is_some());
+    let prefix_count = usize::from(notice.is_some())
+        + usize::from(warnings.is_some())
+        + usize::from(startup.is_some());
     let prefix_width: usize = notice
         .iter()
         .chain(warnings.iter())
+        .chain(startup.iter())
         .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
         .sum();
     let available = usize::from(cols.saturating_sub(1))
@@ -510,6 +525,7 @@ fn plan_status(
     LinePlan {
         notice,
         warnings,
+        startup,
         pieces,
     }
 }
@@ -902,6 +918,7 @@ pub struct StatusSection<'a> {
     palette: &'a StatusPalette,
     conversation: bool,
     conversation_hints: &'a [String],
+    startup: Option<String>,
 }
 
 impl<'a> StatusSection<'a> {
@@ -917,6 +934,7 @@ impl<'a> StatusSection<'a> {
             palette,
             conversation: false,
             conversation_hints: &[],
+            startup: None,
         }
     }
 
@@ -932,9 +950,29 @@ impl<'a> StatusSection<'a> {
         self
     }
 
+    /// The local shortcut and startup count are never sent to status commands.
+    pub fn with_session_health(mut self, count: usize, key: Option<String>) -> Self {
+        self.startup = (count > 0).then(|| {
+            let suffix = if count == 1 { "issue" } else { "issues" };
+            let mut label = format!("{count} startup {suffix}");
+            if let Some(key) = key {
+                label.push_str(" · ");
+                label.push_str(&sanitize(&key));
+            }
+            label
+        });
+        self
+    }
+
     fn line_plan(&self, width: u16) -> LinePlan {
         let keep_model = self.conversation && width <= 40 && model_name(self.inputs).is_some();
-        plan_status(self.inputs, self.external, width, keep_model)
+        plan_status(
+            self.inputs,
+            self.external,
+            width,
+            keep_model,
+            self.startup.as_deref(),
+        )
     }
 
     /// Only a complete approvals segment can stand in for an inline warning. The
@@ -1016,7 +1054,12 @@ impl<'a> StatusSection<'a> {
             }
             group.push(Span::styled(span.content.into_owned(), span.style));
         };
-        for (text, tone) in plan.notice.iter().chain(&plan.warnings) {
+        for (text, tone) in plan
+            .notice
+            .iter()
+            .chain(&plan.warnings)
+            .chain(&plan.startup)
+        {
             push(
                 &mut left,
                 Span::styled(text.as_str(), self.palette.style(*tone)),

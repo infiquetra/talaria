@@ -1189,6 +1189,7 @@ impl Composer {
             | Action::McpOpenLink
             | Action::McpCopy
             | Action::McpPasteRedirect
+            | Action::SessionHealth
             | Action::ToggleVim
             | Action::ToggleMenuBar
             | Action::MenuLeft | Action::MenuRight | Action::MenuUp | Action::MenuDown

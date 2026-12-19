@@ -171,6 +171,35 @@ fn display_width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
+#[test]
+fn session_health_chip_fits_with_the_model_and_clears_without_changing_warnings() {
+    let mut inputs = full();
+    inputs.warning_count = 1;
+    let render = |width: u16, count, key: Option<&str>| {
+        let palette = StatusPalette::default();
+        let section = StatusSection::new(&inputs, None, &palette)
+            .in_conversation()
+            .with_session_health(count, key.map(str::to_owned));
+        let area = Rect::new(0, 0, width, 1);
+        let mut buf = Buffer::empty(area);
+        section.render_into(area, &mut buf);
+        row_symbols(&buf)
+    };
+    for width in [80, 120] {
+        assert!(!render(width, 0, Some("F4")).contains("startup"));
+        let row = render(width, 3, Some("F4"));
+        assert!(row.contains("3 startup issues · F4"), "{row}");
+        assert!(
+            row.contains("opus-5.5") && row.contains("1 warning"),
+            "{row}"
+        );
+        let row = render(width, 0, Some("F4"));
+        assert!(row.contains("1 warning") && !row.contains("startup"));
+    }
+    let row = render(80, 1, None);
+    assert!(row.contains("1 startup issue") && !row.contains("F4"));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Segment text
 // ---------------------------------------------------------------------------------------------
