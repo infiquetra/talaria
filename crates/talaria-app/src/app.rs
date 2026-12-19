@@ -2113,6 +2113,14 @@ impl AppState {
         remote_target: Option<RemoteTarget>,
     ) {
         let remote = !matches!(target, HostTarget::Local);
+        if remote
+            && matches!(
+                self.review_origin,
+                Some(ReviewOrigin::Changes | ReviewOrigin::Fleet)
+            )
+        {
+            close_review(self);
+        }
         self.profiles_host_epoch = self.profiles_host_epoch.wrapping_add(1);
         self.set_display_name(None);
         self.fleet_enabled = !remote && self.local_fleet.is_some();
@@ -2658,6 +2666,11 @@ pub enum AppMessage {
     LaunchTick(u64),
     /// A review effect's result.
     Review(talaria_core::review::ReviewInput),
+    /// A reply for one specific checkout of the foreground session.
+    ChangesReply {
+        generation: u64,
+        input: talaria_core::review::ReviewInput,
+    },
     /// A notice from a review action that has no state input, such as the browser failing.
     ReviewNotice(String),
     /// A review's folder was looked up.
@@ -5557,9 +5570,33 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 Vec::new()
             }
         }
+        AppMessage::ChangesReply { generation, input } => {
+            redraw = false;
+            let current = !state.remote_gateway
+                && state.review_origin == Some(ReviewOrigin::Changes)
+                && state.review_service.as_ref().is_some_and(|service| {
+                    service.changes_generation() == Some(generation)
+                        && service.state().and_then(|s| s.target().session.as_ref())
+                            == foreground_row(state).as_ref()
+                });
+            if current {
+                review_input(state, input)
+            } else {
+                Vec::new()
+            }
+        }
         AppMessage::Review(input) => {
             redraw = false;
-            review_input(state, input)
+            // An outstanding fleet or workflow read cannot populate /changes.
+            if state
+                .review_service
+                .as_ref()
+                .is_some_and(|s| s.changes_generation().is_some())
+            {
+                Vec::new()
+            } else {
+                review_input(state, input)
+            }
         }
         AppMessage::ReviewNotice(text) => {
             redraw = false;
@@ -15969,6 +16006,9 @@ fn opened_session(
         .take()
         .unwrap_or_else(|| state.profile.clone());
     let same_session = old_profile == state.profile && is_open_session(state, &opened.session_id);
+    if !same_session && state.review_origin == Some(ReviewOrigin::Changes) {
+        background.extend(close_review(state));
+    }
     // A reconnect may reopen the same stored session under a new runtime id.
     if let Some(old) = state.opened.as_ref().filter(|old| {
         old_profile == state.profile
@@ -22162,11 +22202,16 @@ fn apply<S: Screen>(
                 }
             }
             AppEffect::Review(effect) => {
-                if let Some(service) = &state.review_service {
+                if !state.remote_gateway
+                    && let Some(service) = &state.review_service
+                {
                     service.execute(effect, executor.sender.clone());
                 }
             }
             AppEffect::ReviewLocate { row, origin } => {
+                if state.remote_gateway {
+                    continue;
+                }
                 let job = review_locate_job(state, row, origin);
                 let sender = executor.sender.clone();
                 executor.spawn(async move {
@@ -24945,7 +24990,10 @@ fn review_notice(state: &mut AppState, text: String) -> Vec<AppEffect> {
 
 /// `/changes`: review the foreground session's folder.
 fn changes_command(state: &mut AppState) -> Vec<AppEffect> {
-    match fleet_foreground_key(state) {
+    if state.remote_gateway {
+        return notice_effect(state, "Reviewing changes requires a local gateway.".into());
+    }
+    match foreground_row(state) {
         Some(row) => vec![AppEffect::ReviewLocate {
             row,
             origin: ReviewOrigin::Changes,
@@ -24961,7 +25009,7 @@ fn review_tick(state: &mut AppState) -> Vec<AppEffect> {
     if let Some(pr) = state
         .review_pr
         .as_ref()
-        .filter(|_| !review_of_run_worktree(state))
+        .filter(|_| !state.remote_gateway && !review_of_run_worktree(state))
     {
         pr.tick();
     }
@@ -25036,6 +25084,9 @@ fn review_located(
     info: Option<Result<crate::review::SessionInfoReply, crate::review::SessionInfoError>>,
 ) -> Vec<AppEffect> {
     use talaria_core::review::ReviewInput;
+    if state.remote_gateway {
+        return Vec::new();
+    }
     let target = match located {
         crate::review::Located::Found(target) => target,
         crate::review::Located::NotFound(text) => {
@@ -25052,6 +25103,12 @@ fn review_located(
             return review_notice(state, text);
         }
     };
+    if origin == ReviewOrigin::Changes
+        && target.session.is_some()
+        && target.session != foreground_row(state)
+    {
+        return Vec::new();
+    }
     // The person closed the results screen while the folder was being looked up.
     if origin == ReviewOrigin::WorkflowResults && state.workflow_results.is_none() {
         return Vec::new();
@@ -25074,6 +25131,7 @@ fn review_located(
     }
     let working = review_working(state, target.session.as_ref());
     let has_session = target.session.is_some();
+    let changes_client = state.service.as_ref().and_then(|s| s.client()).cloned();
     let now = review_now(state);
     if state.review_service.is_none() {
         state.review_service = Some(
@@ -25090,6 +25148,15 @@ fn review_located(
     };
     let mut effects = if read_only {
         service.open_read_only(target, now)
+    } else if origin == ReviewOrigin::Changes
+        && has_session
+        && let Some(client) = changes_client
+    {
+        let roots = review_roots(
+            &state.review_repos,
+            std::slice::from_ref(&state.launch_folder),
+        );
+        service.open_changes(target, now, client, roots)
     } else {
         service.open(target, now)
     };
@@ -25154,30 +25221,30 @@ fn review_locate_job(state: &AppState, row: RowKey, origin: ReviewOrigin) -> Rev
         origin,
         roots: state.review_repos.clone(),
         folders,
-        foreground: fleet_foreground_key(state).map(|key| (key, foreground_cwd)),
+        foreground: foreground_row(state).map(|key| (key, foreground_cwd)),
         home: state.hermes_home.clone(),
         profile: state.profile.clone(),
     }
+}
+
+/// Discovery and switching have exactly the same operator-selected roots.
+fn review_roots(roots: &[PathBuf], folders: &[PathBuf]) -> crate::review::KnownRepos {
+    let mut known = crate::review::KnownRepos::new();
+    for folder in roots.iter().chain(folders) {
+        if !folder.as_os_str().is_empty() {
+            known.insert_explicit(folder.clone());
+        }
+    }
+    known
 }
 
 impl ReviewLocateJob {
     /// Find the folder: the worktree record, then the foreground's own folder, then
     /// `session.info`, which also decides whether the session can draft.
     async fn run(self) -> AppMessage {
-        use crate::review::{
-            KnownRepos, LinkInfoSource, LocateContext, Located, SessionInfoSource,
-        };
+        use crate::review::{LinkInfoSource, LocateContext, Located, SessionInfoSource};
         let git = crate::worktree::GitRunner::from_env();
-        let mut known = KnownRepos::new();
-        for root in self.roots {
-            known.insert_explicit(root);
-        }
-        for folder in &self.folders {
-            if folder.as_os_str().is_empty() {
-                continue;
-            }
-            known.insert_explicit(folder.clone());
-        }
+        let known = review_roots(&self.roots, &self.folders);
         let source = LinkInfoSource::new(self.home, self.profile);
         let ctx = LocateContext {
             git: &git,
