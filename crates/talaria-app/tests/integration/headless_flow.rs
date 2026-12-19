@@ -11,7 +11,99 @@ use talaria_app::headless::run::{
 };
 use talaria_app::headless::service::{HeadlessTimings, run_headless};
 use talaria_app::headless::{OutputFormat, PrintOptions};
-use talaria_app::launch::{Launch, StartMode};
+use talaria_app::launch::{Launch, RemoteTarget, StartMode};
+
+async fn open_remote(
+    launch: &Launch,
+    home: &std::path::Path,
+    folder: Option<&str>,
+) -> Result<talaria_app::connection::OpenConnection, talaria_app::failure::LaunchFailure> {
+    let dial = hermes_client::liveness::GatewayDial::new(home.to_owned(), launch.profile.clone());
+    let connection =
+        talaria_app::connection::ConnectionService::open_with_dial(launch, dial).await?;
+    Ok(connection.with_remote(RemoteTarget {
+        remote_arg: Some("work".into()),
+        cwd: folder.map(str::to_owned),
+    }))
+}
+
+#[test]
+fn remote_bg_uses_the_gateway_folder_and_never_retries_a_lost_submission() {
+    use talaria_app::bg::{
+        CancelToken, LaunchConn, LaunchIds, LaunchOrigin, LaunchOutcome, LaunchRequest, run_launch,
+    };
+    use talaria_app::worktree::GitRunner;
+
+    for folder in [
+        None,
+        Some("/srv/remote/"),
+        Some("/srv/missing"),
+        Some("/srv/cancel"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.serve_folders(&["/srv/remote/", "/srv/cancel"]);
+        if folder.is_none() {
+            gateway.queue_behavior("prompt.submit", mock_gateway::Behavior::DropBeforeReply);
+        } else if folder == Some("/srv/cancel") {
+            gateway.hold("session.create");
+        }
+        let launch = launch();
+        let result = gateway.block_on(async {
+            let conn =
+                LaunchConn::opened(open_remote(&launch, gateway.home(), folder).await.unwrap());
+            let request = LaunchRequest {
+                prompt: "ping".into(),
+                folder: launch.folder.clone(),
+                profile: launch.profile.clone(),
+                model: None,
+                provider: None,
+                effort: None,
+                worktree: None,
+                origin: LaunchOrigin::CommandLine,
+            };
+            let ids = LaunchIds {
+                request_id: "req-1".into(),
+                submission_id: "sub-1".into(),
+            };
+            let cancel = CancelToken::new();
+            let git = GitRunner::from_env();
+            let interrupt = async {
+                if folder == Some("/srv/cancel") {
+                    gateway.wait_for_request("session.create", 0).await;
+                    cancel.cancel();
+                    gateway.release("session.create");
+                }
+            };
+            let (outcome, ()) = tokio::join!(
+                run_launch(&conn, &git, request, ids, None, cancel.clone()),
+                interrupt,
+            );
+            conn.close().await;
+            outcome
+        });
+        let create = &gateway.requests("session.create")[0].params;
+        assert_eq!(create.get("cwd"), folder.map(|path| json!(path)).as_ref());
+        match (folder, &result) {
+            (None, LaunchOutcome::Unknown { .. }) => {}
+            (Some("/srv/cancel"), LaunchOutcome::Interrupted { .. }) => {
+                assert!(gateway.requests("prompt.submit").is_empty());
+                assert_eq!(gateway.requests("session.detach").len(), 1);
+                continue;
+            }
+            (Some("/srv/remote/"), LaunchOutcome::Launched(launched)) => {
+                assert_eq!(launched.cwd.to_str(), folder);
+            }
+            (Some("/srv/missing"), LaunchOutcome::NotStarted { error, .. }) => {
+                assert!(error.what.contains("/srv/missing"), "{error:?}");
+                assert!(gateway.requests("prompt.submit").is_empty());
+                continue;
+            }
+            _ => panic!("unexpected launch for {folder:?}: {result:?}"),
+        }
+        assert_eq!(gateway.requests("prompt.submit").len(), 1);
+    }
+}
 
 fn launch() -> Launch {
     Launch {
@@ -113,6 +205,68 @@ async fn new_session_one_turn_completed() {
     assert_eq!(done.text, "5555");
 }
 
+#[test]
+fn remote_print_and_stream_submit_one_finite_turn_and_detach() {
+    use talaria_app::headless::service::run_headless_with;
+    use talaria_app::headless::stream_service::{StreamSource, run_stream_with};
+
+    for (stream, folder) in [(false, None), (true, Some("/srv/remote/"))] {
+        let home = tempfile::tempdir().unwrap();
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.configure_headless(HeadlessScenario::Complete);
+        gateway.serve_folders(&["/srv/remote/"]);
+        let launch = launch();
+        gateway.block_on(async {
+            let (_tx, stops) = tokio::sync::mpsc::channel(1);
+            let timings = HeadlessTimings::scaled_for_tests();
+            let mut options = options();
+            let connect = async |_| open_remote(&launch, gateway.home(), folder).await;
+            if stream {
+                options.format = OutputFormat::StreamJson;
+                let mut output = Vec::new();
+                let code = run_stream_with(
+                    &launch,
+                    &options,
+                    StreamSource::Prompt("hello".into()),
+                    connect,
+                    Instant::now(),
+                    stops,
+                    timings,
+                    &mut output,
+                    None,
+                )
+                .await;
+                assert_eq!(code, 0);
+                let text = String::from_utf8(output).unwrap();
+                let result: serde_json::Value =
+                    serde_json::from_str(text.lines().last().unwrap()).unwrap();
+                assert_eq!(result["version"], 1);
+                assert_eq!(result["text"], "5555");
+            } else {
+                let result = run_headless_with(
+                    &launch,
+                    &options,
+                    "hello".into(),
+                    connect,
+                    Instant::now(),
+                    stops,
+                    timings,
+                )
+                .await;
+                assert_eq!(result.exit_code, 0, "{:?}", result.error);
+                assert_eq!(result.text, "5555");
+            }
+        });
+        let create = &gateway.requests("session.create")[0].params;
+        assert_eq!(create["source"], "oneshot");
+        assert_eq!(create.get("cwd"), folder.map(|path| json!(path)).as_ref());
+        let submits = gateway.requests("prompt.submit");
+        assert_eq!(submits.len(), 1);
+        assert_eq!(submits[0].params["finite"], true);
+        assert_eq!(gateway.requests("session.detach").len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn continue_and_resume_reuse_p1_12_frames() {
     // Continue and resume send the same frames as an interactive open and
@@ -124,6 +278,33 @@ async fn continue_and_resume_reuse_p1_12_frames() {
         let done = run_once(HeadlessScenario::Complete, mode).await;
         assert_eq!(done.exit_code, 0);
     }
+}
+
+#[test]
+fn remote_print_reports_a_refused_folder_before_submitting() {
+    let home = tempfile::tempdir().unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.configure_headless(HeadlessScenario::Complete);
+    gateway.serve_folders(&["/srv/available"]);
+    let launch = launch();
+    let result = gateway.block_on(async {
+        let (_tx, stops) = tokio::sync::mpsc::channel(1);
+        talaria_app::headless::service::run_headless_with(
+            &launch,
+            &options(),
+            "ping".into(),
+            async |_| open_remote(&launch, gateway.home(), Some("/srv/missing")).await,
+            Instant::now(),
+            stops,
+            HeadlessTimings::scaled_for_tests(),
+        )
+        .await
+    });
+    assert_eq!(result.exit_code, 4);
+    let error = result.error.unwrap();
+    assert!(error.what.contains("/srv/missing"), "{error:?}");
+    assert!(error.next_step.contains("--cwd"));
+    assert!(gateway.requests("prompt.submit").is_empty());
 }
 
 #[tokio::test]

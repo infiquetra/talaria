@@ -8,9 +8,9 @@ use talaria_app::headless::output::{
     HeadlessResult, render_json, render_stderr, render_text_stdout,
 };
 use talaria_app::headless::run::{StopCause, failed_before_open, stopped_before_submit};
-use talaria_app::headless::service::{HeadlessTimings, run_headless};
+use talaria_app::headless::service::{HeadlessTimings, run_headless_with};
 use talaria_app::headless::stream_input::{INPUT_QUEUE, spawn_input_reader};
-use talaria_app::headless::stream_service::{StreamSource, run_stream};
+use talaria_app::headless::stream_service::{StreamSource, run_stream_with};
 use talaria_app::headless::{OutputFormat, PrintOptions};
 
 use crate::args::Cli;
@@ -57,7 +57,7 @@ fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFai
             "pipe JSON lines into talaria, or use --input-format text.",
         );
     }
-    let launch = match cli.clone().into_launch() {
+    let launch = match cli.headless_launch() {
         Ok(launch) => launch,
         Err(error) => {
             let failure = LaunchFailure::from(error);
@@ -65,7 +65,7 @@ fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFai
         }
     };
     crate::args::start_flight("print");
-    let preflight = if !launch.folder.is_dir() {
+    let preflight = if cli.remote.is_none() && !launch.folder.is_dir() {
         Err(failure::folder_unreadable())
     } else {
         launch
@@ -120,13 +120,13 @@ fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFai
             });
         }
         drop(tx);
-        let home = hermes_client::default_home();
+        let connect = async |recorder| crate::remote::open_headless(cli, &launch, recorder).await;
         if cli.input_format.as_deref() == Some("stream-json") {
             if let Some(failure) = missing_target {
                 return write_result(&failed_before_open(failure), options.format);
             }
             let source = StreamSource::Lines(spawn_input_reader(io::stdin(), INPUT_QUEUE));
-            return run_stream(&launch, &options, source, &home, started, stops, HeadlessTimings::default(), io::stdout()).await;
+            return run_stream_with(&launch, &options, source, connect, started, stops, HeadlessTimings::default(), io::stdout(), None).await;
         }
         let bytes = if io::stdin().is_terminal() { None } else {
             let read = tokio::task::spawn_blocking(|| {
@@ -150,9 +150,9 @@ fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFai
             return write_result(&failed_before_open(failure), options.format);
         }
         if options.format == OutputFormat::StreamJson {
-            return run_stream(&launch, &options, StreamSource::Prompt(text), &home, started, stops, HeadlessTimings::default(), io::stdout()).await;
+            return run_stream_with(&launch, &options, StreamSource::Prompt(text), connect, started, stops, HeadlessTimings::default(), io::stdout(), None).await;
         }
-        let result = run_headless(&launch, &options, text, &home, started, stops, HeadlessTimings::default()).await;
+        let result = run_headless_with(&launch, &options, text, connect, started, stops, HeadlessTimings::default()).await;
         write_result(&result, options.format)
     });
     runtime.shutdown_background();

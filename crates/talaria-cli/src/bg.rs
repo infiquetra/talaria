@@ -6,12 +6,13 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use talaria_app::bg::dialog::stage_text;
+use talaria_app::bg::outcome::{render_json_for, render_text_for};
 use talaria_app::bg::{
     CancelToken, LaunchConn, LaunchError, LaunchIds, LaunchOrigin, LaunchOutcome, LaunchRequest,
-    Stage, WorktreeWanted, exit_code, explicit_slug, render_json, render_text, run_launch, slugify,
+    Stage, WorktreeWanted, exit_code, explicit_slug, run_launch, slugify,
 };
 use talaria_app::commands::fresh_submission_id;
-use talaria_app::connection::{ConnectionService, OpenConnection};
+use talaria_app::connection::OpenConnection;
 use talaria_app::failure::{self, LaunchFailure};
 use talaria_app::headless::input::{MAX_STDIN_BYTES, PromptError, assemble_prompt};
 use talaria_app::launch::{Launch, new_request_id, worktree_unused_line};
@@ -31,7 +32,7 @@ pub fn run_bg(cli: &Cli, started: Instant) -> u8 {
         return usage(&error.what, &error.next_step);
     }
     let json = cli.output_format.as_deref() == Some("json");
-    let launch = match cli.clone().into_launch() {
+    let launch = match cli.headless_launch() {
         Ok(launch) => launch,
         Err(error) => {
             let failure = LaunchFailure::from(error);
@@ -39,7 +40,7 @@ pub fn run_bg(cli: &Cli, started: Instant) -> u8 {
         }
     };
     crate::args::start_flight("bg");
-    let preflight = if launch.folder.is_dir() {
+    let preflight = if cli.remote.is_some() || launch.folder.is_dir() {
         launch
             .record
             .as_deref()
@@ -132,11 +133,10 @@ async fn background(cli: &Cli, launch: Launch, json: bool) -> u8 {
         Ok(recorder) => recorder,
         Err(failure) => return refuse(&failure),
     };
-    let home = hermes_client::default_home();
     let open = tokio::select! {
         biased;
         () = &mut stop => return finish(&interrupted(), json),
-        open = ConnectionService::open(&launch, &home, recorder) => match open {
+        open = crate::remote::open_headless(cli, &launch, recorder.clone()) => match open {
             Ok(open) => open,
             Err(failure) => return finish(&not_started(&failure_text(&failure)), json),
         },
@@ -164,7 +164,10 @@ async fn background(cli: &Cli, launch: Launch, json: bool) -> u8 {
         writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
     }
     let _ = tokio::time::timeout(CLOSE_LIMIT, conn.close()).await;
-    finish(&outcome, json)
+    if let Some(recorder) = recorder {
+        let _ = recorder.finish();
+    }
+    finish_for(&outcome, json, cli.remote.as_deref())
 }
 
 /// `talaria -w` without `--bg`: make the worktree on the normal screen, exactly as a
@@ -317,7 +320,11 @@ fn request_for(
 ) -> (LaunchRequest, Vec<String>) {
     let mut request = LaunchRequest {
         prompt,
-        profile: launch.profile.clone(),
+        profile: if open.remote().is_some() {
+            open.profile_name.clone()
+        } else {
+            launch.profile.clone()
+        },
         folder: launch.folder.clone(),
         model: launch.model.clone(),
         provider: launch.provider.clone(),
@@ -467,10 +474,14 @@ fn refuse(failure: &LaunchFailure) -> u8 {
 /// Print the result and return its exit code. Standard error comes first, so warnings precede
 /// the success text.
 fn finish(outcome: &LaunchOutcome, json: bool) -> u8 {
-    let (text, errors) = render_text(outcome);
+    finish_for(outcome, json, None)
+}
+
+fn finish_for(outcome: &LaunchOutcome, json: bool, remote: Option<&str>) -> u8 {
+    let (text, errors) = render_text_for(outcome, remote);
     let _ = io::stderr().lock().write_all(errors.as_bytes());
     let out = if json {
-        format!("{}\n", render_json(outcome))
+        format!("{}\n", render_json_for(outcome, remote))
     } else {
         text
     };

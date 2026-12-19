@@ -131,6 +131,7 @@ pub enum HeadlessEffect {
 #[derive(Debug)]
 pub struct HeadlessRun {
     text: String,
+    pub(crate) remote_name: Option<String>,
     phase: Phase,
     result: HeadlessResult,
     opened: bool,
@@ -200,6 +201,7 @@ impl HeadlessRun {
     pub fn new(text: String) -> Self {
         Self {
             text,
+            remote_name: None,
             phase: Phase::Starting,
             result: HeadlessResult {
                 status: RunStatus::Unknown,
@@ -271,8 +273,8 @@ impl HeadlessRun {
                         3,
                         "this session is waiting for an answer to a question or approval.".into(),
                         format!(
-                            "Answer it in talaria --resume {}, then run the command again.",
-                            self.id()
+                            "Answer it in {}, then run the command again.",
+                            self.resume_command()
                         ),
                         false,
                         true,
@@ -388,6 +390,29 @@ impl HeadlessRun {
         self.result.session_id.as_deref().unwrap_or("")
     }
 
+    fn resume_command(&self) -> String {
+        let Some(name) = &self.remote_name else {
+            return format!("talaria --resume {}", self.id());
+        };
+        crate::connection::remote_resume_command(
+            name,
+            self.result.profile.as_deref().unwrap_or("default"),
+            Some(self.id()),
+            None,
+        )
+    }
+
+    fn resume_hint(&self) -> String {
+        if self.remote_name.is_some() {
+            format!("Resume this session with:\n  {}\n", self.resume_command())
+        } else {
+            crate::launch::resume_hint(
+                self.id(),
+                self.result.profile.as_deref().unwrap_or("default"),
+            )
+        }
+    }
+
     fn warn(&mut self, warning: String) {
         if !self.result.warnings.contains(&warning) {
             self.result.warnings.push(warning);
@@ -406,12 +431,7 @@ impl HeadlessRun {
         self.result.status = status;
         self.result.exit_code = code;
         self.result.error = Some(ErrorText { what, next_step });
-        self.result.resume_hint = resume.then(|| {
-            crate::launch::resume_hint(
-                self.id(),
-                self.result.profile.as_deref().unwrap_or("default"),
-            )
-        });
+        self.result.resume_hint = resume.then(|| self.resume_hint());
         self.finish(detach)
     }
 
@@ -693,7 +713,7 @@ impl HeadlessRun {
         self.result.outcome = Some("cancelled".into());
         self.fail(RunStatus::InputRequired, 3,
             "another turn of this session is waiting for an answer, so this prompt was withdrawn before it ran.".into(),
-            format!("Answer it in talaria --resume {}, then run the command again.", self.id()), false, true)
+            format!("Answer it in {}, then run the command again.", self.resume_command()), false, true)
     }
 
     fn cancelled(&mut self, reply: CallReply) -> Vec<HeadlessEffect> {
@@ -719,7 +739,7 @@ impl HeadlessRun {
             _ if self.stop.is_some() => self.finish_stop(StopPoint::WhileSending, true),
             _ => self.fail(RunStatus::Unknown, 1,
                 "the prompt could not be withdrawn from behind another turn's question; it may still run.".into(),
-                format!("Answer the question in talaria --resume {}, then check the session before sending it again.", self.id()), true, true),
+                format!("Answer the question in {}, then check the session before sending it again.", self.resume_command()), true, true),
         }
     }
 
@@ -912,10 +932,7 @@ impl HeadlessRun {
                 next_step: "Check the session before sending it again.".into(),
             });
             if self.opened {
-                result.resume_hint = Some(crate::launch::resume_hint(
-                    self.id(),
-                    self.result.profile.as_deref().unwrap_or("default"),
-                ));
+                result.resume_hint = Some(self.resume_hint());
             }
             self.phase = Phase::Done;
             return vec![HeadlessEffect::ExitNow(result)];
@@ -1015,12 +1032,7 @@ impl HeadlessRun {
         });
         result.resume_hint = (self.opened
             && matches!(point, StopPoint::WhileSending | StopPoint::AfterStart))
-        .then(|| {
-            crate::launch::resume_hint(
-                self.id(),
-                self.result.profile.as_deref().unwrap_or("default"),
-            )
-        });
+        .then(|| self.resume_hint());
         result
     }
 

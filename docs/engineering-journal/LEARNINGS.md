@@ -17,6 +17,20 @@ uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
 
+## 2026-12-19 — Remote background launches still need a cancellation check
+
+**Evidence.** The [remote launch test](../../crates/talaria-app/tests/integration/headless_flow.rs#L31)
+held the reply to `session.create`, cancelled the launch and released the reply.
+The first implementation submitted the prompt and reported `launched`.
+
+**Mechanism.** The local folder check also gives the launcher a chance to handle
+cancellation before it marks the prompt sent. Remote paths belong to Hermes.
+The launcher keeps that step, accepts the gateway's folder without local file
+access and detaches the empty session if cancellation arrived during creation.
+
+**Generalizable rule.** When skipping a local check, preserve any cancellation
+point between receiving a reply and sending the next request.
+
 ## 2026-12-19 — Markdown can hide repeated link definitions in a skill preview
 
 **Evidence.** The [capabilities tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)

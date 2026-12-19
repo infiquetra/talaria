@@ -463,9 +463,21 @@ async fn play<S: AsyncRead + AsyncWrite + Unpin>(
     echoed: &[(Value, Value)],
     revision: usize,
 ) -> bool {
+    // A one-shot client refreshes the snapshot before submitting. Its cursor
+    // uses the mock session.resume epoch instead of the recorded create epoch.
+    let oneshot = requests.values().any(|(request, _)| {
+        request["method"] == "session.create" && request["params"]["source"] == "oneshot"
+    });
     for row in burst {
         let mut frame = row.frame.clone();
         echo_ids(&mut frame, echoed);
+        if oneshot
+            && frame["method"] == "event"
+            && frame["params"]["session_id"].is_string()
+            && frame["params"]["replay_epoch"].is_string()
+        {
+            frame["params"]["replay_epoch"] = json!("mock-epoch-1");
+        }
         // A request of the gateway's own keeps its recorded id: only replies are matched.
         let reply = frame.get("method").is_none();
         if let Some((asked, recorded)) = frame
