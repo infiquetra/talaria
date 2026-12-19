@@ -4,8 +4,8 @@ use crate::directory_drive as drive;
 use crate::mock_gateway;
 
 use drive::{
-    committed_order, committed_text, locked, resume_snapshot, settle_short, snapshot_of,
-    sorted_keys, state_with_opened,
+    committed_order, committed_text, locked, resume_snapshot, snapshot_of, sorted_keys,
+    state_with_opened,
 };
 use hermes_client::liveness::LinkEvent;
 use hermes_client::{Decoded, Generation, Inbound, decode_frame};
@@ -105,9 +105,11 @@ async fn renames_send_revision_zero_and_adopt_the_receipt() {
         .drive(StartMode::New, |driver| async move {
             driver.opened().await;
             driver.submit("/rename Foreground title");
-            settle_short().await;
+            driver.line("Renamed to \"Foreground title\".").await;
             driver.submit("/rename");
-            settle_short().await;
+            driver
+                .line("This session is called \"Foreground title\".")
+                .await;
             driver.quit();
             driver.finished().await;
         })
@@ -141,9 +143,10 @@ async fn renames_send_revision_zero_and_adopt_the_receipt() {
         .drive(StartMode::New, |driver| async move {
             driver.opened().await;
             driver.submit("/rename   ");
-            settle_short().await;
+            driver.line("Give the session a new title:").await;
+            let before = driver.counts().0;
             driver.submit("/rename");
-            settle_short().await;
+            drive::eventually("the second title prompt", || driver.counts().0 > before).await;
             driver.quit();
             driver.finished().await;
         })
@@ -477,7 +480,7 @@ async fn branch_refused_keeps_the_parent() {
             .drive(StartMode::New, |driver| async move {
                 driver.opened().await;
                 driver.submit("/branch");
-                settle_short().await;
+                driver.line(text).await;
                 // Quitting detaches the session in front, so the check comes first.
                 assert!(
                     gateway.requests("session.detach").is_empty(),
@@ -511,7 +514,9 @@ async fn branch_refused_keeps_the_parent() {
         .drive(StartMode::New, |driver| async move {
             driver.opened().await;
             driver.submit("/branch");
-            settle_short().await;
+            driver
+                .line("The session changed while the branch was being prepared.")
+                .await;
             driver.quit();
             driver.finished().await;
         })
@@ -537,7 +542,7 @@ async fn branch_refused_keeps_the_parent() {
         .drive(StartMode::New, |driver| async move {
             driver.opened().await;
             driver.submit("/branch");
-            settle_short().await;
+            driver.line("Branch made").await;
             // Quitting detaches the session in front, so the check comes first.
             assert!(
                 gateway.requests("session.detach").is_empty(),

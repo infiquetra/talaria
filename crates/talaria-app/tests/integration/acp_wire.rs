@@ -586,17 +586,24 @@ async fn mixed_backend_actions_send_no_hermes_requests() {
         .await
         .expect("session");
     h.service.prompt(&key, "go").await.expect("prompt");
-    wait_until("both backends and the permission request", || {
-        let snap = h.service.fleet_snapshot();
-        snap.rows
-            .iter()
-            .any(|r| r.key.profile == "fixture" && r.key.session_id == "session-1")
-            && snap
-                .rows
+    // Listing a Hermes session schedules a separate roster read. Wait for that
+    // request before measuring traffic caused by the external agent actions.
+    wait_until(
+        "both backends, the roster and the permission request",
+        || {
+            let snap = h.service.fleet_snapshot();
+            snap.rows
                 .iter()
-                .any(|r| r.key.profile == "acp:fixture" && r.key.session_id == "session-1")
-            && snap.queue.len() == 1
-    })
+                .any(|r| r.key.profile == "fixture" && r.key.session_id == "session-1")
+                && snap
+                    .rows
+                    .iter()
+                    .any(|r| r.key.profile == "acp:fixture" && r.key.session_id == "session-1")
+                && snap.queue.len() == 1
+                && !gateway.requests("subagent.roster").is_empty()
+                && !gateway.requests("session.active_list").is_empty()
+        },
+    )
     .await;
     let before = gateway.frame_count();
     h.service
@@ -604,8 +611,18 @@ async fn mixed_backend_actions_send_no_hermes_requests() {
         .await
         .expect("answer");
     h.service.cancel(&key).await.expect("cancel");
-    // Observe a full quiet window for unintended gateway traffic.
-    settle().await;
+    wait_until("agent rejection and cancellation", || {
+        let snap = h.service.fleet_snapshot();
+        snap.queue.is_empty()
+            && snap.rows.iter().any(|row| {
+                row.key.profile == "acp:fixture"
+                    && row.key.session_id == key.session_id
+                    && row.outcome == Some(Outcome::Interrupted)
+            })
+    })
+    .await;
+    assert_eq!(responses(7)[0]["result"]["outcome"]["optionId"], "reject");
+    assert_eq!(messages("session/cancel").len(), 1);
     assert_eq!(
         gateway.frame_count(),
         before,

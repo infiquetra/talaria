@@ -4,22 +4,39 @@ use proptest::{
     prelude::*,
     test_runner::{Config, TestRunner},
 };
-use support::{crash::run_case, harness::new_dir};
+use std::time::Duration;
+use support::crash::run_case;
+
+fn run_scenario(case: impl Future<Output = (usize, usize, usize)>) -> (usize, usize, usize) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        // Cap idle jumps to the fake gateway's shortest turn. Let Tokio
+        // advance only when idle so pending journal writes still freeze time.
+        // Keep the timer separate so it cannot wake the case in place of
+        // the checkpoint notification.
+        let clock = tokio::spawn(async {
+            let mut ticks = tokio::time::interval(Duration::from_millis(1));
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+            }
+        });
+        let result = case.await;
+        clock.abort();
+        result
+    })
+}
 
 #[test]
 fn every_crash_point_is_safe() {
-    let _ = new_dir();
-    let runtime = || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap()
-    };
     let mut counts = [0usize; 19];
     let mut maxima = [(0usize, 0usize, 0usize); 19];
     for point in 1..=19u8 {
-        let observed = runtime().block_on(run_case(point, 1, false, false, 0));
+        let observed = run_scenario(run_case(point, 1, false, false, 0));
         let index = usize::from(point - 1);
         counts[index] += 1;
         maxima[index] = observed;
@@ -40,7 +57,7 @@ fn every_crash_point_is_safe() {
             &(1u8..20, 1usize..7, any::<bool>(), any::<bool>(), 0usize..6),
             |(point, items, pipeline, schema, chosen)| {
                 let observed =
-                    runtime().block_on(run_case(point, items, pipeline, schema, chosen % items));
+                    run_scenario(run_case(point, items, pipeline, schema, chosen % items));
                 let index = usize::from(point - 1);
                 let mut totals = totals.lock().unwrap();
                 totals.0[index] += 1;
