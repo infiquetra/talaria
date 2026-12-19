@@ -21,7 +21,8 @@ use hermes_client::{
 use serde_json::{Value, json};
 use support::{
     AttachMock, ControlReply, Echo, Home, INSTANCE_ID, WsPlan, WsStep, ensure_fixture,
-    frame_capabilities, frame_describe, frame_ready, ready_identify, serve, success_steps,
+    frame_capabilities, frame_describe, frame_identity, frame_ready, ready_identify, serve,
+    success_steps,
 };
 
 fn text(value: &Value) -> String {
@@ -157,12 +158,12 @@ async fn connection_records_both_directions_with_generation() {
     recorder.finish().expect("finish");
 
     let log = records(&sink);
-    // gateway.ready in, capabilities out, its reply in, describe out, its reply in.
+    // The identity and describe requests go out together before either reply.
     let directions: Vec<&str> = log
         .iter()
         .map(|record| record["dir"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(directions, ["in", "out", "in", "out", "in"]);
+    assert_eq!(directions, ["in", "out", "in", "out", "out", "in", "in"]);
     for (index, record) in log.iter().enumerate() {
         assert_eq!(record["kind"], "frame");
         assert_eq!(
@@ -185,10 +186,16 @@ async fn connection_records_both_directions_with_generation() {
     assert!(log[2]["frame"].get("result").is_some());
     assert_eq!(
         method(&log[3]),
+        Some(hermes_contract::methods::legacy::client_capabilities::NAME)
+    );
+    assert_eq!(
+        method(&log[4]),
         Some(hermes_contract::methods::canonical::runtime_describe::NAME)
     );
-    assert_eq!(log[4]["frame"]["id"], 2);
-    assert!(log[4]["frame"].get("result").is_some());
+    assert_eq!(log[5]["frame"]["id"], 2);
+    assert!(log[5]["frame"].get("result").is_some());
+    assert_eq!(log[6]["frame"]["id"], 3);
+    assert!(log[6]["frame"].get("result").is_some());
 }
 
 #[tokio::test]
@@ -206,6 +213,8 @@ async fn handshake_frames_recorded_once_with_generation_1() {
         WsStep::Send(frame_ready()),
         WsStep::Take,
         WsStep::Send(frame_capabilities()),
+        WsStep::Take,
+        WsStep::Send(frame_identity()),
         WsStep::Take,
         WsStep::Send(frame_describe(&fixture)),
         WsStep::Send(late.to_string()),
@@ -268,10 +277,10 @@ async fn handshake_frames_recorded_once_with_generation_1() {
         1,
         "a frame read after hand-over is recorded once"
     );
-    // early, ready, capabilities out, its reply, describe out, its reply, late.
+    // Early and late events plus ready, three requests and their replies.
     assert_eq!(
         log.len(),
-        7,
+        9,
         "every text frame crossed the socket once and was recorded once"
     );
     for record in &log {

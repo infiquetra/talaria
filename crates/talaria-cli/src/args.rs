@@ -186,6 +186,12 @@ pub struct Cli {
     /// What -p prints: text, json or stream-json. With --bg, json prints the launch result.
     #[arg(long = "output-format")]
     pub output_format: Option<String>,
+    /// With -p and text or json output, validate the answer against this JSON Schema file.
+    #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath, value_parser = required_path)]
+    pub json_schema: Option<PathBuf>,
+    /// With -p, skip the correction turn if the first answer fails schema validation.
+    #[arg(long)]
+    pub no_correction: bool,
     /// With -p, give up after this many seconds, from 1 to 86400.
     #[arg(long = "timeout", allow_hyphen_values = true)]
     pub timeout: Option<String>,
@@ -621,6 +627,20 @@ pub const WORKTREE_WITH_REMOTE: &str =
 pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
     let error = |what: String, next_step: String| PrintUsageError { what, next_step };
     let help = |what: &str| error(what.into(), "Run talaria --help.".into());
+    if cli.bg && cli.json_schema.is_some() {
+        return Err(help("--json-schema cannot be combined with --bg."));
+    }
+    if !cli.print && (cli.json_schema.is_some() || cli.no_correction) {
+        let option = if cli.json_schema.is_some() {
+            "--json-schema"
+        } else {
+            "--no-correction"
+        };
+        return Err(error(
+            format!("{option} only works with -p."),
+            format!("Add -p, or drop {option}."),
+        ));
+    }
     if cli.bg && cli.print {
         return Err(help("talaria --bg cannot be combined with -p."));
     }
@@ -679,6 +699,12 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
     }
     if let Some(format) = &cli.output_format {
         match format.as_str() {
+            "stream-json" if cli.json_schema.is_some() => {
+                return Err(error(
+                    "--json-schema cannot be combined with --output-format stream-json.".into(),
+                    "Use --output-format text or json, or drop --json-schema.".into(),
+                ));
+            }
             "text" | "json" | "stream-json" => {}
             _ => {
                 return Err(error(

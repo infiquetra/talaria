@@ -2,6 +2,32 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — Bind terminal presence to the foreground link and its socket
+
+**Evidence.** The [socket replacement test](../../crates/hermes-client/tests/integration/connect.rs#L28)
+replaces an opted-in socket with a silent one. The [host switch test](../../crates/talaria-app/src/app.rs#L24382)
+uses two different links with the same session identifier and generation.
+
+**Mechanism.** A reconnect advances the socket generation, but each new host or
+profile starts its own counter at one. The interactive loop clears its view and
+pending replies when either counter changes. It queues reports on the current
+client before yielding. The connection actor checks the generation and the
+socket's negotiated support again before writing.
+
+**Generalizable rule.** Scope pending work to both the owner of a counter and its value.
+
+## 2026-12-19 — A simulated network delay can consume a pipelined request
+
+**Evidence.** The [hello handshake test](../../crates/hermes-client/tests/integration/handshake_hello.rs#L54)
+passed its frame assertions but spent two seconds waiting for another frame.
+
+**Mechanism.** The [mock's wait step](../../crates/hermes-client/tests/support/mod.rs#L628)
+reads and records incoming messages. It consumed `runtime.describe` during
+the delay before the identity reply. The next read then reached its timeout.
+The mock now takes both requests before delaying their replies.
+
+**Generalizable rule.** Check what a test double reads while simulating latency.
+
 ## 2026-12-19 — A workflow name alone cannot identify an approved review
 
 **Evidence.** The [detached review test](../../crates/talaria-cli/tests/integration/second_opinion.rs)
@@ -47,6 +73,19 @@ matcher ran. Talaria now recognizes an explicit task in the visible draft, then
 uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
+
+## 2026-12-19 — A refused correction still leaves one completed turn
+
+**Evidence.** The [remote print test](../../crates/talaria-app/tests/integration/headless_flow.rs#L356)
+has Hermes complete the original prompt and refuse its correction. The
+[print service](../../crates/talaria-app/src/headless/service.rs#L453) keeps the
+first answer and its validation errors and returns exit 1.
+
+**Mechanism.** The refusal belongs to the second submission. Reporting exit 4
+for the command would tell scripts that nothing ran and a retry was safe.
+
+**Generalizable rule.** Decide whether a retry is safe from every submission
+in the command.
 
 ## 2026-12-19 — Remote background launches still need a cancellation check
 

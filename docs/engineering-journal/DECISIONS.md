@@ -5987,6 +5987,17 @@ and the custom deserializer, then regenerate.
 
 ## 2026-10-24 — Headless print owns one finite admission
 
+**Amendment, 2026-12-19.** With `--json-schema`, headless print owns at most
+two finite admissions. The second is solely to correct a completed answer
+that fails validation. It uses a fresh submission identifier on the same
+session before detach. `--no-correction`, a stop or an expired deadline rules
+out that admission. The default remains one finite admission.
+
+One correction lets scripts use the workflow validator without reopening a
+session or resending a prompt whose outcome is unknown. An unbounded retry
+loop would make the cost unpredictable. Revisit the limit if Hermes offers
+native schema enforcement for finite prompts.
+
 **Decision.** `talaria -p` creates sessions with source `oneshot`, keeping scripted
 runs out of interactive pickers while allowing explicit resume by session id.
 It uses the shared session opening and recovery service, then refreshes the raw

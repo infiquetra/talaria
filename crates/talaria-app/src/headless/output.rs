@@ -48,6 +48,9 @@ pub struct HeadlessResult {
     pub usage: Usage,
     pub warnings: Vec<String>,
     pub error: Option<ErrorText>,
+    /// A validated answer. JSON null is a successful value for some schemas.
+    pub structured: Option<Value>,
+    pub schema_errors: Vec<String>,
     pub resume_hint: Option<String>,
 }
 
@@ -184,6 +187,8 @@ pub fn render_json(result: &HeadlessResult) -> String {
         usage: &'a Usage,
         warnings: &'a [String],
         error: &'a Option<ErrorText>,
+        structured: &'a Option<Value>,
+        schema_errors: &'a [String],
     }
     let value = ResultLine {
         kind: "result",
@@ -202,6 +207,8 @@ pub fn render_json(result: &HeadlessResult) -> String {
         usage: &result.usage,
         warnings: &result.warnings,
         error: &result.error,
+        structured: &result.structured,
+        schema_errors: &result.schema_errors,
     };
     let mut line = serde_json::to_string(&value).expect("result fields serialize to JSON");
     line.push('\n');
@@ -210,6 +217,29 @@ pub fn render_json(result: &HeadlessResult) -> String {
 
 /// Render the text answer, made terminal-safe only for a terminal.
 pub fn render_text_stdout(result: &HeadlessResult, stdout_is_terminal: bool) -> Vec<u8> {
+    if let Some(value) = &result.structured {
+        let json = value.to_string();
+        // Escape terminal controls without changing the validated value.
+        if stdout_is_terminal && json.chars().any(talaria_core::text::is_neutralized) {
+            use std::fmt::Write;
+            let mut line = String::with_capacity(json.len() + 1);
+            for ch in json.chars() {
+                if talaria_core::text::is_neutralized(ch) {
+                    for unit in ch.encode_utf16(&mut [0; 2]) {
+                        write!(line, "\\u{unit:04x}").expect("writing to a string");
+                    }
+                } else {
+                    line.push(ch);
+                }
+            }
+            line.push('\n');
+            return line.into_bytes();
+        }
+        return format!("{json}\n").into_bytes();
+    }
+    if !result.schema_errors.is_empty() {
+        return Vec::new();
+    }
     let mut text = if stdout_is_terminal {
         terminal_safe(&result.text)
     } else {
@@ -300,8 +330,30 @@ mod tests {
             },
             warnings: Vec::new(),
             error: None,
+            structured: None,
+            schema_errors: Vec::new(),
             resume_hint: None,
         }
+    }
+
+    #[test]
+    fn structured_text_preserves_null_and_escapes_terminal_controls_without_changing_json() {
+        let mut answer = result();
+        answer.structured = Some(json!(null));
+        assert_eq!(render_text_stdout(&answer, false), b"null\n");
+        let value = json!({"answer": "\u{202e}\u{e0100}\n"});
+        answer.structured = Some(value.clone());
+        let terminal = String::from_utf8(render_text_stdout(&answer, true)).unwrap();
+        assert!(
+            !terminal
+                .trim_end()
+                .chars()
+                .any(talaria_core::text::is_neutralized)
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&terminal).unwrap(),
+            value
+        );
     }
 
     #[test]
@@ -439,12 +491,16 @@ mod tests {
                 "usage",
                 "warnings",
                 "error",
+                "structured",
+                "schema_errors",
             ]
         );
         assert_eq!(value["type"], "result");
         assert_eq!(value["version"], 1);
         assert_eq!(value["usage"].as_object().map(|map| map.len()), Some(9));
         assert_eq!(value["error"], serde_json::Value::Null);
+        assert_eq!(value["structured"], serde_json::Value::Null);
+        assert_eq!(value["schema_errors"], json!([]));
     }
 
     #[test]

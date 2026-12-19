@@ -1,7 +1,7 @@
 //! Authenticated handshake negotiation over the mock gateway's real WebSocket.
 use crate::support::{
     AttachMock, ControlReply, Echo, Home, INSTANCE_ID, WsPlan, WsStep, ensure_fixture,
-    frame_capabilities, frame_describe, frame_ready, ready_identify, serve,
+    frame_capabilities, frame_describe, frame_identity, frame_ready, ready_identify, serve,
 };
 use hermes_client::{
     DiscoverOptions, EnsurePolicy, Handshake, HandshakeError, Purpose, Scope, connect,
@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const CAPS_FRAME: &str = r#"{"jsonrpc":"2.0","id":1,"method":"client.capabilities","params":{"desktop_local":false,"server_requests":true}}"#;
-const DESCRIBE_FRAME: &str = r#"{"jsonrpc":"2.0","id":2,"method":"runtime.describe","params":{}}"#;
+const HELLO_FRAME: &str = r#"{"jsonrpc":"2.0","id":1,"method":"client.hello","params":{"capabilities":{"desktop_local":false,"server_requests":true}}}"#;
+const DESCRIBE_FRAME: &str = r#"{"jsonrpc":"2.0","id":3,"method":"runtime.describe","params":{}}"#;
 const LEG_DELAY: Duration = Duration::from_millis(15);
 
 fn parse(raw: &str) -> Value {
@@ -19,13 +20,18 @@ fn parse(raw: &str) -> Value {
 }
 
 fn hello() -> Value {
-    json!({"jsonrpc":"2.0","id":1,"method":"client.hello","params":{
-        "capabilities":{"desktop_local":false,"server_requests":true}
-    }})
+    parse(HELLO_FRAME)
 }
 
 fn accepted() -> Value {
     json!({"jsonrpc":"2.0","id":1,"result":{"capabilities_result":parse(&frame_capabilities())["result"]}})
+}
+
+fn identity(id: u64) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"client.capabilities","params":{
+        "desktop_local":false,"server_requests":true,
+        "client":{"name":"talaria","version":env!("CARGO_PKG_VERSION"),"kind":"tui"}
+    }})
 }
 
 fn refused(code: i64) -> Value {
@@ -45,13 +51,25 @@ async fn exchange(
         ready["params"]["payload"]["resumed_handshake"] = json!(advertised);
     }
     let mut steps = vec![WsStep::Send(ready.to_string())];
-    for reply in replies {
+    let [negotiation @ .., identity, describe] = replies else {
+        panic!("expected replies for identity and describe");
+    };
+    for reply in negotiation {
         steps.extend([
             WsStep::Take,
             WsStep::Wait(LEG_DELAY),
             WsStep::Send(reply.to_string()),
         ]);
     }
+    // Wait also reads inbound frames. Take both pipelined requests first so
+    // the simulated network delay cannot consume the next expected request.
+    steps.extend([
+        WsStep::Take,
+        WsStep::Take,
+        WsStep::Wait(LEG_DELAY),
+        WsStep::Send(identity.to_string()),
+        WsStep::Send(describe.to_string()),
+    ]);
     let mock = serve(
         &home.path().join("gateway.sock"),
         |origin| {
@@ -112,8 +130,14 @@ fn trace(mock: &AttachMock) -> Vec<Value> {
 #[tokio::test]
 async fn advertised_hello_negotiates_requests_then_verifies_identity() {
     let home = Home::new();
-    let (result, mock) = exchange(&home, Some(true), &[accepted(), describe(&home)]).await;
-    assert_eq!(trace(&mock), [hello(), parse(DESCRIBE_FRAME)]);
+    let (result, mock) = exchange(
+        &home,
+        Some(true),
+        &[accepted(), parse(&frame_identity()), describe(&home)],
+    )
+    .await;
+    assert_eq!(trace(&mock), [hello(), identity(2), parse(DESCRIBE_FRAME)]);
+    assert_eq!(mock.frames()[0], HELLO_FRAME);
     let done = result.unwrap();
     assert_eq!(done.describe.instance_id, INSTANCE_ID);
     let negotiated = done.server_requests.unwrap();
@@ -124,16 +148,24 @@ async fn advertised_hello_negotiates_requests_then_verifies_identity() {
 }
 
 #[tokio::test]
-async fn absent_or_false_advertisement_preserves_both_legacy_frames_byte_for_byte() {
+async fn absent_or_false_advertisement_keeps_legacy_negotiation_before_identity() {
     for advertised in [None, Some(false)] {
         let home = Home::new();
         let (result, mock) = exchange(
             &home,
             advertised,
-            &[parse(&frame_capabilities()), describe(&home)],
+            &[
+                parse(&frame_capabilities()),
+                parse(&frame_identity()),
+                describe(&home),
+            ],
         )
         .await;
-        assert_eq!(mock.frames(), [CAPS_FRAME, DESCRIBE_FRAME]);
+        assert_eq!(
+            trace(&mock),
+            [parse(CAPS_FRAME), identity(2), parse(DESCRIBE_FRAME)]
+        );
+        assert_eq!(mock.frames()[0], CAPS_FRAME);
         assert_eq!(
             result.unwrap().server_requests.unwrap().server_requests,
             ["approval.request"]
@@ -146,19 +178,24 @@ async fn method_not_found_retries_with_legacy_capabilities_once() {
     let home = Home::new();
     let mut caps_reply = parse(&frame_capabilities());
     caps_reply["id"] = json!(2);
-    let mut identity_reply = describe(&home);
+    let mut identity_reply = parse(&frame_identity());
     identity_reply["id"] = json!(3);
+    let mut describe_reply = describe(&home);
+    describe_reply["id"] = json!(4);
     let (result, mock) = exchange(
         &home,
         Some(true),
-        &[refused(-32601), caps_reply, identity_reply],
+        &[refused(-32601), caps_reply, identity_reply, describe_reply],
     )
     .await;
     let mut caps_request = parse(CAPS_FRAME);
     caps_request["id"] = json!(2);
     let mut describe_request = parse(DESCRIBE_FRAME);
-    describe_request["id"] = json!(3);
-    assert_eq!(trace(&mock), [hello(), caps_request, describe_request]);
+    describe_request["id"] = json!(4);
+    assert_eq!(
+        trace(&mock),
+        [hello(), caps_request, identity(3), describe_request]
+    );
     assert_eq!(
         result.unwrap().server_requests.unwrap().server_requests,
         ["approval.request"]
@@ -171,12 +208,14 @@ async fn other_hello_errors_stop_without_fallback_or_describe() {
     // Keep the peer responsive so a fallback request would be observed.
     let mut caps_reply = parse(&frame_capabilities());
     caps_reply["id"] = json!(2);
-    let mut identity_reply = describe(&home);
+    let mut identity_reply = parse(&frame_identity());
     identity_reply["id"] = json!(3);
+    let mut describe_reply = describe(&home);
+    describe_reply["id"] = json!(4);
     let (result, mock) = exchange(
         &home,
         Some(true),
-        &[refused(-32602), caps_reply, identity_reply],
+        &[refused(-32602), caps_reply, identity_reply, describe_reply],
     )
     .await;
     assert_eq!(trace(&mock), [hello()]);
@@ -187,10 +226,19 @@ async fn other_hello_errors_stop_without_fallback_or_describe() {
 async fn successful_hello_cannot_override_either_discovered_identity() {
     for field in ["instance_id", "profile_id"] {
         let home = Home::new();
-        let mut identity = describe(&home);
-        identity["result"][field] = json!("different");
-        let (result, mock) = exchange(&home, Some(true), &[accepted(), identity]).await;
-        assert_eq!(trace(&mock), [hello(), parse(DESCRIBE_FRAME)], "{field}");
+        let mut description = describe(&home);
+        description["result"][field] = json!("different");
+        let (result, mock) = exchange(
+            &home,
+            Some(true),
+            &[accepted(), parse(&frame_identity()), description],
+        )
+        .await;
+        assert_eq!(
+            trace(&mock),
+            [hello(), identity(2), parse(DESCRIBE_FRAME)],
+            "{field}"
+        );
         assert!(
             matches!(result, Err(HandshakeError::IdentityChanged)),
             "{field}: {result:?}"

@@ -218,6 +218,8 @@ impl HeadlessRun {
                 usage: Usage::default(),
                 warnings: Vec::new(),
                 error: None,
+                structured: None,
+                schema_errors: Vec::new(),
                 resume_hint: None,
             },
             opened: false,
@@ -919,6 +921,19 @@ impl HeadlessRun {
             }
         };
         self.fail(state, code, what, next, resume, detach)
+    }
+
+    pub(crate) fn stop_cause(&self) -> Option<StopCause> {
+        self.stop
+    }
+
+    pub(crate) fn stopped_after_answer(&mut self, cause: StopCause) -> HeadlessResult {
+        self.stop = Some(cause);
+        let mut result = self.stop_result(StopPoint::AfterStart);
+        if let Some(error) = &mut result.error {
+            error.what = "stopped while checking the answer against the schema.".into();
+        }
+        result
     }
 
     fn stop(&mut self, cause: StopCause) -> Vec<HeadlessEffect> {

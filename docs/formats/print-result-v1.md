@@ -25,6 +25,43 @@ The answer is `""` when empty; warnings are `[]` when absent.
 | `usage` | The nine fields described below. |
 | `warnings` | An array of warning strings. |
 | `error` | `null` on success; otherwise an object with `what` and `next_step` strings. |
+| `structured` | The parsed answer after successful schema validation, otherwise `null`. |
+| `schema_errors` | Validation errors for the final mismatched answer, otherwise `[]`. |
+
+## Check an answer against a schema
+
+Save a JSON Schema in a local file and pass its path to `--json-schema`.
+
+```sh
+talaria -p "List the changed files" --json-schema files.json --output-format json
+```
+
+Talaria reads and checks the file before contacting either a local or a remote
+gateway. An unreadable file, invalid JSON or invalid schema exits 2.
+`--json-schema` works with text and JSON output. Combining it with
+`--output-format stream-json` or `--bg` also exits 2.
+
+Talaria includes the schema in the prompt sent to Hermes. The same validator
+used by [workflow agents](../workflows/hermes-binding.md) checks the answer.
+It defaults to JSON Schema draft 2020-12 when the schema omits `$schema`.
+Text mode prints the validated value as a single compact JSON line. In JSON
+mode, `text` retains the final answer as received and `structured` holds its
+parsed value. A schema can accept JSON `null`, so check `status` for success.
+
+If a completed answer fails validation, Talaria sends the validation errors
+back to the same session for one correction. This can cost another turn.
+Pass `--no-correction` to stop after the first answer. The original timeout
+covers both turns. A stop signal or expired deadline prevents a correction.
+After a correction, the answer, admission identifier and usage describe the
+second turn. Duration covers the whole command. If Hermes refuses the correction,
+Talaria retains the first answer and its validation errors and exits 1. The
+original prompt has already run.
+
+If the final answer still fails validation, the command exits 1 with status
+`failed`, `structured` set to `null` and up to ten messages in `schema_errors`.
+In text mode the rejected answer stays off standard output.
+
+## Usage and exit codes
 
 `usage` contains these keys in this order: `input_tokens`, `output_tokens`,
 `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `total_tokens`,
@@ -54,5 +91,5 @@ Version changes when a key is removed or its meaning changes. Adding a key keeps
 version 1; readers should tolerate additional keys. The [streaming JSON format](stream-v1.md) uses this object as its `result` record for each turn.
 
 ```json
-{"type":"result","version":1,"status":"completed","exit_code":0,"text":"5555","session_id":"local-session-1","profile":"fixture","model":null,"provider":null,"admission_id":"adm-1","duration_ms":4210,"outcome":"completed","turn_exit_reason":null,"usage":{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null,"total_tokens":null,"api_calls":null,"estimated_cost_usd":null,"cost_status":null},"warnings":[],"error":null}
+{"type":"result","version":1,"status":"completed","exit_code":0,"text":"5555","session_id":"local-session-1","profile":"fixture","model":null,"provider":null,"admission_id":"adm-1","duration_ms":4210,"outcome":"completed","turn_exit_reason":null,"usage":{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null,"total_tokens":null,"api_calls":null,"estimated_cost_usd":null,"cost_status":null},"warnings":[],"error":null,"structured":null,"schema_errors":[]}
 ```
