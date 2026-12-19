@@ -102,6 +102,20 @@ access and detaches the empty session if cancellation arrived during creation.
 **Generalizable rule.** When skipping a local check, preserve any cancellation
 point between receiving a reply and sending the next request.
 
+## 2026-12-19 — Resolve Git paths from the checkout that listed them
+
+**Evidence.** The [subfolder test](../../crates/talaria-app/tests/integration/review_flow.rs#L212)
+opens a file from a session started below the checkout root. The
+[linked worktree test](../../crates/talaria-app/tests/integration/review_flow.rs#L270)
+opens the linked copy and rejects a symlink back into the main checkout.
+
+**Mechanism.** Git reports paths relative to the checkout root. The session
+folder can be deeper, and a linked worktree shares its repository with a
+different checkout. The editor reuses Git's verified review root, resolves
+the file there and checks the canonical path before passing it to the editor.
+
+**Generalizable rule.** Validate each file against the same root that produced its listing.
+
 ## 2026-12-19 — A file listing can arrive after switching checkouts
 
 **Evidence.** The [checkout switch test](../../crates/talaria-app/tests/integration/review_locate.rs#L174)

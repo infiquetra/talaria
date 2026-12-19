@@ -2,13 +2,17 @@
 //!
 //! Behavior contract: issue 228.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::child_flight::{ProcessCapture, Stream};
+use crate::review::git_ops::review_root;
+use crate::worktree::GitRunner;
+use talaria_core::review::ReviewTarget;
 
 /// Why an editor command could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +64,146 @@ pub fn resolve_editor(
     ])
 }
 
+/// Split the configured command before inserting any untrusted path. A file
+/// always occupies one argument and can never supply the executable.
+pub fn review_file_args(
+    editor: &[String],
+    template: &str,
+    file: &Path,
+    line: u32,
+) -> Result<Vec<OsString>, &'static str> {
+    const INVALID: &str =
+        "Check editor.open_command. Use {file} once and {line} as separate arguments.";
+    if !file.is_absolute() {
+        return Err("The editor needs an absolute file path.");
+    }
+    let custom = !template.trim().is_empty();
+    let words = if custom {
+        shell_words::split(template).map_err(|_| INVALID)?
+    } else {
+        editor.to_vec()
+    };
+    let program = words
+        .first()
+        .and_then(|name| Path::new(name).file_name())
+        .and_then(|name| name.to_str())
+        .ok_or("No editor is configured.")?;
+    if matches!(
+        program,
+        "sh" | "bash"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "zsh"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "pwsh"
+            | "powershell"
+    ) {
+        return Err("Configure the editor directly without a shell.");
+    }
+    if !custom {
+        let with_line = matches!(
+            program,
+            "vi" | "vim" | "nvim" | "nano" | "emacs" | "micro" | "hx" | "kak"
+        );
+        let mut args: Vec<OsString> = words.into_iter().map(OsString::from).collect();
+        if with_line {
+            args.push(format!("+{line}").into());
+        }
+        args.push(file.into());
+        return Ok(args);
+    }
+    let mut args = Vec::with_capacity(words.len());
+    let mut found_file = false;
+    for (index, word) in words.into_iter().enumerate() {
+        match word.as_str() {
+            "{file}" if index > 0 && !found_file => {
+                args.push(file.into());
+                found_file = true;
+            }
+            "{line}" if index > 0 => args.push(line.to_string().into()),
+            _ if word.contains("{line}") || word.contains("{file}") => {
+                return Err(INVALID);
+            }
+            _ => args.push(word.into()),
+        }
+    }
+    found_file.then_some(args).ok_or(INVALID)
+}
+
+/// Revalidate the same checkout that produced the Git listing. Its paths are
+/// relative to Git's top level, even for sessions started in a subdirectory.
+pub async fn open_review_file(
+    target: &ReviewTarget,
+    path: &str,
+    line: u32,
+    editor: &[String],
+    template: &str,
+) -> Result<(), &'static str> {
+    const OUTSIDE: &str = "Cannot open a file outside the reviewed checkout.";
+    const MISSING: &str = "The selected file is missing or is not a regular file.";
+    if path.is_empty()
+        || Path::new(path)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(OUTSIDE);
+    }
+    let root = review_root(&GitRunner::from_env(), target)
+        .await
+        .map_err(|_| "The reviewed checkout is no longer available.")?;
+    let candidate = root.join(path);
+    let editor = editor.to_vec();
+    let template = template.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let file = candidate.canonicalize().map_err(|_| MISSING)?;
+        if !file.starts_with(&root) {
+            return Err(OUTSIDE);
+        }
+        if !file.is_file() {
+            return Err(MISSING);
+        }
+        let args = review_file_args(&editor, &template, &file, line)?;
+        let (program, args) = args.split_first().ok_or("No editor is configured.")?;
+        super::suspend::catch_interrupts_while_released()
+            .map_err(|_| "Could not prepare the editor.")?;
+        let status = run_editor(Command::new(program).args(args).current_dir(root))
+            .map_err(|_| "Could not start the editor. Check your editor settings.")?;
+        if !status.success() {
+            return Err("The editor exited unsuccessfully.");
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "The editor task did not finish.")?
+}
+
+fn run_editor(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .and_then(|mut child| {
+            let flight = ProcessCapture::spawned("editor", "external_editor", Some(child.id()));
+            let status = child.wait();
+            if let Some(flight) = flight {
+                flight.exited(
+                    status
+                        .as_ref()
+                        .ok()
+                        .and_then(std::process::ExitStatus::code),
+                    status.as_ref().is_ok_and(|status| !status.success()),
+                    Stream::default(),
+                    Stream::default(),
+                );
+            }
+            status
+        })
+}
+
 /// Run the editor on the draft and classify the result. Blocking.
 pub fn edit_draft(argv: &[String], draft: &str, cwd: &Path, tmp_dir: &Path) -> EditResult {
     let mut file = match tempfile::NamedTempFile::new_in(tmp_dir) {
@@ -86,30 +230,12 @@ pub fn edit_draft(argv: &[String], draft: &str, cwd: &Path, tmp_dir: &Path) -> E
     }
     let started = Instant::now();
     let command = argv.first().map_or("", String::as_str);
-    let status = Command::new(command)
-        .args(argv.iter().skip(1))
-        .arg(file.path())
-        .current_dir(cwd)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .and_then(|mut child| {
-            let flight = ProcessCapture::spawned("editor", "external_editor", Some(child.id()));
-            let status = child.wait();
-            if let Some(flight) = flight {
-                flight.exited(
-                    status
-                        .as_ref()
-                        .ok()
-                        .and_then(std::process::ExitStatus::code),
-                    status.as_ref().is_ok_and(|status| !status.success()),
-                    Stream::default(),
-                    Stream::default(),
-                );
-            }
-            status
-        });
+    let status = run_editor(
+        Command::new(command)
+            .args(argv.iter().skip(1))
+            .arg(file.path())
+            .current_dir(cwd),
+    );
     let status = match status {
         Ok(status) => status,
         Err(error) => {

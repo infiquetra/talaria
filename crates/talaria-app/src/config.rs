@@ -283,6 +283,8 @@ pub struct EnvironmentConfig {
 pub struct EditorConfig {
     /// The command line, still one string. Blank means the environment, then a fallback.
     pub command: String,
+    /// Full command for opening a changed file. Blank uses the regular editor.
+    pub open_command: String,
 }
 
 /// Which saved entries Up and Down step through in the composer (`[history] up_walk`).
@@ -470,6 +472,7 @@ impl Default for Config {
             },
             editor: EditorConfig {
                 command: String::new(),
+                open_command: String::new(),
             },
             history: HistoryConfig {
                 save: true,
@@ -1427,6 +1430,10 @@ fn read_comforts(
             ("editor","command") => match value.as_str() {
                 Some(text) => config.editor.command=text.into(),
                 None => notices.push(format!("editor.command in {FILE} must be a text string; using the default.")),
+            },
+            ("editor","open_command") => match value.as_str() {
+                Some(text) => config.editor.open_command=text.into(),
+                None => notices.push(format!("editor.open_command in {FILE} must be a text string; using the default.")),
             },
             ("herdr","report_state") => match value.as_bool() {
                 Some(enabled) => config.herdr.report_state=enabled,

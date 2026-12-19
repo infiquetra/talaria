@@ -7,6 +7,21 @@ use std::path::PathBuf;
 use talaria_app::config::{Config, parse};
 
 #[test]
+fn review_editor_template_is_optional_and_documented() {
+    let loaded = parse("[editor]\nopen_command = 'code --wait {file}'\n");
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    assert_eq!(loaded.config.editor.open_command, "code --wait {file}");
+    assert!(Config::default().editor.open_command.is_empty());
+    let document = read_document();
+    assert!(document.contains("open_command = \"\""));
+    assert!(document.contains("`{line}`") && document.contains("`{file}`"));
+    let invalid = parse("[editor]\nopen_command = 42\n");
+    assert_eq!(invalid.notices.len(), 1);
+    assert!(invalid.notices[0].contains("editor.open_command"));
+    assert!(invalid.config.editor.open_command.is_empty());
+}
+
+#[test]
 fn settings_reference_explains_recovery_and_config_check() {
     let document = read_document();
     for term in [
@@ -415,6 +430,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("review_top", &["home", "g"][..]),
         ("review_bottom", &["end", "shift+g"][..]),
         ("review_show_diff", &["enter"][..]),
+        ("review_open_file", &["e"][..]),
         ("review_diff_page_up", &["pageup"][..]),
         ("review_diff_page_down", &["pagedown"][..]),
         ("review_scope", &["tab"][..]),
