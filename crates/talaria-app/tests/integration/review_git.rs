@@ -77,6 +77,21 @@ fn commit(git: &GitRepo, repo: &Path, message: &str) {
     );
 }
 
+/// A concurrent fork can inherit a writable descriptor until exec, even
+/// after this test closes it. Only the child opens the script for writing.
+fn write_executable(path: &Path, body: &str) {
+    let staged = path.with_added_extension("tmp");
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$2""#, "write-script", body])
+        .arg(&staged)
+        .status()
+        .expect("write fixture script");
+    assert!(status.success(), "script writer exited with {status}");
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+        .expect("make script executable");
+    std::fs::rename(staged, path).expect("publish closed script");
+}
+
 /// A wrapper that logs every argument list, then runs git.
 fn logging_git(dir: &Path) -> (PathBuf, PathBuf) {
     let log = dir.join("git-args");
@@ -86,12 +101,7 @@ fn logging_git(dir: &Path) -> (PathBuf, PathBuf) {
         log.to_string_lossy().replace('\'', "'\\''")
     );
     let path = dir.join("logging-git");
-    std::fs::write(&path, body).expect("wrapper script");
-    let mut permissions = std::fs::metadata(&path)
-        .expect("wrapper metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&path, permissions).expect("wrapper mode");
+    write_executable(&path, &body);
     (path, log)
 }
 
@@ -113,12 +123,7 @@ fn isolated_git(git: &GitRepo, identity: bool) -> PathBuf {
     } else {
         "isolated-git-anon"
     });
-    std::fs::write(&path, body).expect("wrapper script");
-    let mut permissions = std::fs::metadata(&path)
-        .expect("wrapper metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&path, permissions).expect("wrapper mode");
+    write_executable(&path, &body);
     path
 }
 
@@ -179,16 +184,10 @@ async fn diff_never_runs_attribute_drivers() {
     let mark = |name: &str| {
         let marker = git.path().join(format!("marker-{name}"));
         let script = git.path().join(format!("driver-{name}.sh"));
-        std::fs::write(
+        write_executable(
             &script,
-            format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.to_string_lossy()),
-        )
-        .expect("driver script");
-        let mut permissions = std::fs::metadata(&script)
-            .expect("driver metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).expect("driver mode");
+            &format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.to_string_lossy()),
+        );
         (script, marker)
     };
     let (textconv, textconv_mark) = mark("textconv");
@@ -672,12 +671,7 @@ async fn git_failures_show_first_line() {
 
     // A rejecting hook: its first line, and the commit does not land.
     let hook = repo.join(".git").join("hooks").join("pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").expect("hook");
-    let mut permissions = std::fs::metadata(&hook)
-        .expect("hook metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&hook, permissions).expect("hook mode");
+    write_executable(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n");
     let failure = run_action(
         &runner,
         &target,

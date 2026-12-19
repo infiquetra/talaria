@@ -36,6 +36,18 @@ fn wait_for(terminal: &support::Terminal, limit: Duration, check: impl Fn(&str) 
     }
 }
 
+// The approval text can already be on the screen behind the chooser. Leaving
+// the planner also restores that screen before the inline region is redrawn.
+fn wait_for_chat(terminal: &support::Terminal, text: &str, limit: Duration) {
+    assert!(
+        wait_for(terminal, limit, |frame| {
+            frame.contains(text) && !frame.contains("Choose how to review")
+        }),
+        "waiting for chat with {text:?}:\n{}",
+        terminal.screen_text()
+    );
+}
+
 /// Feed a draft back through the same path a lead writing its plan in the gateway uses.
 /// Holding the submission lets the test publish the draft before the recorded turn ends.
 fn publish_plan(
@@ -98,9 +110,8 @@ fn open_review_choice(
         .spawn();
     assert!(terminal.wait_for_text("── Resumed: ", limit));
     gateway.hold("prompt.submit");
-    terminal.type_keys("Plan a parser compatibility review");
+    terminal.type_keys("\x1b[200~Plan a parser compatibility review\x1b[201~");
     assert!(terminal.wait_for_text("parser compatibility", limit));
-    std::thread::sleep(Duration::from_millis(250));
     terminal.type_keys("\r");
     let document = json!({"session_id":id,"name":"check-parser","description":"Assess parser compatibility","nodes":[
         {"id":"inspect","title":"Inspect parser","prompt":"Inspect parser examples","expected_result":"List examples",
@@ -187,13 +198,8 @@ fn hyper_chooser_stays_in_chat_and_keeps_keyboard_navigation_at_minimum_size() {
     terminal.resize(38, 136);
     assert!(terminal.wait_for_text("Inspect parser", limit));
     terminal.type_keys("\x1b");
-    assert!(
-        terminal.wait_for_text("Type yes to approve", limit),
-        "{}",
-        terminal.screen_text()
-    );
+    wait_for_chat(&terminal, "Type yes to approve", limit);
     assert!(!terminal.screen().alternate_screen());
-    assert!(!terminal.screen_text().contains("Choose how to review"));
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
 }
 
@@ -209,20 +215,16 @@ fn hyper_chooser_escape_keeps_the_workspace_and_returns_to_chat() {
     let gateway = StandaloneGateway::start(home.path());
     let (mut terminal, _) = open_review_choice(&home, &gateway);
     assert!(
-        terminal.wait_for_text("Hyper workflow", limit),
+        wait_for(&terminal, limit, |frame| {
+            frame.contains("Hyper workflow") && frame.contains("parser compatibility")
+        }),
         "{}",
         terminal.screen_text()
     );
     assert!(terminal.screen().alternate_screen());
-    assert!(terminal.screen_text().contains("parser compatibility"));
     terminal.type_keys("\x1b");
-    assert!(
-        terminal.wait_for_text("Type yes to approve", limit),
-        "{}",
-        terminal.screen_text()
-    );
+    wait_for_chat(&terminal, "Type yes to approve", limit);
     assert!(terminal.screen().alternate_screen());
-    assert!(!terminal.screen_text().contains("Choose how to review"));
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
 }
 
@@ -234,17 +236,10 @@ fn hivecode_chat_review_approves_the_displayed_revision() {
     let (mut terminal, draft) = open_review_choice(&home, &gateway);
     assert!(!terminal.screen().alternate_screen());
     terminal.type_keys("c");
-    assert!(
-        terminal.wait_for_text("Type yes to approve", limit),
-        "{}",
-        terminal.screen_text()
-    );
+    wait_for_chat(&terminal, "Type yes to approve", limit);
     assert!(!terminal.screen().alternate_screen());
-    assert!(!terminal.screen_text().contains("Choose how to review"));
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
-    terminal.type_keys("yes");
-    std::thread::sleep(Duration::from_millis(250));
-    terminal.type_keys("\r");
+    terminal.type_keys("\x1b[200~yes\x1b[201~\r");
     let approved = gateway
         .wait_request("prompt.submit", 1, limit)
         .expect("approval from chat");
@@ -313,18 +308,17 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
     assert_focused_card(&terminal.screen(), "check-parser");
     terminal.type_keys("\x1b[C\x1b[C\x1b[B");
     assert!(
-        terminal.wait_for_text("Check input coverage", limit),
+        wait_for(&terminal, limit, |frame| {
+            frame.contains("Check input coverage")
+                && frame.contains("> inputs ")
+                && frame.contains("Check inputs")
+                && frame.contains("⋈ Write summary")
+                && frame.contains("↗ Reference")
+        }),
         "{}",
         terminal.screen_text()
     );
-    let frame = terminal.screen_text();
     assert_focused_card(&terminal.screen(), "inputs");
-    assert!(
-        frame.contains("Check inputs")
-            && frame.contains("⋈ Write summary")
-            && frame.contains("↗ Reference"),
-        "{frame}"
-    );
     terminal.type_keys("\r");
     assert!(terminal.wait_for_text("Assignment ID", limit));
     terminal.type_keys("\x1b");
@@ -368,9 +362,8 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
     terminal.resize(38, 136);
     assert!(terminal.wait_for_text("Assess the examples", limit));
     terminal.type_keys("\x1b");
-    assert!(terminal.wait_for_text("Type yes to approve", limit));
+    wait_for_chat(&terminal, "Type yes to approve", limit);
     assert!(!terminal.screen().alternate_screen());
-    assert!(!terminal.screen_text().contains("Choose how to review"));
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
 }
 
@@ -423,17 +416,13 @@ fn hivecode_planner_round_trip_in_the_terminal() {
         terminal.screen_text()
     );
     terminal.type_keys("\x1b");
-    assert!(
-        terminal.wait_for_text("/hyper plan", limit),
-        "{}",
-        terminal.screen_text()
-    );
+    wait_for_chat(&terminal, "/hyper plan", limit);
     assert!(!terminal.screen().alternate_screen());
-    assert!(!terminal.screen_text().contains("Choose how to review"));
     gateway.hold("prompt.submit");
-    terminal.type_keys("Give the reviewer high effort and rename it Review contracts");
+    terminal.type_keys(
+        "\x1b[200~Give the reviewer high effort and rename it Review contracts\x1b[201~",
+    );
     assert!(terminal.wait_for_text("Give the reviewer high effort", limit));
-    std::thread::sleep(Duration::from_millis(250));
     terminal.type_keys("\r");
     let request = gateway
         .wait_request("prompt.submit", 1, limit)
@@ -520,9 +509,8 @@ fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
         "the session never opened:\n{}",
         terminal.screen_text()
     );
-    terminal.type_keys("fix the parser");
+    terminal.type_keys("\x1b[200~fix the parser\x1b[201~");
     assert!(terminal.wait_for_text("fix the parser", Duration::from_secs(10)));
-    std::thread::sleep(Duration::from_millis(250));
     terminal.type_keys("\r");
     assert!(
         wait_for(&terminal, Duration::from_secs(10), |screen| {
@@ -540,7 +528,7 @@ fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
 
     // Esc asks for a second press before it interrupts.
     terminal.type_keys("\x1b");
-    std::thread::sleep(Duration::from_millis(300));
+    assert!(terminal.wait_for_text("again to interrupt", Duration::from_secs(10)));
     terminal.type_keys("\x1b");
     assert!(
         gateway
@@ -558,7 +546,7 @@ fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
         terminal.screen_text()
     );
     // The block is gone and the screen is idle: nothing is drawn while nothing changes.
-    std::thread::sleep(Duration::from_millis(500));
+    terminal.settle();
     let settled = terminal.raw_output().len();
     std::thread::sleep(Duration::from_millis(1_500));
     let idle = terminal.raw_output().len() - settled;
