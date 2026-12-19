@@ -1,5 +1,6 @@
 //! The context service: breakdown, stats and plan reads (#234).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use hermes_client::{CallError, CallOptions, Client};
@@ -13,10 +14,12 @@ use talaria_core::context::breakdown::Breakdown;
 use talaria_core::context::compact::CompactResult;
 use talaria_core::context::text::ReadError;
 use talaria_core::context::tracker::ContextNotice;
-use talaria_core::context::usage::{ContextFigure, UsageReport};
+use talaria_core::context::usage::{ContextFigure, MAX_QUOTA_LINES, ProviderQuota, UsageReport};
+use talaria_core::models::DisplayZone;
 use talaria_core::session::Usage;
 use talaria_core::text::sanitize;
 use talaria_core::usage_report::AccountRead;
+use time::UtcOffset;
 
 use crate::models::{load_options_with, provider_quota};
 
@@ -57,6 +60,32 @@ pub(crate) fn usage_text(value: &str) -> String {
         }
     }
     sanitize(&out).into_owned()
+}
+
+/// Each lookup can start a system date process. Bound that work independently
+/// of the prose limit and leave any unresolved rows visible in UTC.
+const MAX_RESET_LOOKUPS: usize = 64;
+
+async fn quota_offsets(
+    provider: &ProviderQuota,
+    mut zone_at: impl FnMut(i64) -> Option<DisplayZone> + Send + 'static,
+) -> HashMap<i64, UtcOffset> {
+    let instants: Vec<_> = provider.reset_instants().take(MAX_RESET_LOOKUPS).collect();
+    if instants.is_empty() {
+        return HashMap::new();
+    }
+    tokio::task::spawn_blocking(move || {
+        instants
+            .into_iter()
+            .filter_map(|at| {
+                let zone = zone_at(at)?;
+                let offset = UtcOffset::from_whole_seconds(zone.minutes_east * 60).ok()?;
+                Some((at, offset))
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 fn quota_note(error: &ReadError) -> String {
@@ -238,6 +267,8 @@ impl ContextService {
             )
             .await
             .map_err(|error| read_error(&error))?;
+        usage.lines.truncate(MAX_QUOTA_LINES);
+        usage.nous_lines.truncate(MAX_QUOTA_LINES);
         for line in usage.lines.iter_mut().chain(&mut usage.nous_lines) {
             *line = usage_text(line);
         }
@@ -326,10 +357,12 @@ impl ContextService {
             ),
             Err(_) => Default::default(),
         };
-        let mut report = report.with_quotas(
+        let offsets = quota_offsets(&quota, crate::config::display_zone_at).await;
+        let mut report = report.with_quota_offsets(
             account,
             quota,
             time::OffsetDateTime::now_utc().unix_timestamp(),
+            &offsets,
         );
         if let Some(error) = error
             && (report.quota.note.is_none() || matches!(error, ReadError::TimedOut { .. }))
@@ -456,6 +489,82 @@ mod tests {
         assert_eq!(report.calls, 2);
         assert_eq!(report.model.as_deref(), Some("gemini-4-neon"));
         report
+    }
+
+    #[tokio::test]
+    async fn usage_resolves_distinct_resets_off_the_async_thread() {
+        let provider = ProviderQuota {
+            usage: serde_json::from_value(json!({"windows":[
+                {"label":"A","used_percent":1,"resets_at":"2027-01-01T08:00:00Z"},
+                {"label":"B","used_percent":2,"resets_at":"2027-01-01T03:00:00-05:00"},
+                {"label":"C","used_percent":3,"resets_at":"2027-01-02T08:00:00Z"}
+            ]}))
+            .unwrap(),
+            ..ProviderQuota::default()
+        };
+        let caller = std::thread::current().id();
+        let mut expected = [1_798_790_400, 1_798_876_800].into_iter();
+        let offsets = quota_offsets(&provider, move |at| {
+            assert_ne!(caller, std::thread::current().id());
+            assert_eq!(expected.next(), Some(at));
+            (at == 1_798_876_800).then_some(DisplayZone { minutes_east: -300 })
+        })
+        .await;
+        assert_eq!(
+            offsets,
+            HashMap::from([(1_798_876_800, UtcOffset::from_hms(-5, 0, 0).unwrap())])
+        );
+    }
+
+    #[tokio::test]
+    async fn usage_bounds_system_lookups_without_dropping_gauges() {
+        let gauges: Vec<_> = (0..=MAX_RESET_LOOKUPS)
+            .map(|n| {
+                json!({
+                    "label":format!("gauge {n}"), "style":"normal",
+                    "left_fraction":0.5, "resets_at_ms":n * 1000
+                })
+            })
+            .collect();
+        let provider = ProviderQuota {
+            plan_usage: Some(
+                serde_json::from_value(json!({"kind":"window","gauges":gauges})).unwrap(),
+            ),
+            ..ProviderQuota::default()
+        };
+        let offsets = quota_offsets(&provider, |_| Some(DisplayZone { minutes_east: 330 })).await;
+        assert_eq!(offsets.len(), MAX_RESET_LOOKUPS);
+        let report = UsageReport::build(
+            Err(&ReadError::NotConnected),
+            &Usage::default(),
+            None,
+            false,
+        )
+        .with_quota_offsets(None, provider, 0, &offsets);
+        assert_eq!(report.quota.windows.len(), MAX_RESET_LOOKUPS + 1);
+        assert!(
+            report.quota.windows[MAX_RESET_LOOKUPS]
+                .reset
+                .as_deref()
+                .unwrap()
+                .ends_with(" UTC)")
+        );
+    }
+
+    #[tokio::test]
+    async fn usage_caps_both_provider_and_separate_nous_prose() {
+        let lines: Vec<_> = (0..MAX_QUOTA_LINES + 1)
+            .map(|n| format!("\x1b[31mrow {n}"))
+            .collect();
+        let report = read(
+            "custom",
+            json!({"nous_route":false,"lines":lines,"nous_lines":lines}),
+            json!({"providers":[]}),
+        )
+        .await;
+        assert_eq!(report.quota.details.len(), MAX_QUOTA_LINES);
+        assert_eq!(report.quota.details[0], "row 0");
+        assert_eq!(report.quota.other_lines, report.quota.details);
     }
 
     #[tokio::test]
