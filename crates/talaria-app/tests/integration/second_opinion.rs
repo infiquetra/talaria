@@ -89,7 +89,18 @@ async fn local(git: &GitRepo, gateway: &MockGateway, client: &hermes_client::Cli
 fn commit(git: &GitRepo) {
     std::fs::write(git.repo.join("review.txt"), "committed\n").unwrap();
     git.ok(&git.repo, &["add", "review.txt"]);
-    git.ok(&git.repo, &["commit", "-m", "change"]);
+    git.ok(
+        &git.repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "change",
+        ],
+    );
 }
 
 fn job(effects: Vec<AppEffect>) -> Box<OpinionJob> {
