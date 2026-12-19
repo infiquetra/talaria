@@ -158,6 +158,8 @@ pub enum ReviewKey {
     PageUp,
     PageDown,
     ShowDiff,
+    /// The local file editor returned, or the selected file could not be opened.
+    FileEditor(Result<(), &'static str>),
     Scope,
     StageToggle,
     StageAll,
@@ -844,6 +846,20 @@ impl ReviewState {
     fn list_key(&mut self, key: ReviewKey) -> Vec<ReviewEffect> {
         let mut effects = Vec::new();
         match key {
+            ReviewKey::FileEditor(result) => {
+                match result {
+                    Err(message) => self.notify(message),
+                    Ok(()) => {
+                        // The file contents may have changed without changing the line counts.
+                        self.notice = None;
+                        self.diff_requested = None;
+                        self.last_list_at = self.now;
+                        effects.push(ReviewEffect::List(self.scope));
+                        self.ensure_diff(&mut effects);
+                    }
+                }
+                effects.push(ReviewEffect::Redraw);
+            }
             ReviewKey::Top | ReviewKey::Up
                 if !self.worktrees.is_empty()
                     && (key == ReviewKey::Top || self.cursor_index == 0) =>
@@ -926,6 +942,7 @@ impl ReviewState {
     fn diff_only_key(&mut self, key: ReviewKey) -> Vec<ReviewEffect> {
         let mut effects = Vec::new();
         match key {
+            ReviewKey::FileEditor(_) => return self.list_key(key),
             ReviewKey::Up => self.scroll_diff(false, 1, &mut effects),
             ReviewKey::Down => self.scroll_diff(true, 1, &mut effects),
             ReviewKey::PageUp => self.scroll_diff(false, DIFF_PAGE, &mut effects),
@@ -1254,6 +1271,7 @@ impl ReviewState {
             )
         });
         ReviewView {
+            target: &self.target,
             worktrees: &self.worktrees,
             main_root: &self.target.main_root,
             title: &self.target.title,
@@ -1548,6 +1566,8 @@ pub struct EditorView<'a> {
 /// What the drawing needs, borrowed from the state.
 #[derive(Clone, Debug)]
 pub struct ReviewView<'a> {
+    /// The original checkout identity, for revalidation before opening a file.
+    pub target: &'a ReviewTarget,
     /// Other checkouts and the current one when there is a choice.
     pub worktrees: &'a [ReviewCheckout],
     /// The local main checkout for relative folder labels.
@@ -1592,6 +1612,44 @@ pub struct ReviewView<'a> {
     pub footer: Cow<'static, str>,
 }
 
+impl<'a> ReviewView<'a> {
+    /// Return the destination path and a one-based new-side line. The renderer
+    /// counts complete source rows above the viewport, excluding hunk headers.
+    pub fn editor_file(&self, skip: usize) -> Result<(&'a str, u32), &'static str> {
+        let file = self
+            .cursor
+            .and_then(|index| self.files.get(index))
+            .ok_or("Select a changed file first.")?;
+        if file.status == FileStatus::Deleted {
+            return Err("The selected file was deleted.");
+        }
+        if file.is_dir {
+            return Err("Select a file instead of a folder.");
+        }
+        let mut first = None;
+        if let DiffContent::Diff { model, path, .. } = &self.diff
+            && *path == file.path
+        {
+            let rows = model
+                .files
+                .iter()
+                .flat_map(|file| &file.hunks)
+                .flat_map(|hunk| &hunk.rows);
+            for (index, row) in rows.enumerate() {
+                if row.kind == crate::diff::RowKind::Added
+                    && let Some(line) = row.new_no.filter(|n| *n > 0)
+                {
+                    first.get_or_insert(line);
+                    if index >= skip {
+                        return Ok((&file.path, line));
+                    }
+                }
+            }
+        }
+        Ok((&file.path, first.unwrap_or(1)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1608,6 +1666,63 @@ mod tests {
             record: None,
             title: "repo".to_owned(),
         }
+    }
+
+    #[test]
+    fn review_editor_targets_the_destination_and_first_new_line_at_or_after_scroll() {
+        let mut renamed = file("new name.rs");
+        renamed.orig_path = Some("old.rs".to_owned());
+        renamed.status = FileStatus::Renamed;
+        let mut state = loaded(true, vec![renamed, file("other")]);
+        state.update(ReviewInput::DiffLoaded {
+            path: "new name.rs".into(),
+            scope: Scope::Uncommitted,
+            result: Ok("@@ -8,3 +8,3 @@\n context\n-before\n+first\n trailing\n@@ -30 +30,2 @@\n context\n+last\n".into()),
+        });
+        assert_eq!(state.view().editor_file(0), Ok(("new name.rs", 9)));
+        press(&mut state, ReviewKey::ShowDiff);
+        assert_eq!(state.view().editor_file(2), Ok(("new name.rs", 9)));
+        assert_eq!(state.view().editor_file(3), Ok(("new name.rs", 31)));
+        assert_eq!(state.view().editor_file(6), Ok(("new name.rs", 9)));
+        press(&mut state, ReviewKey::Esc);
+        press(&mut state, ReviewKey::Down);
+        assert_eq!(state.view().editor_file(0), Ok(("other", 1)));
+    }
+
+    #[test]
+    fn review_editor_refreshes_the_selected_diff_even_if_the_line_counts_match() {
+        let mut state = loaded(false, vec![file("first"), file("second")]);
+        press(&mut state, ReviewKey::Down);
+        press(&mut state, ReviewKey::ShowDiff);
+        let failed = press(
+            &mut state,
+            ReviewKey::FileEditor(Err("The editor exited unsuccessfully.")),
+        );
+        assert_eq!(failed, [ReviewEffect::Redraw]);
+        assert!(notice(&state).contains("editor exited"));
+        let saved = press(&mut state, ReviewKey::FileEditor(Ok(())));
+        assert!(saved.contains(&ReviewEffect::List(Scope::Uncommitted)));
+        assert!(saved.iter().any(
+            |effect| matches!(effect, ReviewEffect::LoadDiff { path, .. } if path == "second")
+        ));
+        assert_eq!(state.view().focus, &ReviewFocus::DiffOnly);
+        assert_eq!(state.view().cursor, Some(1));
+        assert!(state.view().notice.is_none());
+    }
+
+    #[test]
+    fn review_editor_refuses_a_deleted_file_or_folder_without_losing_selection() {
+        let mut deleted = file("deleted");
+        deleted.status = FileStatus::Deleted;
+        let mut folder = file("folder");
+        folder.is_dir = true;
+        let mut state = loaded(false, vec![deleted, folder]);
+        let message = state.view().editor_file(0).unwrap_err();
+        assert!(message.contains("deleted") && !message.contains('\n'));
+        assert_eq!(state.view().cursor, Some(0));
+        press(&mut state, ReviewKey::Down);
+        assert!(state.view().editor_file(0).is_err());
+        assert_eq!(state.view().cursor, Some(1));
     }
 
     #[test]

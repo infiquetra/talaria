@@ -8,6 +8,9 @@ use hermes_client::remote::{
 };
 use hermes_client::{Client, Inbound, Recorder, RecorderOptions, rpc::CallOptions};
 use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -24,18 +27,123 @@ fn config_dir() -> std::path::PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".talaria")))
         .expect("configuration folder")
 }
-fn read_config(home: &std::path::Path, name: &str) -> RemoteConfig {
-    let content = std::fs::read_to_string(home.join("remotes.toml")).expect("remote configuration");
-    let document: toml::Value = toml::from_str(&content).expect("configuration syntax");
-    let row = &document["remotes"][name];
-    let url = Url::parse(row["url"].as_str().expect("remote URL")).expect("URL");
-    RemoteConfig {
-        name: RemoteName::parse(name).expect("valid remote name"),
+
+fn read_config(home: &Path, name: &str) -> Result<(RemoteConfig, TokenStore), &'static str> {
+    let content =
+        fs::read_to_string(home.join("remotes.toml")).map_err(|_| "remote configuration")?;
+    let document: toml::Value = toml::from_str(&content).map_err(|_| "configuration syntax")?;
+    let row = document
+        .get("remotes")
+        .and_then(|rows| rows.get(name))
+        .ok_or("remote not configured")?;
+    let url = row
+        .get("url")
+        .and_then(toml::Value::as_str)
+        .ok_or("remote URL")?;
+    let url = Url::parse(url).map_err(|_| "invalid URL")?;
+    hermes_client::remote::validate_base(&url).map_err(|_| "invalid remote address")?;
+    let cfg = RemoteConfig {
+        name: RemoteName::parse(name).map_err(|_| "invalid remote name")?,
         base_url: url,
         provider: row
             .get("provider")
             .and_then(toml::Value::as_str)
             .map(str::to_owned),
+    };
+    let store = match row.get("sign_in") {
+        Some(id) => signed_in_store(home, &cfg, id.as_str().ok_or("invalid sign-in")?)?,
+        // The standalone remote_probe example has its own store without a sign-in ID.
+        None => TokenStore::new(home, cfg.name.clone()),
+    };
+    Ok((cfg, store))
+}
+
+// Match the CLI's remote_store layout. Never fall back when a binding is present but invalid.
+fn signed_in_store(home: &Path, cfg: &RemoteConfig, id: &str) -> Result<TokenStore, &'static str> {
+    use rustix::fs::OFlags;
+    use std::io::Read;
+
+    let suffix = id
+        .strip_prefix(cfg.name.as_str())
+        .and_then(|s| s.strip_prefix('.'));
+    if !suffix
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    {
+        return Err("invalid sign-in folder");
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    let root = home.join("remote-credentials");
+    let folder = root.join(id);
+    for dir in [&root, &folder, &folder.join("remote-tokens")] {
+        let meta = fs::symlink_metadata(dir).map_err(|_| "missing sign-in directory")?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o7777 != 0o700 {
+            return Err("unsafe sign-in directory");
+        }
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(folder.join("gateway"))
+        .map_err(|_| "missing gateway binding")?;
+    let meta = file.metadata().map_err(|_| "unreadable gateway binding")?;
+    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err("unsafe gateway binding");
+    }
+    const MAX_GATEWAY_BYTES: usize = 4096;
+    let mut bound = String::new();
+    file.take(MAX_GATEWAY_BYTES as u64 + 1)
+        .read_to_string(&mut bound)
+        .map_err(|_| "invalid gateway binding")?;
+    if bound.len() > MAX_GATEWAY_BYTES || bound != cfg.base_url.as_str().trim_end_matches('/') {
+        return Err("saved sign-in belongs to a different gateway");
+    }
+    Ok(TokenStore::new(&folder, cfg.name.clone()))
+}
+
+#[test]
+fn live_remote_respects_the_saved_gateway_binding() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = &temp.path().canonicalize().unwrap();
+    let id = "work.0123456789abcdef0123456789abcdef";
+    let folder = home.join("remote-credentials").join(id);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder.join("remote-tokens"))
+        .unwrap();
+    let gateway = folder.join("gateway");
+    let url = "https://gateway.example.com/hermes";
+    fs::write(&gateway, url).unwrap();
+    fs::set_permissions(&gateway, fs::Permissions::from_mode(0o600)).unwrap();
+    let config = home.join("remotes.toml");
+    let remote = format!("[remotes.work]\nurl = '{url}/'\n");
+    fs::write(&config, &remote).unwrap();
+    let store = || read_config(home, "work").map(|(_, store)| store.path());
+    let path = "remote-tokens/work.json";
+    assert_eq!(store().unwrap(), home.join(path));
+    fs::write(&config, format!("{remote}sign_in = '{id}'\n")).unwrap();
+    assert_eq!(store().unwrap(), folder.join(path));
+
+    // A broken binding must never fall back to a different saved sign-in.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(store().is_err());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&gateway, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(store().is_err());
+    fs::set_permissions(&gateway, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&gateway, "https://gateway.example.com/other").unwrap();
+    assert!(store().is_err());
+    fs::remove_file(&gateway).unwrap();
+    assert!(store().is_err());
+    fs::write(folder.join("other"), url).unwrap();
+    fs::set_permissions(folder.join("other"), fs::Permissions::from_mode(0o600)).unwrap();
+    symlink("other", &gateway).unwrap();
+    assert!(store().is_err());
+    for invalid in ["42", "'../work'", "'work.invalid'"] {
+        fs::write(&config, format!("{remote}sign_in = {invalid}\n")).unwrap();
+        assert!(store().is_err());
     }
 }
 
@@ -48,8 +156,7 @@ async fn live_two_processes_refresh_once() {
     };
     let name = name.to_string_lossy().into_owned();
     let home = config_dir();
-    let cfg = read_config(&home, &name);
-    let store = TokenStore::new(&home, cfg.name.clone());
+    let (cfg, store) = read_config(&home, &name).expect("configured remote");
     // Wait until the shared token is due in the parent before spawning either child so a
     // second process can never observe an already-replaced token and sleep for the next cycle.
     let initial = store.load().expect("token store").expect("signed in");
@@ -132,8 +239,7 @@ async fn flt3_child() {
     println!("FLT3_CHILD_RAN=ok");
     let name = std::env::var("TALARIA_LIVE_REMOTE").expect("remote name");
     let home = config_dir();
-    let cfg = read_config(&home, &name);
-    let store = TokenStore::new(&home, cfg.name.clone());
+    let (cfg, store) = read_config(&home, &name).expect("configured remote");
     let Some(tokens) = store.load().ok().flatten() else {
         std::process::exit(4);
     };
@@ -192,8 +298,7 @@ async fn live_remote_attach_and_round_trip() {
     };
     let name = name.to_string_lossy();
     let home = config_dir();
-    let cfg = read_config(&home, &name);
-    let store = TokenStore::new(&home, cfg.name.clone());
+    let (cfg, store) = read_config(&home, &name).expect("configured remote");
     let started = Instant::now();
     let gate = status::probe_status(&cfg.base_url)
         .await

@@ -45,7 +45,7 @@ pub struct DiffTints {
 #[must_use]
 pub fn diff_lines(model: &DiffModel, options: &DiffRenderOptions) -> (Vec<Line<'static>>, usize) {
     // Every row is written out, so every row is on show.
-    draw(model, options, DiffTints::default(), &(0..usize::MAX))
+    diff_lines_tinted(model, options, DiffTints::default(), 0..usize::MAX)
 }
 
 /// Draw the diff for a surface that owns the whole screen: as [`diff_lines`], and each added or
@@ -61,7 +61,18 @@ pub fn diff_lines_tinted(
     tints: DiffTints,
     visible: Range<usize>,
 ) -> (Vec<Line<'static>>, usize) {
-    draw(model, options, tints, &visible)
+    let (lines, more, _) = draw(model, options, tints, &visible);
+    (lines, more)
+}
+
+/// Count whole source rows above a review viewport using the final gutter
+/// width and wrapping pass. A partially visible row is still in the viewport.
+pub(crate) fn source_rows_above(
+    model: &DiffModel,
+    options: &DiffRenderOptions,
+    scroll: usize,
+) -> usize {
+    draw(model, options, DiffTints::default(), &(scroll..scroll)).2
 }
 
 fn draw(
@@ -69,7 +80,7 @@ fn draw(
     options: &DiffRenderOptions,
     tints: DiffTints,
     visible: &Range<usize>,
-) -> (Vec<Line<'static>>, usize) {
+) -> (Vec<Line<'static>>, usize, usize) {
     let tints = if options.color {
         tints
     } else {
@@ -100,13 +111,14 @@ fn draw(
             line.spans.push(Span::raw(spaces(pad)));
         }
     }
-    (lines, total - laid.shown)
+    (lines, total - laid.shown, laid.above)
 }
 
 /// Rows built for one pass, and what they showed.
 struct Laid {
     lines: Vec<Line<'static>>,
     shown: usize,
+    above: usize,
     max_number: u32,
 }
 
@@ -233,6 +245,7 @@ fn layout(
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut pending: Vec<Line<'static>> = Vec::new();
     let mut shown = 0usize;
+    let mut above = 0;
     let mut max_shown = 0u32;
     let mut stopped = false;
     'files: for (file_index, file) in model.files.iter().enumerate() {
@@ -275,6 +288,9 @@ fn layout(
                     lines.append(&mut pending);
                     lines.extend(rows);
                     shown += 1;
+                    if lines.len() <= visible.start {
+                        above = shown;
+                    }
                     if let Some(number) = number_of(row) {
                         max_shown = max_shown.max(number);
                     }
@@ -309,6 +325,7 @@ fn layout(
     Laid {
         lines,
         shown,
+        above,
         max_number: max_shown,
     }
 }

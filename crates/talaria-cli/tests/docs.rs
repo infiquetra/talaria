@@ -10,6 +10,7 @@ use talaria_tui::keys::{Action, KeyContext, KeyMap};
 const GUIDE: &str = "docs/guide.md";
 const KEYS: &str = "docs/keybindings.md";
 const CONFIG: &str = "docs/configuration.md";
+const REMOTE: &str = "docs/remote-gateways.md";
 const PRIVACY: &str = "docs/privacy.md";
 const SECURITY: &str = "SECURITY.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
@@ -76,8 +77,78 @@ fn hyper_is_linked_from_current_guides_and_the_historical_page() {
 }
 
 #[test]
+fn read_next_links_to_remote_gateways() {
+    let readme = read(&root(), "README.md");
+    let next = section_until_next_h2(&readme, "## Read next").expect("Read next section");
+    assert!(next.contains(&format!("[Remote gateways]({REMOTE})")));
+    assert!(link_targets_in(&next).iter().any(|link| link == REMOTE));
+}
+
+#[test]
+fn remote_guide_covers_listeners_and_current_launch_modes() {
+    let guide = read(&root(), REMOTE);
+    let text = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    for term in [
+        "Hermes 1.0",
+        "dashboard.public_url",
+        "hermes webapp",
+        "webapp.enabled",
+        "webapp.port",
+        "webapp.public_url",
+        "hermes serve",
+        "dashboard.sessions",
+        "relay",
+        "browser must be able to reach",
+        "native_pkce",
+        "session_authority",
+        "talaria doctor --remote work",
+        "[remotes.work]",
+        "talaria --remote work --cwd /srv/project",
+        "talaria --remote work -p",
+        "talaria --remote work --bg",
+        "talaria workflow --local",
+    ] {
+        assert!(text.contains(term), "{REMOTE} must cover {term}");
+    }
+    assert!(!text.contains("A standalone dashboard listener cannot serve"));
+    assert!(!text.contains("Its port is random at each gateway start"));
+    let matrix = section_until_next_h2(&guide, "## What works remotely").expect("remote matrix");
+    for term in [
+        "File attachments",
+        "path only",
+        "image.attach_bytes",
+        "remote_audio = true",
+        "talaria doctor --remote",
+        "talaria workflow --remote",
+        "--print",
+        "--bg",
+    ] {
+        assert!(matrix.contains(term), "missing remote capability {term}");
+    }
+    assert!(matrix.lines().filter(|line| line.starts_with('|')).count() >= 22);
+}
+
+#[test]
+fn remote_release_check_selects_one_live_round_trip_and_checks_folders_separately() {
+    let guide = read(&root(), REMOTE);
+    let text = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    for term in [
+        "TALARIA_LIVE_REMOTE=<name> TALARIA_LIVE_PROFILE=fixture TALARIA_LIVE_REQUIRE=1 cargo test --locked -p hermes-client --test integration -- --ignored --exact live_remote::live_remote_attach_and_round_trip",
+        "TALARIA_LIVE_PROFILE=default",
+        "sh tools/release/rc.sh run --class operator --only live-remote",
+        "1 passed",
+        "SKIPPED",
+        "omits `cwd`",
+        "without `--cwd`",
+    ] {
+        assert!(text.contains(term), "{REMOTE} must explain {term}");
+    }
+    assert!(!text.contains("--test live_remote"));
+}
+
+#[test]
 fn startup_profile_overrides_and_recovery_are_documented() {
-    for file in [CONFIG, "docs/remote-gateways.md"] {
+    for file in [CONFIG, REMOTE] {
         let doc = read(&root(), file);
         for term in [
             "default_profile",
@@ -95,7 +166,7 @@ fn startup_profile_overrides_and_recovery_are_documented() {
 
 #[test]
 fn interactive_host_management_is_documented() {
-    for file in [CONFIG, "docs/remote-gateways.md"] {
+    for file in [CONFIG, REMOTE] {
         let doc = read(&root(), file);
         for term in ["`/hosts`", "`/remotes`", "`default_remote`", "`@local`"] {
             assert!(doc.contains(term), "{file} does not explain {term}");
@@ -176,7 +247,7 @@ fn corrected_records_match_the_code() {
     let queued = read(&root, "docs/engineering-journal/QUEUED.md");
     let terminal = read(&root, "docs/terminal-ui.md");
     let themes = read(&root, "docs/formats/vscode-theme-import.md");
-    let remote = read(&root, "docs/remote-gateways.md");
+    let remote = read(&root, REMOTE);
     let guide = read(&root, "docs/guide.md");
     let keys = read(&root, "docs/keybindings.md");
     let present = [
@@ -349,6 +420,7 @@ fn relative_links_and_anchors_resolve() {
         GUIDE,
         KEYS,
         CONFIG,
+        REMOTE,
         MIGRATION,
         PRINT_GUIDE,
         PRIVACY,
@@ -399,6 +471,7 @@ fn pages_and_fixtures_are_public_safe() {
         GUIDE,
         KEYS,
         CONFIG,
+        REMOTE,
         MIGRATION,
         PRIVACY,
         SECURITY,

@@ -968,7 +968,7 @@ async fn status_rows(git: &GitRunner, root: &Path) -> Result<Vec<ChangedFile>, S
 /// A target opened on a linked worktree keeps that canonical directory. The
 /// operation stops when Git no longer reports the same linked worktree of the
 /// same repository.
-async fn review_root(git: &GitRunner, target: &ReviewTarget) -> Result<PathBuf, String> {
+pub(crate) async fn review_root(git: &GitRunner, target: &ReviewTarget) -> Result<PathBuf, String> {
     if target.record.is_some() {
         return validated_worktree_root(git, &target.main_root, &target.folder)
             .await
