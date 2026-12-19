@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — Markdown can hide repeated link definitions in a skill preview
+
+**Evidence.** The [capabilities tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+showed that Skills omitted a comment written as a link definition and Skill hub
+omitted a definition with an empty destination. Drawing twice, pressing End and
+drawing the scrolled preview parsed the same document four times.
+
+**Mechanism.** The Markdown parser emits no events for link definitions and
+keeps only the first definition of each label in its lookup table. The
+[preview renderer](../../crates/talaria-tui/src/markdown/render.rs) shows the
+omitted source literally. It looks inside lists and quotations while counting
+code blocks as already visible. Drawing and scroll calculations share the
+[last rendered preview](../../crates/talaria-tui/src/capabilities/render.rs).
+
+**Generalizable rule.** When readers need to inspect source, test what the parser
+omits with repeated labels and with the same syntax inside code.
+
 ## 2026-12-19 — Wait for the transition that a test checks
 
 **Evidence.** On the base revision of [issue #1015](https://github.com/infiquetra/talaria/issues/1015),
