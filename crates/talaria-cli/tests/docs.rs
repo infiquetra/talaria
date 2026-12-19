@@ -13,6 +13,7 @@ const CONFIG: &str = "docs/configuration.md";
 const REMOTE: &str = "docs/remote-gateways.md";
 const PRIVACY: &str = "docs/privacy.md";
 const SECURITY: &str = "SECURITY.md";
+const CONTRIBUTING: &str = "CONTRIBUTING.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
 const PRINT_GUIDE: &str = "docs/print-mode-in-scripts.md";
 
@@ -73,6 +74,78 @@ fn hyper_is_linked_from_current_guides_and_the_historical_page() {
             !read(&root(), file).to_lowercase().contains("hivecode"),
             "{file}"
         );
+    }
+}
+
+#[test]
+fn readme_leads_with_a_preview_and_three_steps_to_start() {
+    let readme = read(&root(), "README.md");
+    assert!(
+        !readme
+            .split_whitespace()
+            .any(|word| word.trim_matches('`') == "cargo"),
+        "move Cargo commands to {CONTRIBUTING}"
+    );
+    let headings = [
+        "## Install",
+        "## Why Talaria",
+        "## Coming from Claude Code or Codex",
+        "## Read next",
+    ];
+    assert_eq!(heading_sequence(&readme, &headings), headings);
+    let (intro, _) = readme.split_once("<!-- hermes-compat:start -->").unwrap();
+    assert!(intro.lines().any(|line| {
+        line.starts_with("![") && line.ends_with("](docs/images/answer-and-diff.svg)")
+    }));
+    let install = section_until_next_h2(&readme, "## Install").unwrap();
+    for step in ["1. ", "2. ", "3. "] {
+        assert!(install.lines().any(|line| line.starts_with(step)), "{step}");
+    }
+    let links = link_targets_in(&readme);
+    for page in [PRINT_GUIDE, CONTRIBUTING] {
+        assert!(links.iter().any(|link| link == page), "link to {page}");
+    }
+}
+
+#[test]
+fn why_talaria_links_each_bullet_to_a_user_guide() {
+    let root = root();
+    let readme = read(&root, "README.md");
+    let why = section_until_next_h2(&readme, "## Why Talaria").expect("Why Talaria section");
+    let bullets: Vec<_> = why
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ "))
+        .collect();
+    assert!(!bullets.is_empty(), "Why Talaria needs linked bullets");
+    for bullet in bullets {
+        assert!(
+            link_targets_in(bullet).iter().any(|link| {
+                let path = link.split('#').next().unwrap();
+                path.starts_with("docs/")
+                    && !path.starts_with("docs/handoff/")
+                    && path.ends_with(".md")
+                    && root.join(path).is_file()
+            }),
+            "missing user guide link in {bullet}"
+        );
+    }
+}
+
+#[test]
+fn contributing_links_the_rules_and_explains_workspace_checks() {
+    let guide = read(&root(), CONTRIBUTING);
+    let links = link_targets_in(&guide);
+    assert!(links.iter().any(|link| link == "AGENTS.md"));
+    for term in [
+        "cargo build --workspace",
+        "cargo nextest run --workspace",
+        "cargo test --workspace --doc",
+        "cargo llvm-cov nextest --workspace",
+        "--fail-under-lines 80",
+        "## Workspace",
+    ] {
+        assert!(guide.contains(term), "{CONTRIBUTING} is missing {term}");
     }
 }
 
@@ -442,6 +515,7 @@ fn relative_links_and_anchors_resolve() {
         PRIVACY,
         SECURITY,
         "README.md",
+        CONTRIBUTING,
         "docs/00-index.md",
         EXIT_CODES,
         "docs/formats/print-result-v1.md",
