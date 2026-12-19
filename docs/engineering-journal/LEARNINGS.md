@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — A turn can finish between redraws
+
+**Evidence.** The [live event test](../../crates/talaria-app/src/app.rs#L15686)
+delivers a replayed turn and a live turn without drawing the screen. The
+live start and completion arrive twelve seconds apart. Only that turn
+contributes a receipt to scrollback.
+
+**Mechanism.** The app already timestamps events with its monotonic clock.
+It keeps the arrival time when buffering frames during a session switch.
+The [session reducer](../../crates/talaria-core/src/session/reducer.rs#L974)
+settles the turn once and counts individual completed calls before the
+terminal combines their rows. Only the top-level `last_turn_tokens` reading
+from `session.usage` describes this turn's output.
+
+**Generalizable rule.** Measure a turn at its event boundaries and count
+the underlying work before rendering can hide or combine it.
+
 ## 2026-12-19 — Classify workflow requests before expanding pasted text
 
 **Evidence.** In the [application tests](../../crates/talaria-app/tests/integration/hivecode_app.rs#L113),

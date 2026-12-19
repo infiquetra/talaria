@@ -13969,6 +13969,54 @@ mod tests {
     }
 
     #[test]
+    fn turn_receipt_survives_hidden_tool_rows_in_scrollback_and_workspace() {
+        use talaria_app::app::{Screen, ToolApprovals};
+        use talaria_core::layout::ToolVerbosity;
+        use talaria_core::session::{NoticeCell, NoticeKind};
+
+        let buf = FoldBuf::default();
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+        let mut state = AppState::new("turn-receipt");
+        state.layout.tool_verbosity = ToolVerbosity::Off;
+        let mut view = state.view();
+        view.tool_approvals = ToolApprovals::On;
+        screen.sync_tool_display(&view);
+        let text = "✓ 12s · 2 tools · 294 tok";
+        screen.commit_cells(&[
+            read_call(1, "src/a.rs"),
+            read_call(2, "src/b.rs"),
+            Cell::Notice(NoticeCell {
+                id: CellId::new(3),
+                kind: NoticeKind::TurnReceipt,
+                text: text.into(),
+                detail: None,
+                body: None,
+                refusal: false,
+            }),
+        ]);
+        let scrollback = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        state.layout.preferences.work_panel = true;
+        let mut view = state.view();
+        view.tool_approvals = ToolApprovals::On;
+        screen.draw(&view);
+        let workspace: String = screen
+            .terminal
+            .active_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for output in [scrollback, workspace] {
+            assert_eq!(output.matches(text).count(), 1, "{output:?}");
+            assert!(
+                !output.contains("a.rs") && !output.contains("b.rs"),
+                "{output:?}"
+            );
+        }
+    }
+
+    #[test]
     fn verbosity_changes_future_scrollback_and_redraws_existing_workspace_cells() {
         use talaria_app::app::{Screen, ToolApprovals};
         use talaria_core::layout::ToolVerbosity;

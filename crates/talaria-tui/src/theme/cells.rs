@@ -15,6 +15,7 @@ use super::Theme;
 use crate::automation::hermes_command_lines_with_options_and_theme;
 use crate::history::{CellLines, PlainCellLines, Speaker, word_wrapped};
 use crate::markdown::{MarkdownOptions, render_markdown_with_theme};
+use crate::tool_cell::{cut_to, text_width};
 
 /// Draws Markdown cells with one theme; every other cell keeps its owner's look. A presented
 /// Hermes command's reply is Markdown too, drawn as the automation unit draws it.
@@ -45,6 +46,21 @@ impl CellLines for ThemedCells<'_> {
     }
 }
 
+/// A receipt is one row in both scrollback and the transcript. Its optional
+/// fields are ordered so that the token count is the first to go.
+pub(crate) fn turn_receipt_line(text: &str, width: u16, muted: Style) -> Line<'static> {
+    let safe = crate::history::sanitize(text);
+    let width = usize::from(width);
+    let mut shown = safe.as_ref();
+    while text_width(shown) > width {
+        let Some((shorter, _)) = shown.rsplit_once(" · ") else {
+            break;
+        };
+        shown = shorter;
+    }
+    Line::styled(cut_to(shown, width), muted)
+}
+
 impl ThemedCells<'_> {
     fn cell_lines(&self, cell: &Cell, width: u16, continuation: bool) -> Vec<Line<'static>> {
         let (text, base_style) = match cell {
@@ -64,6 +80,13 @@ impl ThemedCells<'_> {
                     .map(|row| Line::styled(row, body))
                     .collect();
                 return Speaker::User.lines(lines, width, label, continuation);
+            }
+            Cell::Notice(cell) if cell.kind == NoticeKind::TurnReceipt => {
+                let muted = self.theme.views.inline(
+                    super::surfaces::tokens::TRANSCRIPT_NOTICE,
+                    self.theme.tool.meta,
+                );
+                return vec![turn_receipt_line(&cell.text, width, muted)];
             }
             Cell::Notice(cell) => {
                 let dim = Style::default().add_modifier(Modifier::DIM);

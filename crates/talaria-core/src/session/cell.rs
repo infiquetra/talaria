@@ -358,9 +358,95 @@ pub struct ToolCell {
     pub approval_origin: Option<ToolApprovalOrigin>,
 }
 
+/// Summarize the actual calls before any display folding. A repeated edit
+/// contributes its own changed rows but only one path to the file count.
+pub(super) fn turn_receipt(
+    cells: &[Cell],
+    interrupted: bool,
+    elapsed_ms: Option<u64>,
+    tokens: Option<i64>,
+) -> String {
+    let mut tools = 0;
+    let mut paths = std::collections::HashSet::new();
+    let mut added = 0;
+    let mut removed = 0;
+    let mut partial = false;
+    for cell in cells {
+        let Cell::Tool(tool) = cell else { continue };
+        if !matches!(tool.status, ToolStatus::Succeeded | ToolStatus::Failed) {
+            continue;
+        }
+        tools += 1;
+        let Some(diff) = &tool.diff else { continue };
+        if tool.status != ToolStatus::Succeeded {
+            continue;
+        }
+        let model = crate::diff::parse_diff(diff);
+        let stats = model.stats();
+        added += stats.added;
+        removed += stats.removed;
+        partial |= model.is_partial();
+        for file in &model.files {
+            let path = file
+                .display_path()
+                .or_else(|| tool.args.as_ref()?["path"].as_str());
+            if let Some(path) = path.filter(|p| !p.trim().is_empty()) {
+                let folder = std::path::Path::new(tool.folder.as_deref().unwrap_or_default());
+                paths.insert(folder.join(path));
+            }
+        }
+    }
+
+    let mut parts = Vec::new();
+    if let Some(ms) = elapsed_ms {
+        parts.push(match ms / 1000 {
+            0 => "<1s".to_owned(),
+            seconds @ 1..60 => format!("{seconds}s"),
+            seconds => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        });
+    }
+    if tools > 0 {
+        parts.push(format!(
+            "{tools} {}",
+            if tools == 1 { "tool" } else { "tools" }
+        ));
+    }
+    let mut edits = Vec::new();
+    if !paths.is_empty() {
+        let files = paths.len();
+        let noun = if files == 1 { "file" } else { "files" };
+        edits.push(format!("{files} {noun} edited"));
+    }
+    if added > 0 {
+        edits.push(format!("+{added}"));
+    }
+    if removed > 0 {
+        edits.push(format!("-{removed}"));
+    }
+    if !edits.is_empty() {
+        if partial {
+            edits.push("partial".into());
+        }
+        parts.push(edits.join(" "));
+    }
+    if let Some(count) = tokens.filter(|n| *n > 0) {
+        parts.push(format!("{count} tok"));
+    }
+    if interrupted {
+        parts.insert(0, "interrupted".into());
+    } else if let Some(first) = parts.first_mut() {
+        first.insert_str(0, "✓ ");
+    } else {
+        parts.push("✓".into());
+    }
+    parts.join(" · ")
+}
+
 /// Why a notice was added.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoticeKind {
+    /// The summary of one live turn.
+    TurnReceipt,
     /// The turn ended interrupted.
     Interrupted,
     /// An error outcome, an `error` event, or a failed submit.
