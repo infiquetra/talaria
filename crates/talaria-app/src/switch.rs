@@ -174,6 +174,9 @@ fn dial_failure(error: &crate::failure::LaunchFailure) -> String {
 /// The live state continues to own the original link and its sign-in binding.
 #[derive(Clone)]
 pub(crate) struct HostSwitch {
+    pub(crate) generation: u64,
+    hermes_home: std::path::PathBuf,
+    launch_id: String,
     pub(crate) target: HostTarget,
     pub(crate) launch: Launch,
     pub(crate) profiles: (Option<String>, Option<String>),
@@ -183,6 +186,7 @@ pub(crate) struct HostSwitch {
 impl HostSwitch {
     pub(crate) fn new(
         app: &AppState,
+        generation: u64,
         target: HostTarget,
         profiles: (Option<String>, Option<String>),
         cwd: Option<String>,
@@ -223,6 +227,9 @@ impl HostSwitch {
         launch.record = None;
         launch.bench_replay = None;
         Ok(Self {
+            generation,
+            hermes_home: app.hermes_home.clone(),
+            launch_id: app.launch_id.clone(),
             target,
             launch,
             profiles,
@@ -230,9 +237,9 @@ impl HostSwitch {
         })
     }
 
-    pub(crate) async fn open(&self, app: &mut AppState) -> Result<Box<Ready>, String> {
+    pub(crate) async fn open(&self) -> Result<Box<Ready>, String> {
         let connection =
-            ConnectionService::open_profile(&self.launch, &app.hermes_home, &self.target)
+            ConnectionService::open_profile(&self.launch, &self.hermes_home, &self.target)
                 .await
                 .map_err(|error| {
                     if self.remote.is_none() {
@@ -246,34 +253,28 @@ impl HostSwitch {
                         "Could not connect. Check the gateway and tunnel, then try again.".into()
                     }
                 })?;
-        self.open_on(app, connection).await
+        self.open_on(connection).await
     }
 
+    // Only the application can accept a candidate. The worker never owns the old session.
     pub(crate) async fn open_on(
         &self,
-        app: &mut AppState,
         mut connection: OpenConnection,
     ) -> Result<Box<Ready>, String> {
-        let (Some(old), Some(service)) = (app.opened.clone(), app.service.clone()) else {
-            connection.link.close().await;
-            return Err("The original session is no longer attached.".into());
-        };
         if let Some(remote) = &self.remote {
             connection = connection.with_remote(remote.clone());
         }
         // Use the same planner as startup. It never maps a local path onto a remote host
         // and closes the candidate link on every planning or session.create failure.
-        let ready = connect_and_open(
+        connect_and_open(
             self.launch.clone(),
-            app.hermes_home.clone(),
-            app.launch_id.clone(),
+            self.hermes_home.clone(),
+            self.launch_id.clone(),
             Some(connection),
         )
         .await
-        .map_err(|error| super::launch::plain(&dial_failure(&error)))?;
-        stop_voice(app, &service, &old.session_id).await;
-        service.detach(&old).await;
-        Ok(Box::new(ready))
+        .map(Box::new)
+        .map_err(|error| super::launch::plain(&dial_failure(&error)))
     }
 }
 

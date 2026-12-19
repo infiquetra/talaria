@@ -2801,7 +2801,10 @@ pub enum AppMessage {
     /// One input for the session picker (#231).
     Picker(talaria_core::directory::state::PickerInput),
     /// A host switch carries its unopened event stream until the application installs it.
-    HostSwitched(Result<Box<Ready>, String>),
+    HostSwitched {
+        generation: u64,
+        result: Result<Box<Ready>, String>,
+    },
     /// A switch finished.
     Switched {
         outcome: SwitchOutcome,
@@ -3292,6 +3295,8 @@ pub enum AppEffect {
     /// Start a new session on another profile, then let go of the foreground session.
     StartInProfile {
         profile: String,
+        /// A host dial may still be waiting for the skin restore when Esc cancels it.
+        host_generation: Option<u64>,
         /// `None` lets the gateway choose: a remote gateway without a reported folder.
         cwd: Option<PathBuf>,
     },
@@ -3331,6 +3336,10 @@ pub enum AppEffect {
     },
     /// Close a link a switch replaced.
     CloseLink(Link),
+    /// Detach the previous foreground and close its link in order, off the event loop.
+    RetireHost(Box<AppState>),
+    /// An abandoned candidate never became the foreground.
+    DiscardHost(Box<Ready>),
     /// Bind the services that hold a client to the link a switch installed.
     BindLinkServices,
     /// Stop or start the local fleet as the foreground moves between hosts.
@@ -4857,6 +4866,15 @@ fn connectors_input(
 /// A session or profile switch, whichever path starts it, first closes an open `/theme` or
 /// `/skin` selector and waits for any skin write in flight.
 pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
+    // Reject late results before even the change-of-session bookkeeping runs.
+    match message {
+        AppMessage::HostSwitched { generation, result }
+            if state.host_dial(generation).is_none() =>
+        {
+            return result.map_or_else(|_| Vec::new(), |ready| vec![AppEffect::DiscardHost(ready)]);
+        }
+        _ => {}
+    }
     let epoch = state.permissions_epoch;
     let disconnected = matches!(
         &message,
@@ -4916,7 +4934,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.state.background().version());
     let mut snapshot = attention_snapshot(state);
-    let changing_host = matches!(&message, AppMessage::HostSwitched(Ok(_)));
+    let changing_host = matches!(&message, AppMessage::HostSwitched { result: Ok(_), .. });
     let previous_session = state
         .opened
         .as_ref()
@@ -6355,7 +6373,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 SessionCleared::Skipped => Vec::new(),
             }
         }
-        AppMessage::HostSwitched(result) => host_switched(state, result),
+        AppMessage::HostSwitched { result, .. } => host_switched(state, result),
         AppMessage::Switched {
             outcome,
             install,
@@ -9474,6 +9492,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             if let Some(job) = state.hosts.input(input, active) {
                 effects.push(AppEffect::Hosts(job));
             }
+            if state.hosts.overlay.is_none() && state.pending_host.take().is_some() {
+                state.finish_switch();
+            }
             effects
         }
         UserAction::HostRedirect(text) => {
@@ -11329,6 +11350,12 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
 }
 
 impl AppState {
+    fn host_dial(&self, generation: u64) -> Option<&HostSwitch> {
+        self.pending_host
+            .as_deref()
+            .filter(|host| host.generation == generation)
+    }
+
     fn start_switch(&mut self, operation: SessionOperation) {
         self.switching = true;
         self.session_action = true;
@@ -11412,7 +11439,11 @@ fn begin_profile_start(state: &mut AppState, profile: String) -> Vec<AppEffect> 
         profile: profile.clone(),
         session_id: String::new(),
     });
-    vec![AppEffect::StartInProfile { profile, cwd }]
+    vec![AppEffect::StartInProfile {
+        profile,
+        cwd,
+        host_generation: None,
+    }]
 }
 
 /// A host switch is a fresh profile start. Keep the destination out of the live binding until
@@ -11448,7 +11479,8 @@ fn begin_host_switch(
     if let Some(text) = refusal {
         return host_switch_finished(state, Err(text.into()));
     }
-    let request = match HostSwitch::new(state, target, profiles, cwd) {
+    let generation = state.next_op();
+    let request = match HostSwitch::new(state, generation, target, profiles, cwd) {
         Ok(request) => request,
         Err(text) => return host_switch_finished(state, Err(text)),
     };
@@ -11461,7 +11493,11 @@ fn begin_host_switch(
         request.target.alias().unwrap_or("local"),
     ))));
     state.pending_host = Some(Box::new(request));
-    vec![AppEffect::StartInProfile { profile, cwd }]
+    vec![AppEffect::StartInProfile {
+        profile,
+        cwd,
+        host_generation: Some(generation),
+    }]
 }
 
 fn update_host_resume_hint(
@@ -11602,12 +11638,14 @@ fn forget_host_sessions(state: &mut AppState) {
     state.subagents = None;
 }
 
+async fn discard_host(ready: Ready) {
+    ready.service.detach(&ready.opened).await;
+    ready.connection.link.close().await;
+}
+
 fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Vec<AppEffect> {
     let Some(request) = state.pending_host.take() else {
-        return result.map_or_else(
-            |_| Vec::new(),
-            |ready| vec![AppEffect::CloseLink(ready.connection.link)],
-        );
+        return result.map_or_else(|_| Vec::new(), |ready| vec![AppEffect::DiscardHost(ready)]);
     };
     state.finish_switch();
     let ready = match result {
@@ -11623,7 +11661,14 @@ fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Ve
         remote,
         ..
     } = ready.connection;
-    let mut effects = vec![AppEffect::CloseSide, AppEffect::BindHostServices];
+    // Transfer the old link with its session so install_session cannot close it before detach.
+    let mut previous = Box::new(state.working_copy());
+    previous.link = state.link.take();
+    let mut effects = vec![
+        AppEffect::RetireHost(previous),
+        AppEffect::CloseSide,
+        AppEffect::BindHostServices,
+    ];
     let owners: Vec<_> = state
         .retained_sessions
         .keys()
@@ -11644,6 +11689,7 @@ fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Ve
     state.gateway_version = gateway_version;
     state.launch = Some(request.launch);
     // Every guard, including the model service's local-cache guard, must see the new host.
+    state.model_service = None;
     state.set_host_target(request.target, None, remote);
     let skin = describe
         .skin
@@ -21797,13 +21843,27 @@ fn apply<S: Screen>(
                     }
                 });
             }
-            AppEffect::StartInProfile { profile, cwd } => {
-                let mut copy = state.working_copy();
-                let host = state.pending_host.clone();
+            AppEffect::StartInProfile {
+                host_generation: Some(generation),
+                ..
+            } => {
+                let Some(host) = state.host_dial(generation).cloned() else {
+                    continue;
+                };
                 executor.send_later(async move {
-                    if let Some(host) = host {
-                        return AppMessage::HostSwitched(host.open(&mut copy).await);
+                    AppMessage::HostSwitched {
+                        generation,
+                        result: host.open().await,
                     }
+                });
+            }
+            AppEffect::StartInProfile {
+                profile,
+                cwd,
+                host_generation: None,
+            } => {
+                let mut copy = state.working_copy();
+                executor.send_later(async move {
                     let outcome = crate::switch::start_in_profile(&mut copy, profile, cwd).await;
                     let install = copy.into_install();
                     AppMessage::Switched {
@@ -21970,6 +22030,10 @@ fn apply<S: Screen>(
             AppEffect::CloseLink(link) => {
                 executor.spawn(async move { link.close().await });
             }
+            AppEffect::RetireHost(mut previous) => executor.spawn(async move {
+                quit(&mut previous).await;
+            }),
+            AppEffect::DiscardHost(ready) => executor.spawn(discard_host(*ready)),
             AppEffect::BindLinkServices => bind_link_services(state, executor),
             AppEffect::BindHostServices => {
                 if let Some(service) = state.configure_service.take() {
@@ -27320,7 +27384,7 @@ mod profiles_action_tests {
         assert!(
             effects.iter().any(|effect| matches!(
                 effect,
-                AppEffect::StartInProfile { profile, cwd }
+                AppEffect::StartInProfile { profile, cwd, .. }
                     if profile == "default" && cwd.as_deref() == Some(Path::new("/work"))
             )),
             "the start runs on default in the session's folder"
@@ -29280,6 +29344,112 @@ mod host_switch_tests {
     }
 
     #[test]
+    fn hosts_busy_escape_keeps_the_foreground_even_when_a_cancelled_dial_finishes_during_retry() {
+        use talaria_core::hosts::{Host, Hosts, Input};
+        let homes = [(); 2].map(|_| tempfile::tempdir().unwrap());
+        let [local, candidate] = homes
+            .each_ref()
+            .map(|dir| StandaloneGateway::start(dir.path()));
+        local.block_on(async {
+            let mut state = AppState::new_boxed("cancel".into());
+            state.hermes_home = local.home().to_owned();
+            state.launch = Some(launch(local.home()));
+            let ready = connect_and_open(
+                launch(local.home()),
+                state.hermes_home.clone(),
+                "cancel".into(),
+                None,
+            )
+            .await
+            .unwrap();
+            state.set_session_service(ready.service, ready.connection.link);
+            let _ = opened_session(&mut state, ready.opened, None);
+            let (sender, _rx) = mpsc::unbounded_channel();
+            bind_link_services(&mut state, &Executor::new(sender));
+            let original_models = state.model_service.clone().unwrap();
+            let original = state.opened.as_ref().unwrap().session_id.clone();
+            let epoch = state.link_epoch.load(Ordering::SeqCst);
+            let busy = || {
+                let mut hosts = Hosts::new(vec![Host::default()]);
+                hosts.input(Input::Connect);
+                hosts
+            };
+            state.hosts.overlay = Some(busy());
+            let held = begin_host_switch(
+                &mut state,
+                remote(local.home(), "first"),
+                (None, None),
+                None,
+            );
+            let request = state.pending_host.clone().unwrap();
+            let generation = request.generation;
+            assert!(matches!(
+                held.as_slice(),
+                [AppEffect::StartInProfile { host_generation: Some(id), .. }] if *id == generation
+            ));
+            let connection = ConnectionService::open(&request.launch, candidate.home(), None)
+                .await
+                .unwrap();
+            let client = connection.link.client();
+            let ready = request.open_on(connection).await.unwrap();
+            update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Hosts(Input::Back)),
+            );
+            assert!(state.hosts.overlay.is_none());
+            assert!(!state.switching && !state.session_action && state.operation.is_none());
+            assert!(state.pending_host.is_none());
+            assert!(local.requests("session.detach").is_empty());
+
+            state.hosts.overlay = Some(busy());
+            begin_host_switch(
+                &mut state,
+                remote(local.home(), "retry"),
+                (None, None),
+                None,
+            );
+            // A start held by skin restoration cannot pick up the retry's destination.
+            assert!(state.host_dial(generation).is_none());
+            let failure = AppMessage::HostSwitched {
+                generation,
+                result: Err("late".into()),
+            };
+            assert!(update(&mut state, failure).is_empty());
+            let success = AppMessage::HostSwitched {
+                generation,
+                result: Ok(ready),
+            };
+            let mut effects = update(&mut state, success);
+            let Some(AppEffect::DiscardHost(stale)) = effects.pop() else {
+                panic!("missing candidate cleanup")
+            };
+            assert!(effects.is_empty());
+            discard_host(*stale).await;
+            assert_eq!(candidate.requests("session.detach").len(), 1);
+            assert!(
+                client
+                    .call_raw("runtime.describe", json!({}), Default::default())
+                    .await
+                    .is_err()
+            );
+            assert!(state.switching && state.session_action);
+            assert_eq!(
+                state.pending_host.as_ref().unwrap().target.alias(),
+                Some("retry")
+            );
+            assert_eq!(state.current_host_alias(), None);
+            assert_eq!(state.opened.as_ref().unwrap().session_id, original);
+            assert!(Arc::ptr_eq(
+                &original_models,
+                state.model_service.as_ref().unwrap()
+            ));
+            assert_eq!(state.link_epoch.load(Ordering::SeqCst), epoch);
+            assert!(local.requests("session.detach").is_empty());
+            state.link.take().unwrap().close().await;
+        });
+    }
+
+    #[test]
     fn live_host_switch_opens_target_host_before_detaching_previous_session_and_rolls_back_on_dial_failure()
      {
         let homes = [(); 3].map(|_| tempfile::tempdir().unwrap());
@@ -29322,9 +29492,15 @@ mod host_switch_tests {
                 .await
                 .unwrap();
             let client = candidate.link.client();
-            let refusal = request.open_on(&mut state.working_copy(), candidate).await;
+            let refusal = request.open_on(candidate).await;
             assert!(refusal.is_err());
-            update(&mut state, AppMessage::HostSwitched(refusal));
+            update(
+                &mut state,
+                AppMessage::HostSwitched {
+                    generation: request.generation,
+                    result: refusal,
+                },
+            );
             assert!(local.requests("session.detach").is_empty());
             assert!(
                 client
@@ -29350,6 +29526,13 @@ mod host_switch_tests {
                     None,
                 ),
                 (None, &local, (None, None), "default", None),
+                (
+                    Some("first"),
+                    &first,
+                    (Some("fixture".to_owned()), None),
+                    "fixture",
+                    Some("/srv/project"),
+                ),
             ] {
                 let old_alias = state.current_host_alias().map(str::to_owned);
                 let old_worker = state.client_voice_worker.clone().unwrap();
@@ -29359,9 +29542,15 @@ mod host_switch_tests {
                 let failed = remote(local.home(), "unsigned");
                 begin_host_switch(&mut state, failed, (None, None), None);
                 let request = state.pending_host.as_ref().unwrap().clone();
-                let error = request.open(&mut state.working_copy()).await.err().unwrap();
+                let error = request.open().await.err().unwrap();
                 assert!(error.contains("Press l to sign in"), "{error}");
-                update(&mut state, AppMessage::HostSwitched(Err(error)));
+                update(
+                    &mut state,
+                    AppMessage::HostSwitched {
+                        generation: request.generation,
+                        result: Err(error),
+                    },
+                );
                 assert_eq!(previous.requests("session.detach").len(), detaches);
                 assert_eq!(state.current_host_alias(), old_alias.as_deref());
                 assert_eq!(state.opened.as_ref().unwrap().session_id, old_id);
@@ -29389,14 +29578,13 @@ mod host_switch_tests {
                     .await
                     .unwrap();
                 candidate.describe.profile_id = "/srv/custom-home/profiles/fixture".into();
-                let ready = request
-                    .open_on(&mut state.working_copy(), candidate)
-                    .await
-                    .unwrap();
+                let ready = request.open_on(candidate).await.unwrap();
                 let create = gateway.requests("session.create").pop().unwrap();
-                let detach = previous.requests("session.detach").pop().unwrap();
-                assert!(create.at < detach.at);
-                assert!(detach.params.get("end_reason").is_none());
+                assert_eq!(
+                    previous.requests("session.detach").len(),
+                    detaches,
+                    "the worker must leave the foreground attached until acceptance"
+                );
                 assert_eq!(
                     create.params.get("cwd").and_then(Value::as_str),
                     if alias.is_some() {
@@ -29411,7 +29599,13 @@ mod host_switch_tests {
                 if alias.is_some() {
                     assert_eq!(ready.opened.session_id, old_id);
                 }
-                let effects = update(&mut state, AppMessage::HostSwitched(Ok(ready)));
+                let effects = update(
+                    &mut state,
+                    AppMessage::HostSwitched {
+                        generation: request.generation,
+                        result: Ok(ready),
+                    },
+                );
                 assert!(
                     effects
                         .iter()
@@ -29439,6 +29633,12 @@ mod host_switch_tests {
                     alias.map(|name| format!("{name}.example.org:8443"))
                 );
                 assert_eq!(state.remote_gateway, alias.is_some());
+                let executor = Executor::new(state.sender.as_ref().unwrap().clone());
+                bind_link_services(&mut state, &executor);
+                assert_eq!(
+                    state.model_service.as_ref().unwrap().local_cache(),
+                    alias.is_none().then(|| local.home()),
+                );
                 assert_eq!(state.view().menu_fleet_enabled, alias.is_none());
                 assert_eq!(
                     state
@@ -29475,10 +29675,13 @@ mod host_switch_tests {
                     assert!(hint.contains(&format!("--remote {name}")), "{hint}");
                 }
                 for effect in effects {
-                    if let AppEffect::CloseLink(link) = effect {
-                        link.close().await;
+                    if let AppEffect::RetireHost(mut previous) = effect {
+                        quit(&mut previous).await;
                     }
                 }
+                let detach = previous.requests("session.detach").pop().unwrap();
+                assert!(create.at < detach.at);
+                assert!(detach.params.get("end_reason").is_none());
                 previous = gateway;
             }
             state.link.take().unwrap().close().await;

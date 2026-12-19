@@ -42,6 +42,11 @@ pub struct ModelService {
 }
 
 impl ModelService {
+    #[cfg(test)]
+    pub(crate) fn local_cache(&self) -> Option<&Path> {
+        self.local_cache.as_deref()
+    }
+
     pub fn new(
         client: Client,
         models_path: impl Into<PathBuf>,
