@@ -115,7 +115,7 @@ use talaria_tui::queue::{
     QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys,
 };
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
-use talaria_tui::review_view::draw_review_themed;
+use talaria_tui::review_view::{draw_editable_review, draw_review_themed, review_editor_offset};
 use talaria_tui::rewind::{RewindTheme, draw_rewind_with_theme, key_to_rewind, visible_rows};
 use talaria_tui::session_picker::SessionPickerView;
 use talaria_tui::side::{SideTasksSection, shell_mode_title};
@@ -169,6 +169,7 @@ pub enum ScreenInput {
     Terminal(crossterm::event::Event),
     Status(CommandResult),
     Edited(editor::EditResult, talaria_tui::composer::SubmitPolicy),
+    ReviewEdited(Result<(), &'static str>),
     Resumed(suspend::SuspendResult),
     Continued,
     ComfortNotice(String),
@@ -1578,7 +1579,10 @@ fn composer_key_actions(
         ComposerOutcome::ExitRequested => vec![UserAction::Quit],
         _ => Vec::new(),
     };
-    if key.kind != KeyKind::Release && key.code == KeyCode::Esc {
+    // Leaving a Vim mode or clearing a pending operator consumes this Esc.
+    // An idle normal-mode Esc still reaches the handoff watcher.
+    let vim_consumed = composer.vim_enabled() && outcome == ComposerOutcome::Changed;
+    if key.kind != KeyKind::Release && key.code == KeyCode::Esc && !vim_consumed {
         actions.push(UserAction::Escape { eligible });
         // Two quick Esc bytes can arrive as one Esc with Alt held: count it twice.
         if eligible && key.mods.alt {
@@ -2964,8 +2968,8 @@ impl<W: io::Write> TuiScreen<W> {
 
     /// One key for the open review, by its focus: the commit editor takes text, every other
     /// focus goes through the key map's review context.
-    fn review_key(&self, key: Key, review: &ReviewView<'_>) -> Vec<UserAction> {
-        if key.kind == KeyKind::Release {
+    fn review_key(&mut self, key: Key, review: &ReviewView<'_>, local: bool) -> Vec<UserAction> {
+        if key.kind == KeyKind::Release || self.terminal.is_released() {
             return Vec::new();
         }
         let send = |key: ReviewKey| vec![UserAction::Review(key)];
@@ -2992,10 +2996,21 @@ impl<W: io::Write> TuiScreen<W> {
         if *review.focus == ReviewFocus::ConfirmPr && key.code == KeyCode::Enter {
             return send(ReviewKey::Enter);
         }
-        let mapped = self
-            .keymap
-            .resolve_in(&key, KeyContext::Review)
-            .and_then(review_action);
+        let action = self.keymap.resolve_in(&key, KeyContext::Review);
+        if action == Some(Action::ReviewOpenFile)
+            && matches!(review.focus, ReviewFocus::List | ReviewFocus::DiffOnly)
+        {
+            if key.kind != KeyKind::Press {
+                return Vec::new();
+            }
+            if !local {
+                return send(ReviewKey::FileEditor(Err(
+                    "Opening a local editor is unavailable for this review.",
+                )));
+            }
+            return self.start_review_editor(review);
+        }
+        let mapped = action.and_then(review_action);
         send(mapped.unwrap_or(ReviewKey::Other))
     }
 
@@ -4675,7 +4690,8 @@ impl<W: io::Write> TuiScreen<W> {
                 // in the overlay's answer focus the peeked session's card takes them.
                 // An open review owns every key: its list, its confirmations, its editor.
                 if let Some(review) = &view.review {
-                    return self.review_key(Key::from(raw), review);
+                    let local = !view.menu_remote_gateway && view.workflow_results.is_none();
+                    return self.review_key(Key::from(raw), review, local);
                 }
                 if view.fleet.is_some() && self.launch_dialog.is_some() {
                     return self.launch_key(Key::from(raw));
@@ -6516,7 +6532,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.fleet_keys.clear_focus();
             let theme = &self.tool_theme;
             let _ = self.terminal.draw_overlay(|area, buf| {
-                draw_review_themed(review, theme, area, buf, &self.theme.views);
+                draw_editable_review(review, theme, area, buf, &self.theme.views, &self.keymap);
                 self.theme.views.finish(
                     area,
                     buf,
@@ -6616,7 +6632,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // closes as Esc would before the card takes this input.
         let yield_scale = view.effort_scale.is_some() && self.prompts.takes_keys();
         let mut actions = match input {
-            ScreenInput::ProfileEdited(_) | ScreenInput::Edited(..) => {
+            ScreenInput::ProfileEdited(_)
+            | ScreenInput::Edited(..)
+            | ScreenInput::ReviewEdited(_) => {
                 let restored = self.take_terminal();
                 match finish_editor_return(input, restored, &mut self.composer) {
                     Ok(actions) => actions,
@@ -7105,7 +7123,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 self.open_overlay(Overlay::Review);
                 let theme = &self.tool_theme;
                 let _ = self.terminal.draw_overlay(|area, buf| {
-                    draw_review_themed(review, theme, area, buf, &self.theme.views);
+                    draw_editable_review(review, theme, area, buf, &self.theme.views, &self.keymap);
                     self.theme.views.finish(
                         area,
                         buf,
@@ -8537,6 +8555,42 @@ impl<W: io::Write> TuiScreen<W> {
         Ok(())
     }
 
+    fn start_review_editor(&mut self, review: &ReviewView<'_>) -> Vec<UserAction> {
+        let refuse = |reason| vec![UserAction::Review(ReviewKey::FileEditor(Err(reason)))];
+        let skip = review_editor_offset(review, &self.tool_theme, self.terminal.screen_area());
+        let (path, line) = match review.editor_file(skip) {
+            Ok(file) => file,
+            Err(reason) => return refuse(reason),
+        };
+        let template = self.config.editor.open_command.clone();
+        let argv = if template.trim().is_empty() {
+            match editor::resolve_editor(
+                Some(&self.config.editor.command),
+                &|key| std::env::var(key).ok(),
+                &executable_on_path,
+            ) {
+                Ok(argv) => argv,
+                Err(_) => return refuse("Could not read the editor command."),
+            }
+        } else {
+            Vec::new()
+        };
+        if self.release_terminal().is_err() {
+            if self.take_terminal().is_err() {
+                return vec![UserAction::Quit];
+            }
+            return refuse("Could not release the terminal for the editor.");
+        }
+        let target = review.target.clone();
+        let path = path.to_owned();
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            let result = editor::open_review_file(&target, &path, line, &argv, &template).await;
+            let _ = sender.send(ScreenInput::ReviewEdited(result));
+        });
+        Vec::new()
+    }
+
     fn start_editor(&mut self) -> Vec<UserAction> {
         let argv = match editor::resolve_editor(
             Some(&self.config.editor.command),
@@ -8639,6 +8693,9 @@ fn finish_editor_return(
         });
     }
     Ok(match input {
+        ScreenInput::ReviewEdited(result) => {
+            vec![UserAction::Review(ReviewKey::FileEditor(result))]
+        }
         ScreenInput::ProfileEdited(result) => {
             vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
         }
@@ -10974,6 +11031,39 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, UserAction::WorkflowAgentBack))
         );
+    }
+
+    #[test]
+    fn composer_escape_reaches_handoff_only_after_vim_finishes_with_it() {
+        use talaria_app::app::UserAction;
+
+        for command in ['i', 'v', 'd'] {
+            let mut composer = Composer::new(KeyMap::defaults());
+            composer.load("draft".into());
+            composer.set_vim_enabled(true);
+            let mut press = |code| {
+                composer_key_actions(
+                    &mut composer,
+                    Key::from(KeyEvent::new(code, KeyModifiers::NONE)),
+                    ComposerContext {
+                        turn_running: false,
+                    },
+                    Instant::now(),
+                )
+            };
+            press(KeyCode::Char(command));
+            let consumed = press(KeyCode::Esc);
+            assert!(
+                !consumed
+                    .iter()
+                    .any(|a| matches!(a, UserAction::Escape { .. })),
+                "Esc after {command} belongs to Vim"
+            );
+            assert!(matches!(
+                press(KeyCode::Esc).as_slice(),
+                [UserAction::Escape { eligible: false }]
+            ));
+        }
     }
 
     #[test]
@@ -16080,6 +16170,93 @@ mod tests {
             err_pos < d1 && d1 < a2 && a2 < c2 && c2 < ok_pos && ok_pos < d2,
             "expected err < D;1 < A2 < C2 < ok < D;0"
         );
+    }
+
+    #[tokio::test]
+    async fn review_editor_retakes_the_terminal_on_nonzero_exit_and_refuses_remote() {
+        use super::{Overlay, ScreenInput};
+        use talaria_app::app::Screen;
+        use talaria_core::review::{
+            BranchHead, ChangedFile, FileStatus, Listing, ReviewInput, ReviewState, ReviewTarget,
+            Scope,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(root.join("selected.rs"), "text").unwrap();
+        let mut screen = test_screen(Vec::new(), &dir, KeyMap::defaults());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        screen.sender = tx;
+        screen.config.editor.command = "/usr/bin/false".into();
+        screen.open_overlay(Overlay::Review);
+        let (mut review, _) = ReviewState::open(
+            ReviewTarget {
+                folder: root.clone(),
+                main_root: root,
+                record: None,
+                session: None,
+                title: "repo".into(),
+            },
+            0.0,
+        );
+        review.update(ReviewInput::Listed {
+            scope: Scope::Uncommitted,
+            result: Ok(Listing {
+                files: vec![ChangedFile {
+                    path: "selected.rs".into(),
+                    orig_path: None,
+                    status: FileStatus::Modified,
+                    staged: false,
+                    unstaged: true,
+                    is_dir: false,
+                    added: Some(1),
+                    removed: Some(1),
+                }],
+                head: BranchHead::default(),
+                total: 1,
+                base: None,
+                default_branch: None,
+                has_origin: false,
+                hooks: 0,
+            }),
+        });
+        let state = AppState::new("review-editor");
+        let mut view = state.view();
+        view.review = Some(review.view());
+        let edit = || {
+            ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+                KeyCode::Char('e'),
+                KeyModifiers::NONE,
+            )))
+        };
+        view.menu_remote_gateway = true;
+        let _ = screen.input(edit(), &view, Instant::now());
+        assert!(!screen.terminal.is_released());
+        assert!(rx.try_recv().is_err());
+        view.menu_remote_gateway = false;
+        let actions = screen.input(edit(), &view, Instant::now());
+        assert!(actions.is_empty() && screen.terminal.is_released());
+        let input = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let actions = screen.input(input, &view, Instant::now());
+        assert!(!screen.terminal.is_released());
+        assert!(screen.overlay == Overlay::Review);
+        let [UserAction::Review(key)] = actions.as_slice() else {
+            panic!("expected review notice")
+        };
+        review.update(ReviewInput::Key(*key));
+        assert_eq!(review.view().cursor, Some(0));
+        assert!(review.view().notice.unwrap().contains("editor exited"));
     }
 
     #[test]

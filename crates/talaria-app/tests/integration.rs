@@ -187,6 +187,9 @@ mod fleet_view_flow;
 #[path = "integration/fleet_wire.rs"]
 mod fleet_wire;
 
+#[path = "integration/handoff.rs"]
+mod handoff;
+
 #[path = "integration/headless_flow.rs"]
 mod headless_flow;
 #[path = "integration/headless_sanitize.rs"]

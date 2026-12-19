@@ -3,6 +3,7 @@
 ## Start here
 
 - [Guide](guide.md) to installing and using the Rust client
+- [Print mode in scripts](print-mode-in-scripts.md)
 - [Keybindings](keybindings.md)
 - [Configuration](configuration.md)
 - [Privacy and data](privacy.md)

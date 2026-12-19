@@ -1116,6 +1116,8 @@ pub enum Action {
     ReviewBottom,
     /// Show the selected diff in place of the list. Issue #245.
     ReviewShowDiff,
+    /// Open the selected changed file in the editor.
+    ReviewOpenFile,
     /// Scroll the diff panel up. Issue #245.
     ReviewDiffPageUp,
     /// Scroll the diff panel down. Issue #245.
@@ -1267,7 +1269,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 235] = [
+    pub const ALL: [Self; 236] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1431,6 +1433,7 @@ impl Action {
         Self::ReviewTop,
         Self::ReviewBottom,
         Self::ReviewShowDiff,
+        Self::ReviewOpenFile,
         Self::ReviewDiffPageUp,
         Self::ReviewDiffPageDown,
         Self::ReviewScope,
@@ -1673,6 +1676,7 @@ impl Action {
             Self::ReviewTop => "review_top",
             Self::ReviewBottom => "review_bottom",
             Self::ReviewShowDiff => "review_show_diff",
+            Self::ReviewOpenFile => "review_open_file",
             Self::ReviewDiffPageUp => "review_diff_page_up",
             Self::ReviewDiffPageDown => "review_diff_page_down",
             Self::ReviewScope => "review_scope",
@@ -1940,6 +1944,9 @@ impl Action {
             Self::ReviewTop => "Go to the first item.",
             Self::ReviewBottom => "Go to the last item.",
             Self::ReviewShowDiff => "Show the selected file's diff in place of the list.",
+            Self::ReviewOpenFile => {
+                "Open the selected changed file in the editor at the next changed line and return to review."
+            }
             Self::ReviewDiffPageUp => "Scroll the diff up one page.",
             Self::ReviewDiffPageDown => "Scroll the diff down one page.",
             Self::ReviewScope => "Switch between the Uncommitted and Branch scopes.",
@@ -2205,6 +2212,7 @@ impl Action {
             | Self::ReviewTop
             | Self::ReviewBottom
             | Self::ReviewShowDiff
+            | Self::ReviewOpenFile
             | Self::ReviewDiffPageUp
             | Self::ReviewDiffPageDown
             | Self::ReviewScope
@@ -2450,6 +2458,7 @@ impl Action {
             Self::ReviewTop => &["home", "g"],
             Self::ReviewBottom => &["end", "shift+g"],
             Self::ReviewShowDiff => &["enter"],
+            Self::ReviewOpenFile => &["e"],
             Self::ReviewDiffPageUp => &["pageup"],
             Self::ReviewDiffPageDown => &["pagedown"],
             Self::ReviewScope => &["tab"],
@@ -3763,7 +3772,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 235);
+        assert_eq!(Action::ALL.len(), 236);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3866,6 +3875,7 @@ mod tests {
                 | Action::ReviewTop
                 | Action::ReviewBottom
                 | Action::ReviewShowDiff
+                | Action::ReviewOpenFile
                 | Action::ReviewDiffPageUp
                 | Action::ReviewDiffPageDown
                 | Action::ReviewScope
@@ -4065,6 +4075,7 @@ mod tests {
                 | Action::ReviewTop
                 | Action::ReviewBottom
                 | Action::ReviewShowDiff
+                | Action::ReviewOpenFile
                 | Action::ReviewDiffPageUp
                 | Action::ReviewDiffPageDown
                 | Action::ReviewScope
@@ -4425,7 +4436,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 235);
+        assert_eq!(Action::ALL.len(), 236);
     }
 
     #[test]
@@ -4465,6 +4476,27 @@ mod tests {
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(map.label(action), None);
         assert_eq!(map.resolve(&chord.to_key(), KeyContext::Composer), None);
+    }
+
+    #[test]
+    fn review_open_file_defaults_to_e_and_can_be_rebound_in_review() {
+        let action = Action::from_config_name("review_open_file").expect("review open file action");
+        let key = KeyChord::parse("e", KeyContext::Review).unwrap().to_key();
+        let defaults = KeyMap::defaults();
+        assert_eq!(defaults.resolve_in(&key, KeyContext::Review), Some(action));
+        assert_eq!(defaults.resolve(&key, KeyContext::Composer), None);
+
+        let (map, notices) = KeyMap::from_entries(&entries(&[("review_open_file", &["ctrl+e"])]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let rebound = KeyChord::parse("ctrl+e", KeyContext::Review)
+            .unwrap()
+            .to_key();
+        assert_eq!(map.resolve_in(&rebound, KeyContext::Review), Some(action));
+        assert_eq!(map.resolve_in(&key, KeyContext::Review), None);
+        assert_eq!(
+            map.resolve(&rebound, KeyContext::Composer),
+            Some(Action::LineEnd)
+        );
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Commands Talaria handles itself. Issue #223. Later units append entries.
 //!
 //! A local command wins over a Hermes command of the same name: it is listed first, tagged
-//! `talaria`, and running it sends nothing to Hermes. `/help` is the one exception: with an
-//! argument it is Hermes's, see [`forwarded_to_hermes`].
+//! `talaria`, and handled by Talaria. [`forwarded_to_hermes`] delegates `/help` with an
+//! argument to Hermes.
 
 use super::parse::parse_slash_line;
 use crate::connectors::{ConnectorsOpen, ConnectorsTab};
@@ -109,6 +109,8 @@ pub enum LocalAction {
     Cron,
     /// Open the connectors and messaging overlay.
     Connectors(ConnectorsOpen),
+    /// Continue the attached session on a messaging platform.
+    Handoff,
     /// Propose configuration changes for review.
     Configure,
     /// View the shared task board.
@@ -468,6 +470,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "handoff",
+        aliases: &[],
+        summary: "Continue this session on a messaging platform",
+        args_hint: "[platform]",
+        takes_argument: true,
+        action: LocalAction::Handoff,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "configure",
         aliases: &[],
         summary: "Describe configuration changes, review them, then apply",
@@ -711,6 +722,7 @@ const LISTED: &[&str] = &[
     "capabilities",
     "connectors",
     "messaging",
+    "handoff",
     "memory-settings",
     "cron",
     "kanban",

@@ -20,6 +20,7 @@ pub mod doctor;
 pub mod fleet;
 pub mod fleet_attention;
 pub mod fleet_view;
+pub mod handoff;
 pub mod hosts;
 pub mod kanban;
 pub mod layout;

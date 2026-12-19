@@ -175,6 +175,8 @@ mod fleet_view_keys;
 mod fleet_view_pane;
 #[path = "integration/fleet_view_rows.rs"]
 mod fleet_view_rows;
+#[path = "integration/handoff.rs"]
+mod handoff;
 #[path = "integration/hivecode_authoring.rs"]
 mod hivecode_authoring;
 #[path = "integration/hivecode_notices.rs"]

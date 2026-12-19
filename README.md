@@ -89,6 +89,7 @@ No attribution lines belong in commits, PRs, code or generated documentation.
 - [Running Talaria as a Herdr seat](docs/herdr-seat.md)
 - [Keybindings](docs/keybindings.md)
 - [Configuration](docs/configuration.md)
+- [Remote gateways](docs/remote-gateways.md)
 - [Privacy and data](docs/privacy.md)
 - [Report a security vulnerability](SECURITY.md)
 - [Migrating from 0.6.5](docs/migrating-from-0.6.5.md)

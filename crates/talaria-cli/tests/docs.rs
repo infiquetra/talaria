@@ -10,9 +10,11 @@ use talaria_tui::keys::{Action, KeyContext, KeyMap};
 const GUIDE: &str = "docs/guide.md";
 const KEYS: &str = "docs/keybindings.md";
 const CONFIG: &str = "docs/configuration.md";
+const REMOTE: &str = "docs/remote-gateways.md";
 const PRIVACY: &str = "docs/privacy.md";
 const SECURITY: &str = "SECURITY.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
+const PRINT_GUIDE: &str = "docs/print-mode-in-scripts.md";
 
 const GUIDE_HEADINGS: [&str; 11] = [
     "## What Talaria is",
@@ -75,8 +77,78 @@ fn hyper_is_linked_from_current_guides_and_the_historical_page() {
 }
 
 #[test]
+fn read_next_links_to_remote_gateways() {
+    let readme = read(&root(), "README.md");
+    let next = section_until_next_h2(&readme, "## Read next").expect("Read next section");
+    assert!(next.contains(&format!("[Remote gateways]({REMOTE})")));
+    assert!(link_targets_in(&next).iter().any(|link| link == REMOTE));
+}
+
+#[test]
+fn remote_guide_covers_listeners_and_current_launch_modes() {
+    let guide = read(&root(), REMOTE);
+    let text = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    for term in [
+        "Hermes 1.0",
+        "dashboard.public_url",
+        "hermes webapp",
+        "webapp.enabled",
+        "webapp.port",
+        "webapp.public_url",
+        "hermes serve",
+        "dashboard.sessions",
+        "relay",
+        "browser must be able to reach",
+        "native_pkce",
+        "session_authority",
+        "talaria doctor --remote work",
+        "[remotes.work]",
+        "talaria --remote work --cwd /srv/project",
+        "talaria --remote work -p",
+        "talaria --remote work --bg",
+        "talaria workflow --local",
+    ] {
+        assert!(text.contains(term), "{REMOTE} must cover {term}");
+    }
+    assert!(!text.contains("A standalone dashboard listener cannot serve"));
+    assert!(!text.contains("Its port is random at each gateway start"));
+    let matrix = section_until_next_h2(&guide, "## What works remotely").expect("remote matrix");
+    for term in [
+        "File attachments",
+        "path only",
+        "image.attach_bytes",
+        "remote_audio = true",
+        "talaria doctor --remote",
+        "talaria workflow --remote",
+        "--print",
+        "--bg",
+    ] {
+        assert!(matrix.contains(term), "missing remote capability {term}");
+    }
+    assert!(matrix.lines().filter(|line| line.starts_with('|')).count() >= 22);
+}
+
+#[test]
+fn remote_release_check_selects_one_live_round_trip_and_checks_folders_separately() {
+    let guide = read(&root(), REMOTE);
+    let text = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    for term in [
+        "TALARIA_LIVE_REMOTE=<name> TALARIA_LIVE_PROFILE=fixture TALARIA_LIVE_REQUIRE=1 cargo test --locked -p hermes-client --test integration -- --ignored --exact live_remote::live_remote_attach_and_round_trip",
+        "TALARIA_LIVE_PROFILE=default",
+        "sh tools/release/rc.sh run --class operator --only live-remote",
+        "1 passed",
+        "SKIPPED",
+        "omits `cwd`",
+        "without `--cwd`",
+    ] {
+        assert!(text.contains(term), "{REMOTE} must explain {term}");
+    }
+    assert!(!text.contains("--test live_remote"));
+}
+
+#[test]
 fn startup_profile_overrides_and_recovery_are_documented() {
-    for file in [CONFIG, "docs/remote-gateways.md"] {
+    for file in [CONFIG, REMOTE] {
         let doc = read(&root(), file);
         for term in [
             "default_profile",
@@ -94,7 +166,7 @@ fn startup_profile_overrides_and_recovery_are_documented() {
 
 #[test]
 fn interactive_host_management_is_documented() {
-    for file in [CONFIG, "docs/remote-gateways.md"] {
+    for file in [CONFIG, REMOTE] {
         let doc = read(&root(), file);
         for term in ["`/hosts`", "`/remotes`", "`default_remote`", "`@local`"] {
             assert!(doc.contains(term), "{file} does not explain {term}");
@@ -104,6 +176,22 @@ fn interactive_host_management_is_documented() {
     let hosts = section_until_next_h2(&keys, "## Hosts keys").expect("hosts key section");
     for term in ["Ctrl+U", "Tab", "Shift+Tab", "Enter", "Esc"] {
         assert!(hosts.contains(term), "{KEYS} does not explain {term}");
+    }
+}
+
+#[test]
+fn messaging_handoff_and_destination_summary_are_documented() {
+    let file = "docs/terminal-ui.md";
+    let doc = read(&root(), file);
+    let handoff = section_until_next_h2(&doc, "## Hand off a session to messaging")
+        .expect("messaging handoff section");
+    for term in [
+        "`/handoff`",
+        "`/handoff <platform>`",
+        "one summary turn on the destination platform",
+        "uses tokens",
+    ] {
+        assert!(handoff.contains(term), "{file} does not explain {term}");
     }
 }
 
@@ -175,7 +263,7 @@ fn corrected_records_match_the_code() {
     let queued = read(&root, "docs/engineering-journal/QUEUED.md");
     let terminal = read(&root, "docs/terminal-ui.md");
     let themes = read(&root, "docs/formats/vscode-theme-import.md");
-    let remote = read(&root, "docs/remote-gateways.md");
+    let remote = read(&root, REMOTE);
     let guide = read(&root, "docs/guide.md");
     let keys = read(&root, "docs/keybindings.md");
     let present = [
@@ -344,33 +432,29 @@ fn privacy_explains_network_actions_storage_and_controls() {
 #[test]
 fn relative_links_and_anchors_resolve() {
     let root = root();
-    for file in [
+    let files = [
         GUIDE,
         KEYS,
         CONFIG,
+        REMOTE,
         MIGRATION,
+        PRINT_GUIDE,
         PRIVACY,
         SECURITY,
         "README.md",
         "docs/00-index.md",
+        EXIT_CODES,
+        "docs/formats/print-result-v1.md",
+        "docs/formats/stream-v1.md",
         "llms.txt",
-    ] {
+    ];
+    for file in files {
         assert!(
             root.join(file).is_file(),
             "{file} does not exist: the pages and new links do not exist"
         );
     }
-    for file in [
-        GUIDE,
-        KEYS,
-        CONFIG,
-        MIGRATION,
-        PRIVACY,
-        SECURITY,
-        "README.md",
-        "docs/00-index.md",
-        "llms.txt",
-    ] {
+    for file in files {
         let text = read(&root, file);
         let base = root.join(file).parent().unwrap().to_path_buf();
         let mut fenced = false;
@@ -403,6 +487,7 @@ fn pages_and_fixtures_are_public_safe() {
         GUIDE,
         KEYS,
         CONFIG,
+        REMOTE,
         MIGRATION,
         PRIVACY,
         SECURITY,
@@ -1067,6 +1152,50 @@ fn workflow_list_stays_an_array_and_doctor_keeps_its_identifier() {
 
 const EXIT_CODES: &str = "docs/formats/exit-codes.md";
 
+#[test]
+fn print_mode_in_scripts_is_indexed_and_covers_the_automation_contract() {
+    let root = root();
+    let index = read(&root, "docs/00-index.md");
+    assert!(
+        link_targets_in(&index)
+            .iter()
+            .any(|target| target == "print-mode-in-scripts.md"),
+        "docs/00-index.md must link to print-mode-in-scripts.md"
+    );
+
+    let guide = read(&root, PRINT_GUIDE);
+    for term in [
+        "`--budget-tokens",
+        "`< /dev/null`",
+        "`--timeout",
+        "`--json-schema",
+        "`--remote",
+        "`budget_exhausted`",
+        "`not_started`",
+        "`spent_tokens`",
+        "formats/exit-codes.md",
+        "formats/print-result-v1.md",
+        "formats/stream-v1.md",
+    ] {
+        assert!(guide.contains(term), "print mode guide is missing {term}");
+    }
+}
+
+#[test]
+fn token_budget_exit_code_is_documented_for_print_and_stream() {
+    let table = read(&root(), EXIT_CODES);
+    for command in ["print", "stream"] {
+        assert!(
+            table
+                .lines()
+                .filter(|line| line.starts_with('|'))
+                .map(split_row)
+                .any(|cells| cells.starts_with(&[command.to_owned(), "5".to_owned()])),
+            "{EXIT_CODES} must document exit code 5 for {command}"
+        );
+    }
+}
+
 // Check the named test, not the whole source file. Exit expectations can be
 // assert_eq! arguments, values passed to a helper, or entries in a case table.
 fn exit_test_body<'a>(source: &'a str, name: &str) -> Option<&'a str> {
@@ -1261,6 +1390,16 @@ fn print_and_stream_stop_codes() {
         run::StopCause,
     };
     let stopped = |cause| judge(Some((cause, StopPoint::BeforeSubmit)), None, None, None).1;
+    assert_eq!(
+        judge(
+            Some((StopCause::BudgetExhausted, StopPoint::AfterStart)),
+            None,
+            None,
+            None,
+        )
+        .1,
+        5
+    );
     assert_eq!(stopped(StopCause::Timeout), 124);
     assert_eq!(stopped(StopCause::Signal(1)), 129);
     assert_eq!(stopped(StopCause::Signal(2)), 130);

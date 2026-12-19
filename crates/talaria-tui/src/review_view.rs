@@ -17,6 +17,7 @@ use talaria_core::review::{
 
 use crate::diff_view::{DiffRenderOptions, diff_lines_tinted};
 use crate::history::sanitize;
+use crate::keys::{Action, KeyMap};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::{ToolTheme, WrapRows, cut_to, text_width};
 
@@ -33,7 +34,7 @@ const LOADING: &str = "Loading changes\u{2026}";
 
 /// Draw the review into `buf`.
 pub fn draw_review(view: &ReviewView<'_>, theme: &ToolTheme, area: Rect, buf: &mut Buffer) {
-    draw_review_inner(view, theme, area, buf, None);
+    draw_review_inner(view, theme, area, buf, None, None);
 }
 
 /// Draw a review with catalogue chrome.
@@ -44,7 +45,21 @@ pub fn draw_review_themed(
     buf: &mut Buffer,
     styles: &ViewStyles,
 ) {
-    draw_review_inner(view, theme, area, buf, Some(styles));
+    draw_review_inner(view, theme, area, buf, Some(styles), None);
+}
+
+/// Local reviews offer the configured editor shortcut. Read-only workflow
+/// results use the ordinary renderer without this action.
+pub fn draw_editable_review(
+    view: &ReviewView<'_>,
+    theme: &ToolTheme,
+    area: Rect,
+    buf: &mut Buffer,
+    styles: &ViewStyles,
+    keys: &KeyMap,
+) {
+    let key = keys.label(Action::ReviewOpenFile);
+    draw_review_inner(view, theme, area, buf, Some(styles), key.as_deref());
 }
 
 fn draw_review_inner(
@@ -53,6 +68,7 @@ fn draw_review_inner(
     area: Rect,
     buf: &mut Buffer,
     styles: Option<&ViewStyles>,
+    editor_key: Option<&str>,
 ) {
     Clear.render(area, buf);
     if area.is_empty() {
@@ -105,7 +121,15 @@ fn draw_review_inner(
             views.style(t::DIALOG_TEXT, theme.output),
         );
     }
-    let footer = crate::footer::with_recovery(&view.footer, width);
+    let footer = match editor_key {
+        Some(key)
+            if view.cursor.is_some()
+                && matches!(view.focus, ReviewFocus::List | ReviewFocus::DiffOnly) =>
+        {
+            crate::footer::with_recovery(&format!("{key} edit · {}", view.footer), width)
+        }
+        _ => crate::footer::with_recovery(&view.footer, width),
+    };
     let footer = cut_to(&footer, usize::from(width));
     let hints = crate::chrome::hints(views, &footer, t::DIALOG_MUTED, theme.meta);
     put_line(buf, area.x, footer_y, &hints, width);
@@ -158,6 +182,18 @@ fn draw_review_inner(
     }
 }
 
+fn checkout_window(view: &ReviewView<'_>, height: u16) -> (usize, usize) {
+    let capacity = usize::from((height - 3) / 2).min(6);
+    let anchor = match view.focus {
+        ReviewFocus::Checkouts { index, .. } => Some(*index),
+        _ => view
+            .worktrees
+            .iter()
+            .position(|row| row.canonical.as_deref() == Some(view.folder)),
+    };
+    ((anchor.unwrap_or(0) + 1).saturating_sub(capacity), capacity)
+}
+
 /// Reserve a file list even when every reported checkout needs a warning row.
 fn draw_checkouts(
     view: &ReviewView<'_>,
@@ -171,13 +207,7 @@ fn draw_checkouts(
         _ => None,
     };
     let count = view.worktrees.len();
-    let capacity = usize::from((area.height - 3) / 2).min(6);
-    let anchor = selected.or_else(|| {
-        view.worktrees
-            .iter()
-            .position(|row| row.canonical.as_deref() == Some(view.folder))
-    });
-    let start = (anchor.unwrap_or(0) + 1).saturating_sub(capacity);
+    let (start, capacity) = checkout_window(view, area.height);
     let mut title = "Where the agent worked".to_owned();
     if count > capacity {
         title.push_str(&format!(" ({}–{} of {count})", start + 1, start + capacity));
@@ -730,6 +760,45 @@ fn draw_editor(
     }
 }
 
+/// Translate the review's scroll in screen lines into complete source rows.
+/// Use the same height budget as the diff panel, including its optional cut note.
+pub fn review_editor_offset(view: &ReviewView<'_>, theme: &ToolTheme, area: Rect) -> usize {
+    let DiffContent::Diff {
+        model,
+        scroll,
+        cut_note,
+        ..
+    } = &view.diff
+    else {
+        return 0;
+    };
+    if *scroll == 0 || area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        return 0;
+    }
+    let mut height = area.height - 4;
+    if area.height >= SPLIT_HEIGHT {
+        if *view.focus == ReviewFocus::List && !view.worktrees.is_empty() {
+            let (start, capacity) = checkout_window(view, height);
+            height -= 1;
+            for row in view.worktrees.iter().skip(start).take(capacity) {
+                height -= 1 + u16::from(row.canonical.is_none());
+            }
+        }
+        height -= height / 2;
+    } else if *view.focus != ReviewFocus::DiffOnly {
+        return 0;
+    }
+    let rows = height.saturating_sub(1 + u16::from(cut_note.is_some()));
+    let options = DiffRenderOptions {
+        width: area.width,
+        indent: 0,
+        max_rows: Some(*scroll + usize::from(rows)),
+        theme: theme.clone(),
+        color: false,
+    };
+    crate::diff_view::source_rows_above(model, &options, *scroll)
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::style::Color;
@@ -984,6 +1053,55 @@ mod tests {
             line(0)
         );
         assert!(line(1).contains("review: changes requested"), "{}", line(1));
+    }
+
+    #[test]
+    fn review_editor_hint_follows_rebindings_and_keeps_escape_visible() {
+        let state = state_with(vec![row("a", FileStatus::Modified)]);
+        let area = Rect::new(0, 0, 60, 18);
+        let (keys, notices) = KeyMap::from_entries(&std::collections::BTreeMap::from([(
+            "review_open_file".to_owned(),
+            vec!["f12".to_owned()],
+        )]));
+        assert!(notices.is_empty());
+        let mut buffer = Buffer::empty(area);
+        draw_editable_review(
+            &state.view(),
+            &ToolTheme::default(),
+            area,
+            &mut buffer,
+            &ViewStyles::default(),
+            &keys,
+        );
+        let hints = (0..area.width)
+            .map(|x| buffer[(x, area.bottom() - 1)].symbol())
+            .collect::<String>();
+        assert!(
+            hints.contains("F12 edit") && hints.contains("Esc close"),
+            "{hints}"
+        );
+        assert!(!screen(&state, 60, 18).last().unwrap().contains("edit"));
+    }
+
+    #[test]
+    fn review_editor_keeps_a_wrapped_addition_under_the_cursor() {
+        let mut state = state_with(vec![row("a", FileStatus::Modified)]);
+        state.update(ReviewInput::DiffLoaded {
+            path: "a".to_owned(),
+            scope: Scope::Uncommitted,
+            result: Ok(format!(
+                "@@ -10,3 +10,5 @@\n before\n+{}\n after\n+second\n trailing\n",
+                "x".repeat(120)
+            )),
+        });
+        state.update(ReviewInput::Key(ReviewKey::ShowDiff));
+        let area = Rect::new(0, 0, 60, 18);
+        for line in [11, 11, 11, 11, 13] {
+            let view = state.view();
+            let skipped = review_editor_offset(&view, &ToolTheme::default(), area);
+            assert_eq!(view.editor_file(skipped), Ok(("a", line)));
+            state.update(ReviewInput::Key(ReviewKey::Down));
+        }
     }
 
     #[test]

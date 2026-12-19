@@ -765,6 +765,20 @@ an automatic resend. Drafts survive a refusal. A successful earlier save leaves 
 place. Use Tab to switch tabs, `/` to filter, and Escape to close one layer. Editor letters remain
 literal text; confirmation cards accept only their confirm, cancel, and close actions.
 
+## Hand off a session to messaging
+
+Run `/handoff` to list enabled messaging platforms with a home channel on the current profile.
+Run `/handoff <platform>` to continue the open session in that platform's home channel. If
+Talaria cannot load the list, you can still type the platform name and let Hermes check it
+directly. Talaria refuses the request while a turn is running in the foreground.
+
+Talaria tells you up front that Hermes runs one summary turn on the destination platform.
+That turn uses tokens. While the handoff is pending, press Esc to ask Hermes to cancel it.
+Once the handoff is running, Esc stops Talaria from watching while Hermes continues the handoff.
+
+When the handoff completes, Talaria stays attached and shows the `talaria --resume <id>` command
+for reopening the session later.
+
 ## Providers
 
 `/providers` opens **All** for the connected Hermes profile. `/providers keys`,

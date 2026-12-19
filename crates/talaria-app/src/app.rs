@@ -1458,6 +1458,7 @@ pub struct AppState {
     pub connectors_open: bool,
     /// Profiles that have agreed to a connectors call in this process.
     pub connectors_consent: crate::connectors::ConnectorsConsent,
+    pub(crate) handoff: Option<Box<crate::handoff::Watch>>,
     connectors_service: Option<Arc<crate::connectors::ConnectorsService>>,
     connectors_generation: u64,
     connectors_profile: Option<String>,
@@ -1830,6 +1831,7 @@ impl AppState {
             connectors: talaria_core::connectors::ConnectorsState::new(),
             connectors_open: false,
             connectors_consent: crate::connectors::ConnectorsConsent::default(),
+            handoff: None,
             connectors_service: None,
             connectors_generation: 0,
             connectors_profile: None,
@@ -2199,7 +2201,7 @@ impl AppState {
         self.reclaim_generations.get(owner).copied().unwrap_or(0)
     }
 
-    fn next_op(&mut self) -> u64 {
+    pub(crate) fn next_op(&mut self) -> u64 {
         self.op_counter = self.op_counter.saturating_add(1);
         self.op_counter
     }
@@ -2498,6 +2500,7 @@ pub enum InterruptNotice {
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum AppMessage {
+    Handoff(Box<crate::handoff::Reply>),
     Kanban {
         board: String,
         input: talaria_core::kanban::KanbanInput,
@@ -2977,6 +2980,7 @@ pub enum SessionCleared {
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum AppEffect {
+    Handoff(crate::handoff::Work),
     FailureNotice {
         kind: ErrorKind,
         text: String,
@@ -4961,10 +4965,12 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     );
     // Check before processing input as well as after a switch. A change of profile can
     // arrive between the fresh read and its reply, before the new session is installed.
+    crate::handoff::clear_stale(state, state.connection_generation);
     let mut closed = close_stale_rules(state, disconnected);
     discard_stale_opinion(state, disconnected);
     let cards = choice::cards(state);
     let mut effects = update_message(state, message);
+    crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
     if let Some(text) = closed {
@@ -5053,7 +5059,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             !target.is_some_and(|id| !is_open_session(state, id))
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
-        AppMessage::Connectors { .. }
+        AppMessage::Handoff(_)
+        | AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
         | AppMessage::HivecodePlan(_)
@@ -5078,6 +5085,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         _ => true,
     };
     let mut effects = match message {
+        AppMessage::Handoff(reply) => crate::handoff::reply(state, &reply),
         AppMessage::Configure {
             generation,
             service,
@@ -8671,6 +8679,17 @@ fn local_effect(
             Err(notice) => vec![notice_lines(&notice)],
         };
     }
+    if action == LocalAction::Handoff {
+        if let Some(refusal) = session_busy(state) {
+            return refusal;
+        }
+        return crate::handoff::start(
+            state,
+            &argument,
+            turn_running(state),
+            state.connection_generation,
+        );
+    }
     if action == LocalAction::Verbose {
         use talaria_core::layout::{ToolVerbosity, parse_verbose_args};
         return match parse_verbose_args(&argument, state.layout.tool_verbosity) {
@@ -9875,6 +9894,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                         talaria_core::voice::client::Cutoff::Escape,
                     ),
                 );
+            }
+            if state.handoff.is_some() {
+                return crate::handoff::escape(state);
             }
             if state.double_esc.press(wall_ms(), eligible) && state.opened.is_some() {
                 rewind_input(
@@ -17249,7 +17271,7 @@ pub fn resume_history(cells: &[Cell], title: &str) -> Vec<String> {
 
 /// The commands that resume `session_id` after a quit, for the gateway this launch uses. On a
 /// remote gateway they name it and the folder it reported, not this machine's folder.
-fn resume_target(state: &AppState) -> crate::launch::ResumeTarget<'_> {
+pub(crate) fn resume_target(state: &AppState) -> crate::launch::ResumeTarget<'_> {
     crate::launch::ResumeTarget {
         profile: &state.profile,
         remote: state.remote_target.as_ref(),
@@ -22135,6 +22157,9 @@ fn apply<S: Screen>(
                     AppMessage::CommandDone { typed, outcome }
                 });
             }
+            AppEffect::Handoff(work) => {
+                crate::handoff::spawn(state, state.remote_gateway, work, executor.sender.clone());
+            }
             AppEffect::CheckToolProgress { request_id } => {
                 if let Some(commands) = &state.command_service {
                     commands.start_tool_progress_check(request_id);
@@ -25339,6 +25364,7 @@ async fn run_inner<S: Screen>(
     };
 
     drop(presence);
+    state.handoff = None;
     state.hosts.close();
     for (_, task) in std::mem::take(&mut state.profiles_ticks) {
         task.abort();

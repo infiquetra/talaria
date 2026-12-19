@@ -338,6 +338,7 @@ still interrupts the foreground turn and **Ctrl+Z** suspends Talaria.
 | Review top | Home, G | Go to the first item. | `review_top` |
 | Review bottom | End, Shift+G | Go to the last item. | `review_bottom` |
 | Review show diff | Enter | Show the selected file's diff in place of the list. | `review_show_diff` |
+| Review open file | E | Open the selected changed file in the editor at the next changed line and return to review. | `review_open_file` |
 | Review diff page up | PageUp | Scroll the diff up one page. | `review_diff_page_up` |
 | Review diff page down | PageDown | Scroll the diff down one page. | `review_diff_page_down` |
 | Review scope | Tab | Switch between the Uncommitted and Branch scopes. | `review_scope` |

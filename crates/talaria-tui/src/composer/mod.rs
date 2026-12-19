@@ -1108,6 +1108,7 @@ impl Composer {
             | Action::ReviewTop
             | Action::ReviewBottom
             | Action::ReviewShowDiff
+            | Action::ReviewOpenFile
             | Action::ReviewDiffPageUp
             | Action::ReviewDiffPageDown
             | Action::ReviewScope

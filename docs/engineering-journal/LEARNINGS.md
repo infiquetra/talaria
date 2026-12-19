@@ -16,6 +16,18 @@ socket's negotiated support again before writing.
 
 **Generalizable rule.** Scope pending work to both the owner of a counter and its value.
 
+## 2026-12-19 — A destination can claim a handoff while Escape is in flight
+
+**Evidence.** The [handoff cancellation test](../../crates/talaria-app/tests/integration/handoff.rs#L212)
+receives both a successful cancellation and a running handoff after the same pending notice.
+
+**Mechanism.** Hermes accepts `handoff.fail` only while the request is pending.
+The destination can claim it between the last status read and the cancellation.
+Talaria retires the outstanding poll and uses the gateway's reply to tell the user
+whether it cancelled the handoff or only stopped watching.
+
+**Generalizable rule.** Confirm cancellation from the write result before reporting it.
+
 ## 2026-12-19 — A simulated network delay can consume a pipelined request
 
 **Evidence.** The [hello handshake test](../../crates/hermes-client/tests/integration/handshake_hello.rs#L54)
@@ -42,6 +54,22 @@ saved script and staffing against the approved run before admitting agents.
 **Generalizable rule.** Bind approval to the inputs the child will use and
 check them again when it starts.
 
+## 2026-12-19 — Count a print turn once across live updates and its receipt
+
+**Evidence.** The [print tests](../../crates/talaria-app/tests/integration/headless_flow.rs#L297)
+resume a session with 1,000 prior tokens, including 700 cache reads. Two
+identical reports of 1,016 tokens and 706 cache reads mean ten new tokens.
+The [stream test](../../crates/talaria-app/tests/integration/headless_stream.rs#L435)
+spends one more on the next turn and interrupts only that generation.
+
+**Mechanism.** Live counters cover the session. A receipt covers one turn,
+but its cache reads can still cover the session. Talaria subtracts the
+starting counters and reconciles the receipt with the live reading before
+advancing the baseline. A receipt can prevent another submission even
+when it arrives too late to stop the turn.
+
+**Generalizable rule.** Establish the scope of every counter before combining live and final reports.
+
 ## 2026-12-19 — A turn can finish between redraws
 
 **Evidence.** The [live event test](../../crates/talaria-app/src/app.rs#L15686)
@@ -58,6 +86,21 @@ from `session.usage` describes this turn's output.
 
 **Generalizable rule.** Measure a turn at its event boundaries and count
 the underlying work before rendering can hide or combine it.
+
+## 2026-12-19 — A separate probe can mask a missing remote sign-in
+
+**Evidence.** The [live test regression](../../crates/hermes-client/tests/integration/live_remote.rs#L104)
+initially selected the configuration root's token store even with a saved
+`sign_in`. The [application](../../crates/talaria-app/src/remote_store.rs#L344)
+checks the gateway address inside the selected sign-in folder.
+
+**Mechanism.** The [listener probe](../../crates/hermes-client/examples/remote_probe.rs#L38)
+signs in separately and writes to the store the test used to select. Running
+the probe first hid the difference. The test now checks the saved binding and
+uses the probe store only when the remote has no sign-in record.
+
+**Generalizable rule.** Verify a release from the sign-in a user starts with,
+before running diagnostics that save their own credentials.
 
 ## 2026-12-19 — Classify workflow requests before expanding pasted text
 
@@ -100,6 +143,20 @@ access and detaches the empty session if cancellation arrived during creation.
 
 **Generalizable rule.** When skipping a local check, preserve any cancellation
 point between receiving a reply and sending the next request.
+
+## 2026-12-19 — Resolve Git paths from the checkout that listed them
+
+**Evidence.** The [subfolder test](../../crates/talaria-app/tests/integration/review_flow.rs#L212)
+opens a file from a session started below the checkout root. The
+[linked worktree test](../../crates/talaria-app/tests/integration/review_flow.rs#L270)
+opens the linked copy and rejects a symlink back into the main checkout.
+
+**Mechanism.** Git reports paths relative to the checkout root. The session
+folder can be deeper, and a linked worktree shares its repository with a
+different checkout. The editor reuses Git's verified review root, resolves
+the file there and checks the canonical path before passing it to the editor.
+
+**Generalizable rule.** Validate each file against the same root that produced its listing.
 
 ## 2026-12-19 — A file listing can arrive after switching checkouts
 

@@ -163,6 +163,7 @@ review_down = ["down", "j"]
 review_top = ["home", "g"]
 review_bottom = ["end", "shift+g"]
 review_show_diff = ["enter"]
+review_open_file = ["e"]
 review_diff_page_up = ["pageup"]
 review_diff_page_down = ["pagedown"]
 review_scope = ["tab"]
@@ -365,6 +366,7 @@ configure_open_next = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 configure_close = ["esc"]
 [editor]
 command = ""
+open_command = ""
 [history]
 save = true
 up_walk = "all"
@@ -761,6 +763,11 @@ commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all`
 `review_push` pushes the branch to `origin` (never forced, never the default branch) and
 `review_pull_request` opens a draft pull request with `gh`; `review_open_pr` opens it in the
 browser and `review_refresh` reloads. Esc backs out of the current editor or review.
+Press **E** (`review_open_file`) to open the selected file in your editor.
+The editor starts at the first added line at or below the top of the diff.
+Past the last addition, it starts at the first addition in the file. With no
+new line number available, Talaria uses line 1. Exit the editor to return to
+the review. Only local files inside the reviewed checkout can be opened.
 
 A key is modifiers (`ctrl`, `alt`, `shift`, `super`, each once) and one key joined by `+`, in any
 case: a character, `enter`, `esc`, `tab`, `backspace`, `delete`, `insert`, arrows, `home`, `end`,
@@ -1100,6 +1107,20 @@ The default block above is authoritative. Invalid values use the documented defa
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
 | `command` | string | empty | see the section above | empty |
+| `open_command` | string | empty | editor command with file and optional line arguments | `code --wait {file}` |
+
+`open_command` applies only to **E** in the changes screen. Leave it empty
+to use the same editor as Ctrl+G. For `vi`, `vim`, `nvim`, `nano`, `emacs`,
+`micro`, `hx` and `kak`, Talaria adds a line argument such as `+42` before
+the absolute file path. Other editors receive just the path after their
+configured arguments.
+
+To override this, set `open_command` to the complete command, for example
+`open_command = "code --wait {file}"`. Use `{file}` exactly
+once and optionally `{line}`, each as a separate argument. Talaria splits
+the command before inserting the path and line number and runs it directly
+without a shell. For a graphical editor, include its wait flag so Talaria
+resumes when you finish editing.
 
 ### `history`
 
