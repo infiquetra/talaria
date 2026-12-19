@@ -26,6 +26,19 @@ that child exits.
 
 **Generalizable rule.** Wait for the observable result of each operation before checking what changed.
 
+## 2026-12-19 — A detached workflow selects its gateway twice
+
+**Evidence.** The [detached workflow test](../../crates/talaria-cli/tests/integration/workflow_cli.rs#L80)
+starts a local run with a saved remote and checks the configured profile in
+the manifest and the completion record in the journal.
+
+**Mechanism.** The [runner](../../crates/talaria-workflow/src/runner/execute.rs#L1060)
+starts a new Talaria process. That process reads the saved remote again.
+The parent now forwards an explicit `--local` to the child. The profile
+selects a persona on the chosen gateway.
+
+**Generalizable rule.** Check the child's result when a launch option must survive detachment.
+
 ## 2026-12-16 — A hidden border still reserves space
 
 **Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)

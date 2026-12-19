@@ -1,6 +1,118 @@
 #[cfg(feature = "workflow-mock")]
 include!("workflow_cli_mock.rs");
 
+#[test]
+fn local_workflow_options_reach_list_run_and_generated_help() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".talaria");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[hermes]\ndefault_remote = 'work'\n",
+    )
+    .unwrap();
+    let invoke = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_talaria"))
+            .args(args)
+            .env("HOME", home.path())
+            .env("TALARIA_RUNS_DIR", home.path().join("runs"))
+            .env_remove("HERMES_HOME")
+            .output()
+            .unwrap()
+    };
+    let listed = invoke(&["workflow", "--local", "list", "--json"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "[]");
+    for args in [
+        &["workflow", "--help"][..],
+        &["workflow", "run", "--help"],
+        &["workflow", "skill", "status", "--help"],
+    ] {
+        let help = invoke(args);
+        assert!(help.status.success());
+        let text = String::from_utf8_lossy(&help.stdout);
+        assert!(
+            text.contains("--local") && text.contains("--profile"),
+            "{text}"
+        );
+    }
+    let remote = invoke(&["workflow", "--local", "--remote", "work", "list"]);
+    assert_eq!(remote.status.code(), Some(2));
+    let tree = talaria_cli::completions_cmd::completion_tree();
+    let workflow = tree.find_subcommand("workflow").unwrap();
+    assert!(
+        workflow
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("local"))
+    );
+    let page = invoke(&["completions", "man"]);
+    assert!(page.status.success());
+    let man = String::from_utf8_lossy(&page.stdout).replace("\\-", "-");
+    let (_, workflow) = man.split_once("\\fBtalaria workflow\\fR").unwrap();
+    assert!(workflow.lines().nth(1).unwrap().contains("--local"));
+}
+
+#[test]
+fn local_workflow_run_passes_the_group_profile_to_its_agents() {
+    let line = [
+        "workflow",
+        "--local",
+        "--profile",
+        "fixture",
+        "run",
+        "test.js",
+    ]
+    .map(str::to_owned);
+    let talaria_cli::workflow::WorkflowCommand::Run(run) =
+        talaria_cli::workflow::parse(&line).unwrap().command
+    else {
+        panic!("expected workflow run");
+    };
+    assert_eq!(run.profile, "fixture");
+}
+
+#[cfg(feature = "workflow-mock")]
+#[test]
+fn local_detached_run_keeps_its_target_and_configured_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".talaria");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[hermes]\ndefault_remote = 'work'\ndefault_profile = 'fixture'\n",
+    )
+    .unwrap();
+    let launched = output(
+        command(home.path(), "slow-wire.json")
+            .env_remove("HERMES_HOME")
+            .args([
+                "workflow",
+                "--local",
+                "run",
+                "--detach",
+                "--json",
+                "--runs-dir",
+            ])
+            .arg(home.path().join("runs"))
+            .arg(fixture("scripts/slow.js")),
+    );
+    assert!(launched.status.success(), "{}", text(&launched.stderr));
+    let row: Value = serde_json::from_slice(&launched.stdout).unwrap();
+    let folder = PathBuf::from(row["run_dir"].as_str().unwrap());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["profile"], "fixture");
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .any(|r| r["t"] == "run_finished" && r["outcome"] == "completed")
+    });
+}
+
 mod diagnostics {
     use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;

@@ -77,6 +77,7 @@ fn startup_profile_overrides_and_recovery_are_documented() {
         for term in [
             "default_profile",
             "--local",
+            "talaria workflow --local",
             "--profile default",
             "/profiles",
             "`D`",
