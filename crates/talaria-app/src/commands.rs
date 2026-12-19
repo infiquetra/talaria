@@ -219,7 +219,9 @@ impl CommandRunner {
             let Some(line) = parse_slash_line(&typed) else {
                 return CommandOutcome::Nothing;
             };
-            if line.name.is_empty() {
+            // An alias can re-enter the runner without going through the app's
+            // local command table. Never forward a handoff to slash.exec.
+            if line.name.is_empty() || line.name == "handoff" {
                 return CommandOutcome::Nothing;
             }
             match self.run_once(session_id, &typed, &line).await {

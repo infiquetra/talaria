@@ -1577,7 +1577,10 @@ fn composer_key_actions(
         ComposerOutcome::ExitRequested => vec![UserAction::Quit],
         _ => Vec::new(),
     };
-    if key.kind != KeyKind::Release && key.code == KeyCode::Esc {
+    // Leaving a Vim mode or clearing a pending operator consumes this Esc.
+    // An idle normal-mode Esc still reaches the handoff watcher.
+    let vim_consumed = composer.vim_enabled() && outcome == ComposerOutcome::Changed;
+    if key.kind != KeyKind::Release && key.code == KeyCode::Esc && !vim_consumed {
         actions.push(UserAction::Escape { eligible });
         // Two quick Esc bytes can arrive as one Esc with Alt held: count it twice.
         if eligible && key.mods.alt {
@@ -10882,6 +10885,39 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, UserAction::WorkflowAgentBack))
         );
+    }
+
+    #[test]
+    fn composer_escape_reaches_handoff_only_after_vim_finishes_with_it() {
+        use talaria_app::app::UserAction;
+
+        for command in ['i', 'v', 'd'] {
+            let mut composer = Composer::new(KeyMap::defaults());
+            composer.load("draft".into());
+            composer.set_vim_enabled(true);
+            let mut press = |code| {
+                composer_key_actions(
+                    &mut composer,
+                    Key::from(KeyEvent::new(code, KeyModifiers::NONE)),
+                    ComposerContext {
+                        turn_running: false,
+                    },
+                    Instant::now(),
+                )
+            };
+            press(KeyCode::Char(command));
+            let consumed = press(KeyCode::Esc);
+            assert!(
+                !consumed
+                    .iter()
+                    .any(|a| matches!(a, UserAction::Escape { .. })),
+                "Esc after {command} belongs to Vim"
+            );
+            assert!(matches!(
+                press(KeyCode::Esc).as_slice(),
+                [UserAction::Escape { eligible: false }]
+            ));
+        }
     }
 
     #[test]
