@@ -1,9 +1,12 @@
 # Talaria
 
 Talaria is a Rust terminal client for the Hermes agent gateway.
-It owns the terminal experience; Hermes owns agent execution and durable sessions.
+Work on a local or remote project, approve commands and see file changes
+alongside each reply. Hermes keeps your session when you close the terminal.
 
-The last Python release is v0.6.5, preserved at [python-final](https://github.com/infiquetra/talaria/tree/python-final).
+![Talaria shows Hermes changing beta to gamma in notes.txt and replying “done”](docs/images/answer-and-diff.svg)
+
+Talaria supports a range of Hermes versions. Run `talaria doctor` to check your connection.
 
 <!-- hermes-compat:start -->
 hermes: tested against v1.0.0 (2e0157dd)
@@ -12,84 +15,42 @@ hermes: tested against v1.0.0 (2e0157dd)
 
 ## Install
 
-Install: see [docs/install.md](docs/install.md) (Homebrew, release archives, or build from source).
+1. **Install Talaria.** On macOS or Linux, run `brew install infiquetra/talaria/talaria`
+   with Homebrew or [download a release archive](docs/install.md).
+2. **Connect to Hermes.** Run `talaria setup` to use an existing local installation,
+   install Hermes, or pair a [remote gateway](docs/remote-gateways.md#pair-and-connect).
+3. **Start a session.** Run `talaria` and type a prompt such as
+   `Explain how this project is organized`. Type `/help` for commands or `/quit` to leave.
 
-## Build and check
+Prompts can incur model charges. Talaria saves prompt history and full flight recordings
+locally by default. [Choose what to keep](docs/privacy.md).
 
-Install Rust through rustup; the exact toolchain and components are pinned in
-[rust-toolchain.toml](rust-toolchain.toml). A Rust installation without rustup ignores that file.
-Install `cargo-nextest` once with `cargo install cargo-nextest --locked`.
+## Why Talaria
 
-```bash
-cargo build --workspace
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo nextest run --workspace
-cargo test --workspace --doc
-cargo run -q -p talaria-cli -- --version
-```
+- [Pick up where you left off](docs/guide.md#your-first-session). Use `/resume` to find a session by title or preview its last reply.
+- [Switch gateways](docs/remote-gateways.md#manage-hosts-from-chat) with `/hosts`. Your previous session stays on its gateway.
+- [Watch several sessions](docs/guide.md#many-sessions-at-once) with `/fleet` on a local gateway. Press Alt+A to answer waiting requests in order.
+- [Inspect a subagent](docs/terminal-ui.md#subagent-activity) with Alt+S to see its assignment, model and latest activity.
+- [Review a Hyper workflow](docs/workflows/hyper.md) on a local gateway. Check assignments, dependencies and estimated cost before approving the run.
+- [Trace an error](docs/guide.md#when-something-goes-wrong) with the local flight recorder. Start with `talaria flight summary`.
 
-Install `cargo-llvm-cov` once with `cargo install cargo-llvm-cov --locked`.
-Line coverage must be at least 80% across the workspace. Generated source under
-`/generated/` is excluded; inline test code counts.
+## Coming from Claude Code or Codex
 
-```bash
-cargo llvm-cov nextest --workspace --ignore-filename-regex /generated/ --fail-under-lines 80
-```
-
-Run `tools/prepush.sh` for the complete local check; add `--bench` for benchmarks.
-[The nextest configuration](.config/nextest.toml) keeps `retries = 0`, serializes
-the two trybuild cases, and runs timing-sensitive cases without competing tests.
-Failures stay visible on their first attempt.
-
-Each crate collects ordinary integration suites in `tests/integration.rs`, with
-the original suites as modules under `tests/integration/`. Shared helpers and
-fixtures keep their existing paths. Named architecture, documentation, release
-and live targets remain standalone, as do suites that require a fresh process
-for signal handlers or cold syntax-highlighter state. Select a consolidated
-suite with its module name, for example:
-
-```bash
-cargo nextest run -p talaria-core -E 'test(/memory_fields::/)'
-```
-
-## Workspace
-
-```text
-crates/flight-recorder/   Local flight recording, redaction and retention
-crates/hermes-contract/   Generated protocol types and canonical events
-crates/hermes-client/     Gateway discovery, transport and request correlation
-crates/talaria-core/      Pure domain state and reducers
-crates/talaria-app/       Application services and effect execution
-crates/talaria-tui/       Terminal rendering, input and overlays
-crates/talaria-workflow/  Detached workflow runner
-crates/talaria-cli/       The talaria binary and command wiring
-tools/contract-gen/      Future contract generation tools
-tools/bench/             Future performance harness
-fixtures/frames/         Redacted frame fixtures
-```
-
-The domain crates never import terminal libraries. Dependency boundaries are checked
-by the layering tests. See [AGENTS.md](AGENTS.md) for contribution rules.
-Keep this public repository free of secrets and private operational context.
-No attribution lines belong in commits, PRs, code or generated documentation.
+| Task | In Talaria |
+| --- | --- |
+| Use project instructions | Hermes looks for instructions in the session’s workspace. It checks `AGENTS.md` before `CLAUDE.md`. |
+| Ask from a script | `talaria -p "Summarize the changes"` prints the answer and exits. |
+| Continue a session | Run `talaria -c` to reopen the latest session for this folder or Git repository. On a remote gateway, it opens the selected profile’s latest session unless you [specify a folder](docs/remote-gateways.md#remote-folders). |
+| Interrupt a turn | Tap Esc twice while Hermes is working, or press Ctrl+C once. |
+| Return to an earlier prompt | Use `/rewind`. With the default editor, two taps of Esc also open the picker when the session is idle and the prompt is empty. |
+| Mention a file | Type `@` and part of a filename to find it in the session’s workspace. |
 
 ## Read next
 
-- [Handoff](docs/handoff/2026-10-22-next-steps/README.md)
-- [Roadmap](docs/handoff/2026-10-22-next-steps/07-roadmap-and-work-units.md)
-- [Architecture](docs/handoff/2026-10-22-next-steps/05-architecture.md)
-- [Architecture decisions](platform-specs/04-architecture/adrs/)
-- [Changelog](CHANGELOG.md)
-- [License](LICENSE)
+- [Guide](docs/guide.md) · [Keybindings](docs/keybindings.md) · [Configuration](docs/configuration.md)
+- [Remote gateways](docs/remote-gateways.md) · [Print mode in scripts](docs/print-mode-in-scripts.md)
+- [How Hermes signals reach Talaria](docs/hermes-signals.md) · [Running Talaria as a Herdr seat](docs/herdr-seat.md)
+- [Privacy and data](docs/privacy.md) · [Report a security vulnerability](SECURITY.md)
+- [Migrating from 0.6.5](docs/migrating-from-0.6.5.md) · [Changelog](CHANGELOG.md) · [License](LICENSE)
 
-- [Guide](docs/guide.md)
-- [Hyper workflows](docs/workflows/hyper.md)
-- [How Hermes signals reach Talaria](docs/hermes-signals.md)
-- [Running Talaria as a Herdr seat](docs/herdr-seat.md)
-- [Keybindings](docs/keybindings.md)
-- [Configuration](docs/configuration.md)
-- [Remote gateways](docs/remote-gateways.md)
-- [Privacy and data](docs/privacy.md)
-- [Report a security vulnerability](SECURITY.md)
-- [Migrating from 0.6.5](docs/migrating-from-0.6.5.md)
+To build Talaria or run the tests, see [Contributing](CONTRIBUTING.md).

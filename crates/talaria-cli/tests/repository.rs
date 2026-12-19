@@ -420,6 +420,7 @@ const CHECKED_PLACES: &[&str] = &[
     ".github/actions",
     "Cargo.toml",
     "README.md",
+    "CONTRIBUTING.md",
     "SECURITY.md",
     "docs/privacy.md",
     "CHANGELOG.md",
