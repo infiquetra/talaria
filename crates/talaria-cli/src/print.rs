@@ -15,9 +15,9 @@ use talaria_app::headless::{OutputFormat, PrintOptions};
 
 use crate::args::Cli;
 
-/// Run one headless turn, write its output, and return the exit code.
-pub fn run_print(cli: &Cli, started: Instant) -> u8 {
-    run_print_inner(cli, started, None)
+/// Run the prompt using the same schema document checked before discovery.
+pub fn run_print(cli: &Cli, started: Instant, schema: Option<serde_json::Value>) -> u8 {
+    run_print_inner(cli, started, schema, None)
 }
 
 /// Validate print arguments and prompt input first, then emit a missing-target exit-4 result in
@@ -26,6 +26,7 @@ pub fn run_print_missing_target(cli: &Cli, started: Instant, what: &str, next_st
     run_print_inner(
         cli,
         started,
+        None,
         Some(LaunchFailure {
             what: what.to_owned(),
             next_step: next_step.to_owned(),
@@ -34,7 +35,12 @@ pub fn run_print_missing_target(cli: &Cli, started: Instant, what: &str, next_st
     )
 }
 
-fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFailure>) -> u8 {
+fn run_print_inner(
+    cli: &Cli,
+    started: Instant,
+    schema: Option<serde_json::Value>,
+    missing_target: Option<LaunchFailure>,
+) -> u8 {
     if let Err(error) = crate::args::validate_print_options(cli) {
         return usage(&error.what, &error.next_step);
     }
@@ -50,6 +56,8 @@ fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFai
             .as_ref()
             .and_then(|s| s.parse::<u64>().ok())
             .map(Duration::from_secs),
+        json_schema: schema,
+        no_correction: cli.no_correction,
     };
     if cli.input_format.as_deref() == Some("stream-json") && io::stdin().is_terminal() {
         return usage(
