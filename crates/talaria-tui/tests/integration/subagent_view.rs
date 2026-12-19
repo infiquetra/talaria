@@ -192,6 +192,279 @@ fn header(spawning: Spawning) -> PanelHeader {
     }
 }
 
+#[test]
+fn stored_transcript_is_read_only_and_draws_only_visible_tool_details() {
+    use crate::view_colours_support::{at_text, full_file, resolve, text};
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_app::subagents::SubagentAction;
+    use talaria_core::subagents::transcript::Transcript;
+
+    let mut transcript = Transcript::new("local-test", "worker");
+    let _ = transcript.request(1);
+    transcript.accept(1, serde_json::from_value(json!({
+        "session_id":"local-test", "subagent_id":"worker", "available":true,
+        "reset":true, "next_cursor":"before",
+        "rows":[
+            {"role":"user", "row_kind":"message", "text":"Inspect\u{1b} the files"},
+            {"role":"tool", "row_kind":"message", "name":"read_file", "truncated":true,
+             "args":{"path":"notes.txt"}, "content":"first result\nsecond\u{7} line\u{202e}"},
+            {"role":"system", "row_kind":"compaction","text":"Earlier summary","compacted_messages":12},
+            {"role":"assistant", "row_kind":"message", "text":"Ready"}
+        ]
+    })).unwrap());
+    let resolved = resolve(Some(&full_file()));
+    let area = Rect::new(0, 0, 80, 16);
+    let draw = |panel: &mut AgentsPanel| {
+        let mut buf = Buffer::empty(area);
+        panel.draw_transcript(&transcript, area, &mut buf, &resolved.theme.views);
+        assert_eq!(
+            at_text(&buf, "Transcript").fg,
+            resolved.elements["agents.header"].fg.unwrap()
+        );
+        assert_eq!(
+            at_text(&buf, "Esc").fg,
+            resolved.elements["dialog.key"].fg.unwrap()
+        );
+        assert_eq!(
+            at_text(&buf, "Earlier summary").fg,
+            resolved.elements["list.row"].fg.unwrap()
+        );
+        assert_eq!(
+            at_text(&buf, "Compaction").fg,
+            resolved.elements["list.divider"].fg.unwrap()
+        );
+        assert!(
+            buf.content
+                .iter()
+                .all(|cell| cell.bg != ratatui::style::Color::Reset)
+        );
+        let output = text(&buf).join("\n");
+        assert!(
+            !output.contains(['\u{1b}', '\u{7}', '\u{202e}']),
+            "{output}"
+        );
+        output
+    };
+    let mut panel = AgentsPanel::new(key());
+    let first = draw(&mut panel);
+    assert!(
+        first.contains("Inspect") && first.contains("read_file"),
+        "{first}"
+    );
+    assert!(first.contains("truncated") && first.contains("Compaction") && first.contains("12"));
+    assert!(first.contains("Earlier summary") && first.contains("Ready"));
+    assert!(!first.contains("first result") && !first.contains("notes.txt"));
+    for blocked in [
+        Action::AgentsPause,
+        Action::AgentsStop,
+        Action::AgentsStopAll,
+        Action::AgentsSteer,
+        Action::AgentsOpenInPane,
+        Action::AgentsNextSession,
+    ] {
+        assert_eq!(panel.handle_transcript(blocked, &transcript, area), None);
+    }
+    assert_eq!(
+        panel.handle_transcript(Action::AgentsUp, &transcript, area),
+        Some(SubagentAction::OlderTranscript)
+    );
+    panel.handle_transcript(Action::AgentsDown, &transcript, area);
+    panel.handle_transcript(Action::AgentsTail, &transcript, area);
+    let expanded = draw(&mut panel);
+    assert!(
+        expanded.contains("first result")
+            && expanded.contains("second")
+            && expanded.contains("notes.txt"),
+        "{expanded}"
+    );
+    panel.handle_transcript(Action::AgentsTail, &transcript, area);
+    assert!(!draw(&mut panel).contains("first result"));
+    assert_eq!(
+        panel.handle_transcript(Action::AgentsBack, &transcript, area),
+        Some(SubagentAction::CloseTranscript)
+    );
+}
+
+#[test]
+fn stored_transcript_pages_long_entries_and_clears_expansion_on_reset() {
+    use crate::view_colours_support::{inputs, text};
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+    use talaria_core::subagents::transcript::Transcript;
+    use talaria_tui::theme::{ColorDepth, DepthSource, resolve_with_theme_file};
+
+    let mut transcript = Transcript::new("local-test", "worker");
+    let mut panel = AgentsPanel::new(key());
+    let plain = resolve_with_theme_file(&inputs((ColorDepth::None, DepthSource::Config)), None);
+    let area = Rect::new(0, 0, 60, 10);
+    let draw = |panel: &mut AgentsPanel, transcript: &Transcript| {
+        let mut buf = Buffer::empty(area);
+        panel.draw_transcript(transcript, area, &mut buf, &plain.theme.views);
+        assert!(
+            buf.content
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+        );
+        text(&buf).join("\n")
+    };
+    let page = |output: &str| {
+        serde_json::from_value(json!({
+            "session_id":"local-test", "subagent_id":"worker", "available":true,
+            "reset":true, "next_cursor":"cursor",
+            "rows":[{"role":"tool","name":"patch","row_kind":"message","content":output}]
+        }))
+        .unwrap()
+    };
+    let _ = transcript.request(1);
+    let content = (0..20_000)
+        .map(|n| format!("line {n:05}\n"))
+        .collect::<String>();
+    transcript.accept(1, page(&content));
+    assert!(!draw(&mut panel, &transcript).contains("line 00000"));
+    panel.handle_transcript(Action::AgentsTail, &transcript, area);
+    let first = draw(&mut panel, &transcript);
+    assert!(first.contains("line 00000") && !first.contains("line 00010"));
+    panel.handle_transcript(Action::AgentsPageDown, &transcript, area);
+    let next = draw(&mut panel, &transcript);
+    assert!(
+        !next.contains("line 00000") && next.contains("line 00010"),
+        "{next}"
+    );
+    panel.handle_transcript(Action::AgentsPageUp, &transcript, area);
+    assert_eq!(draw(&mut panel, &transcript), first);
+    let _ = transcript.request(2);
+    transcript.accept(2, page("replacement"));
+    let reset = draw(&mut panel, &transcript);
+    assert!(!reset.contains("replacement") && !reset.contains("line 00000"));
+    panel.handle_transcript(Action::AgentsTail, &transcript, area);
+    assert!(draw(&mut panel, &transcript).contains("replacement"));
+}
+
+#[test]
+fn stored_transcript_walks_older_pages_in_order_and_keeps_the_last_screen() {
+    use crate::view_colours_support::{resolve, text};
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_app::subagents::SubagentAction;
+    use talaria_core::subagents::transcript::Transcript;
+
+    let area = Rect::new(0, 0, 24, 6);
+    let theme = resolve(None);
+    let draw = |panel: &mut AgentsPanel, transcript: &Transcript| {
+        let mut buf = Buffer::empty(area);
+        panel.draw_transcript(transcript, area, &mut buf, &theme.theme.views);
+        text(&buf).join("\n")
+    };
+    let page = |rows, cursor: Option<&str>| {
+        serde_json::from_value(json!({
+            "session_id":"local-test", "subagent_id":"worker", "available":true,
+            "reset":false, "next_cursor":cursor, "rows":rows
+        }))
+        .unwrap()
+    };
+    let mut panel = AgentsPanel::new(key());
+    let mut transcript = Transcript::new("local-test", "worker");
+    transcript.request(1).unwrap();
+    transcript.accept(
+        1,
+        page(
+            json!([
+                {"role":"assistant", "row_kind":"message", "text":format!("{}end", "界".repeat(46))}
+            ]),
+            Some("older"),
+        ),
+    );
+    let first = draw(&mut panel, &transcript);
+    assert!(!first.contains("end"));
+    panel.handle_transcript(Action::AgentsPageDown, &transcript, area);
+    let last = draw(&mut panel, &transcript);
+    assert!(last.contains("end"));
+    panel.handle_transcript(Action::AgentsPageDown, &transcript, area);
+    assert_eq!(draw(&mut panel, &transcript), last);
+    panel.handle_transcript(Action::AgentsPageUp, &transcript, area);
+    assert_eq!(draw(&mut panel, &transcript), first);
+    assert_eq!(
+        panel.handle_transcript(Action::AgentsUp, &transcript, area),
+        Some(SubagentAction::OlderTranscript)
+    );
+    assert_eq!(
+        transcript.request(2).unwrap().cursor.as_deref(),
+        Some("older")
+    );
+    assert!(draw(&mut panel, &transcript).contains("Loading"));
+    transcript.accept(
+        2,
+        page(
+            json!([
+                {"role":"user", "row_kind":"message", "text":"oldest"},
+                {"role":"assistant", "row_kind":"message", "text":"middle"}
+            ]),
+            None,
+        ),
+    );
+    assert!(draw(&mut panel, &transcript).contains("middle"));
+    panel.handle_transcript(Action::AgentsUp, &transcript, area);
+    let earliest = draw(&mut panel, &transcript);
+    assert!(earliest.find("oldest").unwrap() < earliest.find("middle").unwrap());
+    assert_eq!(
+        panel.handle_transcript(Action::AgentsUp, &transcript, area),
+        None
+    );
+}
+
+#[test]
+fn stored_transcript_selects_a_retired_child_without_restoring_controls() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use talaria_app::subagents::SubagentAction;
+    use talaria_tui::keys::{Key, KeyContext};
+
+    let mut tree = SubagentTree::new();
+    for n in 0..1_000 {
+        let id = format!("agent-{n}");
+        let done = with(
+            payload(&id, &format!("Review {n}")),
+            "status",
+            json!("completed"),
+        );
+        apply(&mut tree, "subagent.complete", done, n);
+        assert_eq!(tree.take_finished_batches().len(), 1);
+        assert!(tree.prune_finished());
+    }
+    assert!(tree.rows_in_order().is_empty());
+    assert_eq!(tree.recent_completion_count(), 32);
+    let mut panel = AgentsPanel::new(key());
+    let render = |panel: &AgentsPanel| {
+        texts(&panel.render(
+            &tree,
+            &header(Spawning::Unknown),
+            None,
+            80,
+            16,
+            clock_ms(1_001),
+        ))
+        .join("\n")
+    };
+    assert!(!render(&panel).contains("Review 999"));
+    panel.set_transcripts(true);
+    let list = render(&panel);
+    assert!(
+        list.contains("Review 999") && list.contains("transcript"),
+        "{list}"
+    );
+    let t = Key::from(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+    let action = KeyMap::defaults()
+        .resolve_in(&t, KeyContext::Agents)
+        .unwrap();
+    assert_eq!(
+        panel.handle(action, &tree),
+        Some(SubagentAction::OpenTranscript("agent-999".into()))
+    );
+    assert_eq!(panel.handle(Action::AgentsStop, &tree), None);
+    panel.handle(Action::AgentsBottom, &tree);
+    assert_eq!(
+        panel.handle(action, &tree),
+        Some(SubagentAction::OpenTranscript("agent-968".into()))
+    );
+}
+
 fn on_with_caps() -> Spawning {
     Spawning::On(Some(Caps {
         max_spawn_depth: 1,

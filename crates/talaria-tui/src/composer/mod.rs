@@ -1048,6 +1048,7 @@ impl Composer {
             | Action::AgentsUp
             | Action::AgentsDown
             | Action::AgentsTail
+            | Action::AgentsTranscript
             | Action::AgentsDetail
             | Action::AgentsBack
             | Action::AgentsClose

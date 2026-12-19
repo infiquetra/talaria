@@ -1070,6 +1070,8 @@ pub enum Action {
     AgentsDown,
     /// Open the tail view for the selected row.
     AgentsTail,
+    /// Open the stored transcript for the selected row.
+    AgentsTranscript,
     /// Open the detail view for the selected row.
     AgentsDetail,
     /// Back to the list, or close the panel from the list.
@@ -1265,7 +1267,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 234] = [
+    pub const ALL: [Self; 235] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1406,6 +1408,7 @@ impl Action {
         Self::AgentsUp,
         Self::AgentsDown,
         Self::AgentsTail,
+        Self::AgentsTranscript,
         Self::AgentsDetail,
         Self::AgentsBack,
         Self::AgentsClose,
@@ -1647,6 +1650,7 @@ impl Action {
             Self::AgentsUp => "agents_up",
             Self::AgentsDown => "agents_down",
             Self::AgentsTail => "agents_tail",
+            Self::AgentsTranscript => "agents_transcript",
             Self::AgentsDetail => "agents_detail",
             Self::AgentsBack => "agents_back",
             Self::AgentsClose => "agents_close",
@@ -1913,6 +1917,7 @@ impl Action {
             Self::AgentsUp => "Move the selection up.",
             Self::AgentsDown => "Move the selection down.",
             Self::AgentsTail => "Open the tail view for the selected row.",
+            Self::AgentsTranscript => "Open the stored transcript for the selected row.",
             Self::AgentsDetail => "Open the detail view for the selected row.",
             Self::AgentsBack => "Return to the previous view.",
             Self::AgentsClose => "Close this view.",
@@ -2181,6 +2186,7 @@ impl Action {
             Self::AgentsUp
             | Self::AgentsDown
             | Self::AgentsTail
+            | Self::AgentsTranscript
             | Self::AgentsDetail
             | Self::AgentsBack
             | Self::AgentsClose
@@ -2421,6 +2427,7 @@ impl Action {
             Self::AgentsUp => &["up", "k"],
             Self::AgentsDown => &["down", "j"],
             Self::AgentsTail => &["enter"],
+            Self::AgentsTranscript => &["t"],
             Self::AgentsDetail => &["d", "right"],
             Self::AgentsBack => &["esc", "left"],
             Self::AgentsClose => &["q"],
@@ -3756,7 +3763,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 234);
+        assert_eq!(Action::ALL.len(), 235);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3930,6 +3937,7 @@ mod tests {
                 Action::AgentsUp
                 | Action::AgentsDown
                 | Action::AgentsTail
+                | Action::AgentsTranscript
                 | Action::AgentsDetail
                 | Action::AgentsBack
                 | Action::AgentsClose
@@ -4128,6 +4136,7 @@ mod tests {
                 Action::AgentsUp
                 | Action::AgentsDown
                 | Action::AgentsTail
+                | Action::AgentsTranscript
                 | Action::AgentsDetail
                 | Action::AgentsBack
                 | Action::AgentsClose
@@ -4248,6 +4257,7 @@ mod tests {
             (Action::AgentsUp, vec!["Up", "K"]),
             (Action::AgentsDown, vec!["Down", "J"]),
             (Action::AgentsTail, vec!["Enter"]),
+            (Action::AgentsTranscript, vec!["T"]),
             (Action::AgentsDetail, vec!["D", "Right"]),
             (Action::AgentsBack, vec!["Esc", "Left"]),
             (Action::AgentsClose, vec!["Q"]),
@@ -4415,7 +4425,29 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 234);
+        assert_eq!(Action::ALL.len(), 235);
+    }
+
+    #[test]
+    fn agents_transcript_is_configurable_in_the_agents_panel() {
+        let action = Action::from_config_name("agents_transcript").expect("transcript action");
+        let default = KeyChord::parse("t", KeyContext::Agents).unwrap().to_key();
+        let tail = KeyChord::parse("enter", KeyContext::Agents)
+            .unwrap()
+            .to_key();
+        let map = KeyMap::defaults();
+        assert_eq!(map.resolve_in(&default, KeyContext::Agents), Some(action));
+        assert_eq!(map.resolve_in(&default, KeyContext::Composer), None);
+        assert_eq!(
+            map.resolve_in(&tail, KeyContext::Agents),
+            Some(Action::AgentsTail)
+        );
+
+        let (map, notices) = KeyMap::from_entries(&entries(&[("agents_transcript", &["f12"])]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let custom = KeyChord::parse("f12", KeyContext::Agents).unwrap().to_key();
+        assert_eq!(map.resolve_in(&default, KeyContext::Agents), None);
+        assert_eq!(map.resolve_in(&custom, KeyContext::Agents), Some(action));
     }
 
     #[test]

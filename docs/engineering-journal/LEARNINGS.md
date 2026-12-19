@@ -162,6 +162,23 @@ selects a persona on the chosen gateway.
 
 **Generalizable rule.** Check the child's result when a launch option must survive detachment.
 
+## 2026-12-19 — The latest transcript page still reads oldest first
+
+**Evidence.** The [paging tests](../../crates/talaria-core/src/subagents/transcript.rs#L132)
+follow a cursor back through two pages and replay a reset. The
+[gateway test](../../crates/talaria-app/tests/integration/subagent_wire.rs#L275)
+delivers an earlier reply after the reader switches children.
+
+**Mechanism.** Hermes selects the latest messages and returns each page in
+chronological order. Numbering rows from the newest end lets the reader
+append older pages without moving the selected tool call. A reset already
+includes a replacement page. It invalidates the old row positions and cursor.
+The parent attachment and request number distinguish a reopened reader
+even when the child has the same name.
+
+**Generalizable rule.** Check page order and row order separately, and
+scope a cursor to the view that requested it.
+
 ## 2026-12-19 — Settings aliases need the same history protection
 
 **Evidence.** The [command test](../../crates/talaria-app/tests/integration/commands_mock.rs#L84)

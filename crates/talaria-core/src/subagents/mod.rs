@@ -8,6 +8,7 @@ pub mod batch;
 pub mod command;
 pub mod event;
 pub mod row;
+pub mod transcript;
 pub mod tree;
 
 pub use batch::FinishedBatch;
