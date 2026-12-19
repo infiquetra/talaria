@@ -66,6 +66,15 @@ pub fn plan_headless(
     request_id: String,
     describe: &RuntimeDescribeResult,
 ) -> Result<SessionRequest, HeadlessStartError> {
+    plan_on(launch, None, request_id, describe)
+}
+
+pub(crate) fn plan_on(
+    launch: &Launch,
+    remote: Option<&crate::launch::RemoteTarget>,
+    request_id: String,
+    describe: &RuntimeDescribeResult,
+) -> Result<SessionRequest, HeadlessStartError> {
     if launch.mode == crate::launch::StartMode::New
         && !describe
             .session_create
@@ -75,8 +84,11 @@ pub fn plan_headless(
     {
         return Err(HeadlessStartError::OneshotMissing);
     }
-    let mut request = crate::launch::plan(launch, request_id, describe)
-        .map_err(|error| HeadlessStartError::Plan(error.into()))?;
+    let mut request = match remote {
+        Some(remote) => crate::launch::plan_remote(launch, remote, request_id, describe),
+        None => crate::launch::plan(launch, request_id, describe),
+    }
+    .map_err(|error| HeadlessStartError::Plan(error.into()))?;
     if let SessionRequest::New(session) = &mut request {
         session.source = ONESHOT_SOURCE.to_string();
     }

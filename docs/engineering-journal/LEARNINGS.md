@@ -17,6 +17,20 @@ uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
 
+## 2026-12-19 — Remote background launches still need a cancellation check
+
+**Evidence.** The [remote launch test](../../crates/talaria-app/tests/integration/headless_flow.rs#L31)
+held the reply to `session.create`, cancelled the launch and released the reply.
+The first implementation submitted the prompt and reported `launched`.
+
+**Mechanism.** The local folder check also gives the launcher a chance to handle
+cancellation before it marks the prompt sent. Remote paths belong to Hermes.
+The launcher keeps that step, accepts the gateway's folder without local file
+access and detaches the empty session if cancellation arrived during creation.
+
+**Generalizable rule.** When skipping a local check, preserve any cancellation
+point between receiving a reply and sending the next request.
+
 ## 2026-12-19 — A file listing can arrive after switching checkouts
 
 **Evidence.** The [checkout switch test](../../crates/talaria-app/tests/integration/review_locate.rs#L174)
@@ -104,6 +118,19 @@ file, then refreshes after publication. The row keeps the runner’s parked coun
 
 **Generalizable rule.** Check whether an operator action is still available
 separately from whether the work has finished.
+
+## 2026-12-19 — A footer note can contain shortcut separators
+
+**Evidence.** The [rewind](../../crates/talaria-tui/tests/integration/rewind_render.rs#L132)
+and [theme](../../crates/talaria-tui/tests/integration/view_chrome.rs#L7) tests
+both found the key color on the first letter of `checkpoints` at column 37.
+
+**Mechanism.** Rewind joins the checkpoint note to the shortcuts with the same
+dot that separates two shortcuts. A reason for unavailable checkpoints can
+contain more dots, and a narrow terminal can show only `chec…`. Splitting at
+the end of the known shortcut list keeps the whole note in the muted style.
+
+**Generalizable rule.** Separate shortcuts from prose before clipping or styling the footer.
 
 ## 2026-12-19 — A detached workflow selects its gateway twice
 

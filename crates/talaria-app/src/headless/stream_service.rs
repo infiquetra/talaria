@@ -7,6 +7,8 @@ use std::time::Instant;
 use hermes_client::liveness::LinkEvent;
 use tokio::sync::mpsc::Receiver;
 
+use crate::connection::{ConnectionService, OpenConnection};
+use crate::failure::LaunchFailure;
 use crate::headless::PrintOptions;
 use crate::headless::output::{render_json, render_stderr};
 use crate::headless::run::{
@@ -39,8 +41,16 @@ pub async fn run_stream<W: Write + Send>(
     timings: HeadlessTimings,
     out: W,
 ) -> u8 {
-    run(
-        launch, options, source, home, started, stops, timings, out, None,
+    run_stream_with(
+        launch,
+        options,
+        source,
+        async |recorder| ConnectionService::open(launch, home, recorder).await,
+        started,
+        stops,
+        timings,
+        out,
+        None,
     )
     .await
 }
@@ -58,11 +68,11 @@ pub async fn run_stream_with_observer<W: Write + Send>(
     out: W,
     observer: ObservedHook,
 ) -> u8 {
-    run(
+    run_stream_with(
         launch,
         options,
         source,
-        home,
+        async |recorder| ConnectionService::open(launch, home, recorder).await,
         started,
         stops,
         timings,
@@ -150,11 +160,11 @@ fn stop_for_closed(engine: &mut Engine, stop: &mut Option<StopCause>, active: bo
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run<W: Write + Send>(
+pub async fn run_stream_with<W: Write + Send>(
     launch: &Launch,
     _options: &PrintOptions,
     source: StreamSource,
-    home: &Path,
+    connect: impl AsyncFnOnce(Option<hermes_client::Recorder>) -> Result<OpenConnection, LaunchFailure>,
     started: Instant,
     mut stops: Receiver<StopCause>,
     timings: HeadlessTimings,
@@ -176,7 +186,7 @@ async fn run<W: Write + Send>(
         StreamSource::Lines(reader) => (InputFormat::StreamJson, Some(reader.items), None, true),
     };
     let (mut engine, mut stops_open) =
-        match open_engine(launch, None, home, &mut stops, timings).await {
+        match open_engine(launch, None, connect, &mut stops, timings).await {
             Ok(opened) => opened,
             Err(result) => {
                 let result = timed(*result, started);
@@ -323,7 +333,9 @@ async fn run<W: Write + Send>(
                 InputItem::Record(InputRecord::User { text }) => {
                     turn = turn.saturating_add(1);
                     engine.turn = u64::from(turn);
+                    let remote_name = engine.machine.remote_name.take();
                     engine.machine = HeadlessRun::new(text);
+                    engine.machine.remote_name = remote_name;
                     active = true;
                     can_detach = false;
                     projector = StreamProjector::new(turn);

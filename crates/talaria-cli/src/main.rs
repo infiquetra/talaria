@@ -100,6 +100,62 @@ fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
     });
 }
 
+/// Validate both local and remote options before discovery, sign-in or a connection.
+fn validate_launch(
+    cli: &talaria_cli::args::Cli,
+    remote: Option<&str>,
+) -> Result<talaria_app::launch::Launch, talaria_app::failure::LaunchFailure> {
+    use talaria_app::failure::LaunchFailure;
+    let usage = |what: String, next_step: &str| LaunchFailure {
+        what,
+        next_step: next_step.into(),
+        exit_code: 2,
+    };
+    if let Some(name) = remote {
+        hermes_client::remote::RemoteName::parse(name)
+            .map_err(|e| usage(e.to_string(), "Run talaria remote list."))?;
+        if cli.worktree || cli.name.is_some() {
+            if cli.remote.is_some() && cli.worktree && !cli.bg && !cli.print {
+                return Err(usage(
+                    talaria_cli::args::WORKTREE_WITH_REMOTE.into(),
+                    "Run talaria --help.",
+                ));
+            }
+            let selected = if cli.remote.is_some() {
+                format!("--remote {name}")
+            } else {
+                format!("[hermes] default_remote = \"{name}\"")
+            };
+            return Err(usage(
+                format!("--worktree (-w) and --name require a local gateway ({selected})."),
+                "Pass --local or set HERMES_HOME to use local Hermes.",
+            ));
+        }
+        if cli.continue_session && (cli.print || cli.bg) {
+            return Err(usage(
+                "-c selects a local folder and cannot be used with remote -p or --bg.".into(),
+                "Use -p --resume <id> for an existing remote session, or omit -c for a new session.",
+            ));
+        }
+    }
+    talaria_cli::args::validate_print_options(cli)
+        .map_err(|error| usage(error.what, &error.next_step))?;
+    if cli.print
+        && cli.input_format.as_deref() == Some("stream-json")
+        && std::io::stdin().is_terminal()
+    {
+        return Err(usage(
+            "--input-format stream-json reads standard input, which is a terminal.".into(),
+            "pipe JSON lines into talaria, or use --input-format text.",
+        ));
+    }
+    let mut checked = cli.clone();
+    if remote.is_some() {
+        checked.cwd = None;
+    }
+    checked.into_launch().map_err(Into::into)
+}
+
 fn dispatch(
     args: Vec<String>,
     group: Option<&'static str>,
@@ -181,45 +237,22 @@ fn dispatch(
                 &cli,
                 talaria_cli::setup_cmd::has_hermes_home_env(),
             );
-            if cli.remote.is_some() {
-                // An interactive worktree launch is refused by name; with `--bg` or `-p` the
-                // remote launch's own refusal of print and background commands answers.
-                if cli.worktree && !cli.bg && !cli.print {
-                    eprint!(
-                        "talaria: {}\nNext step: Run talaria --help.\n",
-                        talaria_cli::args::WORKTREE_WITH_REMOTE
-                    );
-                    return ExitCode::from(2);
-                }
-                return talaria_cli::remote::attach(cli);
-            }
-            if let Err(error) = talaria_cli::args::validate_print_options(&cli) {
-                eprint!("talaria: {}\nNext step: {}\n", error.what, error.next_step);
-                return ExitCode::from(2);
-            }
-            if cli.print
-                && cli.input_format.as_deref() == Some("stream-json")
-                && std::io::stdin().is_terminal()
-            {
-                eprint!(
-                    "talaria: --input-format stream-json reads standard input, which is a terminal.\nNext step: pipe JSON lines into talaria, or use --input-format text.\n"
-                );
-                return ExitCode::from(2);
-            }
-            // `--cwd` waits for the target: a remote launch takes it, a local one refuses it.
-            let mut checked = cli.clone();
-            checked.cwd = None;
-            let validated_launch = match checked.into_launch() {
+            let remote = cli
+                .remote
+                .as_deref()
+                .or_else(|| hermes.default_remote.as_deref().filter(|_| !explicit_local));
+            let validated_launch = match validate_launch(&cli, remote) {
                 Ok(launch) => launch,
-                Err(error) => {
-                    let failure = talaria_app::failure::LaunchFailure::from(error);
+                Err(failure) => {
                     eprint!("{}", failure.render());
                     return ExitCode::from(failure.exit_code);
                 }
             };
             let interactive_mode = !cli.print && !cli.bg && !cli.worktree && cli.name.is_none();
             let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-            let target = if interactive_mode
+            let target = if let Some(name) = cli.remote.clone() {
+                TargetResolution::Remote(name)
+            } else if interactive_mode
                 && interactive_tty
                 && cli.no_ensure
                 && (explicit_local || hermes.default_remote.is_none())
@@ -233,14 +266,10 @@ fn dispatch(
             };
             match target {
                 TargetResolution::Remote(remote_name) => {
-                    if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
-                        eprintln!(
-                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print, background and worktree commands require a local Hermes gateway.\nNext step: pass --local or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
-                        );
-                        return ExitCode::from(2);
-                    }
                     cli.remote = Some(remote_name);
-                    return talaria_cli::remote::attach(cli);
+                    if interactive_mode {
+                        return talaria_cli::remote::attach(cli);
+                    }
                 }
                 TargetResolution::Local => {
                     apply_hermes(&hermes);
@@ -293,8 +322,10 @@ fn dispatch(
                     }
                 }
             }
-            let implicit_profile = cli.profile.is_none();
-            cli.profile = cli.profile.or(hermes.default_profile);
+            let implicit_profile = cli.profile.is_none() && cli.remote.is_none();
+            if cli.remote.is_none() {
+                cli.profile = cli.profile.or(hermes.default_profile);
+            }
             if cli.bg || cli.print {
                 let code = if cli.bg {
                     talaria_cli::bg::run_bg(&cli, started)

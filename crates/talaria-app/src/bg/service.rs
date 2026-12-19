@@ -108,22 +108,34 @@ async fn run_staged(
     cancel: &CancelToken,
     stage: &(dyn Fn(Stage) + Sync),
 ) -> LaunchOutcome {
+    let refused = |failure: failure::LaunchFailure| LaunchOutcome::NotStarted {
+        error: LaunchError {
+            what: failure.what,
+            next_step: failure.next_step,
+        },
+        closed_session: None,
+        tree_removed: false,
+        tree_kept: None,
+    };
     if !conn.reaches(&request.profile) {
-        let mismatch = failure::profile_mismatch();
-        return LaunchOutcome::NotStarted {
-            error: LaunchError {
-                what: mismatch.what,
-                next_step: mismatch.next_step,
-            },
-            closed_session: None,
-            tree_removed: false,
-            tree_kept: None,
-        };
+        return refused(failure::profile_mismatch());
+    }
+    let remote = match conn {
+        LaunchConn::Opened(open) => open.remote().map(|target| (target, &open.describe)),
+        LaunchConn::Link(_) => None,
+    };
+    if remote.is_some() && request.worktree.is_some() {
+        return refused(failure::LaunchFailure {
+            what: "A remote launch cannot create a worktree.".into(),
+            next_step: "Pass --local to use --worktree.".into(),
+            exit_code: 2,
+        });
     }
     let profile = request.profile.clone();
     let routed = conn.routed_profile(&profile);
     let routed = routed.as_deref();
-    let (mut machine, first) = LaunchMachine::start(request, ids);
+    let (mut machine, first) =
+        LaunchMachine::start_on(request, ids, remote.map(|(target, _)| target));
     let mut queue: VecDeque<LaunchEffect> = first.into();
     let mut told_cancel = false;
     let mut warnings = Vec::new();
@@ -156,7 +168,16 @@ async fn run_staged(
             },
             LaunchEffect::Create { new } => {
                 stage(Stage::CreatingSession);
-                let created = create(conn, &wire::create_params(&new, routed)).await;
+                let params = match remote {
+                    Some((target, describe)) => {
+                        match wire::remote_create_params(new, &profile, target, describe) {
+                            Ok(params) => params,
+                            Err(error) => return refused(error),
+                        }
+                    }
+                    None => wire::create_params(&new, routed),
+                };
+                let created = create(conn, &params).await;
                 match created {
                     Ok(created) => {
                         model.clone_from(&created.model);
@@ -167,6 +188,11 @@ async fn run_staged(
                         failure,
                     },
                 }
+            }
+            // Preserve the cancellation check after create. Only the gateway can
+            // resolve its folders, so remote paths never go through local filesystem calls.
+            LaunchEffect::CheckCwd { .. } if remote.is_some() => {
+                LaunchInput::CwdChecked(CwdCheck::Matches)
             }
             LaunchEffect::CheckCwd { sent, reported } => {
                 LaunchInput::CwdChecked(compare_cwd(&sent, reported.as_deref()))

@@ -214,7 +214,7 @@ fn corrected_records_match_the_code() {
         (&themes, "## Input and resolution rules"),
         (
             &remote,
-            "talaria: --remote opens an interactive session; print and background commands are not supported",
+            "Print and background commands never open a browser.",
         ),
         (&remote, "`--print`"),
         (&remote, "`--bg`"),

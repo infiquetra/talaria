@@ -326,14 +326,12 @@ fn worktree_refusals_exit_2_and_make_nothing() {
         );
         assert!(stdout.is_empty(), "{args:?}");
     }
-    // With `--bg` the remote launch's own refusal answers, as before.
+    // A remote background launch cannot create a worktree on this machine.
     let (code, stderr, _) = run(&["--remote", "work", "--bg", "-w", "hello"]);
     assert_eq!(code, Some(2), "{stderr}");
-    assert_eq!(
-        stderr,
-        "talaria: --remote opens an interactive session; print and background commands are \
-         not supported\n"
-    );
+    for flag in ["--worktree", "--name", "--local"] {
+        assert!(stderr.contains(flag), "{stderr}");
+    }
     assert!(!home.path().join(".worktrees").exists());
 }
 
