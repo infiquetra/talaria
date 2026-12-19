@@ -10,10 +10,9 @@ use tokio::sync::mpsc::Receiver;
 use crate::connection::{ConnectionService, OpenConnection};
 use crate::failure::LaunchFailure;
 use crate::headless::PrintOptions;
-use crate::headless::output::{render_json, render_stderr};
+use crate::headless::output::{RunStatus, render_json, render_stderr};
 use crate::headless::run::{
-    CallReply, HeadlessEffect, HeadlessInput, HeadlessRun, StopCause, SubmitReply,
-    stopped_before_submit,
+    CallReply, HeadlessEffect, HeadlessInput, StopCause, SubmitReply, stopped_before_submit,
 };
 use crate::headless::service::{
     Engine, HeadlessTimings, JobReply, open_engine, timed, wait_deadline,
@@ -145,6 +144,7 @@ impl<W: Write> Drop for Writer<W> {
 
 fn stop_code(cause: StopCause) -> u8 {
     match cause {
+        StopCause::BudgetExhausted => 5,
         StopCause::Timeout => 124,
         StopCause::Signal(signal) => (128 + signal) as u8,
         StopCause::Record => 130,
@@ -162,7 +162,7 @@ fn stop_for_closed(engine: &mut Engine, stop: &mut Option<StopCause>, active: bo
 #[allow(clippy::too_many_arguments)]
 pub async fn run_stream_with<W: Write + Send>(
     launch: &Launch,
-    _options: &PrintOptions,
+    options: &PrintOptions,
     source: StreamSource,
     connect: impl AsyncFnOnce(Option<hermes_client::Recorder>) -> Result<OpenConnection, LaunchFailure>,
     started: Instant,
@@ -185,15 +185,23 @@ pub async fn run_stream_with<W: Write + Send>(
         ),
         StreamSource::Lines(reader) => (InputFormat::StreamJson, Some(reader.items), None, true),
     };
-    let (mut engine, mut stops_open) =
-        match open_engine(launch, None, connect, &mut stops, timings).await {
-            Ok(opened) => opened,
-            Err(result) => {
-                let result = timed(*result, started);
-                writer.result(&result);
-                return result.exit_code;
-            }
-        };
+    let (mut engine, mut stops_open) = match open_engine(
+        launch,
+        None,
+        options.budget_tokens,
+        connect,
+        &mut stops,
+        timings,
+    )
+    .await
+    {
+        Ok(opened) => opened,
+        Err(result) => {
+            let result = timed(*result, started);
+            writer.result(&result);
+            return result.exit_code;
+        }
+    };
     let mut can_detach = true;
     let mut active = false;
     let mut turn = 0u32;
@@ -289,6 +297,9 @@ pub async fn run_stream_with<W: Write + Send>(
                     if writer.closed {
                         break 'running 141;
                     }
+                    if result.status == RunStatus::BudgetExhausted {
+                        break 'running last_code;
+                    }
                     if let Some((line, error)) = input_error.take() {
                         if !writer.input_error((turn > 0).then_some(turn), Some(line), error) {
                             break 'running 141;
@@ -333,9 +344,7 @@ pub async fn run_stream_with<W: Write + Send>(
                 InputItem::Record(InputRecord::User { text }) => {
                     turn = turn.saturating_add(1);
                     engine.turn = u64::from(turn);
-                    let remote_name = engine.machine.remote_name.take();
-                    engine.machine = HeadlessRun::new(text);
-                    engine.machine.remote_name = remote_name;
+                    engine.machine.next_turn(text);
                     active = true;
                     can_detach = false;
                     projector = StreamProjector::new(turn);

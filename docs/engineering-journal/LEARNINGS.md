@@ -28,6 +28,22 @@ The mock now takes both requests before delaying their replies.
 
 **Generalizable rule.** Check what a test double reads while simulating latency.
 
+## 2026-12-19 — Count a print turn once across live updates and its receipt
+
+**Evidence.** The [print tests](../../crates/talaria-app/tests/integration/headless_flow.rs#L297)
+resume a session with 1,000 prior tokens, including 700 cache reads. Two
+identical reports of 1,016 tokens and 706 cache reads mean ten new tokens.
+The [stream test](../../crates/talaria-app/tests/integration/headless_stream.rs#L435)
+spends one more on the next turn and interrupts only that generation.
+
+**Mechanism.** Live counters cover the session. A receipt covers one turn,
+but its cache reads can still cover the session. Talaria subtracts the
+starting counters and reconciles the receipt with the live reading before
+advancing the baseline. A receipt can prevent another submission even
+when it arrives too late to stop the turn.
+
+**Generalizable rule.** Establish the scope of every counter before combining live and final reports.
+
 ## 2026-12-19 — A turn can finish between redraws
 
 **Evidence.** The [live event test](../../crates/talaria-app/src/app.rs#L15686)

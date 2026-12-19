@@ -11,6 +11,7 @@ use hermes_client::{Client, Inbound, Responder};
 use hermes_contract::schemas::CanonicalSnapshot;
 use serde_json::Value;
 use talaria_workflow::hermes::{brief, correction_message, validate_output};
+use talaria_workflow::tokens::{Reading, Tokens};
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinSet;
 
@@ -103,11 +104,19 @@ pub async fn run_headless_with(
         Some(schema) => brief(&text, Some(schema)),
         None => text,
     };
-    let (mut engine, stops_open) =
-        match open_engine(launch, Some(text), connect, &mut stops, timings).await {
-            Ok(opened) => opened,
-            Err(result) => return timed(*result, started),
-        };
+    let (mut engine, stops_open) = match open_engine(
+        launch,
+        Some(text),
+        options.budget_tokens,
+        connect,
+        &mut stops,
+        timings,
+    )
+    .await
+    {
+        Ok(opened) => opened,
+        Err(result) => return timed(*result, started),
+    };
     let mut result = engine.drive(&mut stops, stops_open, options, started).await;
     if options.format == crate::headless::OutputFormat::Text
         && options.json_schema.is_some()
@@ -122,6 +131,7 @@ pub async fn run_headless_with(
 pub(crate) async fn open_engine(
     launch: &Launch,
     text: Option<String>,
+    budget_tokens: Option<u64>,
     connect: impl AsyncFnOnce(Option<hermes_client::Recorder>) -> Result<OpenConnection, LaunchFailure>,
     stops: &mut Receiver<StopCause>,
     timings: HeadlessTimings,
@@ -184,10 +194,17 @@ pub(crate) async fn open_engine(
     let opening_client = connection.link.client();
     let opening = async move {
         let opened = opening_service.open(request).await?;
-        Ok::<_, OpenError>(refresh(&opening_client, opened, timings.receipt).await)
+        let (opened, snapshot) = refresh(&opening_client, opened, timings.receipt).await;
+        let baseline = match &snapshot {
+            Ok(raw) if budget_tokens.is_some() && launch.mode != StartMode::New => {
+                resume_baseline(&opening_client, &opened.session_id, raw, timings.receipt).await
+            }
+            _ => Some(Tokens::default()),
+        };
+        Ok::<_, OpenError>((opened, snapshot, baseline))
     };
     tokio::pin!(opening);
-    let (opened, snapshot) = loop {
+    let (opened, snapshot, baseline) = loop {
         tokio::select! {
             biased;
             cause = stops.recv(), if stops_open => match cause {
@@ -218,6 +235,9 @@ pub(crate) async fn open_engine(
             },
         }
     };
+    if let Some(limit) = budget_tokens {
+        machine.set_token_budget(limit, baseline);
+    }
     let input = opened_input(&opened, snapshot.as_ref().ok(), &connection.profile_name);
     let mut effects = if text.is_some() || budget.is_some() {
         machine.step(input.clone())
@@ -297,6 +317,33 @@ fn immediate(
 }
 
 type Snapshot = (OpenedSession, Result<Value, CallError>);
+
+async fn resume_baseline(
+    client: &Client,
+    session_id: &str,
+    snapshot: &Value,
+    limit: Duration,
+) -> Option<Tokens> {
+    // A resumed session can already have substantial spend. Never assume an
+    // absent snapshot counter means zero. Older gateways can supply it via stats.
+    let usage = Reading::from_status_view(&snapshot["info"]["usage"]);
+    if let Some(reading) = usage.filter(|r| r.cache_read.is_some()) {
+        return Some(reading.tokens());
+    }
+    client
+        .call_raw(
+            "session.stats",
+            serde_json::json!({"session_id": session_id}),
+            CallOptions {
+                timeout: Some(limit),
+            },
+        )
+        .await
+        .ok()
+        .and_then(|stats| Reading::from_stats(&stats))
+        .or(usage)
+        .map(Reading::tokens)
+}
 
 // Refresh raw pending rows without changing the shared session service's projection.
 async fn refresh(client: &Client, mut opened: OpenedSession, limit: Duration) -> Snapshot {
@@ -459,6 +506,15 @@ impl Engine {
                                 .push("Hermes did not start the correction turn.".into());
                             result = first;
                         }
+                        if options.budget_tokens.is_some()
+                            && let Some(first) = rejected.take()
+                        {
+                            for warning in first.warnings {
+                                if !result.warnings.contains(&warning) {
+                                    result.warnings.push(warning);
+                                }
+                            }
+                        }
                         if can_detach {
                             self.execute(HeadlessEffect::Detach);
                         }
@@ -567,9 +623,7 @@ impl Engine {
         self.jobs = JoinSet::new();
         self.settle = None;
         self.turn += 1;
-        let remote_name = self.machine.remote_name.take();
-        self.machine = HeadlessRun::new(prompt);
-        self.machine.remote_name = remote_name;
+        self.machine.next_turn(prompt);
         self.feed(self.live_opened.clone());
     }
 

@@ -116,7 +116,7 @@ fn reject_bench(value: &str) -> Result<String, String> {
     version,
     about = "Talk to a Hermes session from the terminal.",
     color = ColorChoice::Never,
-    after_long_help = "talaria <command> --help shows the options of one command.\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\ntalaria -w opens the session only once Hermes confirms that it works in the worktree. If Hermes\nreports another folder or none, nothing typed is sent, the empty session is closed, the worktree\nis removed and the exit is 1. A launch that ends before Hermes answers keeps its worktree,\nbecause a session may exist in it.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
+    after_long_help = "talaria <command> --help shows the options of one command.\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nUse --budget-tokens N to stop when reported token usage exceeds N, excluding cache reads.\nOne budget covers the entire invocation, including streamed turns and schema correction.\nOn exit 5 the turn may have stopped part-way. Check the session before retrying.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n5 token budget exhausted, 124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nAutomation guide: docs/print-mode-in-scripts.md\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\ntalaria -w opens the session only once Hermes confirms that it works in the worktree. If Hermes\nreports another folder or none, nothing typed is sent, the empty session is closed, the worktree\nis removed and the exit is 1. A launch that ends before Hermes answers keeps its worktree,\nbecause a session may exist in it.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
 )]
 pub struct Cli {
     /// Skip the local flight recording for this invocation.
@@ -195,6 +195,9 @@ pub struct Cli {
     /// With -p, give up after this many seconds, from 1 to 86400.
     #[arg(long = "timeout", allow_hyphen_values = true)]
     pub timeout: Option<String>,
+    /// With -p, stop after reported token usage exceeds this positive limit (cache reads excluded).
+    #[arg(long, value_name = "N", allow_hyphen_values = true)]
+    pub budget_tokens: Option<String>,
     /// For the performance harness: replay a recorded session from this fixture.
     #[arg(long = "bench-replay", value_name = "FIXTURE", value_parser = reject_bench)]
     pub bench_replay: Option<String>,
@@ -207,6 +210,14 @@ pub struct Cli {
 }
 
 impl Cli {
+    pub(crate) fn token_budget(&self) -> Option<u64> {
+        let value = self.budget_tokens.as_deref()?;
+        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok().filter(|&tokens| tokens > 0)
+    }
+
     /// A remote folder belongs to the gateway target, never to local launch validation.
     pub(crate) fn headless_launch(&self) -> Result<Launch, UsageError> {
         let mut cli = self.clone();
@@ -673,6 +684,9 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
     if cli.bg && cli.timeout.is_some() {
         return Err(help("--timeout only works with -p."));
     }
+    if cli.bg && cli.budget_tokens.is_some() {
+        return Err(help("--budget-tokens only works with -p."));
+    }
     if !cli.print && !cli.bg {
         let option = if cli.prompt.is_some() {
             Some("a prompt on the command line")
@@ -680,6 +694,8 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
             Some("--output-format")
         } else if cli.timeout.is_some() {
             Some("--timeout")
+        } else if cli.budget_tokens.is_some() {
+            Some("--budget-tokens")
         } else {
             None
         };
@@ -767,6 +783,12 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
                 ));
             }
         }
+    }
+    if cli.budget_tokens.is_some() && cli.token_budget().is_none() {
+        return Err(error(
+            "--budget-tokens must be a positive whole number of tokens.".into(),
+            "Pass a value from 1 to 18446744073709551615.".into(),
+        ));
     }
     Ok(())
 }

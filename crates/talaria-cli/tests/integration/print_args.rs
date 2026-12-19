@@ -69,6 +69,10 @@ fn print_only_options_need_print() {
             "--output-format",
         ),
         (["talaria", "--timeout", "5"].as_slice(), "--timeout"),
+        (
+            ["talaria", "--budget-tokens", "5"].as_slice(),
+            "--budget-tokens",
+        ),
     ] {
         let cli = parse(args);
         let error = validate_print_options(&cli).expect_err("needs -p");
@@ -122,7 +126,75 @@ fn assert_usage(output: Output, expected: &[&str], args: &[&str]) {
 }
 
 #[test]
-fn schema_usage_errors_precede_local_and_remote_startup() {
+fn budget_is_positive_in_every_print_format() {
+    let home = tempfile::tempdir().unwrap();
+    for format in ["text", "json", "stream-json"] {
+        let args = [
+            "-p",
+            "hi",
+            "--output-format",
+            format,
+            "--budget-tokens",
+            "0",
+        ];
+        assert_usage(
+            support::captured(
+                isolated_talaria(&args, home.path()),
+                Duration::from_secs(10),
+            ),
+            &["--budget-tokens", "positive"],
+            &args,
+        );
+        for target in [&["--local"][..], &["--remote", "work"]] {
+            let args = [
+                &["talaria"][..],
+                target,
+                &[
+                    "-p",
+                    "hi",
+                    "--output-format",
+                    format,
+                    "--budget-tokens",
+                    "18446744073709551615",
+                ],
+            ]
+            .concat();
+            validate_print_options(&parse(&args)).expect("a positive u64 budget works with print");
+        }
+    }
+    for value in ["-1", "1.5", "18446744073709551616"] {
+        let args = ["-p", "hi", "--budget-tokens", value];
+        assert_usage(
+            support::captured(
+                isolated_talaria(&args, home.path()),
+                Duration::from_secs(10),
+            ),
+            &["--budget-tokens", "positive"],
+            &args,
+        );
+    }
+}
+
+#[test]
+fn budget_exit_5_is_reserved_for_print_and_stream_budget_exhaustion() {
+    let exits = include_str!("../../../../docs/formats/exit-codes.md");
+    for command in ["print", "stream", "background"] {
+        let prefix = format!("| `{command}` | 5 |");
+        let entries: Vec<_> = exits
+            .lines()
+            .filter(|line| line.starts_with(&prefix))
+            .collect();
+        if command == "background" {
+            assert!(entries.is_empty(), "exit 5 conflicts with {entries:?}");
+        } else {
+            assert_eq!(entries.len(), 1, "exit 5 for {command}: {entries:?}");
+            assert!(entries[0].contains("budget"), "{}", entries[0]);
+        }
+    }
+}
+
+#[test]
+fn print_usage_errors_precede_local_and_remote_startup() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join(".talaria");
     fs::create_dir(&config).unwrap();
@@ -180,6 +252,14 @@ fn schema_usage_errors_precede_local_and_remote_startup() {
         (
             &["--bg", "hi", "--json-schema", "schema.json"],
             &["--json-schema", "--bg"],
+        ),
+        (
+            &["-p", "hi", "--budget-tokens", "0"],
+            &["--budget-tokens", "positive"],
+        ),
+        (
+            &["--bg", "hi", "--budget-tokens", "5"],
+            &["--budget-tokens", "only works with -p"],
         ),
     ] {
         for target in [&["--local"][..], &["--remote", "work"], &[]] {
@@ -308,4 +388,6 @@ fn schema_file_is_not_needed_to_show_print_help() {
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("--json-schema <FILE>"));
     assert!(help.contains("--no-correction"));
+    assert!(help.contains("--budget-tokens <N>"));
+    assert!(help.contains("5 token budget exhausted"));
 }
