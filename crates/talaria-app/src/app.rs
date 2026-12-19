@@ -4867,13 +4867,15 @@ fn connectors_input(
 /// `/skin` selector and waits for any skin write in flight.
 pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     // Reject late results before even the change-of-session bookkeeping runs.
-    match message {
-        AppMessage::HostSwitched { generation, result }
-            if state.host_dial(generation).is_none() =>
-        {
-            return result.map_or_else(|_| Vec::new(), |ready| vec![AppEffect::DiscardHost(ready)]);
-        }
-        _ => {}
+    if let AppMessage::HostSwitched { generation, .. } = &message
+        && state.host_dial(*generation).is_none()
+    {
+        return match message {
+            AppMessage::HostSwitched {
+                result: Ok(ready), ..
+            } => vec![AppEffect::DiscardHost(ready)],
+            _ => Vec::new(),
+        };
     }
     let epoch = state.permissions_epoch;
     let disconnected = matches!(
@@ -11350,6 +11352,13 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
 }
 
 impl AppState {
+    // apply can re-enter for a draft acknowledgement. Keep the working copy and
+    // its construction out of every dispatch frame, including unrelated events.
+    #[inline(never)]
+    fn boxed_working_copy(&self) -> Box<Self> {
+        Box::new(self.working_copy())
+    }
+
     fn host_dial(&self, generation: u64) -> Option<&HostSwitch> {
         self.pending_host
             .as_deref()
@@ -11638,7 +11647,48 @@ fn forget_host_sessions(state: &mut AppState) {
     state.subagents = None;
 }
 
-async fn discard_host(ready: Ready) {
+// Construct the switch and teardown futures only on the paths that need them.
+#[inline(never)]
+fn spawn_profile_start(
+    executor: &Executor,
+    state: &AppState,
+    profile: String,
+    cwd: Option<PathBuf>,
+    host_generation: Option<u64>,
+) {
+    if let Some(generation) = host_generation {
+        let Some(host) = state.host_dial(generation) else {
+            return;
+        };
+        let host = Box::new(host.clone());
+        executor.send_later(async move {
+            AppMessage::HostSwitched {
+                generation,
+                result: host.open().await,
+            }
+        });
+    } else {
+        let mut copy = state.boxed_working_copy();
+        executor.send_later(async move {
+            let outcome = crate::switch::start_in_profile(&mut copy, profile, cwd).await;
+            AppMessage::Switched {
+                outcome,
+                install: copy.into_install(),
+                reason: None,
+            }
+        });
+    }
+}
+
+#[inline(never)]
+fn spawn_retire_host(executor: &Executor, mut previous: Box<AppState>) {
+    executor.spawn(async move {
+        quit(&mut previous).await;
+    });
+}
+
+#[inline(never)]
+async fn discard_host(ready: Box<Ready>) {
     ready.service.detach(&ready.opened).await;
     ready.connection.link.close().await;
 }
@@ -11662,7 +11712,7 @@ fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Ve
         ..
     } = ready.connection;
     // Transfer the old link with its session so install_session cannot close it before detach.
-    let mut previous = Box::new(state.working_copy());
+    let mut previous = state.boxed_working_copy();
     previous.link = state.link.take();
     let mut effects = vec![
         AppEffect::RetireHost(previous),
@@ -21844,35 +21894,10 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::StartInProfile {
-                host_generation: Some(generation),
-                ..
-            } => {
-                let Some(host) = state.host_dial(generation).cloned() else {
-                    continue;
-                };
-                executor.send_later(async move {
-                    AppMessage::HostSwitched {
-                        generation,
-                        result: host.open().await,
-                    }
-                });
-            }
-            AppEffect::StartInProfile {
                 profile,
                 cwd,
-                host_generation: None,
-            } => {
-                let mut copy = state.working_copy();
-                executor.send_later(async move {
-                    let outcome = crate::switch::start_in_profile(&mut copy, profile, cwd).await;
-                    let install = copy.into_install();
-                    AppMessage::Switched {
-                        outcome,
-                        install,
-                        reason: None,
-                    }
-                });
-            }
+                host_generation,
+            } => spawn_profile_start(executor, state, profile, cwd, host_generation),
             AppEffect::ClearSession { skip_detach, cwd } => {
                 let mut copy = state.working_copy();
                 executor.send_later(async move {
@@ -22030,10 +22055,8 @@ fn apply<S: Screen>(
             AppEffect::CloseLink(link) => {
                 executor.spawn(async move { link.close().await });
             }
-            AppEffect::RetireHost(mut previous) => executor.spawn(async move {
-                quit(&mut previous).await;
-            }),
-            AppEffect::DiscardHost(ready) => executor.spawn(discard_host(*ready)),
+            AppEffect::RetireHost(previous) => spawn_retire_host(executor, previous),
+            AppEffect::DiscardHost(ready) => executor.spawn(discard_host(ready)),
             AppEffect::BindLinkServices => bind_link_services(state, executor),
             AppEffect::BindHostServices => {
                 if let Some(service) = state.configure_service.take() {
@@ -29424,7 +29447,7 @@ mod host_switch_tests {
                 panic!("missing candidate cleanup")
             };
             assert!(effects.is_empty());
-            discard_host(*stale).await;
+            discard_host(stale).await;
             assert_eq!(candidate.requests("session.detach").len(), 1);
             assert!(
                 client
