@@ -71,6 +71,21 @@ selects a persona on the chosen gateway.
 
 **Generalizable rule.** Check the child's result when a launch option must survive detachment.
 
+## 2026-12-19 — Settings aliases need the same history protection
+
+**Evidence.** The [command test](../../crates/talaria-app/tests/integration/commands_mock.rs#L84)
+found that the composer kept a secret assignment under `/settings` while
+excluding the same assignment under `/config`. It checks both the composer
+and the saved history file.
+
+**Mechanism.** Talaria records prompt history before command dispatch. A
+literal prefix check missed aliases and mixed case. The [history guard](../../crates/talaria-core/src/settings/command.rs#L38)
+now looks up the command in the same table as dispatch. Both paths check the
+arguments for secret keys before parsing quotes.
+
+**Generalizable rule.** Resolve aliases before deciding which command arguments
+can enter history.
+
 ## 2026-12-16 — A hidden border still reserves space
 
 **Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)

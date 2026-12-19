@@ -32,11 +32,16 @@ pub fn secret_key_in_args(args: &str) -> Option<String> {
     })
 }
 pub fn is_secret_config_line(text: &str) -> bool {
-    let text = text.trim_start();
-    let Some(rest) = text.strip_prefix("/config") else {
-        return false;
-    };
-    (rest.is_empty() || rest.starts_with(char::is_whitespace)) && secret_key_in_args(rest).is_some()
+    secret_config_args(text).is_some()
+}
+/// Match the same names as command dispatch before history records the line.
+pub fn secret_config_args(text: &str) -> Option<&str> {
+    use crate::commands::{LocalAction, local};
+    let (name, args) = text.trim_start().split_once(char::is_whitespace)?;
+    if !name.starts_with('/') || local::lookup(name)?.action != LocalAction::Config {
+        return None;
+    }
+    secret_key_in_args(args).map(|_| args)
 }
 pub fn parse_config_command(args: &str) -> Result<ConfigCommand, CommandError> {
     if let Some(key) = secret_key_in_args(args) {
