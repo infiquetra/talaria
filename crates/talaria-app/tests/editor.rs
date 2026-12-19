@@ -12,6 +12,72 @@ use talaria_app::comforts::editor::{
     unchanged_hint_notice,
 };
 
+#[test]
+fn review_editor_substitutes_whole_arguments_without_expansion() {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use talaria_app::comforts::editor::review_file_args;
+
+    let file = Path::new("/repo/-one 'two' \"three\" $HOME;$(echo four).rs");
+    let args = review_file_args(
+        &["vi".into()],
+        r#""/Applications/My Editor" --wait --line {line} "{file}""#,
+        file,
+        47,
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        [
+            OsString::from("/Applications/My Editor"),
+            "--wait".into(),
+            "--line".into(),
+            "47".into(),
+            file.as_os_str().to_owned(),
+        ]
+    );
+    for invalid in [
+        "edit --file={file}",
+        "edit {file}:{line}",
+        "edit {file} +{line}",
+        "edit {line}",
+        "{file} --wait",
+        "edit 'unclosed",
+        "edit {file} {file}",
+        "sh -c {file}",
+        "/bin/bash -c {file}",
+    ] {
+        assert!(
+            review_file_args(&[], invalid, file, 1).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn review_editor_adds_a_line_argument_only_for_known_editors() {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use talaria_app::comforts::editor::review_file_args;
+
+    let file = Path::new("/checkout/-strange name");
+    for binary in [
+        "vi", "vim", "nvim", "nano", "emacs", "micro", "hx", "kak", "code", "myvim", "editor",
+    ] {
+        let program = format!("/opt/bin/{binary}");
+        let mut expected = vec![OsString::from(&program), "--flag".into()];
+        if !matches!(binary, "code" | "myvim" | "editor") {
+            expected.push("+73".into());
+        }
+        expected.push(file.into());
+        assert_eq!(
+            review_file_args(&[program, "--flag".into()], "   ", file, 73).unwrap(),
+            expected
+        );
+    }
+    assert!(review_file_args(&["vi".into()], "", Path::new("-flag"), 1).is_err());
+}
+
 fn require_non_root() {
     if rustix::process::geteuid().is_root() {
         panic!("run as a non-root user: this test forces a write failure with folder permissions");

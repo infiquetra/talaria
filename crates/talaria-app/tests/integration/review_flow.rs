@@ -208,6 +208,120 @@ async fn changes_command_opens_foreground_folder() {
     );
 }
 
+#[tokio::test]
+async fn review_editor_opens_only_canonical_files_in_the_displayed_checkout() {
+    use std::os::unix::fs::symlink;
+    use talaria_app::comforts::editor::open_review_file;
+    use talaria_app::review::Located;
+
+    if skip_unless_git() {
+        return;
+    }
+    let git = GitRepo::new();
+    let stub = write_arg_stub(git.path(), 0);
+    let argv = vec![stub.program.to_str().unwrap().to_owned()];
+    let sub = git.repo.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let Located::Found(target) =
+        locate_folder(&GitRunner::from_env(), &sub, None, "test".into()).await
+    else {
+        panic!("expected a checkout");
+    };
+    let outside = git.path().join("repo-neighbor");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret"), "outside").unwrap();
+    symlink(&outside, git.repo.join("link")).unwrap();
+    symlink(outside.join("secret"), git.repo.join("escape")).unwrap();
+    for path in [
+        "escape",
+        "link/secret",
+        "../repo-neighbor/secret",
+        "missing",
+        "sub",
+        "/",
+    ] {
+        let notice = open_review_file(&target, path, 3, &argv, "")
+            .await
+            .unwrap_err();
+        assert!(!notice.contains('\n') && !notice.is_empty());
+        assert!(!stub.log.exists(), "{path} started the editor");
+    }
+    let name = "-odd 'name' $(touch unexpected);.txt";
+    let file = git.repo.join(name);
+    std::fs::write(&file, "local").unwrap();
+    symlink(&file, git.repo.join("local-link")).unwrap();
+    open_review_file(&target, "local-link", 3, &argv, "")
+        .await
+        .unwrap();
+    assert_eq!(
+        read_log(&stub.log),
+        [vec![file.to_str().unwrap().to_string()]]
+    );
+    assert!(!git.repo.join("unexpected").exists());
+    assert!(
+        open_review_file(&target, "sub/../local-link", 3, &argv, "")
+            .await
+            .is_err()
+    );
+    assert_eq!(read_log(&stub.log).len(), 1);
+}
+
+#[tokio::test]
+async fn review_editor_uses_the_linked_checkout_and_refuses_links_back_to_main() {
+    use std::os::unix::fs::symlink;
+    use talaria_app::comforts::editor::open_review_file;
+    use talaria_app::review::Located;
+
+    if skip_unless_git() {
+        return;
+    }
+    let git = GitRepo::new();
+    let linked = git.path().join("linked");
+    git.ok(
+        &git.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let Located::Found(target) =
+        locate_folder(&GitRunner::from_env(), &linked, None, "linked".into()).await
+    else {
+        panic!("expected the linked checkout");
+    };
+    let stub = write_arg_stub(git.path(), 0);
+    let template = format!(
+        "'{}' --wait --line {{line}} {{file}}",
+        stub.program.display()
+    );
+    let name = "-with spaces and 'quotes'.txt";
+    std::fs::write(git.repo.join(name), "main").unwrap();
+    symlink(git.repo.join(name), linked.join(name)).unwrap();
+    assert!(
+        open_review_file(&target, name, 19, &[], &template)
+            .await
+            .is_err()
+    );
+    assert!(!stub.log.exists());
+    std::fs::remove_file(linked.join(name)).unwrap();
+    std::fs::write(linked.join(name), "linked").unwrap();
+    open_review_file(&target, name, 19, &[], &template)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_log(&stub.log),
+        [vec![
+            "--wait",
+            "--line",
+            "19",
+            linked.join(name).to_str().unwrap()
+        ]]
+    );
+}
+
 /// Review keys resolve through the key map; `o` runs `gh pr view --web`.
 #[tokio::test]
 async fn review_keys_through_key_map() {
@@ -222,6 +336,7 @@ async fn review_keys_through_key_map() {
             vec!["end", "shift+g"],
         ),
         (Action::ReviewShowDiff, KeyContext::Review, vec!["enter"]),
+        (Action::ReviewOpenFile, KeyContext::Review, vec!["e"]),
         (Action::ReviewDiffPageUp, KeyContext::Review, vec!["pageup"]),
         (
             Action::ReviewDiffPageDown,
