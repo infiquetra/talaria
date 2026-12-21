@@ -2,6 +2,66 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-21 — A session key does not say which draft an answer belongs to
+
+**Evidence.** A security review of the Hyper planner's external editor found
+that a returned edit named its draft only by owner, assignment, field and the
+field's original text. The owner is a profile and a session. The lead can
+publish again for the same session while the editor is open, and the planner
+then [replaces the review](../../crates/talaria-app/src/hivecode_plan.rs#L659)
+under the same owner. When the new draft's field held the same text, the old
+edit was applied to it. The
+[replacement test](../../crates/talaria-app/src/hivecode_plan/tests.rs#L1944)
+builds that case and failed until the check was added.
+
+**Mechanism.** An external edit is a question asked at one moment and answered
+later, and the answer was matched on values that survive a replacement. The
+[edit's target](../../crates/talaria-app/src/hivecode_plan.rs#L64) now carries
+the draft file's path and revision, and the planner
+[compares both](../../crates/talaria-app/src/hivecode_plan.rs#L499) with the
+draft in front of it before anything is applied. A mismatch reports the edit as
+not applied and leaves the new draft unchanged and clean.
+
+**Generalizable rule.** Bind a delayed answer to the revision it was asked
+about, not only to the owner that asked.
+
+## 2026-12-20 — A temporary folder is not private unless it is created that way
+
+**Evidence.** The [plan editor hand-off test](../../crates/talaria-cli/src/run.rs#L16886)
+failed on its first run: the external editor helper refused the folder the
+screen had just created. The helper's [folder check](../../crates/talaria-app/src/profiles_editor.rs#L106)
+accepts only a real directory with mode `0o700`. The folder came from
+`tempfile::Builder::tempdir()`, which had mode `0o775` under this machine's
+umask of `0002`. The soul editor had used the same call since it shipped; only
+the file inside was `0o600`.
+
+**Mechanism.** `tempfile` creates a directory with the process's default
+permissions unless the builder is given some. A random name hides the folder
+from guessing, but any account can list it and see the file's name, size and
+timestamps. Both editors now ask for `0o700` through
+[one helper](../../crates/talaria-cli/src/run.rs#L8889), and the editor helper
+verifies the mode with `symlink_metadata` before it writes anything.
+
+**Generalizable rule.** State the permissions a private folder needs where it is
+created, and check them where it is used.
+
+## 2026-12-20 — A surface that takes every key also takes the help key
+
+**Evidence.** The Hyper planner returned from the screen's key handling before
+the help key was looked at, and the key sheet's focus was only built while no
+overlay was open. The [key sheet test](../../crates/talaria-cli/src/run.rs#L17058)
+opens the sheet from inside the planner, checks that no key reaches the planner
+under it, and closes back to the planner.
+
+**Mechanism.** The planner reads raw keys, so it has no table in the key map and
+no section in the sheet. The screen now [looks for the help key](../../crates/talaria-cli/src/run.rs#L2526)
+before the planner's capture, and the sheet leads with a note of the planner's
+keys. Esc is never treated as the help key there, because it is the only way
+out of an edit, a control and the planner itself.
+
+**Generalizable rule.** When a surface takes every key, route the global keys
+ahead of its capture and test them from inside that surface.
+
 ## 2026-12-19 — An expected disconnect can hide a later flight error
 
 **Evidence.** The [interactive session test](../../crates/talaria-cli/tests/integration/long_session.rs#L23)

@@ -141,6 +141,33 @@ pub struct FocusNote {
     pub lines: Vec<String>,
 }
 
+/// The Hyper planner's keys. The planner reads keys itself and has no table in the key map,
+/// so the sheet shows them as a note ahead of every section.
+#[must_use]
+pub fn hivecode_plan_focus_note() -> FocusNote {
+    FocusNote {
+        title: "Hyper planner keys".to_owned(),
+        lines: [
+            "Up / Down move between rows",
+            "Left / Right change assignment, or step the effort on the Reasoning effort row",
+            "[ / ] or PageUp / PageDown change assignment from any row",
+            "Home return to the plan overview",
+            "Enter edit the row, or open its Route picker, effort levels or checklist",
+            "Space open a checklist, then tick or clear the highlighted row",
+            "Tab in the Route picker, choose which assignments take the route",
+            "Ctrl+E open the description, prompt or expected result in your editor",
+            "Ctrl+S save the draft, applying the text being edited first",
+            "Ctrl+A approve the saved revision for one run; Enter confirms",
+            "Ctrl+N add an assignment",
+            "Ctrl+D remove the open assignment; Enter confirms",
+            "G switch between the editor and the dependency graph",
+            "Esc cancel an edit or close a control, otherwise return to chat",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    }
+}
+
 /// What a row of the sheet is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {

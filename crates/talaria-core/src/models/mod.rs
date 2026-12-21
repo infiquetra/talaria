@@ -9,10 +9,10 @@ mod saved;
 mod scale;
 mod text;
 
-pub use browse::{BrowseCounts, BrowseView, ListScope};
+pub use browse::{BrowseCounts, BrowseRows, BrowseView, ListScope, RowFacts, rows as browse_rows};
 pub use catalog::{
-    Catalog, CatalogKind, CatalogMetadata, CatalogRow, DisplayZone, FilterRow, ModelMetadata,
-    filter_row_indexes,
+    Catalog, CatalogKind, CatalogMetadata, CatalogRow, DisplayZone, EFFORT_NOT_OFFERED, FilterRow,
+    ModelMetadata, filter_row_indexes,
 };
 pub use effort::Effort;
 pub use pick::{ModelsState, switch_was_accepted};

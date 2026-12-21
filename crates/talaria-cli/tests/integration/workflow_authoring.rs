@@ -409,7 +409,14 @@ fn hivecode_planner_round_trip_in_the_terminal() {
     );
     assert!(terminal.screen().alternate_screen());
     // Change the survey model in the editor, then ask chat to change a different assignment.
-    terminal.type_keys("\x1b[C\x1b[B\x1b[B\x1b[B\x1b[B\r-edited\r\x13");
+    // This gateway lists no models, so the Route control takes the route as typed.
+    terminal.type_keys("\x1b[C\x1b[B\x1b[B\x1b[B\x1b[B\r");
+    assert!(
+        terminal.wait_for_text("Route >", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("survey-model-edited on fixture\r\x13");
     assert!(
         terminal.wait_for_text("Saved.", limit),
         "{}",
