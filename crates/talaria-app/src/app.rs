@@ -735,6 +735,17 @@ pub trait Screen: ComposerDeadline + StatusHost {
             "The external editor is unavailable.".to_string(),
         ))
     }
+    /// Hand the terminal to the external editor for one Hyper plan field. A result that is
+    /// known at once is returned with its target; an asynchronous one returns as an input.
+    fn edit_hivecode_plan_field(
+        &mut self,
+        request: crate::hivecode_plan::EditorRequest,
+    ) -> Option<(crate::hivecode_plan::EditorTarget, RawEdit)> {
+        Some((
+            request.target,
+            RawEdit::Failed("The external editor is unavailable.".to_string()),
+        ))
+    }
     fn sync_providers(&mut self, _view: Option<ProvidersView>) {}
     fn provider_secret(&self, _effect: &ProvidersEffect) -> Option<Zeroizing<String>> {
         None
@@ -3339,6 +3350,10 @@ pub enum AppEffect {
         request_id: u64,
     },
     HivecodePlan(crate::hivecode_plan::Job),
+    /// Open one Hyper plan field in the external editor. The screen owns the terminal hand-off.
+    HivecodePlanOpenEditor {
+        request: crate::hivecode_plan::EditorRequest,
+    },
     SecondOpinion(Box<OpinionJob>),
     /// Read the local runs folder for runs that started at or after `since_ms`.
     HivecodeScan {
@@ -10855,6 +10870,7 @@ fn planner_reply(state: &mut AppState, reply: crate::hivecode_plan::Reply) -> Ve
             apply_hivecode(state, actions, false)
         }
         Reply::Job(job) => vec![AppEffect::HivecodePlan(job), AppEffect::Redraw],
+        Reply::OpenEditor { request } => vec![AppEffect::HivecodePlanOpenEditor { request }],
         Reply::Approve { path, digest } => {
             let Some(owner) = plan_owner(state) else {
                 return Vec::new();
@@ -22121,6 +22137,15 @@ fn apply<S: Screen>(
                 executor.send_later(async move {
                     AppMessage::HivecodePlan(job.run_with_client(client).await)
                 });
+            }
+            AppEffect::HivecodePlanOpenEditor { request } => {
+                if let Some((target, result)) = screen.edit_hivecode_plan_field(request) {
+                    let _ = executor
+                        .sender
+                        .send(AppMessage::User(UserAction::HivecodePlan(
+                            crate::hivecode_plan::Input::EditorReturned { target, result },
+                        )));
+                }
             }
             AppEffect::Hivecode { action, request_id } => match action {
                 crate::hivecode::Action::FetchCatalog {

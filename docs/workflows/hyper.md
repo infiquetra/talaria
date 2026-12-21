@@ -15,19 +15,55 @@ Independent assignments can run concurrently within the runner's staffing limits
 With a local gateway, Hyper prepares the assignments before the review choice opens.
 Select **Auto-plan in chat** to review the lead's proposal in the conversation and type
 `yes` to approve that revision. Press **G** to open the graphical branch map, or select
-**Open populated planner** to use the form editor. In the form, Left and Right move between
-assignments. The overview lists each assignment with its
-prerequisites. Use Enter to edit a field, Ctrl+N to add an assignment or Ctrl+D to remove
-one. Ctrl+S saves edits. Ctrl+A followed by Enter approves the saved revision for one run.
+**Open populated planner** to use the planner.
 
-Chat, the form and the branch map show estimated tokens and cost for each assignment
-and for the whole plan. Editing a model, provider or effort updates the estimates before
+The planner lists the plan overview and every assignment on the left, each with its route
+and estimated cost, and shows the selected assignment's rows on the right. In a terminal
+narrower than 78 columns the list becomes a one-row switcher above the rows. Up and Down
+move between rows. Left and Right move between assignments, as do `[` and `]` or PageUp
+and PageDown; Home returns to the overview, which lists each assignment with its
+prerequisites. Enter opens the selected row:
+
+- **Assignment ID**, **Title**, **Prompt** and **Expected result** are text. Enter applies
+  a one-line field, and Tab applies a longer one, where Enter starts a new line.
+- **Route** is the assignment's model and provider, chosen together. Enter opens the same
+  model list as `/model`, read from the active profile's catalogue, with the tiers from
+  `staffing.toml` above it. Type to filter, and press Tab to choose what the route
+  applies to: this assignment, every assignment that has the same route now, or all
+  assignments. A route that is not in the catalogue is marked **not listed** and is kept
+  until you change it. When the catalogue cannot be loaded, the planner says it is
+  offline, keeps every route, and takes a route typed as `<model> on <provider>`.
+- **Reasoning effort** offers only the levels the route supports. Left and Right step
+  through them on this row, and Enter lists them. Choosing a route moves an effort it
+  does not offer to the nearest level it does. A route without reasoning effort keeps
+  the stored value and says so.
+- **Toolsets** is a checklist of `file`, `terminal`, `web` and `todo`. An assignment
+  needs at least one. With `file` or `terminal` the assignment runs in its own worktree;
+  otherwise it runs in place.
+- **Dependencies** is a checklist of the other assignments. One that already waits for
+  this assignment cannot be ticked, because the plan would loop.
+
+Ctrl+E opens the description, the prompt or the expected result in the editor the
+composer uses: `editor.command`, `$VISUAL`, `$EDITOR` or a fallback. Talaria writes the text to a
+file only your account can read, in a new private folder, and removes both when the
+editor exits. If the editor fails, or the plan changed while it was open, the text is
+left as it was and the planner says why.
+
+Ctrl+N adds an assignment and Ctrl+D removes one. Ctrl+S saves the draft, applying any
+text you are still typing first. Saving never approves a plan or starts a run: Ctrl+A
+followed by Enter approves the saved revision for one run. The key sheet (F3 by default)
+lists these keys while the planner is open.
+
+Chat, the planner and the branch map show estimated tokens and cost for each assignment
+and for the whole plan. Changing a route or an effort updates the estimates before
 you save. The planner estimates input from the assignment and expected result at roughly
 four UTF-8 bytes per token. Its output allowance starts at 128–256 tokens for `none`
 and doubles for each higher effort. Prerequisite replies, tool traffic and retries can
 change actual usage. Dollar estimates use input and output prices from the active
 profile's model catalogue. An assignment without both prices shows **unpriced / local**.
-The total still shows estimated tokens when it cannot price every assignment.
+The total adds up the assignments that have prices and says how many it leaves out, such
+as `+ 1 unpriced`. With no priced assignment it shows **unpriced / local** and the
+estimated tokens.
 
 The branch map connects prerequisite assignments to the work that depends on them.
 The selected card has a solid highlight and a `>` beside its name. In Homebrew,
@@ -38,7 +74,7 @@ Right expands a branch or follows its first child. For an assignment with severa
 prerequisites, each additional branch has a reference card. Right on a reference takes
 you to the shared assignment. The inspector shows the selected assignment's staffing,
 instructions, and dependencies. Enter opens its fields and Esc returns to the map.
-Use G to switch between the map and the form at the current assignment.
+Use G to switch between the map and the planner at the current assignment.
 
 Press Esc to return to chat. Describe the change you want there, or use `/hyper plan` to
 reopen the draft. For example, ask Hyper to split a test assignment or change its reviewer's
@@ -53,7 +89,7 @@ The source must be a regular UTF-8 file no larger than 1 MiB under that workspac
 or Talaria's drafts folder. Symbolic links are refused. Talaria copies the plan into
 the session's drafts so you can edit and approve a revision without changing the source.
 A JSON plan opens the review choice. If it carries a session ID, it must match the
-active session. Markdown opens in the form as one editable assignment containing the
+active session. Markdown opens in the planner as one editable assignment containing the
 source text. Check its staffing, split it into assignments if needed, then save and
 approve the revision. The saved session-bound JSON draft also has a 1 MiB limit.
 If adding the session ID makes a JSON plan too large, shorten the source and import it

@@ -55,8 +55,9 @@ pub struct BrowseView<'a> {
     pub current: Option<&'a str>,
 }
 
+/// What the list knows about one row beyond what it paints.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RowFacts {
+pub struct RowFacts {
     pub current: bool,
     pub offers_effort: bool,
     pub not_listed: bool,
@@ -73,7 +74,8 @@ pub(super) struct RouteFacts<'a> {
     pub context_max: Option<i64>,
 }
 
-pub(super) struct BrowseRows {
+/// The rows of one list, with the facts of each row at the same index.
+pub struct BrowseRows {
     pub rows: Vec<PickerRow>,
     pub facts: Vec<RowFacts>,
     pub counts: BrowseCounts,
@@ -124,7 +126,7 @@ fn matches(row: &CatalogRow, terms: &[String]) -> bool {
 }
 
 /// Transform catalogue rows without changing their source order or switch semantics.
-pub(super) fn rows(
+pub fn rows(
     catalog: &Catalog,
     favourites: &[String],
     zone: DisplayZone,

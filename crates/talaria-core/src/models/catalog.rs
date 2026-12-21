@@ -277,7 +277,7 @@ impl Catalog {
     }
 
     /// The capabilities Hermes sent for one route.
-    pub(super) fn capabilities(&self, slug: &str, model: &str) -> Option<&ModelCapabilities> {
+    pub fn capabilities(&self, slug: &str, model: &str) -> Option<&ModelCapabilities> {
         self.result
             .providers
             .iter()

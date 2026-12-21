@@ -4,10 +4,12 @@ mod graph;
 #[cfg(test)]
 mod tests;
 
-pub use editor::{Confirmation, Editor, Field};
+pub use editor::{
+    BatchScope, Checklist, ChecklistRow, Confirmation, Decision, Editor, EditorHandoff,
+    EffortSelector, Field, TOOLSETS,
+};
 pub use graph::{GraphRow, PlanGraph};
 
-use editor::Decision;
 use hermes_client::{CallOptions, Client};
 use hermes_contract::{
     methods::legacy::model_options,
@@ -23,21 +25,54 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use talaria_core::{directory::rows::RowKey, hivecode::with_plan_instruction};
+use talaria_core::{
+    directory::rows::RowKey,
+    hivecode::with_plan_instruction,
+    models::{Catalog, DisplayZone},
+};
 use talaria_workflow::hivecode_plan::{HivecodePlan, PlanDocument, PlanNode, revision};
-use talaria_workflow::staffing::PriceBook;
+use talaria_workflow::staffing::{PriceBook, StaffingTable};
 
 use crate::{
     app::{InputCode, InputKey},
     hivecode::{Action, HivecodeService},
+    profiles_editor::RawEdit,
 };
 
-const MAX_BYTES: u64 = 1024 * 1024;
+/// The largest plan file, and the largest text the external editor may return.
+pub const MAX_BYTES: u64 = 1024 * 1024;
+
+/// The fixed name of the file the external editor opens. It never carries an assignment's
+/// ID or title, so nothing from the plan reaches a file name.
+pub const EDITOR_FILE: &str = "PROMPT.md";
 
 pub enum Input {
     Key(InputKey),
     Paste(String),
     SelectGraphRow(usize),
+    /// The external editor finished. The target says which draft and field it was opened for.
+    EditorReturned {
+        target: EditorTarget,
+        result: RawEdit,
+    },
+}
+
+/// What an external edit was opened for. The result is applied only while all of it still
+/// holds: the same draft owner, the same assignment by ID, and the same field text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorTarget {
+    pub owner: RowKey,
+    /// The assignment's ID, or `None` for the plan's own description.
+    pub node_id: Option<String>,
+    pub field: Field,
+    pub original_text: String,
+}
+
+/// One hand-off to the external editor: where the result goes and the text to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorRequest {
+    pub target: EditorTarget,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +106,8 @@ pub struct View<'a> {
 #[derive(Default)]
 pub(crate) struct Planner {
     dir: Option<PathBuf>,
+    /// The staffing table beside the drafts folder. Load jobs read its tiers.
+    staffing: Option<PathBuf>,
     drafts: HashMap<RowKey, Draft>,
     price_book: Option<Arc<PriceBook>>,
 }
@@ -109,6 +146,7 @@ struct Snapshot {
 pub struct Job {
     binding: Binding,
     operation: Operation,
+    staffing: Option<PathBuf>,
 }
 
 enum Operation {
@@ -134,7 +172,17 @@ enum Operation {
 pub struct Finished {
     binding: Binding,
     result: Result<Outcome, String>,
-    prices: Option<PriceBook>,
+    routes: Option<Routes>,
+}
+
+/// What a loaded draft learns about its profile's routes. It stays with that draft: profiles
+/// list different providers, so a catalogue is never shared between drafts.
+struct Routes {
+    prices: PriceBook,
+    /// `None` when the gateway did not answer in time.
+    catalog: Option<Catalog>,
+    staffing: Option<StaffingTable>,
+    zone: DisplayZone,
 }
 
 enum Outcome {
@@ -158,7 +206,14 @@ pub(crate) enum Reply {
     Chat(Vec<String>),
     MarkdownForLead(String),
     Job(Job),
-    Approve { path: PathBuf, digest: String },
+    Approve {
+        path: PathBuf,
+        digest: String,
+    },
+    /// Hand the terminal to the external editor for one field.
+    OpenEditor {
+        request: EditorRequest,
+    },
 }
 
 pub(crate) fn import_argument(argument: &str) -> Option<&str> {
@@ -183,6 +238,7 @@ impl Planner {
         }
         open_dir(&dir)?;
         self.dir = Some(dir);
+        self.staffing = Some(StaffingTable::default_path(home));
         Ok(())
     }
 
@@ -241,11 +297,14 @@ impl Planner {
         if draft.busy {
             return Reply::Notice("Wait for the current Hyper plan operation to finish.".into());
         }
-        draft.start(Operation::Import {
-            workspace: workspace.to_owned(),
-            source: source.into(),
-            model,
-        })
+        draft.start(
+            Operation::Import {
+                workspace: workspace.to_owned(),
+                source: source.into(),
+                model,
+            },
+            self.staffing.clone(),
+        )
     }
 
     pub(crate) fn markdown_handoff(
@@ -383,25 +442,39 @@ impl Planner {
                 "The lead's last turn did not finish. Showing the previous plan.".into(),
             ));
         }
-        draft.start(Operation::Load {
-            reopen,
-            previous: draft.review.is_some(),
-        })
+        draft.start(
+            Operation::Load {
+                reopen,
+                previous: draft.review.is_some(),
+            },
+            self.staffing.clone(),
+        )
     }
 
     pub(crate) fn input(&mut self, owner: &RowKey, input: Input) -> Reply {
+        // An edit is never dropped silently: when the draft it was opened for can no longer
+        // take it, the operator is told it was not applied, or why the editor failed.
+        let lost = match &input {
+            Input::EditorReturned { result, .. } => {
+                Some(Editor::lost_edit_notice(result.clone()).map_or(Reply::None, Reply::Notice))
+            }
+            _ => None,
+        };
         let Some(draft) = self
             .drafts
             .get_mut(owner)
             .filter(|draft| !draft.busy && draft.approved.is_none())
         else {
-            return Reply::None;
+            return lost.unwrap_or(Reply::None);
         };
         let Some(review) = draft.review.as_mut().filter(|review| review.open) else {
-            return Reply::None;
+            return lost.unwrap_or(Reply::None);
         };
         if review.mode.is_none() {
-            return review.choose(input);
+            return match lost {
+                Some(reply) => reply,
+                None => review.choose(input),
+            };
         }
         let decision = match input {
             Input::Key(key) => review.editor.key(key),
@@ -413,11 +486,39 @@ impl Planner {
                 review.editor.paste(&text);
                 Decision::None
             }
+            Input::EditorReturned { target, result } => {
+                // Never apply a result to whichever draft is in front now: it must be the
+                // draft the editor was opened for.
+                if target.owner == *owner {
+                    review.editor.editor_returned(
+                        target.node_id.as_deref(),
+                        target.field,
+                        &target.original_text,
+                        result,
+                    );
+                } else if let Some(notice) = Editor::lost_edit_notice(result) {
+                    review.editor.status = Some(notice);
+                }
+                Decision::None
+            }
         };
         let operation = match decision {
             Decision::None => return Reply::Redraw,
             Decision::Chat => {
                 return review.present_in_chat();
+            }
+            Decision::OpenEditor(handoff) => {
+                return Reply::OpenEditor {
+                    request: EditorRequest {
+                        target: EditorTarget {
+                            owner: owner.clone(),
+                            node_id: handoff.node_id,
+                            field: handoff.field,
+                            original_text: handoff.original_text,
+                        },
+                        text: handoff.text,
+                    },
+                };
             }
             Decision::Save if !review.editor.dirty => {
                 review.editor.status =
@@ -431,7 +532,7 @@ impl Planner {
             Decision::Approve => review.approval(),
         };
         review.editor.status = None;
-        draft.start(operation)
+        draft.start(operation, self.staffing.clone())
     }
 
     /// A bare yes approves the revision Talaria showed in chat.
@@ -467,13 +568,15 @@ impl Planner {
             ));
         }
         let operation = review.approval();
-        Some(draft.start(operation))
+        Some(draft.start(operation, self.staffing.clone()))
     }
 
     pub(crate) fn finish(&mut self, foreground: Option<&RowKey>, finished: Finished) -> Reply {
         let current = Some(&finished.binding.owner) == foreground;
-        if let Some(prices) = finished.prices {
-            self.set_price_book(prices);
+        let mut loaded = None;
+        if let Some(routes) = finished.routes {
+            self.set_price_book(routes.prices);
+            loaded = Some((routes.catalog, routes.staffing, routes.zone));
         }
         let Some(draft) = self
             .drafts
@@ -520,10 +623,14 @@ impl Planner {
                     draft.approved = None;
                     draft.rejected = false;
                 }
+                let profile = &finished.binding.owner.profile;
                 if let Some(review) = draft.review.as_mut() {
-                    review
-                        .editor
-                        .set_prices(&finished.binding.owner.profile, self.price_book.clone());
+                    bind_routes(
+                        &mut review.editor,
+                        profile,
+                        loaded.take(),
+                        self.price_book.clone(),
+                    );
                     if review.source.path == source.path
                         && review.source.revision == source.revision
                     {
@@ -546,13 +653,16 @@ impl Planner {
                     return if current { Reply::Redraw } else { Reply::None };
                 }
                 let mut review = Review::new(plan, source, current, reopen);
-                review
-                    .editor
-                    .set_prices(&finished.binding.owner.profile, self.price_book.clone());
+                bind_routes(
+                    &mut review.editor,
+                    profile,
+                    loaded.take(),
+                    self.price_book.clone(),
+                );
                 if review.editor.plan().validate().is_err() {
                     review.editor.dirty = true;
                     review.editor.status =
-                        Some("Set the assignment model and provider, then save the draft.".into());
+                        Some("Set each assignment's route, then save the draft.".into());
                 }
                 draft.review = Some(review);
                 if current { Reply::Redraw } else { Reply::None }
@@ -705,12 +815,30 @@ impl Draft {
         }
     }
 
-    fn start(&mut self, operation: Operation) -> Reply {
+    fn start(&mut self, operation: Operation, staffing: Option<PathBuf>) -> Reply {
         self.busy = true;
         Reply::Job(Job {
             binding: self.binding.clone(),
             operation,
+            staffing,
         })
+    }
+}
+
+/// Bind an editor to what its load learned. A load that brought no catalogue keeps the one
+/// the draft already has, so a brief gateway outage does not blank a picker that was working.
+fn bind_routes(
+    editor: &mut Editor,
+    profile: &str,
+    loaded: Option<(Option<Catalog>, Option<StaffingTable>, DisplayZone)>,
+    prices: Option<Arc<PriceBook>>,
+) {
+    match loaded {
+        Some((catalog, staffing, zone)) if catalog.is_some() || !editor.has_catalog() => {
+            editor.set_zone(zone);
+            editor.set_catalog(profile, catalog, prices, staffing);
+        }
+        _ => editor.set_prices(profile, prices),
     }
 }
 
@@ -727,24 +855,25 @@ pub(crate) fn approval_text(path: &Path, digest: &str) -> String {
     )
 }
 
-async fn load_prices(client: Option<&Client>, owner: &RowKey) -> PriceBook {
-    let catalog = if let Some(client) = client {
-        let params = ModelOptionsParams {
-            profile: Some(owner.profile.clone()),
-            session_id: Some(owner.session_id.clone()),
-            ..Default::default()
-        };
-        let options = CallOptions {
-            timeout: Some(Duration::from_secs(2)),
-        };
-        client
-            .call_with::<model_options::Marker>(params, options)
-            .await
-            .ok()
-    } else {
-        None
+/// Ask the gateway for the draft's profile catalogue. The request stays bound to the profile
+/// and the session, so estimates are priced where the plan will run. `explicit_only` and
+/// `include_unconfigured` match the model picker, which lets the Route picker show the same
+/// providers; the larger reply still has to arrive inside the two seconds a load waits.
+async fn load_catalog(client: Option<&Client>, owner: &RowKey) -> Option<ModelOptionsResult> {
+    let params = ModelOptionsParams {
+        explicit_only: true,
+        include_unconfigured: true,
+        profile: Some(owner.profile.clone()),
+        session_id: Some(owner.session_id.clone()),
+        ..Default::default()
     };
-    catalog_prices(&owner.profile, catalog)
+    let options = CallOptions {
+        timeout: Some(Duration::from_secs(2)),
+    };
+    client?
+        .call_with::<model_options::Marker>(params, options)
+        .await
+        .ok()
 }
 
 fn catalog_prices(profile: &str, catalog: Option<ModelOptionsResult>) -> PriceBook {
@@ -778,18 +907,35 @@ impl Job {
 
     pub(crate) async fn run_with_client(self, client: Option<Client>) -> Finished {
         let binding = self.binding.clone();
+        let staffing = self.staffing.clone();
         let result = tokio::task::spawn_blocking(move || self.execute())
             .await
             .unwrap_or_else(|_| Err("Hyper could not finish reading or writing the plan.".into()));
-        let prices = if matches!(result, Ok(Outcome::Loaded { .. })) {
-            Some(load_prices(client.as_ref(), &binding.owner).await)
+        let routes = if matches!(result, Ok(Outcome::Loaded { .. })) {
+            let catalog = load_catalog(client.as_ref(), &binding.owner).await;
+            // Both reads block, so they run off the event loop. A missing or unreadable
+            // staffing table means no tier presets, never a failed load.
+            let (staffing, zone) = tokio::task::spawn_blocking(move || {
+                let table = staffing
+                    .and_then(|path| StaffingTable::load(&path).ok())
+                    .filter(|table| !table.tiers.is_empty());
+                (table, crate::config::model_display_zone())
+            })
+            .await
+            .unwrap_or((None, DisplayZone { minutes_east: 0 }));
+            Some(Routes {
+                catalog: catalog.as_ref().map(Catalog::from_result),
+                prices: catalog_prices(&binding.owner.profile, catalog),
+                staffing,
+                zone,
+            })
         } else {
             None
         };
         Finished {
             binding,
             result,
-            prices,
+            routes,
         }
     }
 

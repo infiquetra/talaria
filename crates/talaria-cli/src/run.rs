@@ -166,6 +166,12 @@ static PLAIN_CELLS: PlainCellLines = PlainCellLines;
 pub enum ScreenInput {
     /// The raw soul editor returned; terminal ownership is restored before dispatch.
     ProfileEdited(RawEdit),
+    /// The external editor returned a Hyper plan field; terminal ownership is restored before
+    /// dispatch, and the planner decides whether the field it was opened for is still there.
+    HivecodePlanEdited {
+        target: talaria_app::hivecode_plan::EditorTarget,
+        result: RawEdit,
+    },
     Terminal(crossterm::event::Event),
     Status(CommandResult),
     Edited(editor::EditResult, talaria_tui::composer::SubmitPolicy),
@@ -2509,6 +2515,22 @@ impl<W: io::Write> TuiScreen<W> {
             && self.composer.is_empty()
     }
 
+    /// The full planner, not the review chooser, has the keyboard.
+    fn planner_takes_keys(&self, view: &View<'_>) -> bool {
+        matches!(view.hivecode_plan, Some(PlanSurface::Edit(_))) && self.plan_takes_keys(view)
+    }
+
+    /// The help key pressed in the planner. Esc is never taken from the planner, whatever the
+    /// key map says: it is the only way out of an edit, a control and the planner itself. The
+    /// key map already refuses a plain character as the help key, so typing is safe.
+    fn planner_help_key(&self, raw: &crossterm::event::KeyEvent, view: &View<'_>) -> bool {
+        let key = Key::from(*raw);
+        key.kind == KeyKind::Press
+            && key.code != KeyCode::Esc
+            && self.planner_takes_keys(view)
+            && self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::FocusHelp)
+    }
+
     fn plan_takes_keys(&self, view: &View<'_>) -> bool {
         view.hivecode_plan.is_some()
             && matches!(self.overlay, Overlay::Live | Overlay::HivecodePlan)
@@ -2707,6 +2729,14 @@ impl<W: io::Write> TuiScreen<W> {
     /// section: a prompt card's keys, a queued message's, Vim's.
     fn key_sheet_focus(&self, view: &View<'_>) -> Option<talaria_tui::key_sheet::SheetFocus> {
         use talaria_tui::key_sheet::{FocusNote, SheetFocus};
+        // The planner reads its own keys, so the sheet leads with a note of them. Closing the
+        // sheet leaves the planner as it was.
+        if self.planner_takes_keys(view) {
+            return Some(SheetFocus {
+                context: KeyContext::Composer,
+                note: Some(talaria_tui::key_sheet::hivecode_plan_focus_note()),
+            });
+        }
         if self.overlay != Overlay::Live
             || Self::menu_takes_keys(view)
             || view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen
@@ -4277,6 +4307,18 @@ impl<W: io::Write> TuiScreen<W> {
                 };
                 return vec![UserAction::SecondOpinion(opinion.id, input)];
             }
+        }
+        if let Event::Key(raw) = &event
+            && self.planner_help_key(raw, view)
+            && let Some(focus) = self.key_sheet_focus(view)
+        {
+            self.key_sheet = Some(talaria_tui::key_sheet::KeySheet::new(
+                &self.keymap,
+                focus,
+                &talaria_core::commands::LocalCommandTable::builtin(),
+            ));
+            self.open_overlay(Overlay::FocusHelp);
+            return Vec::new();
         }
         if self.plan_takes_keys(view) && !matches!(event, Event::Resize(..)) {
             use talaria_app::hivecode_plan::Input;
@@ -6497,8 +6539,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             )));
         }
         let sender = self.sender.clone();
-        let edited = tokio::task::spawn_blocking(move || {
-            match tempfile::Builder::new().prefix("talaria-soul-").tempdir() {
+        let edited =
+            tokio::task::spawn_blocking(move || match private_editor_dir("talaria-soul-") {
                 Ok(directory) => talaria_app::profiles_editor::edit_text_raw(
                     &argv,
                     &text,
@@ -6509,13 +6551,72 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 Err(_) => RawEdit::Failed(
                     "Could not create a private temporary directory; nothing was sent.".to_string(),
                 ),
-            }
-        });
+            });
         tokio::spawn(async move {
             let result = edited.await.unwrap_or_else(|_| {
                 RawEdit::Failed("The editor stopped unexpectedly; nothing was sent.".to_string())
             });
             let _ = sender.send(ScreenInput::ProfileEdited(result));
+        });
+        None
+    }
+
+    fn edit_hivecode_plan_field(
+        &mut self,
+        request: talaria_app::hivecode_plan::EditorRequest,
+    ) -> Option<(talaria_app::hivecode_plan::EditorTarget, RawEdit)> {
+        use talaria_app::hivecode_plan::{EDITOR_FILE, EditorRequest, Field, MAX_BYTES};
+        let EditorRequest { target, text } = request;
+        let argv = match editor::resolve_editor(
+            Some(&self.config.editor.command),
+            &|key| std::env::var(key).ok(),
+            &executable_on_path,
+        ) {
+            Ok(argv) => argv,
+            Err(editor::EditorError::Parse(reason)) => {
+                return Some((target, RawEdit::Failed(editor::parse_notice(&reason))));
+            }
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some((
+                target,
+                RawEdit::Failed(format!(
+                    "Could not release the terminal ({:?}).",
+                    error.kind()
+                )),
+            ));
+        }
+        let noun = match target.field {
+            Field::Description => "description",
+            Field::ExpectedResult => "expected result",
+            _ => "prompt",
+        };
+        let sender = self.sender.clone();
+        // The file always has the same name inside a new private folder: nothing from the
+        // plan, such as an assignment's ID or title, ever reaches a path.
+        let edited =
+            tokio::task::spawn_blocking(move || match private_editor_dir("talaria-plan-") {
+                Ok(directory) => talaria_app::profiles_editor::edit_text_raw_named(
+                    &argv,
+                    &text,
+                    directory.path(),
+                    directory.path(),
+                    EDITOR_FILE,
+                    noun,
+                    usize::try_from(MAX_BYTES).unwrap_or(usize::MAX),
+                ),
+                Err(_) => RawEdit::Failed(format!(
+                    "Could not create a private temporary directory; the {noun} is unchanged."
+                )),
+            });
+        tokio::spawn(async move {
+            let result = edited.await.unwrap_or_else(|_| {
+                RawEdit::Failed(format!(
+                    "The editor stopped unexpectedly; the {noun} is unchanged."
+                ))
+            });
+            let _ = sender.send(ScreenInput::HivecodePlanEdited { target, result });
         });
         None
     }
@@ -6718,6 +6819,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let yield_scale = view.effort_scale.is_some() && self.prompts.takes_keys();
         let mut actions = match input {
             ScreenInput::ProfileEdited(_)
+            | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
                 let restored = self.take_terminal();
@@ -8782,6 +8884,16 @@ fn save_recovery_edit(text: &str, directory: &std::path::Path) -> io::Result<Pat
     Ok(file.keep()?.1)
 }
 
+/// A new folder for one external edit that only its owner can enter. A temporary folder is
+/// otherwise created with the process's default permissions, which let other accounts list it.
+fn private_editor_dir(prefix: &str) -> io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
 fn finish_editor_return(
     input: ScreenInput,
     restored: io::Result<()>,
@@ -8795,7 +8907,11 @@ fn finish_editor_return(
         // The editor's temporary file has already been removed. Never print its contents
         // or send a profile change without the normal review.
         if let ScreenInput::Edited(editor::EditResult::Loaded(text), _)
-        | ScreenInput::ProfileEdited(RawEdit::Changed(text)) = &input
+        | ScreenInput::ProfileEdited(RawEdit::Changed(text))
+        | ScreenInput::HivecodePlanEdited {
+            result: RawEdit::Changed(text),
+            ..
+        } = &input
         {
             let saved = save_recovery_edit(text, &std::env::temp_dir()).or_else(|error| {
                 let home = std::env::var_os("HOME").ok_or(error)?;
@@ -8824,6 +8940,11 @@ fn finish_editor_return(
         }
         ScreenInput::ProfileEdited(result) => {
             vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
+        }
+        ScreenInput::HivecodePlanEdited { target, result } => {
+            vec![UserAction::HivecodePlan(
+                talaria_app::hivecode_plan::Input::EditorReturned { target, result },
+            )]
         }
         ScreenInput::Edited(result, policy) => apply_editor_result(composer, result, policy),
         _ => unreachable!("only editor returns reacquire the terminal here"),
@@ -16656,6 +16777,416 @@ mod tests {
             assert_eq!(mode & 0o077, 0);
             assert_eq!(saved, expected);
         }
+    }
+
+    fn plan_editor_target() -> talaria_app::hivecode_plan::EditorTarget {
+        talaria_app::hivecode_plan::EditorTarget {
+            owner: talaria_core::directory::rows::RowKey {
+                profile: "default".into(),
+                session_id: "foreground-session".into(),
+            },
+            node_id: Some("inspect".into()),
+            field: talaria_app::hivecode_plan::Field::Prompt,
+            original_text: "Inspect the parser".into(),
+        }
+    }
+
+    #[test]
+    fn plan_editor_return_reaches_the_planner_with_its_target_after_the_terminal_is_back() {
+        use super::{RawEdit, ScreenInput};
+        use talaria_app::hivecode_plan::Input;
+
+        let mut composer = Composer::new(KeyMap::defaults());
+        for result in [
+            RawEdit::Changed("  Inspect the parser twice\n".into()),
+            RawEdit::Unchanged,
+            RawEdit::Failed("The editor exited with an error; the prompt is unchanged.".into()),
+        ] {
+            let actions = super::finish_editor_return(
+                ScreenInput::HivecodePlanEdited {
+                    target: plan_editor_target(),
+                    result: result.clone(),
+                },
+                Ok(()),
+                &mut composer,
+            )
+            .unwrap();
+            // The planner, not the screen, decides whether the field is still there: the
+            // target and the exact text arrive untouched.
+            assert!(
+                matches!(
+                    actions.as_slice(),
+                    [UserAction::HivecodePlan(Input::EditorReturned { target, result: returned })]
+                        if *target == plan_editor_target() && *returned == result
+                ),
+                "{result:?}"
+            );
+            assert!(composer.is_empty(), "a plan edit never reaches the draft");
+        }
+    }
+
+    #[test]
+    fn plan_editor_return_fatal_reset_keeps_the_edit_in_a_private_recovery_file() {
+        use super::{RawEdit, ScreenInput};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut composer = Composer::new(KeyMap::defaults());
+        let edited = "Inspect the parser twice\nthen report\n";
+        let failure = super::finish_editor_return(
+            ScreenInput::HivecodePlanEdited {
+                target: plan_editor_target(),
+                result: RawEdit::Changed(edited.into()),
+            },
+            Err(std::io::ErrorKind::BrokenPipe.into()),
+            &mut composer,
+        )
+        .err()
+        .expect("restoration failure must reach the exit outcome");
+        assert_ne!(failure.code, 0);
+        assert!(failure.stdout.is_empty());
+        assert!(failure.stderr.contains("Could not restore the terminal"));
+        assert!(
+            !failure.stderr.contains("Inspect the parser"),
+            "the edited text is never printed: {}",
+            failure.stderr
+        );
+        let path = failure
+            .stderr
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("Recover the edit from ")
+            .unwrap();
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        let saved = std::fs::read_to_string(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mode & 0o077, 0);
+        assert_eq!(saved, edited);
+
+        // Nothing was edited, so there is nothing to recover.
+        for result in [RawEdit::Unchanged, RawEdit::Failed("no editor".into())] {
+            let failure = super::finish_editor_return(
+                ScreenInput::HivecodePlanEdited {
+                    target: plan_editor_target(),
+                    result,
+                },
+                Err(std::io::ErrorKind::BrokenPipe.into()),
+                &mut composer,
+            )
+            .err()
+            .unwrap();
+            assert!(failure.stderr.contains("Could not restore the terminal"));
+            assert!(!failure.stderr.contains("Recover the edit"));
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_editor_handoff_edits_a_private_fixed_file_and_returns_to_the_planner() {
+        use super::{Overlay, RawEdit};
+        use std::os::unix::fs::PermissionsExt;
+        use talaria_app::app::Screen;
+        use talaria_app::hivecode_plan::{EditorRequest, Input};
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("editor");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"$1\" > '{}'\nprintf 'Edited prompt\\n' > \"$1\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let state = AppState::new("status");
+        let editor = planner_editor();
+        let view = planner_view(&state, &editor);
+        let mut screen = test_screen(Vec::new(), &dir, KeyMap::defaults());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        screen.sender = tx;
+        screen.draw(&view);
+        assert!(screen.overlay == Overlay::HivecodePlan);
+        let request = || EditorRequest {
+            target: plan_editor_target(),
+            text: "Inspect the parser".into(),
+        };
+
+        // A command that cannot be read fails at once, with the terminal still held.
+        screen.config.editor.command = "vim 'unterminated".into();
+        let Some((target, RawEdit::Failed(reason))) = screen.edit_hivecode_plan_field(request())
+        else {
+            panic!("an unreadable editor command must fail at once")
+        };
+        assert_eq!(target, plan_editor_target());
+        assert!(!reason.is_empty());
+        assert!(!screen.terminal.is_released());
+        assert!(rx.try_recv().is_err());
+
+        screen.config.editor.command = script.to_str().unwrap().to_owned();
+        assert!(screen.edit_hivecode_plan_field(request()).is_none());
+        assert!(
+            screen.terminal.is_released(),
+            "the editor owns the terminal"
+        );
+        let input = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let actions = screen.input(input, &view, Instant::now());
+        assert!(!screen.terminal.is_released());
+        assert_eq!(actions.len(), 1);
+        let [UserAction::HivecodePlan(Input::EditorReturned { target, result })] =
+            actions.as_slice()
+        else {
+            panic!("the edit returns to the planner")
+        };
+        assert_eq!(*target, plan_editor_target());
+        assert_eq!(*result, RawEdit::Changed("Edited prompt\n".into()));
+        screen.draw(&view);
+        assert!(screen.overlay == Overlay::HivecodePlan);
+
+        // The editor saw a fixed name in a folder of its own: nothing from the plan is in the
+        // path, and the folder is gone afterwards.
+        let opened = std::path::PathBuf::from(std::fs::read_to_string(&log).unwrap());
+        assert_eq!(opened.file_name().unwrap(), "PROMPT.md");
+        let folder = opened.parent().unwrap();
+        assert!(
+            folder
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("talaria-plan-")
+        );
+        assert!(!opened.to_string_lossy().contains("inspect"));
+        assert!(!folder.exists(), "the private folder is removed");
+    }
+
+    #[test]
+    fn editor_folders_are_private_to_their_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        for prefix in ["talaria-soul-", "talaria-plan-"] {
+            let folder = super::private_editor_dir(prefix).unwrap();
+            let mode = std::fs::symlink_metadata(folder.path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{prefix}");
+            assert!(
+                folder
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(prefix)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn soul_editor_handoff_still_edits_in_a_private_folder() {
+        use super::{ProfilesInput, RawEdit};
+        use std::os::unix::fs::PermissionsExt;
+        use talaria_app::app::Screen;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("editor");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"$1\" > '{}'\nprintf 'new soul\\n' > \"$1\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = AppState::new("status");
+        let mut screen = test_screen(Vec::new(), &dir, KeyMap::defaults());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        screen.sender = tx;
+        screen.config.editor.command = script.to_str().unwrap().to_owned();
+        assert!(screen.edit_profile_soul("old soul".into()).is_none());
+        assert!(screen.terminal.is_released());
+        let input = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let actions = screen.input(input, &state.view(), Instant::now());
+        assert!(!screen.terminal.is_released());
+        let [UserAction::Profiles(ProfilesInput::EditorReturned(result))] = actions.as_slice()
+        else {
+            panic!("the soul edit returns to the profiles page")
+        };
+        assert_eq!(*result, RawEdit::Changed("new soul\n".into()));
+        let opened = std::path::PathBuf::from(std::fs::read_to_string(&log).unwrap());
+        assert_eq!(opened.file_name().unwrap(), "SOUL.md");
+        assert!(!opened.parent().unwrap().exists());
+    }
+
+    fn planner_editor() -> talaria_app::hivecode_plan::Editor {
+        let plan = serde_json::from_value(json!({
+            "name": "check-parser",
+            "description": "Check the parser",
+            "nodes": [{
+                "id": "inspect", "title": "Inspect parser", "prompt": "Inspect the parser",
+                "expected_result": "A report", "model": "survey-model", "provider": "fixture",
+                "effort": "low", "toolsets": ["file"], "depends_on": []
+            }]
+        }))
+        .unwrap();
+        talaria_app::hivecode_plan::Editor::new(plan)
+    }
+
+    fn planner_view<'a>(
+        state: &'a AppState,
+        editor: &'a talaria_app::hivecode_plan::Editor,
+    ) -> talaria_app::app::View<'a> {
+        let mut view = state.view();
+        view.hivecode_plan = Some(super::PlanSurface::Edit(talaria_app::hivecode_plan::View {
+            editor,
+            revision: "0123456789abcdef",
+            busy: false,
+        }));
+        view
+    }
+
+    #[test]
+    fn key_sheet_opens_over_the_planner_with_its_keys_first_and_closes_back_to_it() {
+        use talaria_app::app::Screen;
+        use talaria_app::hivecode_plan::Input;
+
+        let state = AppState::new("status");
+        let editor = planner_editor();
+        let view = planner_view(&state, &editor);
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let press = |screen: &mut TuiScreen<Vec<u8>>, code| {
+            screen.input(
+                super::ScreenInput::Terminal(crossterm::event::Event::Key(plain(code))),
+                &view,
+                now,
+            )
+        };
+
+        screen.draw(&view);
+        assert!(screen.overlay == super::Overlay::HivecodePlan);
+        assert!(key_sheet_rows(&screen)[0].contains("Hyper planner · check-parser"));
+        assert!(
+            matches!(
+                press(&mut screen, KeyCode::Down).as_slice(),
+                [UserAction::HivecodePlan(Input::Key(_))]
+            ),
+            "the planner reads its own keys"
+        );
+
+        assert!(press(&mut screen, KeyCode::F(3)).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        screen.draw(&view);
+        let rows = key_sheet_rows(&screen);
+        assert_eq!(rows[1], "Hyper planner keys", "{rows:#?}");
+        assert_eq!(rows[2], "> Up / Down move between rows");
+        let sheet = rows.join("\n");
+        for line in [
+            "Ctrl+S save the draft",
+            "Ctrl+A approve the saved revision",
+            "Ctrl+E open the description, prompt or expected result",
+        ] {
+            assert!(sheet.contains(line), "{line}: {sheet}");
+        }
+
+        // The sheet takes every key while it is open: nothing reaches the planner under it.
+        for code in [KeyCode::Down, KeyCode::Char('x'), KeyCode::Enter] {
+            assert!(press(&mut screen, code).is_empty(), "{code:?}");
+            assert!(screen.overlay == super::Overlay::FocusHelp, "{code:?}");
+        }
+        // Esc clears the typed filter, then closes the sheet; the planner comes back.
+        assert!(press(&mut screen, KeyCode::Esc).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        assert!(press(&mut screen, KeyCode::Esc).is_empty());
+        assert!(screen.key_sheet.is_none());
+        assert!(screen.overlay != super::Overlay::FocusHelp);
+        screen.draw(&view);
+        assert!(screen.overlay == super::Overlay::HivecodePlan);
+        assert!(key_sheet_rows(&screen)[0].contains("Hyper planner · check-parser"));
+        assert!(
+            matches!(
+                press(&mut screen, KeyCode::Esc).as_slice(),
+                [UserAction::HivecodePlan(Input::Key(_))]
+            ),
+            "Esc in the planner still leaves the planner"
+        );
+    }
+
+    #[test]
+    fn a_rebound_help_key_never_takes_esc_from_the_planner() {
+        use talaria_app::app::Screen;
+        use talaria_app::app::{InputCode, InputKey};
+        use talaria_app::hivecode_plan::Input;
+
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let (map, _) = KeyMap::from_entries(&BTreeMap::from([(
+            "focus_help".to_owned(),
+            vec!["esc".to_owned(), "f5".to_owned()],
+        )]));
+        for code in [KeyCode::Esc, KeyCode::F(5)] {
+            assert_eq!(
+                map.resolve(
+                    &Key::from(plain(code)),
+                    talaria_tui::keys::KeyContext::Composer
+                ),
+                Some(talaria_tui::keys::Action::FocusHelp),
+                "{code:?} is a help key"
+            );
+        }
+        let press = |screen: &mut TuiScreen<Vec<u8>>, view: &talaria_app::app::View<'_>, code| {
+            screen.input(
+                super::ScreenInput::Terminal(crossterm::event::Event::Key(plain(code))),
+                view,
+                Instant::now(),
+            )
+        };
+        let to_planner = |actions: Vec<UserAction>| {
+            matches!(
+                actions.as_slice(),
+                [UserAction::HivecodePlan(Input::Key(_))]
+            )
+        };
+
+        // With a title being typed, Esc cancels the edit and the other help key still works.
+        let mut editor = planner_editor();
+        let key = |code| InputKey {
+            code,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            super_key: false,
+            other: false,
+        };
+        editor.key(key(InputCode::Right));
+        editor.key(key(InputCode::Down));
+        editor.key(key(InputCode::Enter));
+        assert!(editor.edit().is_some(), "the title is being edited");
+        let mut screen = test_screen(Vec::new(), &home, map.clone());
+        let view = planner_view(&state, &editor);
+        screen.draw(&view);
+        assert!(to_planner(press(&mut screen, &view, KeyCode::Esc)));
+        assert!(screen.overlay == super::Overlay::HivecodePlan);
+        assert!(press(&mut screen, &view, KeyCode::F(5)).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+
+        // With rows selected, Esc still leaves the planner.
+        let editor = planner_editor();
+        let view = planner_view(&state, &editor);
+        let mut screen = test_screen(Vec::new(), &home, map);
+        screen.draw(&view);
+        assert!(to_planner(press(&mut screen, &view, KeyCode::Esc)));
+        assert!(screen.overlay == super::Overlay::HivecodePlan);
     }
 
     #[test]

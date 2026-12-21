@@ -6,18 +6,22 @@ use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Widget},
 };
-use talaria_app::hivecode_plan::{Confirmation, Editor, Mode, PlanGraph, Surface, View};
+use talaria_app::hivecode_plan::{
+    BatchScope, Checklist, Confirmation, Editor, Field, Mode, PlanGraph, Surface, View,
+};
 use talaria_core::text::sanitize;
 use talaria_workflow::hivecode_plan::HivecodePlan;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     checklist::cut_to_width,
+    chrome,
     composer::wrap::{display_cluster, display_width, wrap},
     live::LiveSection,
+    picker_frame::{self, FrameLabels},
     theme::surfaces::{ViewStyles, tokens},
     workflow_view::WorkflowTheme,
 };
@@ -145,7 +149,7 @@ fn active_graph(editor: &Editor) -> Option<&PlanGraph> {
         .filter(|_| editor.confirmation().is_none() && editor.edit().is_none())
 }
 
-/// Keep at least seven rows for editing and for the graph's branch map.
+/// Keep at least seven rows for the graph's branch map.
 fn review_area(area: Rect, editor: &Editor) -> Rect {
     let estimates = if editor.confirmation().is_some() || editor.edit().is_some() {
         0
@@ -219,7 +223,7 @@ pub fn draw(
             buf,
         );
         None
-    } else {
+    } else if let Some(graph) = active_graph(view.editor) {
         let body = body(area);
         let content = review_area(body, view.editor);
         if content.height < body.height {
@@ -238,154 +242,757 @@ pub fn draw(
                 buf,
             );
         }
-        if let Some(graph) = active_graph(view.editor) {
-            graph::draw(view, graph, content, buf, &theme, styles);
-            None
-        } else {
-            draw_editor(view, content, buf, &theme)
-        }
+        graph::draw(view, graph, content, buf, &theme, styles);
+        None
+    } else if let Some(picker) = view
+        .editor
+        .route_picker_view()
+        .filter(|_| !view.editor.route_is_typed())
+    {
+        // The catalogue picker is the shared one, so it reads and behaves like `/model`.
+        let scopes = BatchScope::ALL.map(BatchScope::label);
+        picker_frame::draw_picker_frame_with_labels_and_theme(
+            &picker,
+            FrameLabels {
+                scope: view.editor.batch_scope().label(),
+                scopes: &scopes,
+                count: view.editor.route_scope_note().unwrap_or_default(),
+            },
+            area,
+            buf,
+            styles,
+        );
+        return None;
+    } else {
+        draw_planner(view, area, buf, &theme, styles)
     };
     styles.finish(area, buf, tokens::LIST_BACKGROUND, true);
     cursor
 }
 
-fn draw_editor(
+/// Below this width the assignment rail becomes a one-row switcher. The dependency graph
+/// changes its own layout at the same width.
+const TWO_PANE_WIDTH: u16 = 78;
+
+/// The framed planner: a rail of assignments beside the selected one's fields, or a switcher
+/// strip above them when the terminal is narrow.
+fn draw_planner(
     view: &View<'_>,
     area: Rect,
     buf: &mut Buffer,
     theme: &WorkflowTheme,
+    styles: &ViewStyles,
 ) -> Option<(u16, u16)> {
     let editor = view.editor;
-    let plan = editor.plan();
-    let title = format!("Hyper planner · {}", plan.name);
-    put(area, 0, &title, theme.normal, buf);
+    let title = cut_to_width(
+        &sanitize(&format!("Hyper planner · {}", editor.plan().name)),
+        area.width - 4,
+    );
+    let frame = Block::bordered()
+        .border_set(styles.border_set())
+        .border_style(styles.inline(tokens::DIALOG_BORDER, Style::new()))
+        .title_top(Line::styled(
+            format!(" {title} "),
+            styles.inline(tokens::DIALOG_TITLE, Style::new()).bold(),
+        ));
+    let inner = body(frame.inner(area));
+    frame.render(area, buf);
 
     if let Some(confirmation) = editor.confirmation() {
-        match confirmation {
-            Confirmation::Approve => {
-                put(
-                    area,
-                    2,
-                    "Approve this saved revision for one run?",
-                    theme.normal,
-                    buf,
-                );
-                put(area, 3, "SHA-256 revision", theme.muted, buf);
-                for (row, part) in view
-                    .revision
-                    .as_bytes()
-                    .chunks(usize::from(area.width))
-                    .enumerate()
-                {
-                    if let Ok(part) = std::str::from_utf8(part) {
-                        put(area, row as u16 + 4, part, theme.normal, buf);
-                    }
-                }
-                put(
-                    area,
-                    area.height - 1,
-                    "Enter Approve  Esc Back",
-                    theme.muted,
-                    buf,
-                );
-            }
-            Confirmation::RemoveAssignment => {
-                put(area, 2, "Remove this assignment?", theme.warning, buf);
-                put(
-                    area,
-                    3,
-                    "Review dependencies before saving.",
-                    theme.muted,
-                    buf,
-                );
-                put(
-                    area,
-                    area.height - 1,
-                    "Enter Remove  Esc Back",
-                    theme.muted,
-                    buf,
-                );
-            }
-        }
+        draw_confirmation(view, confirmation, inner, buf, theme, styles);
         return None;
     }
-
-    let page = editor.page();
-    let section = if page == 0 {
-        format!("Plan and dependencies · {} assignments", plan.nodes.len())
-    } else {
-        let node = &plan.nodes[page - 1];
-        format!("Assignment {page}/{} · {}", plan.nodes.len(), node.title)
-    };
-    put(area, 1, &section, theme.muted, buf);
-
     if let Some((text, caret)) = editor.edit()
         && let Some(field) = editor.field()
     {
-        put(area, 2, field.label(), theme.selected, buf);
-        if let Some(hint) = field.hint() {
-            put(area, area.height - 2, hint, theme.muted, buf);
-        }
-        let hint = if field.multiline() {
-            "Tab Apply  Enter ↵  Esc Cancel"
-        } else {
-            "Enter Apply  Esc Cancel"
-        };
-        put(area, area.height - 1, hint, theme.muted, buf);
-        let field_area = Rect::new(area.x, area.y + 3, area.width, area.height - 5);
-        return Some(draw_text(text, caret, field_area, buf, theme.normal));
+        return Some(draw_edit(
+            view, field, text, caret, inner, buf, theme, styles,
+        ));
     }
 
-    let space = usize::from(area.height - 6);
-    let fields = editor.fields();
-    let rows = fields.len() + if page == 0 { plan.nodes.len() } else { 0 };
-    let first = editor.selected().saturating_sub(space - 1);
-    for (visible, row) in (first..rows).take(space).enumerate() {
-        let line = if let Some(field) = fields.get(row) {
-            format!("{}  {}", field.label(), editor.value(*field))
-        } else {
-            let node = &plan.nodes[row - fields.len()];
-            let incoming = if node.depends_on.is_empty() {
-                "start".into()
-            } else {
-                node.depends_on.join(", ")
-            };
-            format!("{} ← {}   {}", node.id, incoming, node.title)
-        };
-        option(
-            area,
-            visible as u16 + 2,
-            &line,
-            row == editor.selected(),
+    // From the bottom: the keys, the status, then the estimates when rows allow.
+    let hint_rows = if inner.height >= 10 { 2 } else { 1 };
+    let wanted = if editor.page() == 0 { 1 } else { 2 };
+    let estimate_rows = wanted.min(inner.height.saturating_sub(hint_rows + 6));
+    let body_height = inner.height - hint_rows - 1 - estimate_rows;
+    let status_row = body_height + estimate_rows;
+    let (status, style) = status(view, theme);
+    put(inner, status_row, status, style, buf);
+    // An open control has one row of keys; it sits on the last row.
+    let hints = hints(editor, inner.width, hint_rows);
+    let first_hint = inner.height - hints.len() as u16;
+    for (offset, hint) in hints.iter().enumerate() {
+        put_hints(inner, first_hint + offset as u16, hint, theme, styles, buf);
+    }
+
+    let detail = if area.width >= TWO_PANE_WIDTH {
+        let rail_width = (inner.width * 36 / 100).clamp(24, 44);
+        let rail = Rect::new(inner.x, inner.y, rail_width, body_height + estimate_rows);
+        draw_rail(editor, rail, buf, theme);
+        let divider = styles.inline(tokens::DIALOG_BORDER, Style::new());
+        for row in 0..rail.height {
+            put(
+                Rect::new(rail.right(), inner.y, 1, rail.height),
+                row,
+                styles.divider_symbol("│"),
+                divider,
+                buf,
+            );
+        }
+        Rect::new(
+            rail.right() + 2,
+            inner.y,
+            inner.width - rail_width - 2,
+            body_height,
+        )
+    } else {
+        draw_switcher(
+            editor,
+            Rect::new(inner.x, inner.y, inner.width, 1),
+            buf,
+            theme,
+        );
+        Rect::new(inner.x, inner.y + 1, inner.width, body_height - 1)
+    };
+    if estimate_rows > 0 {
+        let page = editor.page();
+        draw_estimates(
+            Rect::new(detail.x, inner.y + body_height, detail.width, estimate_rows),
+            (page > 0).then(|| editor.cost_estimate(page)),
+            editor.cost_estimate(0),
             theme,
             buf,
         );
     }
+    draw_detail(editor, detail, buf, theme)
+}
 
-    let (status, style) = status(view, theme);
-    put(area, area.height - 4, status, style, buf);
+fn draw_confirmation(
+    view: &View<'_>,
+    confirmation: Confirmation,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &WorkflowTheme,
+    styles: &ViewStyles,
+) {
+    let hint = match confirmation {
+        Confirmation::Approve => {
+            put(
+                area,
+                1,
+                "Approve this saved revision for one run?",
+                theme.normal,
+                buf,
+            );
+            put(area, 2, "SHA-256 revision", theme.muted, buf);
+            for (row, part) in view
+                .revision
+                .as_bytes()
+                .chunks(usize::from(area.width))
+                .enumerate()
+            {
+                if let Ok(part) = std::str::from_utf8(part)
+                    && row + 4 < usize::from(area.height)
+                {
+                    put(area, row as u16 + 3, part, theme.normal, buf);
+                }
+            }
+            "Enter Approve · Esc Back"
+        }
+        Confirmation::RemoveAssignment => {
+            put(area, 1, "Remove this assignment?", theme.warning, buf);
+            put(
+                area,
+                2,
+                "Review dependencies before saving.",
+                theme.muted,
+                buf,
+            );
+            "Enter Remove · Esc Back"
+        }
+    };
+    put_hints(area, area.height - 1, hint, theme, styles, buf);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_edit(
+    view: &View<'_>,
+    field: Field,
+    text: &str,
+    caret: usize,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &WorkflowTheme,
+    styles: &ViewStyles,
+) -> (u16, u16) {
+    let editor = view.editor;
+    let page = editor.page();
+    let place = if page == 0 {
+        "Plan".to_owned()
+    } else {
+        format!("Assignment {page}/{}", editor.plan().nodes.len())
+    };
+    put(
+        area,
+        0,
+        &format!("{} · {place}", field.label()),
+        theme.selected,
+        buf,
+    );
+    let candidates: &[&str] = if field.multiline() {
+        &[
+            "Tab Apply · Enter ↵ · Ctrl+S Save · Ctrl+E Editor · Esc Cancel",
+            "Tab Apply · ^S Save · ^E Editor · Esc Cancel",
+            "Tab Apply · Esc Cancel",
+        ]
+    } else {
+        &[
+            "Enter Apply · Ctrl+S Save · Esc Cancel",
+            "Enter Apply · Esc Cancel",
+        ]
+    };
+    put_hints(
+        area,
+        area.height - 1,
+        fit(candidates, area.width),
+        theme,
+        styles,
+        buf,
+    );
+    // A notice raised while editing takes one row above the keys.
+    let notice = u16::from(editor.status().is_some());
+    if let Some(status) = editor.status() {
+        put(area, area.height - 2, status, theme.warning, buf);
+    }
+    let field_area = Rect::new(area.x, area.y + 1, area.width, area.height - 2 - notice);
+    draw_text(text, caret, field_area, buf, theme.normal)
+}
+
+/// The first candidate that fits the width, or the shortest one.
+fn fit<'a>(candidates: &[&'a str], width: u16) -> &'a str {
+    candidates
+        .iter()
+        .copied()
+        .find(|text| display_width(text) <= usize::from(width))
+        .or_else(|| candidates.last().copied())
+        .unwrap_or_default()
+}
+
+/// The keys for what is selected or open. One row keeps saving, approving and leaving.
+fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
+    if editor.route_picker_view().is_some() {
+        return vec![
+            fit(
+                &[
+                    "Enter Apply · Tab Scope · Ctrl+U Clear · Esc Cancel",
+                    "Enter Apply · Tab Scope · Esc Cancel",
+                    "Enter Apply · Esc Cancel",
+                ],
+                width,
+            )
+            .to_owned(),
+        ];
+    }
+    if editor.effort_selector().is_some() {
+        return vec!["↑↓ Choose · Enter Apply · Esc Cancel".to_owned()];
+    }
+    if editor.toolsets_checklist().is_some() || editor.dependencies_checklist().is_some() {
+        return vec![
+            fit(
+                &[
+                    "↑↓ Move · Space Toggle · Enter/Esc Done",
+                    "Space Toggle · Esc Done",
+                ],
+                width,
+            )
+            .to_owned(),
+        ];
+    }
     let escape = if editor.from_graph() {
         "Esc Graph"
     } else {
         "Esc Chat"
     };
-    let hints = if area.width >= 43 {
-        [
-            "G Graph  ↑↓ Select  ←→ Nodes  Home Overview",
-            "Enter Open/Edit  Ctrl+N Add  Ctrl+D Remove",
-            &format!("Ctrl+S Save  Ctrl+A Approve  {escape}"),
-        ]
-    } else {
-        [
-            "↑↓ Select ←→ Nodes Enter Edit",
-            "^N Add ^D Remove G Graph",
-            &format!("^S Save ^A Approve {escape}"),
-        ]
+    let actions = [
+        format!(
+            "Ctrl+S Save · Ctrl+A Approve · Ctrl+E Editor · Ctrl+N Add · Ctrl+D Remove · {escape}"
+        ),
+        format!("^S Save · ^A Approve · ^E Editor · ^N Add · ^D Remove · {escape}"),
+        format!("^S Save · ^A Approve · {escape}"),
+        format!("^S Save ^A Approve {escape}"),
+    ];
+    let actions = fit(&actions.each_ref().map(String::as_str), width).to_owned();
+    if rows < 2 {
+        return vec![actions];
+    }
+    let (enter, sideways) = match editor.field() {
+        Some(Field::Route) => ("Enter Choose", "←→ Assignment"),
+        Some(Field::Effort) => ("Enter Levels", "←→ Effort"),
+        Some(Field::Toolsets | Field::Dependencies) => ("Enter/Space Open", "←→ Assignment"),
+        Some(_) => ("Enter Edit", "←→ Assignment"),
+        None => ("Enter Open", "←→ Assignment"),
     };
-    for (index, hint) in hints.into_iter().enumerate() {
-        put(area, area.height - 3 + index as u16, hint, theme.muted, buf);
+    let moves = [
+        format!("↑↓ Row · {enter} · {sideways} · [/] Page · Home Overview · G Graph"),
+        format!("↑↓ Row · {enter} · {sideways} · G Graph"),
+        format!("↑↓ Row · {enter} · {sideways}"),
+        format!("↑↓ {enter} {sideways}"),
+    ];
+    vec![
+        fit(&moves.each_ref().map(String::as_str), width).to_owned(),
+        actions,
+    ]
+}
+
+/// One row of keys. Each key takes the dialog's key colour and the words stay muted; the
+/// planner fills its own background, so the tokens' backgrounds are dropped.
+fn put_hints(
+    area: Rect,
+    row: u16,
+    text: &str,
+    theme: &WorkflowTheme,
+    styles: &ViewStyles,
+    buf: &mut Buffer,
+) {
+    if row >= area.height || area.width == 0 {
+        return;
+    }
+    let text = cut_to_width(text, area.width);
+    let mut line = chrome::hints(styles, &text, tokens::WORKFLOW_METADATA, theme.muted);
+    line.style.bg = None;
+    for span in &mut line.spans {
+        span.style.bg = None;
+    }
+    buf.set_line(area.x, area.y + row, &line, area.width);
+}
+
+/// The money part of an estimate, for the rail: `$0.01–$0.02` or `unpriced / local`.
+fn short_cost(estimate: &str) -> &str {
+    let text = estimate.strip_prefix("estimate ").unwrap_or(estimate);
+    text.split(" · ").next().unwrap_or(text)
+}
+
+/// The left rail: the overview, then every assignment with its route and cost when the rail
+/// is wide enough for a second line.
+fn draw_rail(editor: &Editor, area: Rect, buf: &mut Buffer, theme: &WorkflowTheme) {
+    let page = editor.page();
+    let mark = |selected: bool| if selected { "> " } else { "  " };
+    let style = |selected: bool| {
+        if selected {
+            theme.selected
+        } else {
+            theme.normal
+        }
+    };
+    put(
+        area,
+        0,
+        &format!("{}Overview", mark(page == 0)),
+        style(page == 0),
+        buf,
+    );
+    let two_lines = area.width >= 36;
+    let entry_height = if two_lines { 2 } else { 1 };
+    let capacity = usize::from(area.height.saturating_sub(1) / entry_height).max(1);
+    let first = page.saturating_sub(capacity);
+    for (slot, (index, node)) in editor
+        .plan()
+        .nodes
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(capacity)
+        .enumerate()
+    {
+        let number = index + 1;
+        let row = 1 + slot as u16 * entry_height;
+        let selected = page == number;
+        let name = if node.title.is_empty() {
+            node.id.clone()
+        } else {
+            format!("{} · {}", node.id, node.title)
+        };
+        put(
+            area,
+            row,
+            &format!("{}{number} {name}", mark(selected)),
+            style(selected),
+            buf,
+        );
+        if two_lines {
+            put(
+                area,
+                row + 1,
+                &format!(
+                    "    {} · {}",
+                    editor.route_label(number),
+                    short_cost(editor.cost_estimate(number))
+                ),
+                theme.muted,
+                buf,
+            );
+        }
+    }
+}
+
+/// The narrow layout's assignment switcher: one row, scrolled so the open page stays visible.
+fn draw_switcher(editor: &Editor, area: Rect, buf: &mut Buffer, theme: &WorkflowTheme) {
+    let page = editor.page();
+    let mut entries = vec!["Overview".to_owned()];
+    entries.extend(
+        editor
+            .plan()
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| sanitize(&format!("{} {}", index + 1, node.id)).into_owned()),
+    );
+    const GAP: usize = 3;
+    // Two more columns hold the brackets around the open page.
+    let needed = |first: usize| {
+        entries[first..=page]
+            .iter()
+            .map(|entry| display_width(entry) + GAP)
+            .sum::<usize>()
+            + 2
+    };
+    let mut first = 0;
+    while first < page && needed(first) > usize::from(area.width) {
+        first += 1;
+    }
+    let mut spans = Vec::new();
+    for (index, entry) in entries.iter().enumerate().skip(first) {
+        if index > first {
+            spans.push(Span::styled(" · ", theme.muted));
+        }
+        spans.push(if index == page {
+            Span::styled(format!("[{entry}]"), theme.selected)
+        } else {
+            Span::styled(entry.clone(), theme.muted)
+        });
+    }
+    buf.set_line(area.x, area.y, &Line::from(spans), area.width);
+}
+
+/// The right pane: the selected page's rows, or the control that is open over them.
+fn draw_detail(
+    editor: &Editor,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &WorkflowTheme,
+) -> Option<(u16, u16)> {
+    if area.is_empty() {
+        return None;
+    }
+    let plan = editor.plan();
+    let page = editor.page();
+    let heading = if page == 0 {
+        format!("Plan overview · {} assignments", plan.nodes.len())
+    } else {
+        let node = &plan.nodes[page - 1];
+        format!("Assignment {page}/{} · {}", plan.nodes.len(), node.title)
+    };
+    // The heading is dropped before any row when the pane is short.
+    let area = if area.height >= 6 {
+        put(area, 0, &heading, theme.muted, buf);
+        Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+    } else {
+        area
+    };
+
+    if editor.route_picker_view().is_some() {
+        return draw_typed_route(editor, area, buf, theme);
+    }
+    let width = usize::from(area.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut focus = 0..0;
+    let mut row = |lines: &mut Vec<Line<'static>>, text: String, selected: bool, style: Style| {
+        let (mark, style) = if selected {
+            ("> ", theme.selected)
+        } else {
+            ("  ", style)
+        };
+        lines.push(Line::styled(
+            cut_to_width(&sanitize(&format!("{mark}{text}")), area.width),
+            style,
+        ));
+    };
+    if let Some(selector) = editor.effort_selector() {
+        lines.push(Line::styled(
+            cut_to_width(
+                &sanitize(&format!(
+                    "Reasoning effort · {} offers",
+                    editor.route_label(page)
+                )),
+                area.width,
+            ),
+            theme.normal,
+        ));
+        for (index, level) in selector.levels.iter().enumerate() {
+            let selected = index == selector.selected;
+            if selected {
+                focus = lines.len()..lines.len() + 1;
+            }
+            row(
+                &mut lines,
+                format!("{:<8} {}", level.as_wire(), level.describe()),
+                selected,
+                theme.normal,
+            );
+        }
+    } else if let Some(list) = editor.toolsets_checklist() {
+        lines.push(Line::styled(
+            cut_to_width(
+                &format!("Toolsets · runs in: {}", editor.isolation_mode(page)),
+                area.width,
+            ),
+            theme.normal,
+        ));
+        focus = checklist_rows(&mut lines, list, &mut row, theme);
+        lines.push(Line::styled(
+            cut_to_width(
+                "file or terminal runs the assignment in its own worktree.",
+                area.width,
+            ),
+            theme.muted,
+        ));
+    } else if let Some(list) = editor.dependencies_checklist() {
+        lines.push(Line::styled(
+            cut_to_width(
+                "Dependencies · runs after every checked assignment",
+                area.width,
+            ),
+            theme.normal,
+        ));
+        focus = checklist_rows(&mut lines, list, &mut row, theme);
+    } else {
+        let fields = editor.fields();
+        let label_width = fields
+            .iter()
+            .map(|field| display_width(field.label()))
+            .max()
+            .unwrap_or(0);
+        let value_column = 2 + label_width + 2;
+        let value_width = width.saturating_sub(value_column);
+        // Long text gets what the single rows leave: two thirds to the prompt at most.
+        let spare = usize::from(area.height).saturating_sub(fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            let selected = index == editor.selected();
+            let start = lines.len();
+            let value = match field {
+                Field::Dependencies if editor.value(*field).is_empty() => "none".to_owned(),
+                Field::Toolsets => {
+                    format!("{} · {}", editor.value(*field), editor.isolation_mode(page))
+                }
+                _ => editor.value(*field),
+            };
+            let limit = match field {
+                Field::ExpectedResult => 1 + spare / 3,
+                _ if field.multiline() => 1 + spare - spare / 3,
+                _ => 1,
+            };
+            let mut parts = preview(&value, value_width, limit).into_iter();
+            row(
+                &mut lines,
+                format!(
+                    "{:<label_width$}  {}",
+                    field.label(),
+                    parts.next().unwrap_or_default()
+                ),
+                selected,
+                theme.normal,
+            );
+            for part in parts {
+                let style = if selected {
+                    theme.selected
+                } else {
+                    theme.normal
+                };
+                lines.push(Line::styled(
+                    format!("{}{part}", " ".repeat(value_column)),
+                    style,
+                ));
+            }
+            if selected {
+                focus = start..lines.len();
+            }
+        }
+        // The overview lists each assignment with what it waits for, titles in one column.
+        let order: Vec<String> = plan
+            .nodes
+            .iter()
+            .filter(|_| page == 0)
+            .map(|node| {
+                let incoming = if node.depends_on.is_empty() {
+                    "start".into()
+                } else {
+                    node.depends_on.join(", ")
+                };
+                format!("{} ← {incoming}", node.id)
+            })
+            .collect();
+        let order_width = order
+            .iter()
+            .map(|text| display_width(text))
+            .max()
+            .unwrap_or(0)
+            .min(width / 2);
+        for (index, (node, order)) in plan.nodes.iter().zip(&order).enumerate() {
+            let selected = fields.len() + index == editor.selected();
+            if selected {
+                focus = lines.len()..lines.len() + 1;
+            }
+            let order = cut_to_width(order, order_width as u16);
+            let pad = " ".repeat(order_width.saturating_sub(display_width(&order)));
+            row(
+                &mut lines,
+                format!("{order}{pad}  {}", node.title),
+                selected,
+                theme.normal,
+            );
+        }
+    }
+    let height = usize::from(area.height);
+    let first = focus.end.saturating_sub(height).min(focus.start);
+    for (offset, line) in lines.iter().skip(first).take(height).enumerate() {
+        buf.set_line(area.x, area.y + offset as u16, line, area.width);
     }
     None
+}
+
+/// Add `[x] label` rows and return the line range of the highlighted one.
+fn checklist_rows(
+    lines: &mut Vec<Line<'static>>,
+    list: &Checklist,
+    row: &mut impl FnMut(&mut Vec<Line<'static>>, String, bool, Style),
+    theme: &WorkflowTheme,
+) -> std::ops::Range<usize> {
+    let mut focus = 0..0;
+    for (index, entry) in list.rows.iter().enumerate() {
+        let selected = index == list.selected;
+        if selected {
+            focus = lines.len()..lines.len() + 1;
+        }
+        let check = if entry.checked { 'x' } else { ' ' };
+        let (note, style) = if entry.blocked {
+            (" · would create a cycle", theme.muted)
+        } else {
+            ("", theme.normal)
+        };
+        row(
+            lines,
+            format!("[{check}] {}{note}", entry.label),
+            selected,
+            style,
+        );
+    }
+    focus
+}
+
+/// The Route control without a catalogue: the reason, the scope, any staffing tiers, and one
+/// line that takes the route as typed.
+fn draw_typed_route(
+    editor: &Editor,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &WorkflowTheme,
+) -> Option<(u16, u16)> {
+    let picker = editor.route_picker_view()?;
+    let mut row = 0;
+    let wide = usize::from(area.width);
+    // The typed line and the scope always keep their rows; the reason takes what is left.
+    let reserved = 2 + u16::try_from(picker.rows.len()).unwrap_or(u16::MAX);
+    let banner_rows = area
+        .height
+        .saturating_sub(reserved.min(area.height.saturating_sub(1)));
+    for part in preview(
+        picker.banner.unwrap_or_default(),
+        wide,
+        usize::from(banner_rows),
+    ) {
+        put(area, row, &part, theme.warning, buf);
+        row += 1;
+    }
+    for (index, entry) in picker.rows.iter().enumerate() {
+        let selected = picker.selected == Some(index) && picker.filter.is_empty();
+        let (mark, style) = match (entry.header, selected) {
+            (true, _) => ("", theme.muted),
+            (false, true) => ("> ", theme.selected),
+            (false, false) => ("  ", theme.normal),
+        };
+        put(
+            area,
+            row,
+            &format!("{mark}{}", entry.text.trim_start()),
+            style,
+            buf,
+        );
+        row += 1;
+    }
+    put(
+        area,
+        row,
+        &format!(
+            "Apply to: {} · {}",
+            editor.batch_scope().label(),
+            editor.route_scope_note().unwrap_or_default()
+        ),
+        theme.muted,
+        buf,
+    );
+    row += 1;
+    if row >= area.height {
+        return None;
+    }
+    let typed = sanitize(picker.filter);
+    let shown = if typed.is_empty() {
+        "Route > <model> on <provider>".to_owned()
+    } else {
+        format!("Route > {typed}")
+    };
+    let style = if typed.is_empty() {
+        theme.muted
+    } else {
+        theme.normal
+    };
+    put(area, row, &shown, style, buf);
+    let column = (display_width("Route > ") + display_width(&typed)).min(wide.saturating_sub(1));
+    Some((area.x + column as u16, area.y + row))
+}
+
+/// Wrap text for a read-only preview of at most `limit` rows, marking a cut with an ellipsis.
+fn preview(text: &str, width: usize, limit: usize) -> Vec<String> {
+    if width == 0 || limit == 0 {
+        return Vec::new();
+    }
+    let rows = wrap(text, width);
+    let mut lines: Vec<String> = rows
+        .iter()
+        .take(limit)
+        .map(|row| {
+            text[row.start..row.end]
+                .graphemes(true)
+                .map(|cluster| {
+                    if cluster == "\t" {
+                        " ".into()
+                    } else {
+                        display_cluster(cluster)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    if rows.len() > limit
+        && let Some(last) = lines.last_mut()
+    {
+        if display_width(last) < width {
+            last.push('…');
+        } else {
+            // One more column than fits makes the cut leave room for its own ellipsis.
+            *last = cut_to_width(&format!("{last} "), width.min(usize::from(u16::MAX)) as u16);
+        }
+    }
+    lines
 }
 
 fn status<'a>(view: &'a View<'_>, theme: &WorkflowTheme) -> (&'a str, Style) {

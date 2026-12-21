@@ -345,8 +345,32 @@ fn edit_first_node_field(planner: &mut Planner, owner: &RowKey, field: Field, va
         key(planner, owner, InputCode::Down);
     }
     key(planner, owner, InputCode::Enter);
-    planner.input(owner, input(InputCode::Char('u'), true));
-    planner.input(owner, Input::Paste(value.into()));
+    match field {
+        Field::Effort => {
+            let Some(Surface::Edit(view)) = planner.view(owner) else {
+                panic!("expected editor")
+            };
+            let selector = view.editor.effort_selector().expect("effort selector");
+            let wanted = selector
+                .levels
+                .iter()
+                .position(|level| level.as_wire() == value)
+                .expect("offered effort");
+            let from = selector.selected;
+            for _ in wanted..from {
+                key(planner, owner, InputCode::Up);
+            }
+            for _ in from..wanted {
+                key(planner, owner, InputCode::Down);
+            }
+        }
+        // Text rows, and the Route control: no catalogue is loaded here, so it takes the
+        // route as typed.
+        _ => {
+            planner.input(owner, input(InputCode::Char('u'), true));
+            planner.input(owner, Input::Paste(value.into()));
+        }
+    }
     key(planner, owner, InputCode::Enter);
 }
 
@@ -387,10 +411,10 @@ fn live_review_recalculates_the_edited_assignment_and_total_before_saving() {
     use talaria_workflow::staffing::PriceBook;
 
     for (mode, field, value) in [
-        ('p', Field::Model, "premium"),
-        ('g', Field::Provider, "expensive"),
+        ('p', Field::Route, "premium on p"),
+        ('g', Field::Route, "m on expensive"),
         ('p', Field::Effort, "high"),
-        ('g', Field::Provider, "local"),
+        ('g', Field::Route, "m on local"),
     ] {
         let (_home, mut planner, owner) = fixture();
         let prices = PriceBook::from_snapshot(&json!({
@@ -445,7 +469,7 @@ fn live_review_recalculates_the_edited_assignment_and_total_before_saving() {
             figures(&after, "fix parser"),
             "unrelated node changed"
         );
-        if value == "local" {
+        if value == "m on local" {
             let row = cost_row(&after, "write tests");
             assert!(
                 row.contains("unpriced / local") && !row.contains('$'),
@@ -539,7 +563,7 @@ fn finish(planner: &mut Planner, owner: &RowKey, job: Job) -> Reply {
         Finished {
             binding,
             result,
-            prices: None,
+            routes: None,
         },
     )
 }
@@ -1812,6 +1836,82 @@ fn fake_editor(dir: &Path, name: &str, body: &str) -> String {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_returned_edit_that_cannot_be_applied_says_what_happened_to_it() {
+    let (_home, mut planner, owner) = fixture();
+    publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+    let prompt = plan_editor(&planner, &owner).plan().nodes[0].prompt.clone();
+    let target = |owner: &RowKey, node: &str| EditorTarget {
+        owner: owner.clone(),
+        node_id: Some(node.into()),
+        field: Field::Prompt,
+        original_text: prompt.clone(),
+    };
+    let other = RowKey {
+        profile: "other".into(),
+        session_id: owner.session_id.clone(),
+    };
+    let status = |planner: &Planner| plan_editor(planner, &owner).status().map(str::to_owned);
+    let returned = |planner: &mut Planner, target: EditorTarget, result: RawEdit| {
+        planner.input(&owner, Input::EditorReturned { target, result })
+    };
+
+    // The editor's own failure is reported in its words, even when the plan has moved on.
+    for target in [target(&owner, "missing"), target(&other, "test")] {
+        returned(
+            &mut planner,
+            target,
+            RawEdit::Failed("The editor exited with an error; the prompt is unchanged.".into()),
+        );
+        assert_eq!(
+            status(&planner).as_deref(),
+            Some("The editor exited with an error; the prompt is unchanged.")
+        );
+    }
+    // A lost edit says it was not applied.
+    for target in [target(&owner, "missing"), target(&other, "test")] {
+        key(&mut planner, &owner, InputCode::Down);
+        returned(&mut planner, target, RawEdit::Changed("Lost".into()));
+        assert_eq!(status(&planner).as_deref(), Some(editor::STALE_EDIT));
+    }
+    // An editor that changed nothing lost nothing.
+    returned(&mut planner, target(&owner, "missing"), RawEdit::Unchanged);
+    assert_eq!(
+        status(&planner).as_deref(),
+        Some("The editor made no changes.")
+    );
+    assert_eq!(plan_editor(&planner, &owner).plan().nodes[0].prompt, prompt);
+    assert!(!plan_editor(&planner, &owner).dirty());
+
+    // With no draft to take it, the result becomes a notice in chat, or nothing.
+    let absent = RowKey {
+        profile: owner.profile.clone(),
+        session_id: "no-draft-here".into(),
+    };
+    let to_absent = |planner: &mut Planner, result: RawEdit| {
+        planner.input(
+            &absent,
+            Input::EditorReturned {
+                target: target(&absent, "test"),
+                result,
+            },
+        )
+    };
+    assert!(matches!(
+        to_absent(&mut planner, RawEdit::Changed("Lost".into())),
+        Reply::Notice(notice) if notice == editor::STALE_EDIT
+    ));
+    assert!(matches!(
+        to_absent(&mut planner, RawEdit::Failed("no editor".into())),
+        Reply::Notice(notice) if notice == "no editor"
+    ));
+    assert!(matches!(
+        to_absent(&mut planner, RawEdit::Unchanged),
+        Reply::None
+    ));
+}
+
 #[test]
 fn external_editor_handoff_updates_prompt_from_private_temp_file_and_cleans_up() {
     use crate::profiles_editor::{RawEdit, edit_text_raw_named};
