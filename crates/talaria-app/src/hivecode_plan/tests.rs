@@ -914,3 +914,1109 @@ fn an_earlier_turn_cannot_open_or_reject_the_next_draft() {
     let load = job(planner.turn_finished(&owner, "next-turn", true));
     assert!(matches!(finish(&mut planner, &owner, load), Reply::Redraw));
 }
+
+// Structured planner controls. These tests pin the editor surface the renderer and the
+// command loop use: the Route picker, the effort stepper, the two checklists, save from an
+// active text edit, and the external editor hand-off.
+
+use talaria_core::models::{Catalog, Effort, RowKey as RouteKey};
+use talaria_workflow::staffing::StaffingTable;
+
+fn plan_node(
+    id: &str,
+    title: &str,
+    route: (&str, &str),
+    effort: &str,
+    toolsets: &[&str],
+    depends_on: &[&str],
+) -> PlanNode {
+    PlanNode {
+        id: id.into(),
+        title: title.into(),
+        prompt: format!("Prompt for {title}"),
+        expected_result: format!("Result for {title}"),
+        model: route.0.into(),
+        provider: route.1.into(),
+        effort: effort.into(),
+        depends_on: depends_on.iter().map(|id| (*id).into()).collect(),
+        toolsets: toolsets.iter().map(|tool| (*tool).into()).collect(),
+    }
+}
+
+fn structured_plan(nodes: Vec<PlanNode>) -> HivecodePlan {
+    HivecodePlan {
+        name: "structured".into(),
+        description: "Structured planner controls".into(),
+        nodes,
+    }
+}
+
+/// `p` lists `m` (every level), `m2` (low to high, cannot turn thinking off) and `flat`
+/// (no reasoning). `q` lists `big` (none, low, high and max, cannot turn thinking off).
+fn route_catalog() -> ModelOptionsResult {
+    serde_json::from_value(json!({
+        "model": "m",
+        "provider": "p",
+        "providers": [
+            {
+                "slug": "p", "name": "Provider P", "authenticated": true, "is_current": true,
+                "models": ["m", "m2", "flat"],
+                "pricing": {
+                    "m": {"free": false, "input": "$10", "output": "$40"},
+                    "m2": {"free": false, "input": "$1", "output": "$2"},
+                    "flat": {"free": false, "input": "$5", "output": "$5"}
+                },
+                "capabilities": {
+                    "m": {"fast": false, "reasoning": true},
+                    "m2": {"fast": false, "reasoning": true,
+                           "reasoning_efforts": ["low", "medium", "high"],
+                           "can_disable_reasoning": false},
+                    "flat": {"fast": false, "reasoning": false}
+                }
+            },
+            {
+                "slug": "q", "name": "Provider Q", "authenticated": true,
+                "models": ["big"],
+                "pricing": {"big": {"free": false, "input": "$100", "output": "$400"}},
+                "capabilities": {
+                    "big": {"fast": false, "reasoning": true,
+                            "reasoning_efforts": ["none", "low", "high", "max"],
+                            "can_disable_reasoning": false}
+                }
+            }
+        ]
+    }))
+    .unwrap()
+}
+
+fn staffing_tiers() -> StaffingTable {
+    StaffingTable::parse(
+        "[tiers.builder]\nmodel = \"big\"\nprovider = \"q\"\neffort = \"none\"\n\n[limits]\nmax_in_flight = 5\n",
+    )
+    .unwrap()
+}
+
+fn catalogued_editor(plan: HivecodePlan, staffing: Option<StaffingTable>) -> Editor {
+    let result = route_catalog();
+    let prices = catalog_prices("default", Some(result.clone()));
+    let mut editor = Editor::new(plan);
+    editor.set_catalog(
+        "default",
+        Some(Catalog::from_result(&result)),
+        Some(Arc::new(prices)),
+        staffing,
+    );
+    editor
+}
+
+fn press_key(editor: &mut Editor, code: InputCode, ctrl: bool) -> Decision {
+    let Input::Key(key) = input(code, ctrl) else {
+        unreachable!()
+    };
+    editor.key(key)
+}
+
+fn press(editor: &mut Editor, code: InputCode) {
+    press_key(editor, code, false);
+}
+
+/// Open an assignment page from the overview, then move to one of its rows.
+fn goto_field(editor: &mut Editor, page: usize, field: Field) {
+    press(editor, InputCode::Home);
+    assert_eq!(editor.page(), 0, "Home returns to the overview");
+    for _ in 0..page {
+        press(editor, InputCode::Right);
+    }
+    assert_eq!(editor.page(), page, "Right on a non-effort row moves pages");
+    let target = editor
+        .fields()
+        .iter()
+        .position(|candidate| *candidate == field)
+        .unwrap_or_else(|| panic!("{field:?} is not an assignment row"));
+    while editor.selected() != target {
+        press(editor, InputCode::Down);
+    }
+    assert_eq!(editor.field(), Some(field));
+}
+
+fn route_of(editor: &Editor, page: usize) -> (String, String) {
+    let node = &editor.plan().nodes[page - 1];
+    (node.model.clone(), node.provider.clone())
+}
+
+fn route_pair(model: &str, provider: &str) -> (String, String) {
+    (model.into(), provider.into())
+}
+
+/// Move the open Route picker's selection onto the first row that matches, then choose it.
+fn choose_route_row(
+    editor: &mut Editor,
+    matches: impl Fn(&talaria_core::models::PickerRow) -> bool,
+) {
+    let (target, count) = {
+        let view = editor
+            .route_picker_view()
+            .expect("the Route picker is open");
+        let target = view
+            .rows
+            .iter()
+            .position(&matches)
+            .unwrap_or_else(|| panic!("no matching picker row in {:?}", view.rows));
+        (target, view.rows.len())
+    };
+    for _ in 0..count * 2 {
+        if editor.route_picker_view().unwrap().selected == Some(target) {
+            break;
+        }
+        press(editor, InputCode::Down);
+    }
+    assert_eq!(
+        editor.route_picker_view().unwrap().selected,
+        Some(target),
+        "Down reaches every selectable picker row"
+    );
+    press(editor, InputCode::Enter);
+}
+
+fn model_row(provider: &str, model: &str) -> impl Fn(&talaria_core::models::PickerRow) -> bool {
+    let wanted = RouteKey::Model {
+        provider: provider.into(),
+        model: model.into(),
+    };
+    move |row| row.key.as_ref() == Some(&wanted)
+}
+
+fn cycle_scope_to(editor: &mut Editor, scope: BatchScope, ctrl_b: bool) {
+    for _ in 0..3 {
+        if editor.batch_scope() == scope {
+            return;
+        }
+        if ctrl_b {
+            press_key(editor, InputCode::Char('b'), true);
+        } else {
+            press(editor, InputCode::Tab);
+        }
+    }
+    assert_eq!(
+        editor.batch_scope(),
+        scope,
+        "the scope cycles through all three"
+    );
+}
+
+#[test]
+fn route_picker_populates_from_model_options_and_updates_model_provider_and_estimate() {
+    let mut first = plan_node("test", "Write tests", ("m", "p"), "xhigh", &["file"], &[]);
+    first.prompt = "Write the failing tests first".into();
+    let second = plan_node(
+        "fix",
+        "Fix parser",
+        ("m", "p"),
+        "medium",
+        &["terminal"],
+        &["test"],
+    );
+    let mut editor =
+        catalogued_editor(structured_plan(vec![first, second]), Some(staffing_tiers()));
+
+    goto_field(&mut editor, 1, Field::Route);
+    assert_eq!(
+        editor
+            .fields()
+            .iter()
+            .filter(|field| **field == Field::Route)
+            .count(),
+        1,
+        "one Route row replaces the separate model and provider rows"
+    );
+    assert_eq!(editor.value(Field::Route), "m on p");
+    let node_before = dollar_figures(editor.cost_estimate(1));
+    let other_before = editor.cost_estimate(2).to_owned();
+    let total_before = dollar_figures(editor.cost_estimate(0));
+    assert!(!node_before.is_empty(), "{}", editor.cost_estimate(1));
+
+    press(&mut editor, InputCode::Enter);
+    {
+        let view = editor
+            .route_picker_view()
+            .expect("Enter on Route opens the Route picker");
+        for (provider, model) in [("p", "m"), ("p", "m2"), ("p", "flat"), ("q", "big")] {
+            assert!(
+                view.rows.iter().any(model_row(provider, model)),
+                "{model} on {provider} missing from {:?}",
+                view.rows
+            );
+        }
+        assert!(
+            view.rows.iter().any(|row| row.text.contains("builder")),
+            "staffing tiers are offered as presets: {:?}",
+            view.rows
+        );
+        assert!(
+            view.banner
+                .is_none_or(|banner| !banner.to_lowercase().contains("offline"))
+        );
+    }
+
+    choose_route_row(&mut editor, model_row("p", "m2"));
+    assert!(
+        editor.route_picker_view().is_none(),
+        "choosing a route closes the picker"
+    );
+    assert_eq!(route_of(&editor, 1), route_pair("m2", "p"));
+    assert_eq!(
+        editor.plan().nodes[0].effort,
+        "high",
+        "xhigh clamps to the highest level m2 offers"
+    );
+    assert!(editor.dirty());
+    assert_eq!(editor.value(Field::Route), "m2 on p");
+    assert_ne!(dollar_figures(editor.cost_estimate(1)), node_before);
+    assert_ne!(dollar_figures(editor.cost_estimate(0)), total_before);
+    assert_eq!(
+        editor.cost_estimate(2),
+        other_before,
+        "the other assignment kept its estimate"
+    );
+    assert_eq!(route_of(&editor, 2), route_pair("m", "p"));
+
+    press(&mut editor, InputCode::Enter);
+    choose_route_row(&mut editor, |row| row.text.contains("builder"));
+    assert_eq!(route_of(&editor, 1), route_pair("big", "q"));
+    assert_eq!(
+        editor.plan().nodes[0].effort,
+        "low",
+        "the tier's effort applies, clamped to what big offers"
+    );
+    assert!(
+        dollar_figures(editor.cost_estimate(1))
+            .iter()
+            .zip(&node_before)
+            .all(|(after, before)| after > before),
+        "big costs more than m: {}",
+        editor.cost_estimate(1)
+    );
+    editor.plan().validate().unwrap();
+}
+
+#[test]
+fn route_picker_batch_scope_applies_to_matching_route_or_all_assignments() {
+    let nodes = vec![
+        plan_node("a", "Alpha", ("m", "p"), "medium", &["file"], &[]),
+        plan_node("b", "Bravo", ("m", "p"), "medium", &["file"], &["a"]),
+        plan_node(
+            "c",
+            "Charlie",
+            ("legacy", "old"),
+            "medium",
+            &["file"],
+            &["b"],
+        ),
+        plan_node("d", "Delta", ("flat", "p"), "medium", &["file"], &[]),
+    ];
+    let mut editor = catalogued_editor(structured_plan(nodes), None);
+    goto_field(&mut editor, 3, Field::Route);
+    let uncatalogued = editor.value(Field::Route);
+    assert!(
+        uncatalogued.starts_with("legacy on old") && uncatalogued.contains("not listed"),
+        "{uncatalogued}"
+    );
+
+    // This assignment only.
+    goto_field(&mut editor, 2, Field::Route);
+    press(&mut editor, InputCode::Enter);
+    assert_eq!(editor.batch_scope(), BatchScope::ThisAssignment);
+    choose_route_row(&mut editor, model_row("p", "m2"));
+    assert_eq!(route_of(&editor, 1), route_pair("m", "p"));
+    assert_eq!(route_of(&editor, 2), route_pair("m2", "p"));
+    assert_eq!(route_of(&editor, 3), route_pair("legacy", "old"));
+    assert_eq!(route_of(&editor, 4), route_pair("flat", "p"));
+
+    // Every assignment on the same route as this one.
+    goto_field(&mut editor, 1, Field::Route);
+    press(&mut editor, InputCode::Enter);
+    cycle_scope_to(&mut editor, BatchScope::MatchingRoute, false);
+    choose_route_row(&mut editor, model_row("q", "big"));
+    assert_eq!(route_of(&editor, 1), route_pair("big", "q"));
+    assert_eq!(
+        route_of(&editor, 2),
+        route_pair("m2", "p"),
+        "b no longer shares a's route"
+    );
+    assert_eq!(route_of(&editor, 3), route_pair("legacy", "old"));
+    assert_eq!(route_of(&editor, 4), route_pair("flat", "p"));
+
+    goto_field(&mut editor, 2, Field::Route);
+    press(&mut editor, InputCode::Enter);
+    cycle_scope_to(&mut editor, BatchScope::MatchingRoute, true);
+    choose_route_row(&mut editor, model_row("q", "big"));
+    assert_eq!(route_of(&editor, 2), route_pair("big", "q"));
+    goto_field(&mut editor, 1, Field::Route);
+    press(&mut editor, InputCode::Enter);
+    cycle_scope_to(&mut editor, BatchScope::MatchingRoute, false);
+    choose_route_row(&mut editor, model_row("p", "m"));
+    assert_eq!(route_of(&editor, 1), route_pair("m", "p"));
+    assert_eq!(route_of(&editor, 2), route_pair("m", "p"));
+    assert_eq!(
+        route_of(&editor, 3),
+        route_pair("legacy", "old"),
+        "a matching-route batch never overwrites an uncatalogued route"
+    );
+    assert_eq!(route_of(&editor, 4), route_pair("flat", "p"));
+
+    // Every assignment.
+    goto_field(&mut editor, 1, Field::Route);
+    press(&mut editor, InputCode::Enter);
+    cycle_scope_to(&mut editor, BatchScope::AllAssignments, true);
+    choose_route_row(&mut editor, model_row("p", "m2"));
+    for page in 1..=4 {
+        assert_eq!(
+            route_of(&editor, page),
+            route_pair("m2", "p"),
+            "page {page}"
+        );
+    }
+    assert!(editor.dirty());
+    editor.plan().validate().unwrap();
+}
+
+#[test]
+fn route_picker_offline_fallback_allows_manual_route_edit_when_catalog_unavailable() {
+    // The planner's own load path has no gateway in tests, so model_options is absent.
+    let (_home, mut planner, owner) = fixture();
+    publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+    {
+        let review = planner
+            .drafts
+            .get_mut(&owner)
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap();
+        goto_field(&mut review.editor, 1, Field::Route);
+        press(&mut review.editor, InputCode::Enter);
+        let view = review
+            .editor
+            .route_picker_view()
+            .expect("the Route picker opens without a catalogue");
+        assert!(
+            view.banner
+                .is_some_and(|banner| banner.to_lowercase().contains("offline")),
+            "{:?}",
+            view.banner
+        );
+    }
+
+    let mut editor = Editor::new(structured_plan(vec![
+        plan_node("a", "Alpha", ("m", "p"), "medium", &["file"], &[]),
+        plan_node("b", "Bravo", ("m", "p"), "medium", &["file"], &["a"]),
+    ]));
+    editor.set_catalog("default", None, None, None);
+    goto_field(&mut editor, 1, Field::Route);
+    assert!(editor.value(Field::Route).starts_with("m on p"));
+    press(&mut editor, InputCode::Enter);
+    {
+        let view = editor.route_picker_view().expect("offline Route picker");
+        assert!(
+            view.banner
+                .is_some_and(|banner| banner.to_lowercase().contains("offline")),
+            "{:?}",
+            view.banner
+        );
+        assert!(
+            !view
+                .rows
+                .iter()
+                .any(|row| matches!(row.key, Some(RouteKey::Model { .. }))),
+            "no catalogue rows are invented offline"
+        );
+    }
+    press(&mut editor, InputCode::Esc);
+    assert!(
+        editor.route_picker_view().is_none(),
+        "Esc closes the offline picker"
+    );
+    assert_eq!(route_of(&editor, 1), route_pair("m", "p"));
+    assert!(
+        !editor.dirty(),
+        "opening the picker offline changes nothing"
+    );
+    press(&mut editor, InputCode::Down);
+    assert_eq!(
+        editor.field(),
+        Some(Field::Effort),
+        "the banner never blocks the editor"
+    );
+
+    goto_field(&mut editor, 1, Field::Route);
+    press(&mut editor, InputCode::Enter);
+    editor.paste("local-model on local");
+    press(&mut editor, InputCode::Enter);
+    assert!(editor.route_picker_view().is_none());
+    assert_eq!(route_of(&editor, 1), route_pair("local-model", "local"));
+    assert_eq!(route_of(&editor, 2), route_pair("m", "p"));
+    assert!(editor.dirty());
+    editor.plan().validate().unwrap();
+}
+
+#[test]
+fn effort_stepper_clamps_to_route_capabilities_and_recomputes_cost_live() {
+    let nodes = vec![
+        plan_node("narrow", "Narrow", ("m2", "p"), "medium", &["file"], &[]),
+        plan_node("gappy", "Gappy", ("big", "q"), "high", &["file"], &[]),
+        plan_node("flat", "Flat", ("flat", "p"), "medium", &["file"], &[]),
+        plan_node(
+            "legacy",
+            "Legacy",
+            ("legacy", "old"),
+            "medium",
+            &["file"],
+            &[],
+        ),
+    ];
+    let mut editor = catalogued_editor(structured_plan(nodes), None);
+    let effort = |editor: &Editor, page: usize| editor.plan().nodes[page - 1].effort.clone();
+
+    // m2 offers low, medium and high, and cannot turn thinking off.
+    goto_field(&mut editor, 1, Field::Effort);
+    let medium_node = dollar_figures(editor.cost_estimate(1));
+    let medium_total = dollar_figures(editor.cost_estimate(0));
+    press(&mut editor, InputCode::Right);
+    assert_eq!(effort(&editor, 1), "high");
+    assert_eq!(
+        editor.page(),
+        1,
+        "Right on the Effort row steps effort, not pages"
+    );
+    assert!(editor.dirty());
+    let high_node = dollar_figures(editor.cost_estimate(1));
+    assert!(
+        high_node
+            .iter()
+            .zip(&medium_node)
+            .all(|(high, medium)| high > medium),
+        "{medium_node:?} -> {high_node:?}"
+    );
+    assert_ne!(dollar_figures(editor.cost_estimate(0)), medium_total);
+    press(&mut editor, InputCode::Right);
+    assert_eq!(
+        effort(&editor, 1),
+        "high",
+        "the stepper stops at the route's highest level"
+    );
+    for _ in 0..4 {
+        press(&mut editor, InputCode::Left);
+    }
+    assert_eq!(
+        effort(&editor, 1),
+        "low",
+        "the stepper stops at the route's lowest level"
+    );
+    assert!(
+        dollar_figures(editor.cost_estimate(1))
+            .iter()
+            .zip(&medium_node)
+            .all(|(low, medium)| low < medium)
+    );
+
+    press(&mut editor, InputCode::Enter);
+    {
+        let selector = editor
+            .effort_selector()
+            .expect("Enter opens the effort selector");
+        assert_eq!(selector.levels, [Effort::Low, Effort::Medium, Effort::High]);
+        assert_eq!(selector.levels[selector.selected], Effort::Low);
+    }
+    press(&mut editor, InputCode::Down);
+    press(&mut editor, InputCode::Enter);
+    assert!(editor.effort_selector().is_none());
+    assert_eq!(effort(&editor, 1), "medium");
+    assert_eq!(dollar_figures(editor.cost_estimate(1)), medium_node);
+
+    // big offers none, low, high and max, but cannot turn thinking off: none is dropped
+    // and the missing medium is skipped.
+    goto_field(&mut editor, 2, Field::Effort);
+    press(&mut editor, InputCode::Left);
+    assert_eq!(effort(&editor, 2), "low");
+    press(&mut editor, InputCode::Left);
+    assert_eq!(
+        effort(&editor, 2),
+        "low",
+        "none is not offered when thinking cannot be off"
+    );
+    press(&mut editor, InputCode::Right);
+    press(&mut editor, InputCode::Right);
+    assert_eq!(effort(&editor, 2), "max");
+    press(&mut editor, InputCode::Enter);
+    assert_eq!(
+        editor.effort_selector().expect("selector").levels,
+        [Effort::Low, Effort::High, Effort::Max]
+    );
+    press(&mut editor, InputCode::Esc);
+    assert!(editor.effort_selector().is_none());
+    assert_eq!(effort(&editor, 2), "max", "Esc leaves the effort unchanged");
+
+    // flat offers no reasoning effort at all: the stored value stays as it is.
+    goto_field(&mut editor, 3, Field::Effort);
+    let flat_estimate = editor.cost_estimate(3).to_owned();
+    press(&mut editor, InputCode::Right);
+    press(&mut editor, InputCode::Left);
+    assert_eq!(effort(&editor, 3), "medium");
+    assert_eq!(editor.cost_estimate(3), flat_estimate);
+    let shown = format!(
+        "{} {}",
+        editor.value(Field::Effort),
+        editor.status().unwrap_or_default()
+    );
+    assert!(shown.contains("effort not offered"), "{shown}");
+
+    // A route absent from the catalogue keeps the whole ladder.
+    goto_field(&mut editor, 4, Field::Effort);
+    for expected in ["low", "minimal", "none"] {
+        press(&mut editor, InputCode::Left);
+        assert_eq!(effort(&editor, 4), expected);
+    }
+    for _ in 0..7 {
+        press(&mut editor, InputCode::Right);
+    }
+    assert_eq!(effort(&editor, 4), "ultra");
+    editor.plan().validate().unwrap();
+}
+
+fn move_checklist_to(editor: &mut Editor, row: usize, dependencies: bool) {
+    let selected = |editor: &Editor| {
+        if dependencies {
+            editor
+                .dependencies_checklist()
+                .expect("dependencies checklist")
+                .selected
+        } else {
+            editor
+                .toolsets_checklist()
+                .expect("toolsets checklist")
+                .selected
+        }
+    };
+    for _ in 0..8 {
+        match selected(editor).cmp(&row) {
+            std::cmp::Ordering::Equal => return,
+            std::cmp::Ordering::Less => press(editor, InputCode::Down),
+            std::cmp::Ordering::Greater => press(editor, InputCode::Up),
+        }
+    }
+    assert_eq!(selected(editor), row);
+}
+
+fn sorted(values: &[String]) -> Vec<&str> {
+    let mut values: Vec<&str> = values.iter().map(String::as_str).collect();
+    values.sort_unstable();
+    values
+}
+
+#[test]
+fn toolsets_checklist_enforces_nonempty_selection_and_reports_worktree_isolation() {
+    let nodes = vec![
+        plan_node("a", "Alpha", ("m", "p"), "medium", &["file"], &[]),
+        plan_node("b", "Bravo", ("m", "p"), "medium", &["web"], &[]),
+    ];
+    let mut editor = catalogued_editor(structured_plan(nodes), None);
+    assert_eq!(editor.isolation_mode(1), "worktree");
+    assert_eq!(editor.isolation_mode(2), "in-place");
+
+    goto_field(&mut editor, 1, Field::Toolsets);
+    press(&mut editor, InputCode::Enter);
+    {
+        let list = editor
+            .toolsets_checklist()
+            .expect("Enter opens the toolsets checklist");
+        let labels: Vec<&str> = list.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["file", "terminal", "web", "todo"]);
+        let checked: Vec<bool> = list.rows.iter().map(|row| row.checked).collect();
+        assert_eq!(checked, [true, false, false, false]);
+    }
+
+    move_checklist_to(&mut editor, 0, false);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(
+        editor.plan().nodes[0].toolsets,
+        ["file"],
+        "the last toolset stays checked"
+    );
+    assert!(editor.toolsets_checklist().unwrap().rows[0].checked);
+    assert!(
+        editor
+            .status()
+            .is_some_and(|status| !status.trim().is_empty()),
+        "refusing the last toolset says why"
+    );
+    assert!(!editor.dirty());
+
+    move_checklist_to(&mut editor, 2, false);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(sorted(&editor.plan().nodes[0].toolsets), ["file", "web"]);
+    assert_eq!(editor.isolation_mode(1), "worktree");
+    assert!(editor.dirty());
+
+    move_checklist_to(&mut editor, 0, false);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(editor.plan().nodes[0].toolsets, ["web"]);
+    assert_eq!(
+        editor.isolation_mode(1),
+        "in-place",
+        "web alone runs in place"
+    );
+
+    move_checklist_to(&mut editor, 3, false);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(sorted(&editor.plan().nodes[0].toolsets), ["todo", "web"]);
+    assert_eq!(editor.isolation_mode(1), "in-place");
+
+    move_checklist_to(&mut editor, 1, false);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(
+        sorted(&editor.plan().nodes[0].toolsets),
+        ["terminal", "todo", "web"]
+    );
+    assert_eq!(
+        editor.isolation_mode(1),
+        "worktree",
+        "terminal needs a worktree"
+    );
+    assert_eq!(
+        editor.isolation_mode(2),
+        "in-place",
+        "other assignments are unaffected"
+    );
+
+    press(&mut editor, InputCode::Esc);
+    assert!(editor.toolsets_checklist().is_none());
+    assert_eq!(editor.field(), Some(Field::Toolsets));
+    assert_eq!(
+        editor.value(Field::Toolsets),
+        editor.plan().nodes[0].toolsets.join(", ")
+    );
+    editor.plan().validate().unwrap();
+}
+
+#[test]
+fn dependencies_checklist_blocks_cycle_creating_candidates_and_preserves_dag() {
+    let nodes = vec![
+        plan_node("a", "Alpha", ("m", "p"), "medium", &["file"], &[]),
+        plan_node("b", "Bravo", ("m", "p"), "medium", &["file"], &["a"]),
+        plan_node("c", "Charlie", ("m", "p"), "medium", &["file"], &["b"]),
+    ];
+    let mut editor = catalogued_editor(structured_plan(nodes), None);
+    let row_state = |editor: &Editor| -> Vec<(String, bool, bool)> {
+        editor
+            .dependencies_checklist()
+            .expect("dependencies checklist")
+            .rows
+            .iter()
+            .map(|row| (row.label.clone(), row.checked, row.blocked))
+            .collect()
+    };
+
+    goto_field(&mut editor, 1, Field::Dependencies);
+    press(&mut editor, InputCode::Enter);
+    let rows = row_state(&editor);
+    assert_eq!(
+        rows.len(),
+        2,
+        "the checklist excludes the assignment itself: {rows:?}"
+    );
+    assert!(
+        rows[0].0.starts_with("b") && rows[0].0.contains("Bravo"),
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].0.starts_with("c") && rows[1].0.contains("Charlie"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|(_, checked, blocked)| !checked && *blocked),
+        "b and c both lead back to a: {rows:?}"
+    );
+    for row in [0, 1] {
+        move_checklist_to(&mut editor, row, true);
+        press(&mut editor, InputCode::Char(' '));
+        assert!(editor.plan().nodes[0].depends_on.is_empty());
+        assert!(
+            editor
+                .status()
+                .is_some_and(|status| status.to_lowercase().contains("cycle")),
+            "{:?}",
+            editor.status()
+        );
+    }
+    assert!(!editor.dirty());
+    press(&mut editor, InputCode::Esc);
+    assert!(editor.dependencies_checklist().is_none());
+
+    goto_field(&mut editor, 2, Field::Dependencies);
+    press(&mut editor, InputCode::Enter);
+    let rows = row_state(&editor);
+    assert!(
+        rows[0].0.starts_with("a") && rows[0].1 && !rows[0].2,
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].0.starts_with("c") && !rows[1].1 && rows[1].2,
+        "{rows:?}"
+    );
+    press(&mut editor, InputCode::Esc);
+
+    goto_field(&mut editor, 3, Field::Dependencies);
+    press(&mut editor, InputCode::Enter);
+    let rows = row_state(&editor);
+    assert!(
+        rows[0].0.starts_with("a") && !rows[0].1 && !rows[0].2,
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].0.starts_with("b") && rows[1].1 && !rows[1].2,
+        "{rows:?}"
+    );
+    move_checklist_to(&mut editor, 0, true);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(sorted(&editor.plan().nodes[2].depends_on), ["a", "b"]);
+    assert!(editor.dirty());
+    editor.plan().validate().unwrap();
+    move_checklist_to(&mut editor, 1, true);
+    press(&mut editor, InputCode::Char(' '));
+    assert_eq!(editor.plan().nodes[2].depends_on, ["a"]);
+    editor.plan().validate().unwrap();
+    press(&mut editor, InputCode::Esc);
+    assert_eq!(editor.value(Field::Dependencies), "a");
+}
+
+fn plan_editor<'a>(planner: &'a Planner, owner: &RowKey) -> &'a Editor {
+    let Some(Surface::Edit(view)) = planner.view(owner) else {
+        panic!("expected the planner")
+    };
+    view.editor
+}
+
+fn edit_with_ctrl_s(
+    planner: &mut Planner,
+    owner: &RowKey,
+    page: usize,
+    field: Field,
+    text: &str,
+) -> Reply {
+    {
+        let review = planner
+            .drafts
+            .get_mut(owner)
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap();
+        if page == 0 {
+            press(&mut review.editor, InputCode::Home);
+            assert_eq!(review.editor.page(), 0);
+            let target = review
+                .editor
+                .fields()
+                .iter()
+                .position(|candidate| *candidate == field)
+                .unwrap();
+            while review.editor.selected() != target {
+                press(&mut review.editor, InputCode::Down);
+            }
+        } else {
+            goto_field(&mut review.editor, page, field);
+        }
+    }
+    key(planner, owner, InputCode::Enter);
+    assert!(
+        plan_editor(planner, owner).edit().is_some(),
+        "{field:?} opens a text edit"
+    );
+    planner.input(owner, input(InputCode::Char('u'), true));
+    planner.input(owner, Input::Paste(text.into()));
+    planner.input(owner, input(InputCode::Char('s'), true))
+}
+
+#[test]
+fn ctrl_s_inside_active_text_edit_commits_buffer_and_triggers_save() {
+    let (_home, mut planner, owner) = fixture();
+    publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+
+    for (page, field, text) in [
+        (
+            0,
+            Field::Description,
+            "Sharper parser diagnostics\nwith spans",
+        ),
+        (1, Field::Prompt, "Write the failing tests\nbefore the fix"),
+        (2, Field::ExpectedResult, "A reviewed patch"),
+    ] {
+        let reply = edit_with_ctrl_s(&mut planner, &owner, page, field, text);
+        let Reply::Job(save) = reply else {
+            panic!("Ctrl+S inside the {field:?} edit must commit and save in one step")
+        };
+        assert!(
+            matches!(save.operation, Operation::Save { .. }),
+            "{field:?}"
+        );
+        assert!(
+            plan_editor(&planner, &owner).edit().is_none(),
+            "the buffer was committed"
+        );
+        assert!(matches!(finish(&mut planner, &owner, save), Reply::Redraw));
+        let editor = plan_editor(&planner, &owner);
+        assert!(!editor.dirty(), "{field:?} saved");
+        assert!(
+            editor.confirmation().is_none(),
+            "saving never asks to approve"
+        );
+        let saved = &planner.drafts[&owner].review.as_ref().unwrap().saved;
+        let plan = decode(&std::fs::read(&saved.path).unwrap(), &owner.session_id).unwrap();
+        let stored = match field {
+            Field::Description => plan.description,
+            Field::Prompt => plan.nodes[0].prompt.clone(),
+            _ => plan.nodes[1].expected_result.clone(),
+        };
+        assert_eq!(stored, text);
+    }
+
+    // A refused commit stays in the editor, unsaved, with its reason.
+    let reply = edit_with_ctrl_s(&mut planner, &owner, 1, Field::Id, "fix");
+    assert!(
+        !matches!(reply, Reply::Job(_) | Reply::Approve { .. }),
+        "a refused rename must not save"
+    );
+    assert!(!planner.drafts[&owner].busy);
+    let editor = plan_editor(&planner, &owner);
+    assert_eq!(editor.plan().nodes[0].id, "test");
+    assert!(
+        editor
+            .status()
+            .is_some_and(|status| status.contains("unique")),
+        "{:?}",
+        editor.status()
+    );
+    assert!(editor.confirmation().is_none());
+}
+
+#[cfg(unix)]
+fn fake_editor(dir: &Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn external_editor_handoff_updates_prompt_from_private_temp_file_and_cleans_up() {
+    use crate::profiles_editor::{RawEdit, edit_text_raw_named};
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_home, mut planner, owner) = fixture();
+    publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+    {
+        let review = planner
+            .drafts
+            .get_mut(&owner)
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap();
+        goto_field(&mut review.editor, 1, Field::Prompt);
+    }
+    assert!(
+        matches!(
+            planner.input(&owner, input(InputCode::Char('e'), true)),
+            Reply::OpenEditor { .. }
+        ),
+        "Ctrl+E on the selected Prompt row hands off to the external editor"
+    );
+    key(&mut planner, &owner, InputCode::Enter);
+    planner.input(&owner, Input::Paste(" draft".into()));
+    assert!(
+        matches!(
+            planner.input(&owner, input(InputCode::Char('e'), true)),
+            Reply::OpenEditor { .. }
+        ),
+        "Ctrl+E also works inside an active text edit"
+    );
+    if plan_editor(&planner, &owner).edit().is_some() {
+        key(&mut planner, &owner, InputCode::Esc);
+    }
+    assert_eq!(
+        plan_editor(&planner, &owner).plan().nodes[0].prompt,
+        "Write tests"
+    );
+
+    let scripts = tempfile::tempdir().unwrap();
+    let log = scripts.path().join("log");
+    let snapshot = scripts.path().join("snapshot");
+    let editing = fake_editor(
+        scripts.path(),
+        "edit-ok",
+        &format!(
+            "printf '%s\\n%s\\n' \"$1\" \"$(pwd -P)\" > '{}'\ncp -p \"$1\" '{}'\nprintf 'Edited prompt\\n' > \"$1\"",
+            log.display(),
+            snapshot.display()
+        ),
+    );
+    let failing = fake_editor(
+        scripts.path(),
+        "edit-fail",
+        "printf 'Half-finished prompt\\n' > \"$1\"\nexit 3",
+    );
+    let private = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let max = MAX_BYTES as usize;
+
+    // A temporary folder that others can read is refused before the editor starts.
+    let shared = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = edit_text_raw_named(
+        std::slice::from_ref(&editing),
+        "Write tests",
+        shared.path(),
+        shared.path(),
+        "PROMPT.md",
+        "prompt",
+        max,
+    );
+    assert!(matches!(refused, RawEdit::Failed(_)));
+    assert!(!log.exists(), "the editor never ran for a shared folder");
+    assert_eq!(std::fs::read_dir(shared.path()).unwrap().count(), 0);
+
+    // Exit 0: the edited text comes back and the private file is removed.
+    let result = edit_text_raw_named(
+        std::slice::from_ref(&editing),
+        "Write tests",
+        private.path(),
+        private.path(),
+        "PROMPT.md",
+        "prompt",
+        max,
+    );
+    assert_eq!(result, RawEdit::Changed("Edited prompt\n".into()));
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let mut logged = logged.lines();
+    let file = PathBuf::from(logged.next().unwrap());
+    assert_eq!(
+        file.file_name().unwrap(),
+        "PROMPT.md",
+        "a fixed name, never the node ID"
+    );
+    assert_eq!(
+        std::fs::canonicalize(file.parent().unwrap()).unwrap(),
+        std::fs::canonicalize(private.path()).unwrap()
+    );
+    assert_eq!(
+        PathBuf::from(logged.next().unwrap()),
+        std::fs::canonicalize(private.path()).unwrap(),
+        "the editor runs inside the private folder"
+    );
+    assert_eq!(
+        std::fs::metadata(&snapshot).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), "Write tests");
+    assert_eq!(
+        std::fs::read_dir(private.path()).unwrap().count(),
+        0,
+        "the prompt file is removed after a successful edit"
+    );
+
+    let target = |original: &str| EditorTarget {
+        owner: owner.clone(),
+        node_id: Some("test".into()),
+        field: Field::Prompt,
+        original_text: original.into(),
+    };
+    planner.input(
+        &owner,
+        Input::EditorReturned {
+            target: target("Write tests"),
+            result,
+        },
+    );
+    let editor = plan_editor(&planner, &owner);
+    assert_eq!(editor.plan().nodes[0].prompt, "Edited prompt\n");
+    assert!(
+        editor.dirty(),
+        "an applied edit must be saved before approval"
+    );
+    planner.input(&owner, input(InputCode::Char('a'), true));
+    let editor = plan_editor(&planner, &owner);
+    assert!(editor.confirmation().is_none());
+    assert!(
+        editor
+            .status()
+            .is_some_and(|status| status.contains("Ctrl+S"))
+    );
+
+    // A non-zero exit keeps the prompt, warns, and still removes the file.
+    let failed = edit_text_raw_named(
+        &[failing],
+        "Edited prompt\n",
+        private.path(),
+        private.path(),
+        "PROMPT.md",
+        "prompt",
+        max,
+    );
+    let RawEdit::Failed(message) = &failed else {
+        panic!("a non-zero exit is a failure: {failed:?}")
+    };
+    assert!(!message.contains("soul"), "{message}");
+    assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
+    planner.input(
+        &owner,
+        Input::EditorReturned {
+            target: target("Edited prompt\n"),
+            result: failed,
+        },
+    );
+    let editor = plan_editor(&planner, &owner);
+    assert_eq!(editor.plan().nodes[0].prompt, "Edited prompt\n");
+    assert!(
+        editor
+            .status()
+            .is_some_and(|status| !status.trim().is_empty())
+    );
+
+    // Stale returns are dropped: changed text, a missing node, another draft's owner.
+    let stale = [
+        target("Write tests"),
+        EditorTarget {
+            node_id: Some("missing".into()),
+            ..target("Edited prompt\n")
+        },
+        EditorTarget {
+            owner: RowKey {
+                profile: "other".into(),
+                session_id: owner.session_id.clone(),
+            },
+            ..target("Edited prompt\n")
+        },
+    ];
+    for target in stale {
+        planner.input(
+            &owner,
+            Input::EditorReturned {
+                target,
+                result: RawEdit::Changed("Overwritten".into()),
+            },
+        );
+        let editor = plan_editor(&planner, &owner);
+        assert_eq!(editor.plan().nodes[0].prompt, "Edited prompt\n");
+        assert!(
+            editor
+                .status()
+                .is_some_and(|status| !status.trim().is_empty())
+        );
+    }
+}
