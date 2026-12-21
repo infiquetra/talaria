@@ -9697,7 +9697,16 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::SecondOpinion(id, input) => opinion_input(state, id, input),
         UserAction::HivecodePlan(input) => {
             let Some(owner) = plan_owner(state) else {
-                return Vec::new();
+                // No planner can take input now. An external edit that comes back here is
+                // still reported: the operator wrote it, so it is never dropped silently.
+                let crate::hivecode_plan::Input::EditorReturned { result, .. } = input else {
+                    return Vec::new();
+                };
+                let reply = crate::hivecode_plan::Editor::lost_edit_notice(result).map_or(
+                    crate::hivecode_plan::Reply::None,
+                    crate::hivecode_plan::Reply::Notice,
+                );
+                return planner_reply(state, reply);
             };
             let reply = state.planner.input(&owner, input);
             planner_reply(state, reply)

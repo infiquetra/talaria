@@ -2,9 +2,32 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-21 — A session key does not say which draft an answer belongs to
+
+**Evidence.** A security review of the Hyper planner's external editor found
+that a returned edit named its draft only by owner, assignment, field and the
+field's original text. The owner is a profile and a session. The lead can
+publish again for the same session while the editor is open, and the planner
+then [replaces the review](../../crates/talaria-app/src/hivecode_plan.rs#L659)
+under the same owner. When the new draft's field held the same text, the old
+edit was applied to it. The
+[replacement test](../../crates/talaria-app/src/hivecode_plan/tests.rs#L1944)
+builds that case and failed until the check was added.
+
+**Mechanism.** An external edit is a question asked at one moment and answered
+later, and the answer was matched on values that survive a replacement. The
+[edit's target](../../crates/talaria-app/src/hivecode_plan.rs#L64) now carries
+the draft file's path and revision, and the planner
+[compares both](../../crates/talaria-app/src/hivecode_plan.rs#L499) with the
+draft in front of it before anything is applied. A mismatch reports the edit as
+not applied and leaves the new draft unchanged and clean.
+
+**Generalizable rule.** Bind a delayed answer to the revision it was asked
+about, not only to the owner that asked.
+
 ## 2026-12-20 — A temporary folder is not private unless it is created that way
 
-**Evidence.** The [plan editor hand-off test](../../crates/talaria-cli/src/run.rs#L16884)
+**Evidence.** The [plan editor hand-off test](../../crates/talaria-cli/src/run.rs#L16886)
 failed on its first run: the external editor helper refused the folder the
 screen had just created. The helper's [folder check](../../crates/talaria-app/src/profiles_editor.rs#L106)
 accepts only a real directory with mode `0o700`. The folder came from
@@ -26,7 +49,7 @@ created, and check them where it is used.
 
 **Evidence.** The Hyper planner returned from the screen's key handling before
 the help key was looked at, and the key sheet's focus was only built while no
-overlay was open. The [key sheet test](../../crates/talaria-cli/src/run.rs#L17056)
+overlay was open. The [key sheet test](../../crates/talaria-cli/src/run.rs#L17058)
 opens the sheet from inside the planner, checks that no key reaches the planner
 under it, and closes back to the planner.
 

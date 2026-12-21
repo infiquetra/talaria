@@ -16785,6 +16785,8 @@ mod tests {
                 profile: "default".into(),
                 session_id: "foreground-session".into(),
             },
+            source_path: "/drafts/inspect.plan.json".into(),
+            source_revision: "0".repeat(64),
             node_id: Some("inspect".into()),
             field: talaria_app::hivecode_plan::Field::Prompt,
             original_text: "Inspect the parser".into(),

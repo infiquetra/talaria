@@ -911,11 +911,9 @@ impl Editor {
         })
     }
 
-    /// Apply what the external editor returned, unless the field moved on while it was open.
-    /// The assignment is found by ID, never by page, because the draft may have been replaced.
     /// What to say about an external edit that no draft can take: a lost edit, the editor's
     /// own failure, or nothing when the editor changed nothing.
-    pub(super) fn lost_edit_notice(result: RawEdit) -> Option<String> {
+    pub(crate) fn lost_edit_notice(result: RawEdit) -> Option<String> {
         match result {
             RawEdit::Changed(_) => Some(STALE_EDIT.into()),
             RawEdit::Failed(reason) => Some(reason),
@@ -923,6 +921,8 @@ impl Editor {
         }
     }
 
+    /// Apply what the external editor returned, unless the field moved on while it was open.
+    /// The assignment is found by ID, never by page, because the draft may have been replaced.
     pub(super) fn editor_returned(
         &mut self,
         node_id: Option<&str>,
@@ -943,6 +943,10 @@ impl Editor {
             RawEdit::Changed(text) => clean_text(&text, true),
         };
         let index = node_id.map(|id| self.plan.nodes.iter().position(|node| node.id == id));
+        // An open edit of the same field holds the text the editor was given, which the
+        // returned text now replaces.
+        let page = index.flatten().map_or(0, |index| index + 1);
+        let open_here = self.page == page && self.field() == Some(field);
         let current = match (index, field) {
             (None, Field::Description) => Some(&mut self.plan.description),
             (Some(Some(index)), Field::Prompt) => Some(&mut self.plan.nodes[index].prompt),
@@ -956,6 +960,11 @@ impl Editor {
             return;
         };
         if text == *current {
+            // The editor handed back the committed text, so unfinished typing in the open
+            // edit goes with it instead of staying on screen as if it were still pending.
+            if open_here {
+                self.edit = None;
+            }
             self.status = Some(NO_EDIT.into());
             return;
         }
@@ -964,9 +973,7 @@ impl Editor {
             return;
         }
         *current = text;
-        // An open edit of the same field holds text the editor has now replaced.
-        let page = index.flatten().map_or(0, |index| index + 1);
-        if self.page == page && self.field() == Some(field) {
+        if open_here {
             self.edit = None;
         }
         self.changed();

@@ -58,10 +58,16 @@ pub enum Input {
 }
 
 /// What an external edit was opened for. The result is applied only while all of it still
-/// holds: the same draft owner, the same assignment by ID, and the same field text.
+/// holds: the same draft owner, the same draft file at the same revision, the same assignment
+/// by ID, and the same field text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorTarget {
     pub owner: RowKey,
+    /// The draft file under review when the editor opened.
+    pub source_path: PathBuf,
+    /// That file's revision. A refreshed or replaced draft has another one, even when the
+    /// field happens to hold the same text.
+    pub source_revision: String,
     /// The assignment's ID, or `None` for the plan's own description.
     pub node_id: Option<String>,
     pub field: Field,
@@ -488,8 +494,12 @@ impl Planner {
             }
             Input::EditorReturned { target, result } => {
                 // Never apply a result to whichever draft is in front now: it must be the
-                // draft the editor was opened for.
-                if target.owner == *owner {
+                // draft the editor was opened for, at the revision it was opened on. The
+                // owner alone names only the session, which keeps its key across revisions.
+                let same_draft = target.owner == *owner
+                    && target.source_path == review.source.path
+                    && target.source_revision == review.source.revision;
+                if same_draft {
                     review.editor.editor_returned(
                         target.node_id.as_deref(),
                         target.field,
@@ -512,6 +522,8 @@ impl Planner {
                     request: EditorRequest {
                         target: EditorTarget {
                             owner: owner.clone(),
+                            source_path: review.source.path.clone(),
+                            source_revision: review.source.revision.clone(),
                             node_id: handoff.node_id,
                             field: handoff.field,
                             original_text: handoff.original_text,

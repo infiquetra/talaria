@@ -1842,8 +1842,16 @@ fn a_returned_edit_that_cannot_be_applied_says_what_happened_to_it() {
     publish(&mut planner, &owner);
     key(&mut planner, &owner, InputCode::Char('p'));
     let prompt = plan_editor(&planner, &owner).plan().nodes[0].prompt.clone();
+    let source = planner.drafts[&owner]
+        .review
+        .as_ref()
+        .unwrap()
+        .source
+        .clone();
     let target = |owner: &RowKey, node: &str| EditorTarget {
         owner: owner.clone(),
+        source_path: source.path.clone(),
+        source_revision: source.revision.clone(),
         node_id: Some(node.into()),
         field: Field::Prompt,
         original_text: prompt.clone(),
@@ -1910,6 +1918,211 @@ fn a_returned_edit_that_cannot_be_applied_says_what_happened_to_it() {
         to_absent(&mut planner, RawEdit::Unchanged),
         Reply::None
     ));
+}
+
+/// Select the first assignment's Prompt row and press Ctrl+E, returning what the planner
+/// hands to the external editor.
+fn open_prompt_in_editor(planner: &mut Planner, owner: &RowKey) -> EditorRequest {
+    {
+        let review = planner
+            .drafts
+            .get_mut(owner)
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap();
+        goto_field(&mut review.editor, 1, Field::Prompt);
+    }
+    let Reply::OpenEditor { request } = planner.input(owner, input(InputCode::Char('e'), true))
+    else {
+        panic!("Ctrl+E on the Prompt row hands off to the external editor")
+    };
+    request
+}
+
+#[test]
+fn an_edit_opened_on_one_draft_is_never_applied_to_the_draft_that_replaced_it() {
+    let (_home, mut planner, owner) = fixture();
+    let (path, bytes) = publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+    let opened = open_prompt_in_editor(&mut planner, &owner).target;
+    assert_eq!(opened.source_path, path);
+    assert_eq!(opened.source_revision, revision(&bytes));
+    assert_eq!(opened.original_text, "Write tests");
+
+    // While the editor is open the lead publishes again for the same session: another
+    // revision of the same file, whose first prompt still reads exactly the same.
+    let mut replacement = document(&owner.session_id);
+    replacement["description"] = json!("Improve parser diagnostics and recovery");
+    std::fs::write(&path, serde_json::to_vec_pretty(&replacement).unwrap()).unwrap();
+    let load = job(planner.load(&owner, false));
+    assert!(matches!(finish(&mut planner, &owner, load), Reply::Redraw));
+    let source = planner.drafts[&owner]
+        .review
+        .as_ref()
+        .unwrap()
+        .source
+        .clone();
+    assert_eq!(source.path, opened.source_path);
+    assert_ne!(source.revision, opened.source_revision);
+    assert_eq!(
+        plan_editor(&planner, &owner).plan().nodes[0].prompt,
+        opened.original_text,
+        "the replacement holds the same field text, so only the revision tells them apart"
+    );
+
+    // The old edit names the same owner, assignment, field and text. It is still refused,
+    // for the old revision and for a draft file at another path.
+    let elsewhere = EditorTarget {
+        source_path: path.with_file_name("another.plan.json"),
+        source_revision: source.revision.clone(),
+        ..opened.clone()
+    };
+    for target in [opened.clone(), elsewhere] {
+        let reply = planner.input(
+            &owner,
+            Input::EditorReturned {
+                target,
+                result: RawEdit::Changed("Text written for the old draft".into()),
+            },
+        );
+        assert!(matches!(reply, Reply::Redraw));
+        let editor = plan_editor(&planner, &owner);
+        assert_eq!(editor.plan().nodes[0].prompt, "Write tests");
+        assert_eq!(
+            editor.plan().description,
+            "Improve parser diagnostics and recovery"
+        );
+        assert!(!editor.dirty(), "the replacement draft stays clean");
+        assert_eq!(editor.status(), Some(editor::STALE_EDIT));
+    }
+    // The editor's own failure is still reported in its words, and applies nothing.
+    planner.input(
+        &owner,
+        Input::EditorReturned {
+            target: opened,
+            result: RawEdit::Failed("The editor exited with an error.".into()),
+        },
+    );
+    let editor = plan_editor(&planner, &owner);
+    assert_eq!(editor.status(), Some("The editor exited with an error."));
+    assert!(!editor.dirty());
+
+    // An edit opened on the replacement itself carries its revision and is applied.
+    let current = open_prompt_in_editor(&mut planner, &owner).target;
+    assert_eq!(current.source_path, source.path);
+    assert_eq!(current.source_revision, source.revision);
+    planner.input(
+        &owner,
+        Input::EditorReturned {
+            target: current,
+            result: RawEdit::Changed("Write the failing tests first".into()),
+        },
+    );
+    let editor = plan_editor(&planner, &owner);
+    assert_eq!(
+        editor.plan().nodes[0].prompt,
+        "Write the failing tests first"
+    );
+    assert!(editor.dirty());
+}
+
+#[test]
+fn an_editor_that_returns_the_committed_text_closes_the_open_inline_edit() {
+    let (_home, mut planner, owner) = fixture();
+    publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+    {
+        let review = planner
+            .drafts
+            .get_mut(&owner)
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap();
+        goto_field(&mut review.editor, 1, Field::Prompt);
+    }
+    key(&mut planner, &owner, InputCode::Enter);
+    planner.input(&owner, Input::Paste(" draft".into()));
+    let Reply::OpenEditor { request } = planner.input(&owner, input(InputCode::Char('e'), true))
+    else {
+        panic!("Ctrl+E inside an active text edit hands off to the external editor")
+    };
+    assert_eq!(request.text, "Write tests draft");
+    assert_eq!(request.target.original_text, "Write tests");
+    let returned = |planner: &mut Planner, result: RawEdit| {
+        planner.input(
+            &owner,
+            Input::EditorReturned {
+                target: request.target.clone(),
+                result,
+            },
+        )
+    };
+
+    // Leaving the editor without a change keeps the unfinished typing where it was.
+    returned(&mut planner, RawEdit::Unchanged);
+    let editor = plan_editor(&planner, &owner);
+    assert_eq!(
+        editor.edit().map(|(text, _)| text),
+        Some("Write tests draft")
+    );
+
+    // Writing the committed text back discards that typing, so the edit closes with it.
+    returned(&mut planner, RawEdit::Changed("Write tests".into()));
+    let editor = plan_editor(&planner, &owner);
+    assert!(
+        editor.edit().is_none(),
+        "the open edit still shows text the editor replaced"
+    );
+    assert_eq!(editor.plan().nodes[0].prompt, "Write tests");
+    assert!(!editor.dirty());
+    assert_eq!(editor.status(), Some("The editor made no changes."));
+}
+
+#[tokio::test]
+async fn an_edit_that_returns_when_no_planner_can_take_it_is_reported_in_chat() {
+    let target = |fixture: &ImportFixture| EditorTarget {
+        owner: RowKey {
+            profile: fixture.state.profile.clone(),
+            session_id: "import-session".into(),
+        },
+        source_path: fixture.root.path().join("talaria/drafts/gone.plan.json"),
+        source_revision: "0".repeat(64),
+        node_id: Some("test".into()),
+        field: Field::Prompt,
+        original_text: "Write tests".into(),
+    };
+    for (session_gone, link_failed) in [(true, false), (false, true)] {
+        let mut fixture = ImportFixture::new();
+        fixture.state.session_gone = session_gone;
+        fixture.state.link_failed = link_failed;
+        // A lost edit says so, a failed editor gives its reason, and no change says nothing.
+        for (result, expected) in [
+            (
+                RawEdit::Changed("Lost".into()),
+                vec![format!("\u{b7} {}", editor::STALE_EDIT)],
+            ),
+            (
+                RawEdit::Failed("The editor did not start.".into()),
+                vec!["\u{b7} The editor did not start.".to_owned()],
+            ),
+            (RawEdit::Unchanged, Vec::new()),
+        ] {
+            let target = target(&fixture);
+            let effects = fixture
+                .submit(UserAction::HivecodePlan(Input::EditorReturned {
+                    target,
+                    result,
+                }))
+                .await;
+            assert_eq!(
+                notices(&effects),
+                expected,
+                "session gone {session_gone}, link failed {link_failed}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2030,8 +2243,16 @@ fn external_editor_handoff_updates_prompt_from_private_temp_file_and_cleans_up()
         "the prompt file is removed after a successful edit"
     );
 
+    let source = planner.drafts[&owner]
+        .review
+        .as_ref()
+        .unwrap()
+        .source
+        .clone();
     let target = |original: &str| EditorTarget {
         owner: owner.clone(),
+        source_path: source.path.clone(),
+        source_revision: source.revision.clone(),
         node_id: Some("test".into()),
         field: Field::Prompt,
         original_text: original.into(),

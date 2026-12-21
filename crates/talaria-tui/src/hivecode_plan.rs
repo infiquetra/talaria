@@ -889,7 +889,7 @@ fn checklist_rows(
     focus
 }
 
-/// The Route control without a catalogue: the reason, the scope, any staffing tiers, and one
+/// The Route control without a catalogue: the reason, any staffing tiers, the scope, and one
 /// line that takes the route as typed.
 fn draw_typed_route(
     editor: &Editor,
@@ -900,20 +900,23 @@ fn draw_typed_route(
     let picker = editor.route_picker_view()?;
     let mut row = 0;
     let wide = usize::from(area.width);
-    // The typed line and the scope always keep their rows; the reason takes what is left.
-    let reserved = 2 + u16::try_from(picker.rows.len()).unwrap_or(u16::MAX);
-    let banner_rows = area
-        .height
-        .saturating_sub(reserved.min(area.height.saturating_sub(1)));
-    for part in preview(
-        picker.banner.unwrap_or_default(),
-        wide,
-        usize::from(banner_rows),
-    ) {
+    let height = usize::from(area.height);
+    // The typed line and the scope always keep their rows. The tiers share what is left with
+    // the reason, which keeps one row unless a single row has to show the highlighted tier.
+    let free = height.saturating_sub(2);
+    let tier_rows = picker
+        .rows
+        .len()
+        .min(free.saturating_sub(usize::from(free > 1)));
+    for part in preview(picker.banner.unwrap_or_default(), wide, free - tier_rows) {
         put(area, row, &part, theme.warning, buf);
         row += 1;
     }
-    for (index, entry) in picker.rows.iter().enumerate() {
+    // More tiers than rows: show the run of them that holds the highlighted one.
+    let first = (picker.selected.unwrap_or(0) + 1)
+        .saturating_sub(tier_rows)
+        .min(picker.rows.len() - tier_rows);
+    for (index, entry) in picker.rows.iter().enumerate().skip(first).take(tier_rows) {
         let selected = picker.selected == Some(index) && picker.filter.is_empty();
         let (mark, style) = match (entry.header, selected) {
             (true, _) => ("", theme.muted),
@@ -929,18 +932,20 @@ fn draw_typed_route(
         );
         row += 1;
     }
-    put(
-        area,
-        row,
-        &format!(
-            "Apply to: {} · {}",
-            editor.batch_scope().label(),
-            editor.route_scope_note().unwrap_or_default()
-        ),
-        theme.muted,
-        buf,
-    );
-    row += 1;
+    if height >= 2 {
+        put(
+            area,
+            row,
+            &format!(
+                "Apply to: {} · {}",
+                editor.batch_scope().label(),
+                editor.route_scope_note().unwrap_or_default()
+            ),
+            theme.muted,
+            buf,
+        );
+        row += 1;
+    }
     if row >= area.height {
         return None;
     }
@@ -1520,6 +1525,49 @@ mod tests {
                 text.contains(part),
                 "dependencies checklist: {part}\n{text}"
             );
+        }
+    }
+
+    #[test]
+    fn offline_route_keeps_its_scope_and_typed_line_in_view_with_many_tiers() {
+        let styles = ViewStyles::default();
+        let tiers: String = ["scout", "builder", "reviewer", "lead", "judge"]
+            .iter()
+            .map(|name| format!("[tiers.{name}]\nmodel = \"{name}-model\"\nprovider = \"q\"\n\n"))
+            .collect();
+        let staffing = talaria_workflow::staffing::StaffingTable::parse(&tiers).unwrap();
+        let mut editor = Editor::new(structured_editor().plan().clone());
+        editor.set_catalog("default", None, None, Some(staffing));
+        goto_field(&mut editor, 1, Field::Route);
+        press(&mut editor, InputCode::Enter);
+        assert!(editor.route_is_typed());
+        let listed = editor.route_picker_view().unwrap().rows.len();
+        assert_eq!(listed, 6, "a heading and five tiers");
+
+        // Every tier in turn is highlighted, at the smallest size and at ones where the
+        // list only just fits or does not.
+        for step in 0..listed {
+            let picker = editor.route_picker_view().unwrap();
+            let highlighted = picker.rows[picker.selected.unwrap()].text.trim().to_owned();
+            let name = highlighted.split(' ').next().unwrap().to_owned();
+            for (width, height) in [(32, 8), (32, 9), (40, 10), (60, 12), (80, 8), (120, 14)] {
+                let drawn = rows(&render(&editor, width, height, &styles));
+                let text = drawn.join("\n");
+                for part in ["Apply to:", "Route >"] {
+                    assert!(
+                        text.contains(part),
+                        "{part} at {width}x{height}, step {step}\n{text}"
+                    );
+                }
+                let scope = find(&drawn, "Apply to:").unwrap().1;
+                let typed = find(&drawn, "Route >").unwrap().1;
+                assert_eq!(typed, scope + 1, "{width}x{height}\n{text}");
+                assert!(
+                    text.contains(&format!("> {name}")),
+                    "the highlighted tier {name} at {width}x{height}\n{text}"
+                );
+            }
+            press(&mut editor, InputCode::Down);
         }
     }
 }
