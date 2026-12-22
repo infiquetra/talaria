@@ -4,6 +4,164 @@
 
 ## 2026-12-22
 
+### Version 2 of the status-command input, including cache-hit counts
+
+**Context.** A status command is a program the operator names under `[status]` in `config.toml`.
+Talaria runs it on a timer and writes one JSON document to its standard input
+([format page](../formats/status-line.md)). Issue #613 asks which usage figures that document
+should gain. Talaria was read at `origin/main` commit `e281da8c63bad09647475b1cd8e7f144a0a43196`.
+Hermes was read at the contract's revision, tag `v1.0.0`, commit
+`2e0157dd930767521e3f9ed1a7f61a7b59a0576d` (`crates/hermes-contract/PINNED`).
+
+The issue describes version 1 with eight fields. Version 2 has been on `main` since 2026-11-28
+(commit `7e29483c`, issue #604) and has nine: `version`, `mode`, `connection`, `session`, `turn`,
+`pending_prompts`, `subagents`, `usage` and `working_dir`
+(`crates/talaria-tui/src/status/document.rs:9`). The heading keeps the issue's title. The next
+field added makes version 3.
+
+Two more statements in the issue do not match the code:
+
+- The status inputs do not carry usage or cost. `status_inputs` leaves `usage_tokens`, `cost_usd`
+  and `cost_status` at their defaults (`crates/talaria-cli/src/run.rs:2051` to `:2151`). So every
+  command receives `"usage": null`, although the page says the counts arrive once they have been
+  observed, and the built-in status line never draws its cost segment. `mode` is left at its
+  default too, so it always reads `live`.
+- Talaria's stored `Usage` (`crates/talaria-core/src/session/state.rs:95`) has no latency,
+  throughput or rate-limit field. Only the `/usage` report shows them, and it sends Hermes a
+  `session.stats` request to get them (`crates/talaria-app/src/context.rs:185`).
+
+**What Hermes v1.0.0 sends.** A `session.usage` event carries two views of the same totals: a
+nested `usage` object, and counters at the top level of the payload.
+
+| Hermes file | What it shows |
+| --- | --- |
+| `gateway/session_usage.py` | `usage_frame` (line 235) sends both views. The nested one, from `tui_usage` (line 201), has the input, output and context figures, `cache_hit_pct` and `avg_latency_s`. It has no cache token counts, rate limits or cost. The top level, from `usage_stats` (line 79), has `cache_read_tokens`, `cache_write_tokens`, `avg_latency_s` and `rate_limit`, and no cost. Line 253 calls the top-level counters on this event deprecated. `session.stats` (line 414) returns them on request. |
+| `gateway/session_local_inventory.py` | `snapshot_info` (line 352) puts the nested view, and only that, in a resumed session's snapshot. |
+| `gateway/session_controls.py` | `session.info` (line 646) and a local resume (line 723) return that snapshot. The full result of a finished turn includes its cost, but a client has to request it (line 1033). |
+| `gateway/session_settlement_recovery.py` | `message.complete` carries the nested view only (line 99). |
+| `agent/turn_usage.py` | Each reply adds to running totals (line 25). The cost total is kept beside them (line 322). |
+| `agent/usage_pricing.py` | `input_tokens` leaves out cached tokens. The prompt total is input plus cache reads plus cache writes (line 82). A cost is `actual`, `estimated`, `included` or `unknown` (line 59). |
+| `agent/rate_limit_tracker.py` | Rate limits are four windows read from `x-ratelimit-*` reply headers (line 15). Without those headers there is no value (line 93). |
+| `agent/agent_init.py` | A new agent starts every total at zero (line 1992). Latency covers the last ten replies (line 2014). |
+
+`gateway/session_usage.py` in v1.0.8, the newest stable release on 2026-12-22, sends the same two
+views.
+
+**How Talaria stores the two views.** `merge_usage` in
+`crates/talaria-core/src/session/usage.rs` treats them differently. A nested value replaces the
+stored one every time (lines 95 to 109). A top-level value is used only in `session.usage`, and
+only while the stored field is empty (lines 78 to 82 and 110 to 120). The test at line 191 requires
+this.
+
+The input and output counts, `cache_hit_pct` and the context figures are nested, so they stay
+current. The cache token counts are only at the top level, so Talaria keeps the first count it
+receives and ignores every later one. Replaying the recordings in `fixtures/frames/` and one
+contract test recording through `merge_usage` gave 21 sessions with two or more usage events. They
+were recorded before v1.0.0, whose source sends the same two views. In all 21, the stored cache
+read count was behind the last one Hermes sent, while the input count and the hit percentage
+matched. One session stored 3,207 when the last count was 283,212. Another stored 0 when it was
+53,149. `/usage` prints the same old counts when it falls back to the last stored reading
+(`crates/talaria-core/src/context/usage.rs:703`).
+
+**Decision.** Fill the two existing `usage` counts as a correction within version 2. Then add five
+fields together as version 3: `cache_read_tokens`, `cache_hit_pct`, `context_percent`,
+`context_used` and `context_max`. Correct the merge rule for cache counts first. Leave out cache
+writes, cost, rate limits and latency.
+
+The issue's rule gives a yes only when Talaria already holds the value without a new request to
+Hermes on each run, and either the operator asked for it or the built-in status line draws it. The
+operator's request is inventory item I-169: "context window, rate limit, spend, cache hit,
+latency".
+
+| Candidate | Does Talaria hold it? | Asked for or drawn? | Verdict | Cost |
+| --- | --- | --- | --- | --- |
+| 1. Fill `usage` with both counts | Yes, current | Asked for, and the page already promises it | **Yes**, in version 2 | One assignment in `status_inputs`. No request. |
+| 2. `cache_read_tokens` | The first count only | Asked for | **Yes**, on condition that the merge rule is corrected first | A change to `merge_usage`. No request and no new stored field. |
+| 3. `cache_write_tokens` | The first count only | Neither | **No** | The same merge change. |
+| 4. `cache_hit_pct` | Yes, as a whole percentage | Asked for | **Yes** | No request and no new stored field. |
+| 5. Context window | Yes, all three figures | Asked for, and the percentage is drawn | **Yes**: `context_percent`, `context_used` and `context_max` | No request and no new stored field. |
+| 6. Spend | No. Hermes sends no cost in these payloads. | Asked for. The cost segment never has a value to draw. | **No**: neither `cost_usd` nor `cost_status` | A request for each finished turn, or a Hermes change. |
+| 7. `rate_limit` | No. It arrives in `session.usage` and Talaria drops it. | Asked for | **No** | A new stored structure of four windows. No request. |
+| 8. `avg_latency_s` | No. It arrives in `session.usage` and Talaria drops it. | Asked for | **No** | One new stored number. No request. |
+| 9. `working_dir` | Yes | Drawn | **Yes**, already sent in version 2 | None. |
+
+Candidate 2 is a judgement. Read strictly, the rule says no today, because the stored number is
+wrong. It is a conditional yes because the operator asked for cache hits, Hermes already sends the
+current count, and Talaria already has a field for it. If the merge correction is not made, version
+3 must leave this field out.
+
+**Version.** Filling `usage` keeps version 2. The field, its type and its null rule are already on
+the page, so this corrects a defect, which the stability promises in this journal allow in a patch
+release. Any new top-level field needs version 3. The page freezes the field set, and
+`crates/talaria-tui/tests/integration/status_contract.rs:123` requires exactly nine fields. The
+stability promises keep those nine for all of 1.x.
+
+Version 3 is the same nine fields in the same order, followed by the five new ones. `version` stays
+first, and `usage` keeps only its two counts. Each new field is always present and is a whole
+number or null. The three context fields are null together, including while Talaria hides the
+context figure after a compaction (`crates/talaria-cli/src/run.rs:2055`).
+
+**What an existing command sees.**
+
+| Command | When `usage` is filled | At version 3 |
+| --- | --- | --- |
+| Ignores unknown fields and does not check `version` | Counts in place of null | No change |
+| Accepts only `version` 2 | Counts in place of null | Refuses the document until its author accepts 3 |
+| Refuses unknown fields | Counts in place of null | Refuses the document until its author adds the five |
+| Written for version 1 | Counts in place of null | Its eight fields keep their names, types and order. It has received version 2 since `working_dir` arrived. |
+
+Talaria sends one version and has no setting to ask for an older one. The page should tell authors
+to accept version 2 or later and to ignore fields they do not know. The Talaria 0.6.5 starter
+script, which the [migration guide](../migrating-from-0.6.5.md) points to, does both. It prints
+"usage: not observed" today and would print the counts.
+
+**Merge rule for cache reads and writes.** The correction should work like this:
+
+1. A nested `cache_read` or `cache_write` replaces the stored count. The contract allows these
+   names, although Hermes v1.0.0 does not send them.
+2. Otherwise, in a `session.usage` event that has a nested view, the top-level count replaces the
+   stored one, zero included. If that event has no count, the stored one is cleared.
+3. An event with no nested view, and `message.complete`, leave the stored count alone.
+
+The present rule was written so that a later zero could not erase a total. The nested input and
+output counts already accept a zero, so this makes the cache counts follow them. `merge_plan_gauge`
+in the same file already works in a similar way.
+
+**Issues this answer creates.** None was filed. One is proposed, `not in this set`: send usage,
+cache and context figures to the status command. It has three steps, in this order:
+
+1. Fill `usage`, still at version 2. This can ship alone.
+2. Correct the merge rule for cache counts, with the test that requires the old rule. This also
+   corrects the counts `/usage` falls back to.
+3. Add the five fields as version 3, with the format page, the migration guide and the contract
+   tests. The page still says its next change is "a `version: 2` bump", which this step corrects.
+
+Issue #617 does not wait for any of them. Step 1 is best done before 1.0.0, because the page that
+1.0.0 promises says the counts arrive.
+
+**Costs and revisit conditions.** Five more fields stay for all of 1.x. Each later addition needs
+another version, and a command that checks for an exact version stops working each time.
+
+The figures have limits that the page must state:
+
+- The totals can go down. Hermes starts them at zero for a new agent, for example after a model
+  switch.
+- Hermes leaves `cache_hit_pct` out while an agent has no cache reads, and Talaria then keeps the
+  previous percentage. The merge correction should clear it in the same way as the counts.
+- A command cannot work out the hit percentage from the other fields, because `input_tokens` leaves
+  out cached tokens and cache writes are not sent.
+- The context figure can be an estimate. The built-in line marks one with `~`, and the document has
+  no such mark.
+
+Revisit this decision when one of these happens:
+
+- The operator wants rate limits or latency in the document. Both already arrive without a new
+  request, so adding them to version 3 is cheaper than a version 4 later. Decide before step 3.
+- Hermes stops sending the top-level counters. `cache_read_tokens` would then be null, and only a
+  `session.stats` request could fill it.
+- Hermes adds cache counts or cost to the nested view. Spend would then meet the rule.
+- The operator asks for cache writes.
+
 ### Publish the curated release notes as the release page
 
 **Decision.** For a final tag, `release.yml` publishes `docs/release-notes/<tag>.md` as the body of
