@@ -534,13 +534,19 @@ pub fn command_group(args: &[String]) -> Option<&'static CommandGroup> {
 /// Prints the launch's help when the command line asks for it, and returns the exit code.
 /// `None` when the launch parser reads the line as anything else. Nothing but the parser runs.
 pub fn answer_launch_help(args: &[String]) -> Option<ExitCode> {
-    let parsed =
-        Cli::try_parse_from(std::iter::once("talaria").chain(args.iter().map(String::as_str)));
-    if !is_help(&parsed) {
-        return None;
-    }
-    parsed
+    answer_launch(args, clap::error::ErrorKind::DisplayHelp)
+}
+
+/// Prints the version when the launch parser reads the command line as asking for it, and
+/// returns the exit code. A version flag that is a prompt or an option's value is not a request.
+pub fn answer_launch_version(args: &[String]) -> Option<ExitCode> {
+    answer_launch(args, clap::error::ErrorKind::DisplayVersion)
+}
+
+fn answer_launch(args: &[String], wanted: clap::error::ErrorKind) -> Option<ExitCode> {
+    Cli::try_parse_from(std::iter::once("talaria").chain(args.iter().map(String::as_str)))
         .err()
+        .filter(|error| error.kind() == wanted)
         .map(|error| ExitCode::from(write_usage(&error)))
 }
 

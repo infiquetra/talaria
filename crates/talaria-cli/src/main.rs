@@ -49,6 +49,14 @@ fn main() -> ExitCode {
     if group == Some("update") {
         return ExitCode::from(talaria_cli::update_cmd::run(&args[1..]));
     }
+    // The version comes from the build alone, so a settings file cannot delay or change it. The
+    // replay harness still refuses the flag, and each command group still reads its own line.
+    if group.is_none()
+        && !replay_takes(None, &args)
+        && let Some(exit) = talaria_cli::args::answer_launch_version(&args)
+    {
+        return exit;
+    }
     startup_config::load_and_install(home.as_deref());
     if group == Some("flight") {
         return talaria_cli::flight::run(&args);
