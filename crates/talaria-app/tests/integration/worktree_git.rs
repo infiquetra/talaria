@@ -1259,18 +1259,32 @@ mod interactive {
     use talaria_app::worktree::{
         GitRunner, TreeState, WorktreeRecord, launch_in, read_record, tree_state,
     };
+    use talaria_core::rewind::{RewindKey, RewindScreen};
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
     use super::{GitRepo, block, require_tree};
     use crate::mock_gateway::{Behavior, MockGateway, StandaloneGateway};
 
-    /// Everything the loop committed to scrollback, in order.
+    #[derive(Clone, Debug, Default)]
+    struct Foreground {
+        session: Option<String>,
+        cwd: Option<String>,
+        switching: bool,
+        remote: bool,
+        choosing_prompt: bool,
+    }
+
+    /// Scrollback and the last frame drawn by the interactive loop.
     #[derive(Clone, Default)]
-    struct Lines(Arc<Mutex<Vec<String>>>);
+    struct Lines {
+        committed: Arc<Mutex<Vec<String>>>,
+        frame: Arc<Mutex<Foreground>>,
+        draft: Arc<Mutex<String>>,
+    }
 
     impl Lines {
         fn all(&self) -> Vec<String> {
-            self.0
+            self.committed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
@@ -1278,6 +1292,10 @@ mod interactive {
 
         fn has(&self, text: &str) -> bool {
             self.all().iter().any(|line| line.contains(text))
+        }
+
+        fn foreground(&self) -> Foreground {
+            self.frame.lock().unwrap().clone()
         }
     }
 
@@ -1311,14 +1329,27 @@ mod interactive {
         ) -> Vec<UserAction> {
             vec![input]
         }
-        fn draw(&mut self, _: &app::View<'_>) {}
+        fn draw(&mut self, view: &app::View<'_>) {
+            *self.lines.frame.lock().unwrap() = Foreground {
+                session: view.session_id.map(str::to_owned),
+                cwd: view.folder.and_then(|folder| folder.cwd.clone()),
+                switching: view.operation.is_some(),
+                remote: view.menu_remote_gateway,
+                choosing_prompt: view
+                    .rewind
+                    .as_ref()
+                    .is_some_and(|r| r.screen == RewindScreen::Turns),
+            };
+        }
         fn commit_context(&mut self, _: &talaria_app::context::ContextBlock) {}
         fn commit_cells(&mut self, _: &[talaria_core::session::Cell]) {}
-        fn load_draft(&mut self, _: &str) {}
+        fn load_draft(&mut self, draft: &str) {
+            *self.lines.draft.lock().unwrap() = draft.to_owned();
+        }
         fn restore(&mut self) {}
         fn commit_lines(&mut self, lines: Vec<String>) {
             self.lines
-                .0
+                .committed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(lines);
@@ -1358,6 +1389,21 @@ mod interactive {
         F: FnOnce(UnboundedSender<UserAction>, Lines) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        run_in_tree_on(gateway, home, repo, record, false, script)
+    }
+
+    fn run_in_tree_on<F, Fut>(
+        gateway: &StandaloneGateway,
+        home: &Path,
+        repo: &GitRepo,
+        record: &WorktreeRecord,
+        remote_gateway: bool,
+        script: F,
+    ) -> Run
+    where
+        F: FnOnce(UnboundedSender<UserAction>, Lines) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         gateway.block_on(async {
             let (tx, inputs) = unbounded_channel();
             let lines = Lines::default();
@@ -1367,7 +1413,7 @@ mod interactive {
             // The command line typed in the main checkout; the launch moves into the tree.
             let launch = launch_in(new_session(&repo.repo), record);
             let setup = app::RunSetup {
-                remote_gateway: false,
+                remote_gateway,
                 remote_host: None,
                 herdr: None,
                 home: home.to_path_buf(),
@@ -1476,6 +1522,262 @@ mod interactive {
     }
 
     const CONFIRMED: &str = "This session works in the new worktree";
+
+    const PREVIOUS: &str = "local-session-1";
+    const REPLACEMENT: &str = "local-session-2";
+
+    /// Start each action after the initial session is both visible and recorded. Check
+    /// detaches in the script, before quitting can detach the foreground session.
+    fn exercise_tree<F, Fut>(remote: bool, action: F)
+    where
+        F: FnOnce(MockGateway, WorktreeRecord, UnboundedSender<UserAction>, Lines) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let home = tempfile::tempdir().unwrap();
+        let gateway = StandaloneGateway::start(home.path());
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "clear");
+        let mut finished = false;
+        let run = run_in_tree_on(
+            &gateway,
+            home.path(),
+            &repo,
+            &record,
+            remote,
+            |tx, lines| {
+                let mock = MockGateway::clone(&gateway);
+                let mut tree = record.clone();
+                let finished = &mut finished;
+                async move {
+                    until("initial foreground", || {
+                        lines.has(CONFIRMED)
+                            && lines.foreground().session.as_deref() == Some(PREVIOUS)
+                    })
+                    .await;
+                    assert_eq!(lines.foreground().remote, remote);
+                    tokio::time::timeout(Duration::from_secs(15), async {
+                        while recorded_session(&tree).await.is_none() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .expect("initial worktree record");
+                    tree.session_id = Some(PREVIOUS.into());
+                    action(mock, tree, tx.clone(), lines).await;
+                    *finished = true;
+                    tx.send(UserAction::Quit).unwrap();
+                }
+            },
+        );
+        assert!(finished, "loop exited early: {}", run.outcome.stderr);
+        assert_eq!(run.outcome.code, 0, "{}", run.outcome.stderr);
+        assert!(branch_exists(&repo, &record.branch));
+        gateway.assert_no_violations();
+    }
+
+    async fn select_folder(
+        mock: &MockGateway,
+        tx: &UnboundedSender<UserAction>,
+        lines: &Lines,
+        target: &Path,
+    ) {
+        let folder = target.to_str().unwrap();
+        mock.set_mutate_folders(&[folder]);
+        tx.send(UserAction::Submit(format!("/cd {folder}")))
+            .unwrap();
+        until("the new /cd folder", || {
+            lines.foreground().cwd.as_deref() == Some(folder)
+        })
+        .await;
+        assert_eq!(
+            mock.requests("session.mutate")[0].params["payload"]["cwd"],
+            folder
+        );
+    }
+
+    async fn clear(tx: &UnboundedSender<UserAction>, lines: &Lines) -> String {
+        let before = lines.all().len();
+        tx.send(UserAction::Submit("/clear".into())).unwrap();
+        until("the /clear outcome", || {
+            lines.all().len() > before && !lines.foreground().switching
+        })
+        .await;
+        lines.all()[before..].join("\n")
+    }
+
+    fn assert_replaced(mock: &MockGateway, lines: &Lines, folder: &Path) {
+        let creates = mock.requests("session.create");
+        assert_eq!(creates.len(), 2, "{:?}", lines.all());
+        assert_eq!(creates[1].params["cwd"], folder.to_str().unwrap());
+        let detaches = mock.requests("session.detach");
+        assert_eq!(detaches.len(), 1);
+        assert_eq!(detaches[0].params["session_id"], PREVIOUS);
+        assert_eq!(lines.foreground().session.as_deref(), Some(REPLACEMENT));
+        assert!(!lines.foreground().switching);
+    }
+
+    #[test]
+    fn clear_in_a_valid_worktree_opens_in_the_same_folder() {
+        exercise_tree(false, |mock, tree, tx, lines| async move {
+            let notice = clear(&tx, &lines).await;
+            assert!(notice.contains("Started a new session"), "{notice}");
+            assert_replaced(&mock, &lines, &tree.path);
+            assert!(tree.path.is_dir());
+        });
+    }
+
+    #[test]
+    fn clear_after_cd_uses_the_selected_folder_even_if_the_launch_tree_vanished() {
+        exercise_tree(false, |mock, tree, tx, lines| async move {
+            select_folder(&mock, &tx, &lines, &tree.main_root).await;
+            std::fs::remove_dir_all(&tree.path).unwrap();
+            clear(&tx, &lines).await;
+            assert_replaced(&mock, &lines, &tree.main_root);
+        });
+    }
+
+    async fn assert_refused_before_detach(
+        mock: MockGateway,
+        tree: WorktreeRecord,
+        tx: UnboundedSender<UserAction>,
+        lines: Lines,
+    ) {
+        let notice = clear(&tx, &lines).await;
+        assert!(
+            mock.requests("session.detach").is_empty(),
+            "detached before checking the folder: {notice}"
+        );
+        assert_eq!(mock.requests("session.create").len(), 1);
+        let frame = lines.foreground();
+        assert_eq!(frame.session.as_deref(), Some(PREVIOUS));
+        assert!(!frame.switching);
+        assert!(
+            notice.contains("folder") || notice.contains("directory"),
+            "{notice}"
+        );
+        let after = read_record(&GitRunner::from_env(), &tree.main_root, &tree.branch).await;
+        assert_eq!(after, Some(tree));
+        tx.send(UserAction::Submit("still here".into())).unwrap();
+        until("a prompt in the original session", || {
+            !mock.requests("prompt.submit").is_empty()
+        })
+        .await;
+        assert_eq!(
+            mock.requests("prompt.submit")[0].params["session_id"],
+            PREVIOUS
+        );
+    }
+
+    #[test]
+    fn clear_refuses_a_deleted_worktree_before_detach() {
+        exercise_tree(false, |mock, tree, tx, lines| async move {
+            std::fs::remove_dir_all(&tree.path).unwrap();
+            assert_refused_before_detach(mock, tree, tx, lines).await;
+        });
+    }
+
+    #[test]
+    fn clear_refuses_a_selected_folder_replaced_by_a_file_before_detach() {
+        exercise_tree(false, |mock, tree, tx, lines| async move {
+            let target = tree.main_root.join("selected");
+            std::fs::create_dir(&target).unwrap();
+            select_folder(&mock, &tx, &lines, &target).await;
+            std::fs::remove_dir(&target).unwrap();
+            std::fs::write(&target, "keep").unwrap();
+            assert_refused_before_detach(mock, tree, tx, lines).await;
+            assert_eq!(std::fs::read_to_string(target).unwrap(), "keep");
+        });
+    }
+
+    fn refuse_unconfirmed_clear(reported: Option<&'static str>, closed: bool) {
+        exercise_tree(false, |mock, tree, tx, lines| async move {
+            mock.report_create_cwd(reported);
+            if !closed {
+                mock.queue_behavior("session.detach", Behavior::Normal);
+                mock.queue_behavior("session.detach", Behavior::Refuse("not_sent".into()));
+            }
+            let notice = clear(&tx, &lines).await;
+            let detaches = mock.requests("session.detach");
+            assert_eq!(detaches.len(), 2, "unused session not closed: {notice}");
+            assert_eq!(detaches[0].params["session_id"], PREVIOUS);
+            assert_eq!(detaches[1].params["session_id"], REPLACEMENT);
+            assert_eq!(detaches[1].params["end_reason"], "launch_abandoned");
+            assert_eq!(mock.requests("session.create").len(), 2);
+            assert_eq!(lines.foreground().session, None);
+            assert!(!lines.foreground().switching);
+            assert!(
+                notice.contains("talaria --resume local-session-1 --profile fixture"),
+                "{notice}"
+            );
+            assert!(
+                notice.contains(if closed {
+                    "was closed"
+                } else {
+                    "could not be closed"
+                }),
+                "{notice}"
+            );
+            assert!(!notice.contains(['\x1b', '\u{202e}']), "{notice:?}");
+            assert!(
+                notice.contains(if reported.is_some() {
+                    "elsewhere"
+                } else {
+                    "no folder"
+                }),
+                "{notice}"
+            );
+            assert!(tree.path.is_dir());
+            assert_eq!(recorded_session(&tree).await.as_deref(), Some(PREVIOUS));
+        });
+    }
+
+    #[test]
+    fn clear_abandons_a_mismatched_folder_and_sanitizes_the_refusal() {
+        refuse_unconfirmed_clear(Some("/elsewhere\x1b[31m\u{202e}"), true);
+    }
+
+    #[test]
+    fn clear_reports_failed_closure_when_the_reply_omits_the_folder() {
+        refuse_unconfirmed_clear(None, false);
+    }
+
+    #[test]
+    fn remote_clear_with_a_worktree_record_ignores_local_folder_validity() {
+        exercise_tree(true, |mock, tree, tx, lines| async move {
+            std::fs::remove_dir_all(&tree.path).unwrap();
+            mock.report_create_cwd(None);
+            clear(&tx, &lines).await;
+            assert_replaced(&mock, &lines, &tree.path);
+        });
+    }
+
+    #[test]
+    fn first_prompt_fork_in_a_worktree_keeps_its_draft_without_clear_validation() {
+        exercise_tree(false, |mock, tree, tx, lines| async move {
+            let mut snapshot = crate::mock_gateway::recorded_create_snapshot();
+            snapshot["info"]["cwd"] = serde_json::json!(tree.path);
+            snapshot["messages"] = serde_json::json!([
+                {"role": "user", "row_id": 11, "content": "first prompt", "timestamp": 1_792_674_000.0},
+                {"role": "assistant", "row_id": 12, "content": "reply", "timestamp": 1_792_674_005.0}
+            ]);
+            snapshot["display_messages"] = snapshot["messages"].clone();
+            snapshot["message_count"] = serde_json::json!(2);
+            mock.queue_resume_snapshot(snapshot);
+            tx.send(UserAction::Submit("/rewind".into())).unwrap();
+            until("the prompt picker", || lines.foreground().choosing_prompt).await;
+            mock.report_create_cwd(None);
+            for key in [RewindKey::Enter, RewindKey::Branch] {
+                tx.send(UserAction::Rewind(key)).unwrap();
+            }
+            until("the first-prompt fork", || {
+                lines.has("with that prompt in the composer")
+            })
+            .await;
+            assert_replaced(&mock, &lines, &tree.path);
+            assert_eq!(*lines.draft.lock().unwrap(), "first prompt");
+            assert!(mock.requests("prompt.submit").is_empty());
+        });
+    }
 
     #[test]
     fn interactive_launch_plan_uses_the_worktree_as_cwd() {
