@@ -7188,25 +7188,20 @@ fn compact_done(
 }
 
 /// A local command of the typed line, when it names one. A line Talaria hands on to Hermes,
-/// such as `/help hermes`, is not one.
+/// such as `/help hermes`, is not one, and neither is prose such as `//quit`, where a second
+/// slash escapes the command.
 fn local_line(text: &str) -> Option<Result<(LocalAction, String), String>> {
     let trimmed = text.trim();
     if local::forwarded_to_hermes(trimmed).is_some() {
         return None;
     }
-    let name = trimmed.strip_prefix('/')?;
-    let name = name.split_whitespace().next().unwrap_or(name);
-    local::lookup(name)
+    let line = parse_slash_line(trimmed)?;
+    local::lookup(&line.name)
         .filter(|command| {
             !matches!(
                 command.action,
                 LocalAction::Btw | LocalAction::Queue | LocalAction::Steer
             )
-        })
-        // These commands follow the slash grammar, where a second slash escapes the command.
-        .filter(|command| {
-            !matches!(command.action, LocalAction::Help | LocalAction::Verbose)
-                || parse_slash_line(trimmed).is_some()
         })
         .map(|_| local::parse(trimmed))
 }
