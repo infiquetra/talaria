@@ -8,8 +8,8 @@ repo-scan	yes	ci	cargo run -q --locked -p record-fixture -- scan fixtures/frames
 doc-scan	yes	ci	sh tools/release/doc-scan.sh
 contract-check	yes	ci	command -v cargo-typify > /dev/null 2>&1 || { echo 'cargo-typify is not installed'; exit 77; }; CONTRACT_GEN_REQUIRE_TYPIFY=1 python3 -I tools/contract-gen/contract_gen.py check --require-typify
 contract-vendor	yes	ci	python3 -I tools/contract-gen/contract_gen.py verify-vendor
-contract-pinned-drift	yes	ci	python3 -I tools/contract-gen/contract_gen.py drift --tag "$(sed -n 's/^tag=//p' crates/hermes-contract/PINNED)"
-contract-latest-drift	no	ci	python3 -I tools/contract-gen/contract_gen.py drift --tag latest
+contract-pinned-drift	yes	ci	command -v cargo-typify > /dev/null 2>&1 || { echo 'cargo-typify is not installed'; exit 77; }; python3 -I tools/contract-gen/contract_gen.py drift --tag "$(sed -n 's/^tag=//p' crates/hermes-contract/PINNED)"
+contract-latest-drift	no	ci	command -v cargo-typify > /dev/null 2>&1 || { echo 'cargo-typify is not installed'; exit 77; }; python3 -I tools/contract-gen/contract_gen.py drift --tag latest
 bench	yes	ci	cargo build --release --locked -p talaria-cli -p talaria-bench > /dev/null 2>&1 && out=$("${CARGO_TARGET_DIR:-target}/release/talaria-bench" run --binary "${CARGO_TARGET_DIR:-target}/release/talaria" 2>&1); s=$?; printf '%s\n' "$out" | grep -v '^  attempt '; test "$s" -eq 0
 long-session	yes	ci	name=long_session::long_session_survives_faults_within_memory_budget; out=$(RUST_TEST_THREADS=2 cargo test --release --locked -p talaria-cli --test integration -- --ignored --exact "$name" --nocapture 2>&1); s=$?; printf '%s\n' "$out"; test "$s" -eq 0 && printf '%s\n' "$out" | awk -v name="$name" '$0 == "test " name " ... ok" { completed++ } /^test result: / { results++; passed = /^test result: ok[.] 1 passed; 0 failed; 0 ignored;/ } tolower($0) ~ /(^|[^[:alnum:]_])skipped([^[:alnum:]_]|$)|[.][.][.] ignored([[:space:]]|$)/ { skipped = 1 } END { if (completed == 1 && results == 1 && passed && !skipped) exit 0; print "long-session: expected one completed soak test"; exit 1 }'
 demo-scenes	yes	ci	cargo run -q --locked --manifest-path tools/demo/Cargo.toml -- --check

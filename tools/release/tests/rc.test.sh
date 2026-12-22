@@ -849,6 +849,71 @@ gate_cmd() {
   awk -F '\t' -v id="$1" '$1 == id { print $4 }' "$GATES"
 }
 
+case_gate_contract_typify_guard() {
+  begin gate-contract-typify-guard
+  notice='cargo-typify is not installed'
+  guard="command -v cargo-typify > /dev/null 2>&1 || { echo '$notice'; exit 77; }; "
+  for id in contract-check contract-pinned-drift contract-latest-drift; do
+    case "$(gate_cmd "$id")" in
+      "$guard"*) ;;
+      *)
+        fail "$id is missing the standard cargo-typify guard prefix"
+        return
+        ;;
+    esac
+  done
+  case "$(gate_cmd contract-vendor)" in
+    *cargo-typify*|*'exit 77'*)
+      fail "contract-vendor must run without a cargo-typify skip"
+      return
+      ;;
+  esac
+
+  work=$OUTSIDE/contract-typify
+  mkdir "$work"
+  cat > "$work/python3" <<'EOF'
+#!/bin/sh
+printf '%s\000' "$@" >> "$PYTHON_CALLS"
+EOF
+  chmod +x "$work/python3"
+  printf '%s\n' "$notice" > "$work/notice"
+  for id in contract-pinned-drift contract-latest-drift; do
+    cmd=$(gate_cmd "$id")
+    calls="$work/$id.calls"
+    (cd "$ROOT" && PATH="$work" PYTHON_CALLS="$calls" /bin/sh -c "$cmd") > "$work/output" 2>&1
+    EC=$?
+    if [ "$EC" -ne 77 ] || ! cmp -s "$work/notice" "$work/output" || [ -e "$calls" ]; then
+      fail "$id must exit 77 with the exact missing cargo-typify notice before calling python3"
+      return
+    fi
+  done
+
+  printf '#!/bin/sh\nexit 0\n' > "$work/cargo-typify"
+  chmod +x "$work/cargo-typify"
+  ln -s "$(command -v sed)" "$work/sed"
+  pinned_tag=$(awk -F '=' '$1 == "tag" { print $2 }' "$ROOT/crates/hermes-contract/PINNED")
+  if [ -z "$pinned_tag" ]; then
+    fail "the Hermes contract record has no pinned tag"
+    return
+  fi
+  for id in contract-pinned-drift contract-latest-drift; do
+    cmd=$(gate_cmd "$id")
+    calls="$work/$id.calls"
+    case "$id" in
+      contract-pinned-drift) tag=$pinned_tag ;;
+      contract-latest-drift) tag=latest ;;
+    esac
+    printf '%s\000' -I tools/contract-gen/contract_gen.py drift --tag "$tag" > "$work/expected"
+    OUT=$(cd "$ROOT" && PATH="$work" PYTHON_CALLS="$calls" /bin/sh -c "$cmd" 2>&1)
+    EC=$?
+    if [ "$EC" -ne 0 ] || ! cmp -s "$work/expected" "$calls"; then
+      fail "$id must call python3 once with the contract drift arguments for tag $tag and exit 0"
+      return
+    fi
+  done
+  ok
+}
+
 case_gate_long_session() {
   begin gate-long-session-requires-the-completed-soak
   row=$(awk -F '\t' '$1 == "long-session" { print $2 " " $3 }' "$GATES")
@@ -1498,6 +1563,7 @@ case_allowed_usage
 case_gates_shape
 case_gates_smoke
 case_gates_paths
+case_gate_contract_typify_guard
 case_gate_long_session
 case_gate_live_remote
 case_gate_publish
@@ -1509,12 +1575,12 @@ case_screenshot_steps_only
 case_workflow
 case_proof_gates_and_acceptance
 
-if [ "$NRAN" -ne 28 ]; then
+if [ "$NRAN" -ne 29 ]; then
   printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
   exit 1
 fi
 if [ "$NFAIL" -eq 0 ]; then
-  printf 'RC_TESTS: PASSED (28 cases)\n'
+  printf 'RC_TESTS: PASSED (29 cases)\n'
   exit 0
 fi
 printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
