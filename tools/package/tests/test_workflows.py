@@ -1,8 +1,9 @@
-"""Text shape of the release and package workflows."""
+"""Structure and shell behavior of the release and package workflows."""
 
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -522,6 +523,202 @@ class WorkflowTests(unittest.TestCase):
         ):
             with self.subTest(contract=check_contract.__name__):
                 check_contract()
+
+    def _run_publish(
+        self, directory, tag, *, has_notes=True, older_packager=False,
+        existing_release=False, create_status=0,
+    ):
+        workflow = repo_root() / ".github/workflows/release.yml"
+        publish = _load_workflow_yaml(workflow.read_text(encoding="utf-8"))["jobs"]["publish"]
+        (step,) = [s for s in publish["steps"] if s.get("name") == "Create or complete the release"]
+        for scope in (publish, step):
+            self.assertNotIn(scope.get("continue-on-error"), ("true", True))
+
+        notes = directory / "docs/release-notes" / f"{tag.partition('-')[0]}.md"
+        if has_notes:
+            notes.parent.mkdir(parents=True, exist_ok=True)
+            notes.write_text("# Curated release notes\n", encoding="utf-8")
+        packager = directory / "tools/package/package.py"
+        packager.parent.mkdir(parents=True)
+        shutil.copyfile(repo_root() / "tools/package/package.py", packager)
+        dist = directory / "dist"
+        dist.mkdir()
+        archive = f"talaria-{tag[1:]}-x86_64-unknown-linux-musl.tar.gz"
+        (dist / archive).write_text("release archive fixture\n", encoding="utf-8")
+        (dist / "SHA256SUMS").write_text("checksum manifest fixture\n", encoding="utf-8")
+        runner_temp = directory / "runner"
+        runner_temp.mkdir()
+
+        for command in ("cat", "mkdir", "mktemp", "rm"):
+            executable = shutil.which(command, path="/usr/bin:/bin")
+            self.assertIsNotNone(executable, command)
+            (directory / command).symlink_to(executable)
+
+        write_script(
+            directory / "gh",
+            """set -eu
+printf '%s\\t' "$@" >> gh-calls
+printf '\\n' >> gh-calls
+case "$1 $2" in
+  'release view')
+    [ "$EXISTING_RELEASE" = true ] || exit 1
+    if [ "${4:-}" = --json ]; then printf '1\\n'; fi
+    ;;
+  'release download') /bin/cp dist/SHA256SUMS "$5/SHA256SUMS" ;;
+  'release upload') test -f "$4" ;;
+  'release create')
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = --notes-file ]; then cat "$2" > published-notes; fi
+      shift
+    done
+    if [ "$CREATE_STATUS" -ne 0 ]; then
+      echo 'fixture: release creation failed' >&2
+      exit "$CREATE_STATUS"
+    fi
+    ;;
+  *) echo 'fixture: unexpected GitHub command' >&2; exit 90 ;;
+esac
+""",
+        )
+        write_script(
+            directory / "python3",
+            """set -eu
+if [ "$1" = -I ]; then shift; fi
+case "$1" in
+  tools/package/package.py|*/tools/package/package.py) shift ;;
+  *) echo 'fixture: expected the package tool' >&2; exit 91 ;;
+esac
+printf '%s\\t' "$@" >> package-calls
+printf '\\n' >> package-calls
+case "$1" in
+  release-notes)
+    if [ "$OLDER_PACKAGER" = true ]; then
+      echo 'package.py: invalid choice: release-notes' >&2
+      exit 2
+    fi
+    while [ "$1" != --notes ]; do shift; done
+    cat "$2"
+    printf '\\n## Verify this download\\n\\nRendered by package.py.\\n'
+    ;;
+  plan-upload)
+    test -f "$2" && test -f "$3/SHA256SUMS" || exit 92
+    printf '%s\\n' "$ARCHIVE"
+    ;;
+  *) echo 'fixture: unexpected package command' >&2; exit 93 ;;
+esac
+""",
+        )
+        result = _shell_step(
+            step, directory,
+            {
+                "TAG": tag,
+                "PRERELEASE": str("-" in tag).lower(),
+                "EXISTING_RELEASE": str(existing_release).lower(),
+                "OLDER_PACKAGER": str(older_packager).lower(),
+                "CREATE_STATUS": str(create_status),
+                "RUNNER_TEMP": str(runner_temp),
+                "ARCHIVE": archive,
+            },
+        )
+        return (
+            result,
+            self._publish_calls(directory / "gh-calls"),
+            self._publish_calls(directory / "package-calls"),
+        )
+
+    def _publish_calls(self, path):
+        if not path.is_file():
+            return []
+        return [
+            line.rstrip("\t").split("\t")
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def _created_release(self, calls, tag, result):
+        creates = [call for call in calls if call[:2] == ["release", "create"]]
+        self.assertEqual(len(creates), 1, result.stdout)
+        (create,) = creates
+        self.assertEqual(create[2], tag)
+        self.assertIn("--verify-tag", create)
+        self.assertIn(f"dist/talaria-{tag[1:]}-x86_64-unknown-linux-musl.tar.gz", create)
+        self.assertIn("dist/SHA256SUMS", create)
+        return create
+
+    def test_publishes_curated_notes_for_a_final_tag(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            result, calls, package_calls = self._run_publish(directory, "v0.9.8")
+
+            self.assertEqual(result.returncode, 0, result.stdout)
+            create = self._created_release(calls, "v0.9.8", result)
+            self.assertIn("--notes-file", create)
+            self.assertNotIn("--generate-notes", create)
+            self.assertNotIn("--prerelease", create)
+            (render,) = [call for call in package_calls if call[0] == "release-notes"]
+            self.assertEqual(render[render.index("--tag") + 1], "v0.9.8")
+            notes = directory / render[render.index("--notes") + 1]
+            self.assertEqual(notes.resolve(), directory.resolve() / "docs/release-notes/v0.9.8.md")
+            self.assertEqual(
+                (directory / "published-notes").read_bytes(),
+                notes.read_bytes() + b"\n## Verify this download\n\nRendered by package.py.\n",
+            )
+
+    def test_prerelease_uses_generated_notes_even_if_final_notes_exist(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            notes = directory / "docs/release-notes/v0.9.9-rc.2.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("# Curated release candidate notes\n", encoding="utf-8")
+            result, calls, package_calls = self._run_publish(directory, "v0.9.9-rc.2")
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        create = self._created_release(calls, "v0.9.9-rc.2", result)
+        self.assertIn("--generate-notes", create)
+        self.assertIn("--prerelease", create)
+        self.assertNotIn("--notes-file", create)
+        self.assertEqual(package_calls, [])
+
+    def test_warns_and_generates_notes_when_final_notes_are_missing(self):
+        with TemporaryDirectory() as tmp:
+            result, calls, _ = self._run_publish(Path(tmp), "v0.9.8", has_notes=False)
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        create = self._created_release(calls, "v0.9.8", result)
+        self.assertIn("--generate-notes", create)
+        self.assertNotIn("--notes-file", create)
+        self.assertNotIn("--prerelease", create)
+        self.assertIn("::warning::", result.stdout)
+
+    def test_warns_and_generates_notes_when_the_tag_has_an_older_packager(self):
+        with TemporaryDirectory() as tmp:
+            result, calls, package_calls = self._run_publish(Path(tmp), "v0.9.8", older_packager=True)
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        create = self._created_release(calls, "v0.9.8", result)
+        self.assertIn("--generate-notes", create)
+        self.assertNotIn("--notes-file", create)
+        self.assertNotIn("--prerelease", create)
+        self.assertIn("::warning::", result.stdout)
+        self.assertIn("release-notes", [call[0] for call in package_calls])
+
+    def test_rerun_only_uploads_missing_assets_to_the_existing_release(self):
+        with TemporaryDirectory() as tmp:
+            result, calls, package_calls = self._run_publish(Path(tmp), "v0.9.8", existing_release=True)
+
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(package_calls, [["plan-upload", "dist/SHA256SUMS", "existing"]])
+        self.assertEqual([call[:2] for call in calls], [
+            ["release", "view"], ["release", "view"], ["release", "download"], ["release", "upload"],
+        ])
+        self.assertEqual(calls[-1][2:], ["v0.9.8", "dist/talaria-0.9.8-x86_64-unknown-linux-musl.tar.gz"])
+
+    def test_failed_release_creation_stays_visible(self):
+        with TemporaryDirectory() as tmp:
+            result, calls, _ = self._run_publish(Path(tmp), "v0.9.8", create_status=37)
+
+        self._created_release(calls, "v0.9.8", result)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("fixture: release creation failed", result.stdout)
 
     def _missing_tap_token_fails_after_publication(self):
         path = repo_root() / ".github/workflows/release.yml"

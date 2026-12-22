@@ -11,6 +11,7 @@ import gzip
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -21,6 +22,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 
 @dataclass
@@ -45,6 +47,20 @@ TARGET_NAMES = tuple(row["target"] for row in TARGETS)
 VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?"
 TAG_PATTERN = "v" + VERSION_PATTERN
 ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_URL = "https://github.com/infiquetra/talaria"
+
+_FENCE = re.compile(r"[ \t>]*(?P<marker>`{3,}(?=[^`]*$)|~{3,})")
+# Escapes and code spans come first, so a link inside either one is never matched as a link.
+_LINK = re.compile(
+    r"""\\.
+    | (?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\r?\n).)+?(?<!`)(?P=ticks)(?!`)
+    | `+
+    | (?P<before>\]\(\s*|^[ ]{0,3}\[[^\]\n]+\]:[ \t]*)
+      (?P<target><[^<>\n]*>|(?:[^\s()\\]|\\.|\([^\s()]*\))+)
+      (?=\s*\)|\s+["'(]|[ \t]*\r?$)
+    """,
+    re.VERBOSE | re.DOTALL | re.MULTILINE,
+)
 
 
 def _display(value, limit=80):
@@ -90,6 +106,96 @@ def version_gate(tag, workspace_version):
     if version.split("-", 1)[0] != workspace_version.split("-", 1)[0]:
         return _error(f"tag {tag} and workspace version {workspace_version} have different base versions")
     return Result(stdout=f"{version}\n", ok=True)
+
+
+def _tagged_url(target, tag, directory):
+    """Point a relative link target at the tagged tree. Other targets are returned unchanged."""
+    bare = target[1:-1] if target.startswith("<") else target
+    if not bare or bare.startswith(("#", "?", "//")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", bare):
+        return target
+    path, suffix = re.fullmatch(r"([^?#]*)(.*)", bare, re.DOTALL).groups()
+    # A leading slash means the repository root, as it does when GitHub shows the file.
+    base = "" if path.startswith("/") else directory
+    resolved = posixpath.normpath(posixpath.join(base, unquote(path).lstrip("/")))
+    if resolved == ".." or resolved.startswith("../"):
+        raise ValueError(f"link points outside the repository: {_display(bare)}")
+    return f"{REPOSITORY_URL}/blob/{tag}/{quote(resolved)}{suffix}"
+
+
+def _rewrite_links(text, tag, directory):
+    def replace(match):
+        if match["target"] is None:
+            return match[0]
+        return match["before"] + _tagged_url(match["target"], tag, directory)
+
+    parts, prose, fence = [], [], ""
+    for line in text.splitlines(keepends=True):
+        marker = _FENCE.match(line)
+        if fence:
+            parts.append(line)
+            if line.strip(" \t\r\n>").strip(fence[0]) == "" and marker and len(marker["marker"]) >= len(fence):
+                fence = ""
+        elif marker:
+            parts += [_LINK.sub(replace, "".join(prose)), line]
+            prose, fence = [], marker["marker"]
+        else:
+            prose.append(line)
+    return "".join(parts) + _LINK.sub(replace, "".join(prose))
+
+
+def _verify_download(tag, version):
+    archive_name = f"talaria-{version}-<target>.tar.gz"
+    return f"""
+## Verify this download
+
+Replace `<target>` with the name for your system from the
+[list of release archives]({REPOSITORY_URL}/blob/{tag}/docs/install.md#release-archives).
+
+Download the archive and its checksums:
+
+```bash
+gh release download '{tag}' --repo infiquetra/talaria \\
+  --pattern '{archive_name}' --pattern SHA256SUMS
+```
+
+Check the archive with the command for your system:
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS --ignore-missing
+# Linux
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+Check that a workflow in this repository built it:
+
+```bash
+gh attestation verify '{archive_name}' --repo infiquetra/talaria
+```
+"""
+
+
+def release_notes(tag, notes, root):
+    """Render curated notes for a release page, where relative links would not resolve."""
+    version = parse_release_tag(tag)
+    if version is None:
+        return _error(f"invalid release tag '{_display(tag, 40)}'", 2)
+    try:
+        directory = Path(notes).resolve().parent.relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return _error(f"release notes are outside the repository: {_display(notes)}")
+    try:
+        text = Path(notes).read_bytes().decode("utf-8")
+        text = _rewrite_links(text, tag, directory)
+    except FileNotFoundError:
+        return _error(f"release notes not found: {_display(notes)}")
+    except UnicodeDecodeError:
+        return _error(f"release notes are not UTF-8 text: {_display(notes)}")
+    except OSError as exc:
+        return _error(f"could not read release notes: {_display(exc.strerror or 'I/O error')}")
+    except ValueError as exc:
+        return _error(str(exc))
+    return Result(ok=True, stdout=text.rstrip("\r\n") + "\n" + _verify_download(tag, version))
 
 
 def read_header(path, target):
@@ -486,6 +592,9 @@ def main(argv=None):
     formula_parser.add_argument("--version", required=True)
     formula_parser.add_argument("--sums", required=True)
     formula_parser.add_argument("--base-url")
+    notes_parser = commands.add_parser("release-notes")
+    notes_parser.add_argument("--tag", required=True)
+    notes_parser.add_argument("--notes", required=True)
     plan_parser = commands.add_parser("plan-upload")
     plan_parser.add_argument("sums")
     plan_parser.add_argument("existing")
@@ -510,6 +619,8 @@ def main(argv=None):
             result = version_gate(args.tag, args.workspace_version)
         elif args.command == "formula":
             result = formula(args.version, args.sums, args.base_url)
+        elif args.command == "release-notes":
+            result = release_notes(args.tag, args.notes, ROOT)
         else:
             result = plan_upload(args.sums, args.existing)
     sys.stdout.write(result.stdout)

@@ -4,6 +4,31 @@
 
 ## 2026-12-22
 
+### Publish the curated release notes as the release page
+
+**Decision.** For a final tag, `release.yml` publishes `docs/release-notes/<tag>.md` as the body of
+the GitHub Release. `package.py release-notes` prepares it. Relative links become links to the
+tagged files, and a "Verify this download" section gives the checksum and attestation commands for
+that version. Release candidates keep the pull request list that GitHub generates. Rerunning the
+workflow for an existing release uploads missing files and never changes its body.
+
+If the notes are missing or cannot be prepared, the workflow prints a warning and publishes the
+generated list. This covers a manual run for an older tag, whose tree has no `release-notes`
+command. If GitHub refuses to create the release, the job still fails.
+
+**Rationale.** v0.8.1, v0.9.3, v0.9.4 and v0.9.5 went out with only a pull request list, because
+replacing it was a manual step after publication. Relative links work inside the repository but not
+on a release page. The step runs after the archives are built and attested, so a problem with the
+notes must not hold them back. It needs no new workflow permission. Issue #904 asked for this.
+
+**Rejected.** Editing the page after publication, because that is the step that was missed. Failing
+the job when the notes cannot be prepared, because the archives would then stay unpublished.
+Writing absolute links in the notes, because the release metadata test checks the relative ones
+against the files in the repository.
+
+**Revisit when.** Release notes need an image, because a link to a repository page does not display
+one, or when release candidates get curated notes of their own.
+
 ### Talaria 1.0 stability promises
 
 **Context.** Talaria 1.0.0 is the first release that promises compatibility. This entry says
