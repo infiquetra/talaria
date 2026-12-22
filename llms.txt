@@ -5,6 +5,7 @@ A public Rust terminal client for the Hermes gateway.
 ## Read first
 
 - [Guide](docs/guide.md)
+- [Coming from Claude Code or Codex](docs/coming-from-other-agents.md)
 - [Keybindings](docs/keybindings.md)
 - [Configuration](docs/configuration.md)
 - [Hermes compatibility](docs/compatibility.md)

@@ -1,0 +1,83 @@
+[book]
+title = "Talaria"
+description = "User documentation for Talaria, a terminal client for the Hermes agent gateway."
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+site-url = "/talaria/"
+git-repository-url = "https://github.com/infiquetra/talaria"
+edit-url-template = "https://github.com/infiquetra/talaria/edit/main/{path}"
+no-section-label = true
+
+[output.html.search]
+enable = true
+
+# mdBook copies every file under docs/ that is not Markdown, listed or not. This backend runs after
+# the HTML one and removes the folders that are not user documentation from its output.
+[output.prune-internal]
+command = '''python3 -I -c "
+import pathlib, shutil, sys
+
+sys.stdin.read()
+html = pathlib.Path('../html')
+if not html.is_dir():
+    sys.exit('prune-internal: the HTML output is missing')
+for name in ('handoff', 'engineering-journal', 'analysis', 'acceptance', 'explorations', 'agents', 'fixtures'):
+    if (html / name).exists():
+        shutil.rmtree(html / name)
+"'''
+
+# A page may link to a repository file that the site does not hold. Such a link opens the file on
+# GitHub, with its anchor. The pages keep their relative links, which also work on GitHub.
+[preprocessor.repository-links]
+command = '''python3 -I -c "
+import json, os, posixpath, re, sys
+
+if sys.argv[1:2] == ['supports']:
+    sys.exit(0)
+FILES = 'https://github.com/infiquetra/talaria/blob/main/'
+FOLDERS = 'https://github.com/infiquetra/talaria/tree/main/'
+INTERNAL = {'handoff', 'engineering-journal', 'analysis', 'acceptance', 'explorations', 'agents', 'fixtures'}
+# Fenced blocks and inline code match first, so a link inside them stays as written.
+PATTERN = re.compile(r'^ *\x60{3}.*?^ *\x60{3}|(\x60+).*?\1|(?<=\]\()([^)\s]+)', re.M | re.S)
+context, book = json.load(sys.stdin)
+root = context['root']
+
+
+def chapters(items):
+    for item in items:
+        chapter = item.get('Chapter') if isinstance(item, dict) else None
+        if chapter:
+            yield chapter
+            yield from chapters(chapter['sub_items'])
+
+
+pages = [chapter for chapter in chapters(book['items']) if chapter['source_path']]
+listed = {'docs/' + chapter['source_path'] for chapter in pages}
+for chapter in pages:
+    source = 'docs/' + chapter['source_path']
+
+    def rewrite(match):
+        target = match.group(2)
+        if not target or re.match('[a-z]+:|#', target):
+            return match.group(0)
+        path, mark, anchor = target.partition('#')
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
+        local = os.path.join(root, path)
+        if path.startswith('..') or not os.path.exists(local):
+            sys.exit('repository-links: ' + source + ' links to a missing file: ' + target)
+        if os.path.isdir(local):
+            return FOLDERS + path
+        copied = path.startswith('docs/') and not path.endswith('.md') and path.split('/')[1] not in INTERNAL
+        if path in listed or copied:
+            return target
+        return FILES + path + mark + anchor
+
+    chapter['content'] = PATTERN.sub(rewrite, chapter['content'])
+json.dump(book, sys.stdout)
+"'''
