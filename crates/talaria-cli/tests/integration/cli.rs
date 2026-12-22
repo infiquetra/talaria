@@ -65,6 +65,14 @@ fn observe_settings_open(home: &Path, settings: &Path, args: &[&str]) -> (Output
     use std::thread;
     use std::time::Instant;
 
+    // Opening a named pipe for writing blocks until a reader opens the same pipe. Each command gets
+    // a new pipe, because a process started by another test can inherit the reader opened below.
+    let made = Command::new("mkfifo")
+        .arg(settings)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo failed");
+
     let ready = Arc::new(Barrier::new(2));
     let watcher = thread::spawn({
         let ready = ready.clone();
@@ -90,6 +98,7 @@ fn observe_settings_open(home: &Path, settings: &Path, args: &[&str]) -> (Output
         .join()
         .expect("settings watcher")
         .expect("open pipe");
+    fs::remove_file(settings).expect("remove the used pipe");
     (output, opened)
 }
 
@@ -102,12 +111,6 @@ fn version_flags_do_not_open_settings() {
     let flights = home.path().join("flights");
     fs::create_dir(&flights).expect("flight directory");
     let settings = folder.join("config.toml");
-    // Opening a named pipe for writing blocks until a reader opens the same pipe.
-    let made = Command::new("mkfifo")
-        .arg(&settings)
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success(), "mkfifo failed");
 
     let (long, long_opened) = observe_settings_open(home.path(), &settings, &["--version"]);
     let long_recorded = fs::read_dir(&flights).map(|mut entries| entries.next().is_some());
