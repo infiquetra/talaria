@@ -891,6 +891,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_rejects_prose_that_looks_like_local_commands() {
+        for typed in [
+            "//quit",
+            "//clear",
+            "//model example",
+            "  //quit",
+            "/quit/now",
+            "/ quit",
+        ] {
+            assert!(parse(typed).is_err(), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn lookup_accepts_quit_with_or_without_one_slash() {
+        for name in ["quit", "/quit"] {
+            assert_eq!(
+                lookup(name).map(|command| &command.action),
+                Some(&LocalAction::Quit)
+            );
+        }
+        assert!(lookup("//quit").is_none());
+    }
+
+    #[test]
+    fn parse_accepts_single_slash_commands_and_their_arguments() {
+        for (typed, action, argument) in [
+            ("/quit", LocalAction::Quit, ""),
+            ("/clear", LocalAction::Clear, ""),
+            ("/help", LocalAction::Help, ""),
+            ("/help hermes", LocalAction::Help, "hermes"),
+            ("/verbose off", LocalAction::Verbose, "off"),
+            (
+                "  /MoDeL example  --default  ",
+                LocalAction::Model,
+                "example  --default",
+            ),
+        ] {
+            assert_eq!(parse(typed), Ok((action, argument.to_owned())), "{typed:?}");
+        }
+    }
+
+    #[test]
     fn second_opinion_is_local_and_takes_no_arguments() {
         let table = LocalCommandTable::builtin();
         assert!(table.listed().any(|entry| entry.name == "second-opinion"));

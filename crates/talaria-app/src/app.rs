@@ -7212,6 +7212,68 @@ fn local_line(text: &str) -> Option<Result<(LocalAction, String), String>> {
 }
 
 #[cfg(test)]
+mod local_line_tests {
+    use super::*;
+
+    #[test]
+    fn local_line_leaves_double_slash_commands_as_prose() {
+        for typed in [
+            "//quit",
+            "//exit",
+            "//clear",
+            "//model",
+            "//help",
+            "//verbose",
+            "  //quit",
+            "//btw a question",
+            "//queue a prompt",
+            "//steer a note",
+        ] {
+            assert_eq!(local_line(typed), None, "{typed:?}");
+            assert_eq!(slash_line(typed), Slash::NotSlash, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn local_line_recognizes_single_slash_commands() {
+        for (typed, action, argument) in [
+            ("/quit", LocalAction::Quit, ""),
+            ("/exit", LocalAction::Quit, ""),
+            ("/clear", LocalAction::Clear, ""),
+            ("/model example", LocalAction::Model, "example"),
+            ("/help", LocalAction::Help, ""),
+            ("/verbose off", LocalAction::Verbose, "off"),
+        ] {
+            assert_eq!(
+                local_line(typed),
+                Some(Ok((action, argument.to_owned()))),
+                "{typed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_line_leaves_forwarded_help_and_separately_routed_commands_to_slash_line() {
+        for (typed, expected) in [
+            ("/help hermes", Slash::Command("/help".into())),
+            ("/help skills", Slash::Command("/help skills".into())),
+            ("/btw a question", Slash::Btw("a question".into())),
+            (
+                "/queue a prompt",
+                Slash::Local(LocalAction::Queue, "a prompt".into()),
+            ),
+            (
+                "/steer a note",
+                Slash::Local(LocalAction::Steer, "a note".into()),
+            ),
+        ] {
+            assert_eq!(local_line(typed), None, "{typed:?}");
+            assert_eq!(slash_line(typed), expected, "{typed:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tool_verbosity_command_tests {
     use super::*;
     use talaria_core::layout::ToolVerbosity;
@@ -17843,6 +17905,28 @@ mod attachment_tests {
             },
         });
         state
+    }
+
+    #[test]
+    fn local_line_submit_sends_double_slash_quit_as_typed() {
+        let mut state = opened();
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("//quit".into())),
+        );
+        assert!(!state.quitting, "{effects:?}");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Quit))
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "//quit"
+            )),
+            "{effects:?}"
+        );
     }
 
     #[test]
