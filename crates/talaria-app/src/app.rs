@@ -31017,6 +31017,32 @@ mod session_operation_tests {
     }
 
     #[test]
+    fn clear_forwards_a_remote_folder_even_when_it_is_a_file_locally() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for remote_gateway in [true, false] {
+            let mut state = without_reported_folder(remote_gateway);
+            if !remote_gateway {
+                state.remote_target = Some(RemoteTarget {
+                    remote_arg: Some("lab".into()),
+                    cwd: None,
+                });
+            }
+            state.folder.cwd = Some(file.path().display().to_string());
+            let effects = update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Submit("/clear".into())),
+            );
+            assert!(
+                effects.iter().any(|effect| matches!(
+                    effect,
+                    AppEffect::ClearSession { cwd: Some(folder), .. } if folder == file.path()
+                )),
+                "{effects:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_new_session_on_a_remote_never_falls_back_to_this_machines_folder() {
         for remote in [true, false] {
             let mut state = without_reported_folder(remote);
