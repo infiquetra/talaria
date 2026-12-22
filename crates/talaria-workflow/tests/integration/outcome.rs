@@ -197,3 +197,32 @@ async fn unawaited_work_is_abandoned() {
         assert_eq!(backend.in_flight(), 0);
     }
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_finished_workflow_starts_nothing_more() {
+    // The chain nobody waits for still has queued jobs when the workflow returns.
+    for ending in ["return 1;", "throw Error('boom');"] {
+        let backend = default_backend();
+        let (outcome, events) = run(
+            &format!(
+                "(async () => {{ for (let i = 0; i < 50; i++) await null; log('late'); \
+                 await agent('late'); }})(); {ending}"
+            ),
+            backend.clone(),
+        )
+        .await;
+        if ending.starts_with("return") {
+            assert_eq!(result(outcome), json!(1));
+        } else {
+            assert_eq!(failure(outcome).message, "boom");
+        }
+        assert!(backend.requests().is_empty(), "{ending}");
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                EngineEvent::Log { .. } | EngineEvent::AgentStarted { .. }
+            )),
+            "{ending} {events:?}"
+        );
+    }
+}

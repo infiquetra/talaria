@@ -10,7 +10,7 @@ use std::{
 
 use futures::future::{BoxFuture, poll_fn};
 use rquickjs::{
-    AsyncContext, AsyncRuntime, Ctx, Function, Object, Persistent, Value as JsValue,
+    AsyncContext, AsyncRuntime, Ctx, Function, Object, Persistent, Promise, Value as JsValue,
     context::EvalOptions,
     loader::{BuiltinLoader, ImportAttributes, Resolver},
 };
@@ -816,19 +816,22 @@ async fn execute(
             _ => {}
         }
         if runtime.is_job_pending().await {
-            match runtime.execute_pending_job().await {
-                Ok(_) => {}
-                Err(e) => {
-                    if let Some(outcome) =
-                        interruption(cancel, &imported, &expired, &stopped, slice)
-                    {
-                        return outcome;
-                    }
-                    return e
-                        .0
-                        .with(|ctx| js_error(&ctx, rquickjs::Error::Exception))
-                        .await;
-                }
+            // Jobs run until the script asks the host for something, finishes, or has used up
+            // the jobs queued so far, so the checks above come before anything else runs.
+            let step = context
+                .with(|ctx| {
+                    let result = (|| {
+                        let object = control.clone().restore(&ctx)?;
+                        object
+                            .get::<_, Function>("step")?
+                            .call::<_, Promise>(())?
+                            .finish::<()>()
+                    })();
+                    result.map_err(|e| js_error(&ctx, e))
+                })
+                .await;
+            if let Err(e) = step {
+                return interruption(cancel, &imported, &expired, &stopped, slice).unwrap_or(e);
             }
             continue;
         }
