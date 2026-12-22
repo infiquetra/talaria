@@ -482,6 +482,19 @@ pub fn worktree_opening_notice(path: &Path, branch: &str) -> String {
 /// unused session was closed again. It is the interactive launch's failure, so it exits 1.
 #[must_use]
 pub fn worktree_folder_refusal(reported: Option<&str>, closed: bool) -> LaunchFailure {
+    let (reported, session) = unconfirmed_folder(reported, closed);
+    LaunchFailure {
+        what: format!(
+            "Hermes did not confirm that the session works in the new worktree ({reported}), \
+             so the session was not opened."
+        ),
+        next_step: format!("Check that the profile's terminal runs on this machine; {session}."),
+        exit_code: 1,
+    }
+}
+
+/// What Hermes reported as the folder of an unused session, and whether that session closed.
+fn unconfirmed_folder(reported: Option<&str>, closed: bool) -> (String, &'static str) {
     let reported = match reported.filter(|cwd| !cwd.is_empty()) {
         Some(cwd) => format!("it reported {}", shown(cwd)),
         None => "it reported no folder".to_owned(),
@@ -491,14 +504,23 @@ pub fn worktree_folder_refusal(reported: Option<&str>, closed: bool) -> LaunchFa
     } else {
         "the empty session could not be closed"
     };
-    LaunchFailure {
-        what: format!(
-            "Hermes did not confirm that the session works in the new worktree ({reported}), \
-             so the session was not opened."
-        ),
-        next_step: format!("Check that the profile's terminal runs on this machine; {session}."),
-        exit_code: 1,
-    }
+    (reported, session)
+}
+
+/// Why `/clear` in a `talaria -w` launch let go of the session Hermes opened: the end of the
+/// notice that names the previous session. See [`worktree_folder_refusal`].
+pub(crate) fn clear_folder_unconfirmed(reported: Option<&str>, closed: bool) -> String {
+    let (reported, session) = unconfirmed_folder(reported, closed);
+    format!("Hermes did not confirm that it works in this folder ({reported}), and {session}")
+}
+
+/// The notice for a `/clear` that leaves the session open because `folder` is not there.
+pub(crate) fn clear_folder_missing(folder: &Path) -> String {
+    format!(
+        "Did not start a new session: {} is missing or is not a folder. Restore it or choose \
+         another folder with /cd, then run /clear again.",
+        shown(&folder.to_string_lossy()),
+    )
 }
 
 /// `git worktree remove <path>` as the end of a sentence: on its own line when the folder
