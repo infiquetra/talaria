@@ -1,0 +1,34 @@
+name: Live schedule
+
+# Runs the two read-only live gates against a real gateway every day. It has no pull request
+# trigger, so code from a fork never reaches the self-hosted runner. Set the repository variable
+# TALARIA_LIVE_RUNNER to true while that runner is online. With any other value the job is skipped.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 9 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  live-schedule:
+    if: vars.TALARIA_LIVE_RUNNER == 'true'
+    runs-on: talaria-live
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Build the release binaries
+        run: cargo build --release --workspace --locked --bins --examples
+      - name: Run the live gates
+        run: sh tools/release/rc.sh run --class live --only smoke-phase1 --only live-tests --summary "$RUNNER_TEMP/summary.md"
+      # An earlier failure can leave no summary. Skipping the copy keeps that failure as the only one.
+      - name: Publish the summary
+        if: always()
+        run: test ! -f "$RUNNER_TEMP/summary.md" || cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"

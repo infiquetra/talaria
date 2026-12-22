@@ -1312,6 +1312,8 @@ pub struct AppState {
     pub hermes_home: PathBuf,
     /// The folder the launch runs in; the default export target.
     pub launch_folder: PathBuf,
+    /// `talaria -w` made a worktree for this launch, so `/clear` checks the folder it opens in.
+    launched_in_worktree: bool,
     /// The launch, rebuilt for another profile when the picker opens one.
     pub launch: Option<Launch>,
     /// The row a switch is running for.
@@ -1746,6 +1748,7 @@ impl AppState {
             session_action: false,
             hermes_home: PathBuf::new(),
             launch_folder: PathBuf::new(),
+            launched_in_worktree: false,
             launch: None,
             pending_switch: None,
             pending_switch_events: Vec::new(),
@@ -2140,6 +2143,7 @@ impl AppState {
         copy.effort_wire = self.effort_wire.clone();
         copy.hermes_home = self.hermes_home.clone();
         copy.launch_folder = self.launch_folder.clone();
+        copy.launched_in_worktree = self.launched_in_worktree;
         copy.launch = self.launch.clone();
         copy.sender = self.sender.clone();
         copy.link_epoch = Arc::clone(&self.link_epoch);
@@ -3409,6 +3413,8 @@ pub enum AppEffect {
         skip_detach: bool,
         /// `None` lets the gateway choose: a remote gateway without a reported folder.
         cwd: Option<PathBuf>,
+        /// Close the new session again unless the gateway reports `cwd` as its folder.
+        confirm_folder: bool,
     },
     /// Send a branch request the loop built with the one ledger.
     BranchSession {
@@ -4652,6 +4658,7 @@ pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
         return vec![AppEffect::ClearSession {
             skip_detach: state.session_gone,
             cwd,
+            confirm_folder: false,
         }];
     };
     match crate::switch::branch_request(state, None, Some(through)) {
@@ -8667,11 +8674,18 @@ fn local_effect(
                 text: LINK_STOPPED_NOTICE.into(),
             }];
         }
-        state.start_switch(SessionOperation::Open(None));
         let cwd = new_session_folder(state);
+        // A remote gateway's folders are not on this machine, so only a local one is looked up.
+        let confirm_folder =
+            state.launched_in_worktree && !state.remote_gateway && state.remote_target.is_none();
+        if confirm_folder && let Some(folder) = cwd.as_deref().filter(|folder| !folder.is_dir()) {
+            return vec![notice_lines(&crate::launch::clear_folder_missing(folder))];
+        }
+        state.start_switch(SessionOperation::Open(None));
         return vec![AppEffect::ClearSession {
             skip_detach: state.session_gone,
             cwd,
+            confirm_folder,
         }];
     }
     if action == LocalAction::Copy {
@@ -18782,13 +18796,7 @@ async fn confirm_in_tree(
     opened: OpenedSession,
     tree: &TreeOpening,
 ) -> Result<OpenedSession, LaunchFailure> {
-    let sent = tree.path.clone();
-    let reported = opened.info.cwd.clone();
-    let named = reported.clone();
-    // The comparison reads the file system.
-    let check =
-        tokio::task::spawn_blocking(move || crate::bg::compare_cwd(&sent, named.as_deref())).await;
-    if matches!(check, Ok(crate::bg::CwdCheck::Matches)) {
+    if works_in(&opened, tree.path.clone()).await {
         tree.create.send_replace(TreeCreate::Opened);
         return Ok(opened);
     }
@@ -18800,9 +18808,19 @@ async fn confirm_in_tree(
         TreeCreate::Unclosed
     });
     Err(crate::launch::worktree_folder_refusal(
-        reported.as_deref(),
+        opened.info.cwd.as_deref(),
         closed,
     ))
+}
+
+/// Whether the gateway reported `folder` as the folder of a session it just opened there.
+async fn works_in(opened: &OpenedSession, folder: PathBuf) -> bool {
+    let reported = opened.info.cwd.clone();
+    // The comparison reads the file system.
+    let check =
+        tokio::task::spawn_blocking(move || crate::bg::compare_cwd(&folder, reported.as_deref()))
+            .await;
+    matches!(check, Ok(crate::bg::CwdCheck::Matches))
 }
 
 /// Close a session this launch made and will not use, with the end reason a background
@@ -22534,7 +22552,11 @@ fn apply<S: Screen>(
                 cwd,
                 host_generation,
             } => spawn_profile_start(executor, state, profile, cwd, host_generation),
-            AppEffect::ClearSession { skip_detach, cwd } => {
+            AppEffect::ClearSession {
+                skip_detach,
+                cwd,
+                confirm_folder,
+            } => {
                 let mut copy = state.working_copy();
                 executor.send_later(async move {
                     let Some(old) = copy.opened.clone() else {
@@ -22566,6 +22588,7 @@ fn apply<S: Screen>(
                             }
                         }
                     }
+                    let expected = cwd.clone().filter(|_| confirm_folder);
                     let request = crate::launch::NewSession {
                         request_id: new_request_id(),
                         source: crate::launch::SESSION_SOURCE.into(),
@@ -22579,6 +22602,19 @@ fn apply<S: Screen>(
                         .await
                     {
                         Ok(opened) => {
+                            if let Some(folder) = expected
+                                && !works_in(&opened, folder).await
+                            {
+                                let closed = close_unused(&service, &opened).await;
+                                return AppMessage::SessionCleared(SessionCleared::OpenFailed {
+                                    previous_id: old.session_id,
+                                    reason: crate::launch::clear_folder_unconfirmed(
+                                        opened.info.cwd.as_deref(),
+                                        closed,
+                                    ),
+                                    left: !skip_detach,
+                                });
+                            }
                             copy.opened = Some(opened);
                             match copy.into_install() {
                                 Some(install) => {
@@ -25334,6 +25370,7 @@ async fn run_inner<S: Screen>(
     state.effort = launch.effort.clone();
     state.effort_wire = None;
     state.launch_folder = launch.folder.clone();
+    state.launched_in_worktree = tree.is_some();
     state.launch = Some(launch.clone());
     state.pane_settings = screen.pane_settings();
     state.palette.usage = std::sync::Arc::new(screen.command_usage());
@@ -31014,6 +31051,73 @@ mod session_operation_tests {
             }
             _ => false,
         })
+    }
+
+    #[test]
+    fn clear_forwards_a_remote_folder_even_when_it_is_a_file_locally() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for remote_gateway in [true, false] {
+            let mut state = without_reported_folder(remote_gateway);
+            if !remote_gateway {
+                state.remote_target = Some(RemoteTarget {
+                    remote_arg: Some("lab".into()),
+                    cwd: None,
+                });
+            }
+            state.folder.cwd = Some(file.path().display().to_string());
+            let effects = update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Submit("/clear".into())),
+            );
+            assert!(
+                effects.iter().any(|effect| matches!(
+                    effect,
+                    AppEffect::ClearSession { cwd: Some(folder), .. } if folder == file.path()
+                )),
+                "{effects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clear_checks_the_folder_only_in_a_local_worktree_launch() {
+        for (worktree, remote) in [(true, false), (true, true), (false, false)] {
+            // No folder of this machine has this path.
+            let mut state = without_reported_folder(remote);
+            state.folder.cwd = Some("/operator/launch/gone\u{1b}[31m".into());
+            state.launched_in_worktree = worktree;
+            assert_eq!(state.working_copy().launched_in_worktree, worktree);
+            let effects = update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Submit("/clear".into())),
+            );
+            let refused = worktree && !remote;
+            assert_eq!(
+                effects.iter().any(|effect| matches!(
+                    effect,
+                    AppEffect::ClearSession {
+                        confirm_folder: false,
+                        ..
+                    }
+                )),
+                !refused,
+                "worktree {worktree}, remote {remote}: {effects:?}"
+            );
+            assert_eq!(state.switching, !refused);
+            assert_eq!(state.operation.is_some(), !refused);
+            assert!(state.opened.is_some());
+            if refused {
+                let shown = effects
+                    .iter()
+                    .filter_map(|effect| match effect {
+                        AppEffect::CommitLines(lines) => Some(lines.join("\n")),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                assert!(shown.contains("/operator/launch/gone"), "{shown}");
+                assert!(!shown.contains('\u{1b}'), "{shown:?}");
+            }
+        }
     }
 
     #[test]
