@@ -854,18 +854,18 @@ pub fn lookup(name: &str) -> Option<&'static LocalCommand> {
 
 /// Parse a typed line into its action and argument text.
 ///
-/// A command that takes no argument refuses one: the refusal reads
-/// `<command> does not take an argument.`
+/// The line follows the slash grammar, so prose such as `//quit` is refused even though
+/// [`lookup`] accepts a name with one slash. A command that takes no argument refuses one: the
+/// refusal reads `<command> does not take an argument.`
 pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
     let trimmed = line.trim();
-    let (name, argument) = match trimmed.split_once(char::is_whitespace) {
-        Some((name, argument)) => (name, argument.trim()),
-        None => (trimmed, ""),
+    let unknown = || {
+        let name = trimmed.split_whitespace().next().unwrap_or_default();
+        format!("{name} is not a Talaria command.")
     };
-    let name = name.strip_prefix('/').unwrap_or(name);
-    let Some(command) = lookup(name) else {
-        return Err(format!("/{name} is not a Talaria command."));
-    };
+    let parsed = parse_slash_line(trimmed).ok_or_else(unknown)?;
+    let command = lookup(&parsed.name).ok_or_else(unknown)?;
+    let argument = parsed.arg.as_str();
     if !command.takes_argument && !argument.is_empty() {
         // The review's command keeps the wording its own issue settled.
         if command.action == LocalAction::Review {
@@ -889,6 +889,49 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_rejects_prose_that_looks_like_local_commands() {
+        for typed in [
+            "//quit",
+            "//clear",
+            "//model example",
+            "  //quit",
+            "/quit/now",
+            "/ quit",
+        ] {
+            assert!(parse(typed).is_err(), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn lookup_accepts_quit_with_or_without_one_slash() {
+        for name in ["quit", "/quit"] {
+            assert_eq!(
+                lookup(name).map(|command| &command.action),
+                Some(&LocalAction::Quit)
+            );
+        }
+        assert!(lookup("//quit").is_none());
+    }
+
+    #[test]
+    fn parse_accepts_single_slash_commands_and_their_arguments() {
+        for (typed, action, argument) in [
+            ("/quit", LocalAction::Quit, ""),
+            ("/clear", LocalAction::Clear, ""),
+            ("/help", LocalAction::Help, ""),
+            ("/help hermes", LocalAction::Help, "hermes"),
+            ("/verbose off", LocalAction::Verbose, "off"),
+            (
+                "  /MoDeL example  --default  ",
+                LocalAction::Model,
+                "example  --default",
+            ),
+        ] {
+            assert_eq!(parse(typed), Ok((action, argument.to_owned())), "{typed:?}");
+        }
+    }
 
     #[test]
     fn second_opinion_is_local_and_takes_no_arguments() {
