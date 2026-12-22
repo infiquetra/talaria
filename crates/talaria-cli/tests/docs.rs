@@ -355,6 +355,7 @@ fn corrected_records_match_the_code() {
         "platform-specs/04-architecture/adrs/0013-optional-layout-uses-a-full-screen-workspace.md",
     );
     let queued = read(&root, "docs/engineering-journal/QUEUED.md");
+    let archive = read(&root, "docs/engineering-journal/ARCHIVE.md");
     let terminal = read(&root, "docs/terminal-ui.md");
     let themes = read(&root, "docs/formats/vscode-theme-import.md");
     let remote = read(&root, REMOTE);
@@ -419,15 +420,15 @@ fn corrected_records_match_the_code() {
         ),
         (&queued, "`idle`, `working`, `blocked`"),
         (
-            &queued,
+            &archive,
             "~~Bind the completed picker surfaces to the theme catalogue~~",
         ),
         (
-            &queued,
+            &archive,
             "~~Map active skin tokens into `PagerTheme`, `SideTheme`, and `ChecklistStyle` (`#213` C-6)~~",
         ),
-        (&queued, "~~Add the sub-agent monitor~~"),
-        (&queued, "~~Attach to a remote (gated) gateway~~"),
+        (&archive, "~~Add the sub-agent monitor~~"),
+        (&archive, "~~Attach to a remote (gated) gateway~~"),
         (
             &queued,
             "### Record a `session.resume` fixture after the tool-diff turn",
