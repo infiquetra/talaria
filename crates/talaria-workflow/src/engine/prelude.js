@@ -3,14 +3,21 @@
   const config = JSON.parse(configText);
   const encode = JSON.stringify;
   const decode = JSON.parse;
-  const call = (op, value) => decode(host(op, encode(value)));
-  const send = value => host("send", encode(value));
+  // Ends the step Rust is running. See step().
+  let wake = () => {};
+  const ask = (op, value) => { wake(); return host(op, encode(value)); };
+  const call = (op, value) => decode(ask(op, value));
+  const send = value => ask("send", value);
   const paths = new WeakMap();
   const pending = new Map();
   // Agents Hermes stopped at their step cap, in the order their results arrived.
   const stoppedAtCap = [];
   let nextId = 0;
   let rootState = null;
+  // Kept because a script can replace the global.
+  const NativePromise = Promise;
+  let marked = false;
+  const mark = async () => { await null; marked = false; wake(); };
   const ws = /^[\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu;
   const trim = value => value.replace(ws, "");
   const nonblank = value => typeof value === "string" && trim(value).length > 0;
@@ -225,10 +232,19 @@
         promise.then(result => {
           try { rootState = {result: decode(strictJSON(result))}; }
           catch (e) { rootState = {error: describe(error("TypeError", `the workflow result is not JSON-serialisable: ${e.message}`), [])}; }
-        }, e => { rootState = {error: describe(e, [])}; });
+          wake();
+        }, e => { rootState = {error: describe(e, [])}; wake(); });
       } catch (e) { rootState = {error: describe(e, [])}; }
     },
     state() { return encode(rootState); },
+    // Rust runs queued jobs one by one until this settles: at the script's next request to the
+    // host, at the end of the workflow, or after every job queued so far has run.
+    step() {
+      return new NativePromise(resolve => {
+        wake = resolve;
+        if (!marked) { marked = true; mark(); }
+      });
+    },
     deliver(text) {
       const value = decode(text), entry = pending.get(value.id);
       if (!entry) return;

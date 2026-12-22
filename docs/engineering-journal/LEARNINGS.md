@@ -2,6 +2,28 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-22 — Draining a job queue is not the same as running one job
+
+**Evidence.** `rquickjs` 0.15.0 fixes RUSTSEC-2026-0709 and removes
+`AsyncRuntime::execute_pending_job`. The replacements, `AsyncRuntime::idle` and
+`Ctx::drain_jobs`, run every queued job. With `idle` in the
+[engine's loop](../../crates/talaria-workflow/src/engine/runtime.rs#L818),
+all 775 existing workflow crate tests passed, yet a workflow that had already
+returned still started an agent from a promise chain nobody awaited.
+The [regression test](../../crates/talaria-workflow/tests/integration/outcome.rs#L202)
+passes on 0.14.0, fails with `idle` and passes with the shipped change.
+
+**Mechanism.** The loop checks for cancellation, a refused import, the time
+limit and a finished workflow between jobs. A drain also runs the jobs that
+those jobs queue, so a script keeps running after its result is known.
+`Promise::finish` still runs one job at a time and stops when its promise
+settles. The engine's [step](../../crates/talaria-workflow/src/engine/prelude.js#L242)
+returns a promise that settles at the script's next request to the host, at the
+end of the workflow, or behind the jobs already queued.
+
+**Generalizable rule.** When a dependency replaces a single step with a drain,
+test what the loop did between steps before accepting the swap.
+
 ## 2026-12-21 — A session key does not say which draft an answer belongs to
 
 **Evidence.** A security review of the Hyper planner's external editor found

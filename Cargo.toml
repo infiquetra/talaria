@@ -31,7 +31,7 @@ flight-recorder = { git = "https://github.com/infiquetra/flight-recorder.git", t
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 jsonschema = { version = "=0.60.2", default-features = false }
 tracing = "=0.1.44"
-rquickjs = { version = "=0.14.0", features = ["futures", "loader", "macro"] }
+rquickjs = { version = "=0.15.0", features = ["futures", "loader", "macro"] }
 futures = "=0.3.34"
 tokio-util = { version = "=0.7.20", features = ["rt"] }
 hex = "=0.4.3"
