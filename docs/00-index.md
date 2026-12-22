@@ -2,7 +2,13 @@
 
 ## Start here
 
+- [Install Talaria](install.md)
+- [Connect to a remote gateway](remote-gateways.md)
 - [Guide](guide.md) to installing and using the Rust client
+- [Coming from Claude Code or Codex](coming-from-other-agents.md)
+- [Work with many sessions](guide.md#many-sessions-at-once)
+- [Run a workflow](workflows/hyper.md)
+- [Fix a problem](guide.md#when-something-goes-wrong)
 - [Print mode in scripts](print-mode-in-scripts.md)
 - [Keybindings](keybindings.md)
 - [Configuration](configuration.md)

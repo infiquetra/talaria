@@ -1,0 +1,94 @@
+name: Documentation site
+
+on:
+  push:
+    branches: [main]
+    paths: &site-paths
+      - 'docs/**'
+      - 'book.toml'
+      - 'crates/talaria-cli/tests/docs.rs'
+      - '.github/workflows/docs-site.yml'
+  pull_request:
+    paths: *site-paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.workflow_ref }}-${{
+      github.event_name == 'pull_request' && github.event.pull_request.number > 0 &&
+      github.workflow != '' && github.workflow_ref != '' && github.ref != '' &&
+      format('pr-{0}', github.event.pull_request.number) ||
+      format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' && github.event.pull_request.number > 0 &&
+        github.workflow != '' && github.workflow_ref != '' && github.ref != '' }}
+
+jobs:
+  build:
+    name: Build and check the site
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mdBook
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: mdbook@0.5.4
+      - name: Build the site
+        run: mdbook build
+      - name: Check that no internal folder reached the site
+        run: |
+          internal="$(find book -path '*handoff*' -o -path '*engineering-journal*' -o -path '*analysis*' -o -path '*acceptance*' -o -path '*explorations*' -o -path '*agents/*' -o -path '*fixtures*')"
+          printf '%s\n' "$internal"
+          test -z "$internal"
+      - name: Scan the documents for private material
+        run: sh tools/release/doc-scan.sh
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Check the links, search and images of the built site
+        run: cargo test -p talaria-cli --test docs --locked -- --ignored --exact docs_site_rendered_pages_resolve
+      # The publish job deploys this copy, so the site that goes out is the one checked above.
+      - name: Keep the checked site
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: book/html
+          if-no-files-found: error
+          retention-days: 1
+
+  # Publishing needs GitHub Pages turned on in the repository settings, with GitHub Actions as its
+  # source. Until then this job fails and the checks above still report.
+  publish:
+    name: Publish the site
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - name: Fetch the checked site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: book/html
+      - name: Package the site for Pages
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: book/html
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
