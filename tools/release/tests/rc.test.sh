@@ -1543,6 +1543,123 @@ case_proof_gates_and_acceptance() {
   ok
 }
 
+case_live_schedule() {
+  begin live-schedule
+  wf=$ROOT/.github/workflows/live-schedule.yml
+  if [ ! -f "$wf" ]; then
+    fail "missing workflow"
+    return
+  fi
+  # Scan before dropping comments so they are held to the same restrictions.
+  for forbidden in \
+    '17 6 * * 1' '23 7 * * *' ubuntu-latest macos-14 macos-15 \
+    smoke-phase2 smoke-phase3 smoke-phase4 smoke-phase5 live-pause live-exact \
+    'hermes update' TALARIA_LIVE_EXACT TALARIA_SMOKE_TERMINAL HERMES_HOME PATH \
+    model provider 'issues:' '--class ci' '--class all' '--class operator' fetch-depth
+  do
+    if grep -F -q -- "$forbidden" "$wf"; then
+      fail "workflow contains $forbidden"
+      return
+    fi
+  done
+
+  checkout=$(awk '$1 == "uses:" && $2 ~ /^actions\/checkout@/ { print $2; exit }' "$ROOT/.github/workflows/ci.yml")
+  if ! printf '%s\n' "$checkout" | grep -E -x -q -- 'actions/checkout@[0-9a-fA-F]{40}'; then
+    fail "ci.yml must pin checkout to a 40-hex commit"
+    return
+  fi
+
+  # Require the small block-style workflow, with each property in its own
+  # section or step. Optional step names and comments do not affect the check.
+  problem=$(awk -v checkout="$checkout" \
+    -v gate='sh tools/release/rc.sh run --class live --only smoke-phase1 --only live-tests --summary "$RUNNER_TEMP/summary.md"' \
+    -v summary='test ! -f "$RUNNER_TEMP/summary.md" || cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"' '
+    BEGIN {
+      required["name: Live schedule"] = 1
+      required["on:"] = 1
+      required["on:/  workflow_dispatch:"] = 1
+      required["on:/  schedule:"] = 1
+      required["on:/  schedule:/    - cron: 41 9 * * *"] = 1
+      required["permissions:"] = 1
+      required["permissions:/  contents: read"] = 1
+      required["concurrency:"] = 1
+      required["concurrency:/  group: ${{ github.workflow }}"] = 1
+      required["concurrency:/  cancel-in-progress: false"] = 1
+      required["jobs:"] = 1
+      required["jobs:/  live-schedule:"] = 1
+      job = "jobs:/  live-schedule:/    "
+      required[job "if: vars.TALARIA_LIVE_RUNNER == \047true\047"] = 1
+      required[job "runs-on: talaria-live"] = 1
+      required[job "timeout-minutes: 60"] = 1
+      required[job "steps:"] = 1
+      required["1/        uses: " checkout] = 1
+      required["2/        run: rustup toolchain install"] = 1
+      required["3/        run: cargo build --release --workspace --locked --bins --examples"] = 1
+      required["4/        run: " gate] = 1
+      required["5/        if: always()"] = 1
+      required["5/        run: " summary] = 1
+    }
+    function reject(reason) {
+      print reason
+      rejected = 1
+      exit 1
+    }
+    function require_entry(entry) {
+      if (!(entry in required)) reject("unexpected workflow entry on line " NR ": " entry)
+      delete required[entry]
+    }
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      sub(/[[:space:]]+#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      match($0, /^ */)
+      indent = RLENGTH
+      if (block_command) {
+        if (indent != 10) reject("missing command after run block on line " block_command)
+        sub(/^          /, "        run: ")
+        indent = 8
+        block_command = 0
+      }
+      if (indent <= 4) {
+        if (indent == 0) section = $0
+        if (indent == 2) subsection = $0
+        if ($0 == "    - cron: \04741 9 * * *\047" || $0 == "    - cron: \"41 9 * * *\"") {
+          $0 = "    - cron: 41 9 * * *"
+        }
+        entry = $0
+        if (indent == 2) entry = section "/" $0
+        if (indent == 4) entry = section "/" subsection "/" $0
+        require_entry(entry)
+        in_steps = (entry == job "steps:")
+        next
+      }
+      if (!in_steps) reject("unexpected indentation on line " NR)
+      if (indent == 6 && sub(/^      - /, "        ")) step++
+      else if (indent != 8 || step == 0) reject("expected a step on line " NR)
+      if ($0 ~ /^        name: / && !named[step]++) next
+      if ($0 ~ /^        run: [|>][-+]?$/) {
+        block_command = NR
+        next
+      }
+      require_entry(step "/" $0)
+      if ($0 ~ /^        (uses|run): /) command_line[step] = NR
+    }
+    END {
+      if (rejected) exit 1
+      if (block_command) reject("missing command after run block on line " block_command)
+      if (step != 5) reject("expected five workflow steps")
+      for (entry in required) reject("workflow is missing " entry)
+      for (i = 2; i <= 5; i++) {
+        if (command_line[i - 1] >= command_line[i]) reject("workflow steps are out of order")
+      }
+    }
+  ' "$wf") || {
+    fail "$problem"
+    return
+  }
+  ok
+}
+
 OUTSIDE=$(mktemp -d)
 
 case_run_all_pass
@@ -1574,13 +1691,14 @@ case_gate_demo_scenes
 case_screenshot_steps_only
 case_workflow
 case_proof_gates_and_acceptance
+case_live_schedule
 
-if [ "$NRAN" -ne 29 ]; then
+if [ "$NRAN" -ne 30 ]; then
   printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
   exit 1
 fi
 if [ "$NFAIL" -eq 0 ]; then
-  printf 'RC_TESTS: PASSED (29 cases)\n'
+  printf 'RC_TESTS: PASSED (30 cases)\n'
   exit 0
 fi
 printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
