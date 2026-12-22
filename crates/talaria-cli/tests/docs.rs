@@ -16,6 +16,17 @@ const SECURITY: &str = "SECURITY.md";
 const CONTRIBUTING: &str = "CONTRIBUTING.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
 const PRINT_GUIDE: &str = "docs/print-mode-in-scripts.md";
+const COMPARISON: &str = "docs/coming-from-other-agents.md";
+const SUMMARY: &str = "docs/SUMMARY.md";
+const INTERNAL: [&str; 7] = [
+    "handoff",
+    "engineering-journal",
+    "analysis",
+    "acceptance",
+    "explorations",
+    "agents",
+    "fixtures",
+];
 
 const GUIDE_HEADINGS: [&str; 11] = [
     "## What Talaria is",
@@ -516,6 +527,7 @@ fn privacy_explains_network_actions_storage_and_controls() {
 fn relative_links_and_anchors_resolve() {
     let root = root();
     let files = [
+        COMPARISON,
         GUIDE,
         KEYS,
         CONFIG,
@@ -568,6 +580,7 @@ fn pages_and_fixtures_are_public_safe() {
         );
     }
     let files = [
+        COMPARISON,
         GUIDE,
         KEYS,
         CONFIG,
@@ -601,8 +614,428 @@ fn commands_in_docs_exist_in_help() {
     for file in [KEYS, CONFIG, MIGRATION] {
         assert!(root.join(file).is_file(), "{file} does not exist");
     }
-    for file in [GUIDE, KEYS, CONFIG, MIGRATION] {
+    for file in [GUIDE, KEYS, CONFIG, MIGRATION, COMPARISON] {
         check_bash_commands(&root, file);
+    }
+}
+
+#[test]
+fn docs_site_summary_orders_public_tasks() {
+    let root = root();
+    let summary = read(&root, SUMMARY);
+    let tasks = [
+        "Install",
+        "Connect (local and remote)",
+        "Your first session",
+        "Coming from Claude Code or Codex",
+        "Keys",
+        "Sessions",
+        "Many sessions and the fleet",
+        "Workflows",
+        "Troubleshooting",
+        "Reference",
+    ];
+    let mut seen = Vec::new();
+    let mut hyper = false;
+    let mut comparison = false;
+    for (i, line) in summary.lines().enumerate() {
+        let line = line.trim();
+        let label = match line
+            .split_once('[')
+            .and_then(|(_, rest)| rest.split_once("]("))
+        {
+            Some((label, _)) => label,
+            None if line.starts_with('#') => line.trim_start_matches('#').trim(),
+            None => continue,
+        };
+        if tasks.contains(&label) {
+            seen.push(label);
+        }
+        for target in link_targets(line) {
+            let path = target.split('#').next().unwrap();
+            assert!(
+                path.ends_with(".md")
+                    && Path::new(path).components().all(|part| {
+                        matches!(
+                            part,
+                            std::path::Component::Normal(_) | std::path::Component::CurDir
+                        )
+                    }),
+                "{SUMMARY}: invalid chapter {path}"
+            );
+            assert!(
+                !path.split('/').any(|p| INTERNAL.contains(&p)),
+                "{SUMMARY}: internal {path}"
+            );
+            check_link(&root, SUMMARY, i + 1, &root.join("docs"), &target);
+            match path.trim_start_matches("./") {
+                "workflows/hyper.md" => {
+                    assert_eq!(seen.last(), Some(&"Workflows"));
+                    hyper = true;
+                }
+                "coming-from-other-agents.md" => {
+                    assert_eq!(seen.last(), Some(&"Coming from Claude Code or Codex"));
+                    comparison = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(seen, tasks);
+    assert!(
+        hyper && comparison,
+        "{SUMMARY} must include Hyper and the comparison guide"
+    );
+}
+
+#[test]
+fn docs_site_comparison_is_dated_sourced_and_indexed() {
+    let root = root();
+    let guide = read(&root, COMPARISON);
+    assert!(guide.contains("December 2026"), "date the comparisons");
+    let links = link_targets_in(&guide);
+    for (agent, sources) in [
+        (
+            "Claude Code",
+            &[
+                "https://code.claude.com/docs/",
+                "https://docs.anthropic.com/en/docs/claude-code/",
+            ][..],
+        ),
+        (
+            "Codex",
+            &[
+                "https://developers.openai.com/codex",
+                "https://platform.openai.com/docs/codex",
+            ][..],
+        ),
+    ] {
+        assert!(
+            guide.contains(agent)
+                && links
+                    .iter()
+                    .any(|link| sources.iter().any(|prefix| link.starts_with(prefix))),
+            "{COMPARISON} needs an official {agent} reference"
+        );
+    }
+    for (index, target) in [
+        ("docs/00-index.md", file_name(COMPARISON)),
+        ("llms.txt", COMPARISON),
+    ] {
+        assert!(
+            link_targets_in(&read(&root, index))
+                .iter()
+                .any(|link| link == target),
+            "{index} must link to {target}"
+        );
+    }
+}
+
+#[test]
+fn docs_site_book_enables_search_pruning_and_repository_links() {
+    let root = root();
+    let book: toml::Table = toml::from_str(&read(&root, "book.toml")).unwrap();
+    assert_eq!(book["book"]["src"].as_str(), Some("docs"));
+    let output = &book["output"];
+    assert_eq!(output["html"]["search"]["enable"].as_bool(), Some(true));
+    let prune = output["prune-internal"]["command"].as_str().unwrap();
+    for dir in INTERNAL {
+        assert!(prune.contains(dir), "prune-internal must exclude {dir}");
+    }
+    assert!(
+        book["preprocessor"]
+            .as_table()
+            .unwrap()
+            .values()
+            .any(|config| {
+                config
+                    .get("command")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|cmd| {
+                        cmd.contains("https://github.com/infiquetra/talaria/blob/main/")
+                    })
+            }),
+        "configure repository link rewriting in book.toml"
+    );
+}
+
+#[test]
+fn docs_site_build_output_is_ignored() {
+    assert!(
+        read(&root(), ".gitignore")
+            .lines()
+            .any(|line| matches!(line.trim(), "/book/" | "book/" | "/book")),
+        ".gitignore must exclude book/"
+    );
+}
+
+#[test]
+fn docs_site_workflow_checks_pull_requests_and_only_publishes_main() {
+    let workflow = read(&root(), ".github/workflows/docs-site.yml");
+    let lines: Vec<_> = workflow
+        .lines()
+        .map(|line| {
+            line.split_once(" #")
+                .map_or(line, |(code, _)| code)
+                .trim_end()
+        })
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .collect();
+    let jobs = lines
+        .iter()
+        .position(|line| *line == "jobs:")
+        .expect("jobs");
+    let header = &lines[..jobs];
+    assert!(header.contains(&"  pull_request:"));
+    assert!(
+        header
+            .windows(2)
+            .any(|pair| pair == ["permissions:", "  contents: read"])
+    );
+    assert!(
+        !header
+            .iter()
+            .any(|line| line.contains(": write") || line.contains("write-all"))
+    );
+    for line in &lines {
+        let step = line.trim().trim_start_matches("- ");
+        if let Some(action) = step.strip_prefix("uses:") {
+            let (_, revision) = action
+                .trim()
+                .trim_matches(['\'', '"'])
+                .rsplit_once('@')
+                .unwrap_or_else(|| panic!("unpinned {action}"));
+            assert!(
+                revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+                "pin {action} to a full commit"
+            );
+        }
+    }
+    let mut checked = false;
+    let mut published = false;
+    for job in lines[jobs + 1..].chunk_by(|_, next| next.starts_with("    ")) {
+        let body = job.join("\n");
+        if body.contains("mdbook build") && !job.iter().any(|line| line.starts_with("    if:")) {
+            assert!(
+                !job.iter()
+                    .any(|line| line.trim_start().starts_with("if:")
+                        && line.contains("refs/heads/main")),
+                "run documentation checks on pull requests"
+            );
+            assert!(
+                body.contains("mdbook@0.5.4")
+                    || body.contains("mdbook --version 0.5.4")
+                    || body.contains("mdbook-v0.5.4"),
+                "pin mdBook 0.5.4"
+            );
+            assert!(body.contains("sh tools/release/doc-scan.sh"));
+            let (_, after_build) = body.split_once("mdbook build").unwrap();
+            let (_, guard) = after_build
+                .split_once("find book")
+                .expect("inspect rendered output");
+            for dir in INTERNAL {
+                assert!(guard.contains(dir), "find must check {dir}");
+            }
+            assert!(
+                after_build.contains("test -z") || guard.contains("exit 1"),
+                "fail on internal folders"
+            );
+            assert!(
+                after_build
+                    .lines()
+                    .any(|line| line.contains("docs_site_rendered") && line.contains("ignored")),
+                "run the rendered site test after building the book"
+            );
+            checked = true;
+        }
+        if body.contains(": write")
+            || body.contains("write-all")
+            || body.contains("actions/upload-pages-artifact@")
+            || body.contains("actions/deploy-pages@")
+        {
+            assert!(
+                !published,
+                "confine Pages permissions and upload to one job"
+            );
+            assert!(
+                job.iter().any(|line| line.starts_with("    if:")
+                    && line.contains("github.ref == 'refs/heads/main'")
+                    && !line.contains("||")),
+                "only publish main"
+            );
+            assert!(!body.contains("write-all"));
+            assert!(job.contains(&"      pages: write") && job.contains(&"      id-token: write"));
+            assert!(body.contains("actions/deploy-pages@"));
+            assert_eq!(body.matches("actions/upload-pages-artifact@").count(), 1);
+            let upload = job
+                .iter()
+                .position(|line| line.contains("actions/upload-pages-artifact@"))
+                .expect("upload Pages artifact");
+            let paths: Vec<_> = job[upload + 1..]
+                .iter()
+                .take_while(|line| !line.trim().starts_with("- "))
+                .filter_map(|line| line.trim().strip_prefix("path:"))
+                .map(|path| path.trim().trim_matches(['\'', '"']))
+                .collect();
+            assert_eq!(paths, ["book/html"]);
+            published = true;
+        }
+    }
+    assert!(checked && published, "require both a build and a Pages job");
+}
+
+// mdBook emits quoted attributes. Keep the checks on the rendered destinations,
+// since a source link can resolve in the repository and still break on Pages.
+fn html_attributes<'a>(html: &'a str, name: &str) -> Vec<&'a str> {
+    let mut values = Vec::new();
+    let needle = format!(" {name}=");
+    for tag in html
+        .split('<')
+        .skip(1)
+        .filter_map(|s| s.split_once('>').map(|(tag, _)| tag))
+    {
+        if let Some((_, attr)) = tag.split_once(&needle)
+            && let Some(quote @ ('"' | '\'')) = attr.chars().next()
+            && let Some((value, _)) = attr[1..].split_once(quote)
+        {
+            values.push(value);
+        }
+    }
+    values
+}
+
+fn check_rendered_links(site: &Path, chapter: &Path) -> Result<(), String> {
+    let page = site
+        .join(chapter)
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", chapter.display()))?;
+    if !page.starts_with(site) {
+        return Err(format!("chapter outside the book: {}", chapter.display()));
+    }
+    let source = fs::read_to_string(&page).map_err(|e| format!("{}: {e}", page.display()))?;
+    let base = url::Url::from_file_path(&page).unwrap();
+    let ids = html_attributes(&source, "id");
+    for target in ["href", "src"]
+        .into_iter()
+        .flat_map(|name| html_attributes(&source, name))
+    {
+        let url = base.join(target).map_err(|e| format!("{target}: {e}"))?;
+        if matches!(url.scheme(), "http" | "https" | "mailto" | "data") {
+            continue;
+        }
+        let error = || format!("{}: invalid local link {target}", chapter.display());
+        let file = url
+            .to_file_path()
+            .map_err(|_| error())?
+            .canonicalize()
+            .map_err(|_| error())?;
+        let relative = file.strip_prefix(site).map_err(|_| error())?;
+        if !file.is_file()
+            || relative
+                .iter()
+                .any(|part| INTERNAL.iter().any(|dir| part == *dir))
+        {
+            return Err(error());
+        }
+        if let Some(anchor) = url.fragment().filter(|a| !a.is_empty()) {
+            let found = if file == page {
+                ids.contains(&anchor)
+            } else {
+                html_attributes(&fs::read_to_string(file).map_err(|_| error())?, "id")
+                    .contains(&anchor)
+            };
+            if !found {
+                return Err(error());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn docs_site_rejects_excluded_destinations_even_when_copied() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().canonicalize().unwrap();
+    let chapter = Path::new("index.html");
+    fs::create_dir(site.join("analysis")).unwrap();
+    for path in ["guide.html", "analysis/guide.html"] {
+        fs::write(site.join(path), r#"<h1 id="start">Start</h1>"#).unwrap();
+    }
+    for (target, valid) in [
+        ("guide.html#start", true),
+        ("guide.html#missing", false),
+        ("absent.html", false),
+        ("analysis/guide.html#start", false),
+    ] {
+        fs::write(
+            site.join(chapter),
+            format!(r#"<a href="{target}">Guide</a>"#),
+        )
+        .unwrap();
+        let result = check_rendered_links(&site, chapter);
+        assert_eq!(result.is_ok(), valid, "{target}: {result:?}");
+    }
+}
+
+#[test]
+#[ignore = "run after mdbook build in the documentation workflow"]
+fn docs_site_rendered_pages_resolve() {
+    let root = root();
+    let summary = read(&root, SUMMARY);
+    let site = root
+        .join("book/html")
+        .canonicalize()
+        .expect("build book/html first");
+    check_rendered_links(&site, Path::new("index.html")).unwrap();
+    for chapter in link_targets_in(&summary) {
+        let path = Path::new(chapter.split('#').next().unwrap()).with_extension("html");
+        check_rendered_links(&site, &path).unwrap();
+    }
+    for dir in INTERNAL {
+        assert!(!site.join(dir).exists(), "copied internal directory {dir}");
+    }
+    for prefix in ["searchindex", "searcher"] {
+        assert!(
+            fs::read_dir(&site).unwrap().flatten().any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(prefix) && name.ends_with(".js") && entry.path().is_file()
+            }),
+            "missing {prefix} script"
+        );
+    }
+    let images: Vec<_> = fs::read_dir(root.join("docs/images"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(images.len() >= 7);
+    for image in images {
+        assert!(
+            site.join("images").join(&image).is_file(),
+            "missing {image:?}"
+        );
+    }
+    assert!(site.join("formats/stored-theme.schema.json").is_file());
+    for (page, target) in [
+        (
+            "remote-gateways.html",
+            "docs/explorations/remote-gateway-hermes-1-0.md",
+        ),
+        (
+            "remote-gateways.html",
+            "docs/explorations/remote-gateway-hermes-1-0.md#what-works-remotely",
+        ),
+        ("configuration.html", "SECURITY.md"),
+        (
+            "configuration.html",
+            "docs/engineering-journal/DECISIONS.md#voice-architecture-workstation-devices-and-hermes-speech-services",
+        ),
+    ] {
+        let url = format!("https://github.com/infiquetra/talaria/blob/main/{target}");
+        assert!(
+            html_attributes(&read(&site, page), "href").contains(&url.as_str()),
+            "{page} must link to {url}"
+        );
     }
 }
 
