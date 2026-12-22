@@ -2,6 +2,292 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-22
+
+### Talaria 1.0 stability promises
+
+**Context.** Talaria 1.0.0 is the first release that promises compatibility. This entry says
+what that covers, answering issue #611. The release notes for 1.0.0 (issue #617) copy the
+paragraphs between the word "Decision" and the first bold label below, word for word. Their
+links resolve from `docs/release-notes/` as well as from this folder. The code and the documents
+were read at `origin/main` commit `19bad609e1a71177be59787e8b82d02f5a11528e`, workspace version
+0.9.9-rc.2. The Hermes contract there is tag `v1.0.0`, commit
+`2e0157dd930767521e3f9ed1a7f61a7b59a0576d` (`crates/hermes-contract/PINNED`).
+
+**Decision.** Talaria 1.0 makes a compatibility promise that holds for every 1.x release.
+Something that is promised is not removed, renamed, given another type or given another meaning
+before 2.0. A minor release can add to it. A new setting, option, command, exit code, JSON field
+or theme element can arrive in any 1.x minor release, so a script should ignore a JSON field it
+does not know and treat an exit code it does not know as a failure. When a promised name is
+replaced, the old name keeps working for the rest of 1.x and the release notes name the new one.
+
+The promise runs forward. A settings file, theme or script written for one 1.x release works
+with every later 1.x release. An older release can refuse a file written for a newer one.
+
+These are promised: the documented settings in `config.toml`, `remotes.toml` and
+`staffing.toml`; the action names used to rebind keys; the documented commands, options and
+[exit codes](../formats/exit-codes.md); the JSON that [print mode](../formats/print-result-v1.md),
+[streaming mode](../formats/stream-v1.md) and [background launches](../formats/bg-result-v1.md)
+write; the [theme file format](../themes.md) and its [element names](../theme-tokens.md); and
+release archives for macOS and Linux, on 64-bit Arm and on 64-bit Intel or AMD, with the
+Homebrew formula.
+
+These are not promised: which key an action has by default, slash commands, the layout and
+wording of the screen, text output meant for people, the settings that belong to Hermes, the
+benchmark options, the retired `talaria herdr` command, and the files Talaria keeps for itself,
+such as recordings and prompt history. The default value of a setting can change in a minor release, and the release notes list
+it. The default of a command-line option is part of what the option means, so it stays.
+
+Talaria 1.x works with stock Hermes v0.23.0 and later, including releases newer than the one it
+was tested against. Talaria never refuses a gateway because of its version and never warns about
+a newer one. A newer Hermes release that breaks Talaria is a Talaria defect, and the fix goes
+into the next 1.x release. The oldest supported Hermes release can rise only in a minor release,
+and the release notes say so. An older gateway gets one note, and Talaria still tries to connect.
+The [compatibility table](../compatibility.md) lists what each release was tested against.
+
+A security fix, or a fix for behaviour that contradicts the documentation, can change promised
+behaviour in any release. The release notes name it. The [install guide](../install.md) states
+whether the macOS archives of a release are signed and notarised. That is not part of this
+promise.
+
+**Which release can make which change.**
+
+| Change to a promised surface | Earliest release |
+| --- | --- |
+| Correct a defect, or widen what is accepted without a new name | Patch |
+| Add a name, a field, an accepted value or an exit code | Minor |
+| Replace a name while the old one keeps working | Minor |
+| Change the default value of a setting | Minor, listed in the release notes |
+| Raise the oldest supported Hermes release | Minor, listed in the release notes |
+| Remove or rename something, narrow an accepted range, or change a type or a meaning | 2.0 |
+
+A replaced name is removed in 2.0 at the earliest, and only after a 1.x minor release has
+announced it.
+
+**1. Configuration files and keys.**
+
+Promised:
+
+- `~/.talaria/config.toml` and its 19 tables: `acp`, `composer`, `configure`, `editor`,
+  `environment`, `flight`, `fleet`, `hermes`, `herdr`, `history`, `keys`, `notifications`,
+  `panes`, `status`, `subagents`, `terminal`, `theme`, `ui` and `voice`. The promise covers each
+  key [the configuration guide](../configuration.md) documents as available, with its type and
+  its accepted values. That includes all of `[flight]` and `[hermes]`.
+- A key Talaria does not know gives a notice and is ignored. It never stops the launch.
+- In `remotes.toml`, the `[remotes.<name>]` table with `url`, `provider` and `default_profile`.
+- In `staffing.toml`, `version = 1` with the `defaults`, `tiers`, `limits`, `providers` and
+  `budget` tables of [the staffing guide](../workflows/staffing.md).
+- `TALARIA_CONFIG_DIR` moves `remotes.toml` and `staffing.toml`. It does not move `config.toml`.
+
+Not promised:
+
+- Settings that belong to Hermes. `/config`, `/configure` and `talaria configure` edit the Hermes
+  profile, and Hermes defines those keys. The `[configure]` table in `config.toml` is Talaria's
+  own and is promised. It holds only the `provider` and `model` of the configuration assistant.
+- Default values, keys the guide marks "Deferred to a later release", and the retired `[herdr]`
+  polling keys.
+- `sign_in` and `pending_retirement` in `remotes.toml`, which Talaria writes for itself.
+- That an older release can read a newer `staffing.toml`. An unknown key there is an error, not a
+  notice (`crates/talaria-workflow/src/staffing/table.rs:85`).
+
+**2. Key bindings.**
+
+Promised: every action name accepted under `[keys]`, the way a key is written, such as `alt+w`,
+and that an empty list unbinds the action. `crates/talaria-tui/src/keys.rs` accepts 386 names:
+237 in `Action`, 9 in `ModelAction` and 140 in the eight tables for single screens. All 386 are
+published. `docs/keybindings.md` has the 237 and `docs/configuration.md` has the other 149. No
+published name is missing from `keys.rs`.
+
+Not promised: the default keys, the fixed keys of cards and lists, and which screens exist.
+Terminals and multiplexers take keys for themselves, and 0.9.8 already had to separate the
+history, queue and steering keys. An operator who depends on a key can set it under `[keys]`,
+and that line is covered.
+
+**3. Commands, options and exit codes.**
+
+Promised:
+
+- 15 of the 16 command groups in `COMMAND_GROUPS` (`crates/talaria-cli/src/args.rs:429`): `acp`,
+  `attach`, `capabilities`, `completions`, `config`, `configure`, `doctor`, `fleet`, `flight`,
+  `profiles`, `remote`, `setup`, `update`, `usage` and `workflow`, with their documented
+  subcommands and options.
+- Every option in `talaria --help` except the three benchmark options.
+- `--hyper` as the main name, with `--hivecode` and `--ultracode` as accepted spellings for all
+  of 1.x. Help does not list the two older spellings.
+- The number and meaning of each row in [the exit code reference](../formats/exit-codes.md). A
+  code is read together with its command, because 1, 3, 4 and 5 differ between commands.
+- Exit 141 with `--output-format stream-json` only. With `text` or `json`, Talaria ignores a
+  closed output pipe and returns the code of the turn (`crates/talaria-cli/src/print.rs:206`).
+- The first line of `talaria --version`, which is `talaria` and the version.
+
+Not promised:
+
+- `herdr`, the sixteenth group. It is retired, exits 2 and can be removed in a minor release.
+- `--bench-replay`, `--bench-speed` and `--bench-report`, which serve the performance harness,
+  and the hidden options of `talaria workflow`.
+- Slash commands. `/handoff` is one of them (`crates/talaria-core/src/commands/local.rs:473`).
+  There is no `talaria handoff` command.
+- The wording and layout of help, of errors and of standard error.
+
+**4. Output formats.**
+
+Promised for all of 1.x at version 1:
+
+- The print result, which identifies itself with `"type":"result"` and `"version":1`.
+- The stream, which carries `"stream_version":1`, and the two input records it accepts, `user` and
+  `interrupt`.
+- The background result, `"format":"talaria.bg.v1"`.
+
+Each of these pages already says that adding a key keeps version 1 and that removing a key or
+changing its meaning needs a new version. A new version would arrive beside version 1, not in
+place of it, until 2.0.
+
+Promised within a version number:
+
+- The JSON of `capabilities`, `config check`, `configure --dry-run`, `doctor`, `fleet list`,
+  `profiles`, `update --check`, `usage` and `workflow list`, the flight report and the Herdr seat
+  file. A field is not removed or redefined under the same version number. A minor release can
+  move one of these to a new version, and the release notes say so.
+- The document sent to the status command. It is at version 2 with nine fields
+  (`crates/talaria-tui/src/status/document.rs`). Those nine stay for all of 1.x. Its page
+  requires a new version for every added field, which is stricter than the rule above. Issue #613
+  decides what is added next.
+
+For `text` output the only promise is that standard output holds the answer and diagnostics go to
+standard error. Not promised: how that text is laid out, the frame log, and the files inside a
+flight recording.
+
+**5. Themes.**
+
+Promised:
+
+- `schema = 1` files at `~/.talaria/themes/<id>.toml`, with `name`, `extends`,
+  `follow_hermes_skin`, `palette`, `roles`, `elements` and `chrome`.
+- The 12 palette slots, the 14 roles, the five colour forms, the style fields, and the three bases
+  `terminal`, `dark` and `light`.
+- All 335 element names. `crates/talaria-app/src/theme_file/catalogue.txt` and
+  `docs/theme-tokens.md` hold the same 335 names with the same roles.
+  `docs/themes.md` gives no count. An unknown name rejects the whole file, so removing one would
+  break every theme that sets it.
+- The identifier rule, and a size limit of at least 256 KiB.
+- The reserved identifiers `terminal`, `dark`, `light`, `ember` and `paper`. The list does not
+  grow in 1.x, because a new entry would take a name from a file someone already has.
+- The 15 built-in identifiers stay selectable.
+
+Not promised: the colours inside a built-in theme, which element a given part of the screen uses,
+contrast adjustments, and any effect from the five names marked reserved in the catalogue.
+
+**6. Hermes versions.**
+
+Three support windows were compared. Eight release gates need a live gateway and three more need
+the operator (`tools/release/gates.tsv`). Hermes published 16 stable releases from v0.23.0 on
+2026-11-05 to v1.0.8 on 2026-12-20. Eight of them are newer than the tested v1.0.0.
+
+| Option | Live testing for each Talaria release | A gateway outside the window | `compat.toml` |
+| --- | --- | --- | --- |
+| (a) v0.23.0 to the tested release only | The eight live gates twice, once at each end | New code to warn about or refuse a newer gateway. All eight releases after v1.0.0 would be outside on the first day. | No new field. `pinned_tag` becomes a ceiling. |
+| (b) v0.23.0 and later, with no ceiling | The eight live gates once, on the newest stable Hermes | No change. An older gateway gets one note from `connect_notice` and a warning in `talaria doctor`. A newer one gets neither. | No new field. `newest_tested` rises with a release, and `floor` rises only in a minor release. |
+| (c) A fixed period, such as six months after each Hermes release | The gates on each release in the period, or on a sample. All 16 are inside six months. | New code to compare dates. A gateway would fall out of support although nobody changed it. | A release date for each Hermes version |
+
+Option (b) is recommended and is what the paragraphs above promise. It matches the decisions of
+2026-11-22 (Talaria does not pin Hermes) and 2026-11-11 (the v0.23.0 floor, on stock Hermes), it
+needs no new code, and it costs one live run for each release. Its weak side is the floor. No
+release gate runs against v0.23.0, so support there rests on earlier testing and on reports.
+
+Not promised: every feature on every supported gateway. A feature that needs a newer Hermes
+method can be absent on an older one. Hermes releases before v0.23.0, unreleased builds and
+patched builds are not supported.
+
+**7. Platforms and distribution.**
+
+Promised:
+
+- A `talaria-<version>-<target>.tar.gz` archive in every final release for
+  `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl`, with `SHA256SUMS` and a GitHub build attestation.
+- The Homebrew formula `infiquetra/talaria/talaria`. It can follow a release by the review
+  window that [the install guide](../install.md) describes.
+- Reporting state to Herdr, and opening a session in a new Herdr or tmux pane.
+
+Delegated to issue #615:
+
+- Whether an interactive session from a shipped Linux binary has been observed. Continuous
+  integration builds the Linux archives and runs the workspace tests on Linux.
+- Zellij. ADR-0009 and ADR-0013 name it as a target, and no recorded session exists. Talaria has
+  no Zellij support in `[panes]`. It is not promised unless #615 records a session that works.
+- Whether macOS archives are signed and notarised. The deferral of 2026-10-29 stands until #615
+  decides. This entry takes no position.
+
+Not promised: a native Windows build, a minimum macOS version (no document or workflow states
+one), other package managers, and publication to crates.io, npm or the Python Package Index.
+
+**Where the documents and the code disagree.** Nothing here was corrected in this change.
+
+1. The oldest Hermes release. The Homebrew formula tells every user "Talaria needs a running
+   Hermes gateway, v0.22.3 or newer." (`tools/package/package.py:393`), and connection errors say
+   "Update Hermes to v0.22.3 or later and restart its gateway."
+   (`crates/hermes-client/src/discovery.rs:505` and `:610`). The install guide says "Hermes v0.23.0
+   is the oldest gateway tested with this client." (`docs/install.md:3`), and the code has
+   `OLDEST_SUPPORTED: (u64, u64, u64) = (0, 23, 0)` (`crates/hermes-contract/src/pinned.rs:12`).
+2. The next version of the status document. Its page says the contract does "not change without a
+   `version: 2` bump" (`docs/formats/status-line.md:10`). The same page says "Version: 2" at line
+   5, and the code sends `version: 2`. The next bump is 3.
+3. Pinning. ADR-0008 says "Talaria pins a Hermes release (the stable channel)" and that a
+   scheduled job "fails on breaking changes". The code says "Talaria does not pin Hermes: nothing
+   at run time requires the gateway to match this revision."
+   (`crates/hermes-contract/src/pinned.rs:3`), and the drift step has `continue-on-error: true`
+   (`.github/workflows/contract.yml:111`).
+4. The stored theme schema. `docs/formats/stored-theme.schema.json` requires
+   `"dark", "name", "slug", "tokens"` in a JSON file and cites `talaria/themes/storage.py`, which
+   is not in the repository. The parser reads TOML and answers "schema must be 1"
+   (`crates/talaria-app/src/theme_file/parse.rs`).
+5. The key list. The configuration guide says "The default block above is authoritative."
+   (`docs/configuration.md:1097`). Its `[keys]` block has 355 of the 386 names. The guide says that
+   the nine model picker names are left out (line 716). It does not mention the other 22, which are
+   only in `docs/keybindings.md`.
+6. The notice for an unknown key name ends with "Known actions:" and lists 237 names, although 386
+   are accepted (`crates/talaria-tui/src/keys.rs:3214`). `talaria config check` does not report an
+   unknown key name at all.
+7. `talaria --help` lists the print exit codes and leaves out 141
+   (`crates/talaria-cli/src/args.rs:119`), which the exit code reference documents for `stream`.
+
+Two issue descriptions are also behind the code. Issue #611 names a `talaria.print.v1` identifier
+and a `talaria handoff` command, and neither exists. Issue #613 describes the status document as
+version 1 with eight keys. It has been version 2 with nine since 2026-11-28 (commit `7e29483c`).
+
+**Issues this answer creates.** None was filed.
+
+- Correct the oldest Hermes release in the Homebrew formula and the connection errors
+  (disagreement 1): not in this set. It is best fixed before 1.0.0, because the formula
+  contradicts the promise.
+- Correct the status document page, ADR-0008, the stored theme schema and the key list
+  (disagreements 2 to 5): not in this set.
+- List every accepted name in the unknown key notice, report unknown key names in
+  `talaria config check`, and add 141 to the help text (disagreements 6 and 7): not in this set.
+- Run the live tests against the v0.23.0 floor before a minor release: not in this set.
+- Linux, Zellij, signing and notarisation: #615.
+- Fields added to the status document: #613, after its description is corrected.
+
+**Costs and revisit conditions.** A promised name that turns out to be a mistake stays until 2.0,
+with its tests and its documentation. The two older spellings of `--hyper` and all 335 element
+names are the plainest examples. The Hermes promise has no ceiling, so its cost follows the pace
+of Hermes: a breaking Hermes release becomes urgent Talaria work on a date Talaria does not
+choose. That is the most likely way this decision fails.
+
+Revisit this decision when one of these happens:
+
+- Hermes ships a change that Talaria cannot support together with the v0.23.0 floor. Raise the
+  floor in a minor release.
+- Two Hermes releases in a row break Talaria for its users before a fix ships. Compare the support
+  windows again.
+- Hermes publishes its own stability promise for clients. Adopt its window if it is wider.
+- A security fix needs a promised name or format to go within 1.x.
+- Issue #615 records its findings. Add what they establish to this promise.
+- GitHub or the Rust toolchain stops supporting a release target, such as Intel macOS. Dropping a
+  promised target needs 2.0.
+- An incompatible change to a promised format, setting, command or theme rule is wanted for its own
+  sake. That is the case for 2.0.
+
 ## 2026-12-19 — Run the 1,000-turn interactive session on release candidates
 
 **Decision.** The required `long-session` release candidate gate runs the 1,000-turn
