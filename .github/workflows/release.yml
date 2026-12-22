@@ -157,8 +157,22 @@ jobs:
             names="$(python3 -I tools/package/package.py plan-upload dist/SHA256SUMS existing)"
             for name in $names; do gh release upload "$TAG" "dist/$name"; done
           else
-            args=(release create "$TAG" --verify-tag --title "Talaria $TAG" --generate-notes)
-            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+            args=(release create "$TAG" --verify-tag --title "Talaria $TAG")
+            notes="docs/release-notes/$TAG.md"
+            body="$RUNNER_TEMP/release-notes.md"
+            # The archives are already built and attested here, so a notes problem only warns.
+            # Older tags may lack the notes file or the release-notes command.
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease --generate-notes)
+            elif [ ! -f "$notes" ]; then
+              echo "::warning::$TAG has no $notes, so its release page lists pull requests instead."
+              args+=(--generate-notes)
+            elif python3 -I tools/package/package.py release-notes --tag "$TAG" --notes "$notes" > "$body"; then
+              args+=(--notes-file "$body")
+            else
+              echo "::warning::Could not prepare $notes, so the release page lists pull requests instead."
+              args+=(--generate-notes)
+            fi
             gh "${args[@]}" dist/talaria-*.tar.gz dist/SHA256SUMS
           fi
 

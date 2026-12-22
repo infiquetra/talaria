@@ -35,6 +35,7 @@ _ORDER = (
     ("test_cli.py", "CliTests", "test_usage_errors_and_exit_codes"),
     ("test_cli.py", "CliTests", "test_build_failure_paths"),
     ("test_release_notes.py", "ReleaseNotesTests", "test_rewrites_relative_links_and_preserves_fragments"),
+    ("test_release_notes.py", "ReleaseNotesTests", "test_rewrites_every_link_form"),
     ("test_release_notes.py", "ReleaseNotesTests", "test_rewrites_the_checked_in_release_notes"),
     ("test_release_notes.py", "ReleaseNotesTests", "test_preserves_external_links_anchors_and_code"),
     ("test_release_notes.py", "ReleaseNotesTests", "test_appends_tag_specific_verification_commands"),

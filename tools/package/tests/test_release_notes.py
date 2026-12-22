@@ -65,6 +65,23 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn(f"[Settings]({base}/docs/configuration.md#local-settings)", rendered)
         self.assertNotIn("](../", rendered)
 
+    def test_rewrites_every_link_form(self):
+        (self.root / "docs/configuration.md").touch()
+        settings = "https://github.com/infiquetra/talaria/blob/v0.9.8/docs/configuration.md"
+        for written, expected in (
+            ('[Titled](../configuration.md "Settings")', f'[Titled]({settings} "Settings")'),
+            ("[Bracketed](<../configuration.md>)", f"[Bracketed]({settings})"),
+            ("[Wrapped](\n../configuration.md)", f"[Wrapped](\n{settings})"),
+            ("[Root](/docs/configuration.md)", f"[Root]({settings})"),
+            ("[`Code label`](../configuration.md)", f"[`Code label`]({settings})"),
+            ("[reference]: ../configuration.md#local", f"[reference]: {settings}#local"),
+            # A stray backtick does not pair with one in a later paragraph.
+            ("A ` mark\n\n[After](../configuration.md) `", f"A ` mark\n\n[After]({settings}) `"),
+        ):
+            with self.subTest(written=written):
+                self.notes.write_text(f"{written}\n", encoding="utf-8")
+                self.assertTrue(self._render().startswith(f"{expected}\n"))
+
     def test_rewrites_the_checked_in_release_notes(self):
         rendered = self._render(root=repo_root())
         base = "https://github.com/infiquetra/talaria/blob/v0.9.8/docs"
