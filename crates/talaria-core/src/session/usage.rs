@@ -1,8 +1,14 @@
 //! Field-by-field usage merge. Absent and null leave the stored value. Zero is a reading.
-//! A top-level counter fills a field only while that field is still empty, and only for the
-//! four names the nested view does not always carry: `cache_read`, `cache_write`,
-//! `compressions` and `context_max`. The top-level `last_turn_tokens` is the one per-turn
-//! figure: the nested view has none, so each frame that carries it replaces it.
+//! A top-level counter fills a field only while that field is still empty. The top-level
+//! `last_turn_tokens` is the one per-turn figure: the nested view has none, so each frame that
+//! carries it replaces it.
+//!
+//! The cache figures follow a whole `session.usage` reading, one with a nested view. Hermes sends
+//! the counts of cache reads and writes only at the top level, so there `cache_read_tokens` and
+//! `cache_write_tokens` replace the stored counts, zero included, and a reading without one clears
+//! it. A nested `cache_read` or `cache_write` wins over the top level in every event. The hit
+//! percentage is nested, and Hermes leaves it out while there are no cache reads, so a whole
+//! reading without it clears it. A partial frame and `message.complete` never clear any of them.
 //!
 //! Four fields follow their own rules. Top-level `fallback_model` is replaced whenever the key is
 //! present, so `null` restores the configured model. `plan_gauge` is decoded with the contract's
@@ -101,11 +107,8 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
     merge!(calls, as_i64);
     merge!(context_used, as_i64);
     merge!(context_max, as_i64);
-    merge!(cache_read, as_i64);
-    merge!(cache_write, as_i64);
     merge!(compressions, as_i64);
     merge!(context_percent, as_f64);
-    merge!(cache_hit_pct, as_f64);
     merge!(cost_usd, as_f64);
     alias!(input, "input_tokens");
     alias!(output, "output_tokens");
@@ -115,8 +118,6 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
     alias!(total, "total_tokens");
     alias!(calls, "api_calls");
     alias!(context_max, "context_length");
-    alias!(cache_read, "cache_read_tokens");
-    alias!(cache_write, "cache_write_tokens");
     alias!(compressions, "compression_count");
     if include_top_level && let Some(value) = payload["last_turn_tokens"].as_i64() {
         usage.last_turn_tokens = Some(value);
@@ -131,6 +132,7 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
     }
+    merge_cache(usage, payload, include_top_level);
     merge_plan_gauge(usage, payload, include_top_level);
     if let Some(value) = nested["cache_warm_until"].as_f64().or_else(|| {
         include_top_level
@@ -144,6 +146,28 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
             .as_str()
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
+    }
+}
+
+/// A cache figure in the nested view replaces the stored one. In `session.usage` with a nested
+/// view, a count the nested view lacks comes from the top level, and a figure found in neither
+/// place is cleared. A partial frame and `message.complete` never clear one.
+fn merge_cache(usage: &mut Usage, payload: &Value, include_top_level: bool) {
+    let nested = &payload["usage"];
+    let whole = include_top_level && nested.is_object();
+    for (stored, name, top_level_name) in [
+        (&mut usage.cache_read, "cache_read", "cache_read_tokens"),
+        (&mut usage.cache_write, "cache_write", "cache_write_tokens"),
+    ] {
+        if let Some(count) = nested[name].as_i64() {
+            *stored = Some(count);
+        } else if whole {
+            *stored = payload[top_level_name].as_i64();
+        }
+    }
+    let percent = nested["cache_hit_pct"].as_f64();
+    if whole || percent.is_some() {
+        usage.cache_hit_pct = percent;
     }
 }
 

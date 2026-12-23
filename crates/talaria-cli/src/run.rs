@@ -122,7 +122,8 @@ use talaria_tui::side::{SideTasksSection, shell_mode_title};
 use talaria_tui::status::{
     ApprovalsSegment, CommandLimits, CommandResult, CommandSpec, Connection, ExternalDisplay,
     NoticeLine, SessionRef, StatusCommandService, StatusDocument, StatusInputs, StatusPalette,
-    StatusSection, Tone, TurnState, ZonedTime, interval_from_config, notice_tone, parse_command,
+    StatusSection, TokenUsage, Tone, TurnState, ZonedTime, interval_from_config, notice_tone,
+    parse_command,
 };
 use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
@@ -2131,6 +2132,13 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
         done: view.fleet_counts.done,
         context_percent,
         context_estimated: usage.and_then(|usage| usage.context_estimated) == Some(true),
+        // Both counts or neither: the document has no way to say that one is unknown.
+        usage_tokens: usage.and_then(|usage| {
+            Some(TokenUsage {
+                input_tokens: u64::try_from(usage.input?).ok()?,
+                output_tokens: u64::try_from(usage.output?).ok()?,
+            })
+        }),
         plan_used_bp: gauge.map(|gauge| gauge.used_bp),
         plan_resets_at: local(gauge.and_then(|gauge| gauge.resets_at_ms)),
         // Hermes sends the cache's end in seconds; the line works in milliseconds.
