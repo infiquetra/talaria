@@ -2976,6 +2976,46 @@ fn key_label(code: KeyCode) -> String {
 /// The literal file name every notice uses, never the real path.
 const FILE: &str = "~/.talaria/config.toml";
 
+/// Whether a notice about `[keys]` repeats what the settings file holds.
+#[derive(Clone, Copy)]
+enum Quoting {
+    /// Repeat it, for the person whose file it is.
+    AsWritten,
+    /// Leave it out. A quoted TOML key or a mistyped chord can hold a path or a secret.
+    Withheld,
+}
+
+impl Quoting {
+    /// The name of an action Talaria does not know. The settings loader shows an unknown setting
+    /// by the same rule.
+    fn action_name(self, name: &str) -> &str {
+        let plain = name.len() <= 80
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        match self {
+            Self::Withheld if !plain => "<unknown>",
+            Self::AsWritten | Self::Withheld => name,
+        }
+    }
+
+    /// The key at `index` of an action's list.
+    fn chord(self, index: usize, text: &str) -> String {
+        match self {
+            Self::AsWritten => format!("\"{text}\""),
+            Self::Withheld => format!("key {}", index + 1),
+        }
+    }
+
+    /// Why a key could not be read. The reason repeats part of the key.
+    fn reason(self, reason: &str) -> String {
+        match self {
+            Self::AsWritten => format!(" ({reason})"),
+            Self::Withheld => String::new(),
+        }
+    }
+}
+
 /// The chords bound to each composer action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyMap {
@@ -3195,6 +3235,21 @@ impl KeyMap {
     /// the conflicts, in action order of the action that lost.
     #[must_use]
     pub fn from_entries(entries: &BTreeMap<String, Vec<String>>) -> (Self, Vec<String>) {
+        Self::read_entries(entries, Quoting::AsWritten)
+    }
+
+    /// The notices of [`Self::from_entries`] for a report that other people may read. They
+    /// follow the same rules in the same order, but a name that is not a plain identifier shows
+    /// as `<unknown>`, and an unusable key shows as its place in the list instead of its text.
+    #[must_use]
+    pub fn check_entries(entries: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+        Self::read_entries(entries, Quoting::Withheld).1
+    }
+
+    fn read_entries(
+        entries: &BTreeMap<String, Vec<String>>,
+        quoting: Quoting,
+    ) -> (Self, Vec<String>) {
         let mut map = Self::defaults();
         let mut explicit = [false;
             Action::ALL.len()
@@ -3211,7 +3266,8 @@ impl KeyMap {
 
         for (name, texts) in entries {
             let Some(action) = Binding::from_config_name(name) else {
-                let known: Vec<&str> = Action::ALL.iter().map(|a| a.config_name()).collect();
+                let known: Vec<&str> = Binding::all().map(Binding::config_name).collect();
+                let name = quoting.action_name(name);
                 notices.push(format!(
                     "Ignoring [keys] {name} in {FILE}: it is not a known action. Known actions: \
                      {}.",
@@ -3221,13 +3277,14 @@ impl KeyMap {
             };
             let mut parsed: Vec<KeyChord> = Vec::new();
             let mut fixed = false;
-            for text in texts {
+            for (index, text) in texts.iter().enumerate() {
+                let shown = quoting.chord(index, text);
                 match KeyChord::parse(text, parse_context(action)) {
                     Ok(chord)
                         if parse_context(action) == KeyContext::ModelPicker
                             && chord.is_model_picker_reserved() =>
                     {
-                        notices.push(format!("[keys] {name} in {FILE}: \"{text}\" is reserved for model picker text, navigation or closing; the default ({}) is kept.", map.labels_of(action)));
+                        notices.push(format!("[keys] {name} in {FILE}: {shown} is reserved for model picker text, navigation or closing; the default ({}) is kept.", map.labels_of(action)));
                         fixed = true;
                         break;
                     }
@@ -3251,16 +3308,18 @@ impl KeyMap {
                     Err(reason) if reason == FIXED_KEY_REASON => {
                         // The context fixes this key. One notice, and the default stands.
                         notices.push(format!(
-                            "[keys] {name} in {FILE}: \"{text}\" is unreadable in the session \
-                             picker ({reason}); the default ({}) is kept.",
+                            "[keys] {name} in {FILE}: {shown} is unreadable in the session \
+                             picker{}; the default ({}) is kept.",
+                            quoting.reason(&reason),
                             map.labels_of(action)
                         ));
                         fixed = true;
                         break;
                     }
                     Err(reason) => notices.push(format!(
-                        "[keys] {name} in {FILE}: \"{text}\" is not a key Talaria understands \
-                         ({reason}); ignoring it."
+                        "[keys] {name} in {FILE}: {shown} is not a key Talaria understands{}; \
+                         ignoring it.",
+                        quoting.reason(&reason)
                     )),
                 }
             }
@@ -3540,7 +3599,11 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-    use super::{Action, CompletionAction, Key, KeyChord, KeyContext, KeyMap, ModelAction};
+    use super::{
+        Action, Binding, CAP_BINDINGS, CONFIGURE_BINDINGS, CONNECTORS_BINDINGS, CRON_BINDINGS,
+        CompletionAction, Key, KeyChord, KeyContext, KeyMap, MEMORY_BINDINGS, MODEL_ROLES_BINDINGS,
+        ModelAction, ROUTE_PICKER_BINDINGS, SETTINGS_BINDINGS,
+    };
 
     fn parse(text: &str) -> Result<KeyChord, String> {
         KeyChord::parse(text, KeyContext::Composer)
@@ -4341,6 +4404,75 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_action_notice_lists_every_accepted_name() {
+        let (_, notices) = KeyMap::from_entries(&entries(&[("bogus", &["x"])]));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let listed: Vec<&str> = notices[0]
+            .split_once("Known actions: ")
+            .and_then(|(_, list)| list.strip_suffix('.'))
+            .expect("a list of names")
+            .split(", ")
+            .collect();
+        for name in &listed {
+            assert!(Binding::from_config_name(name).is_some(), "{name}");
+        }
+        let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!((listed.len(), distinct.len()), (386, 386));
+        for action in Action::ALL {
+            assert!(distinct.contains(action.config_name()), "{action:?}");
+        }
+        for action in ModelAction::ALL {
+            assert!(distinct.contains(action.config_name()), "{action:?}");
+        }
+        for name in [
+            SETTINGS_BINDINGS[0].1,
+            MODEL_ROLES_BINDINGS[0].1,
+            ROUTE_PICKER_BINDINGS[0].1,
+            CAP_BINDINGS[0].1,
+            MEMORY_BINDINGS[0].1,
+            CRON_BINDINGS[0].1,
+            CONNECTORS_BINDINGS[0].1,
+            CONFIGURE_BINDINGS[0].1,
+        ] {
+            assert!(distinct.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn check_entries_withholds_what_the_file_holds() {
+        let long = "a".repeat(81);
+        let entries = entries(&[
+            ("/home/private-user", &["x"]),
+            (&long, &["x"]),
+            ("bogus-name", &["x"]),
+            ("line_start", &["home", "private-value+a", "private-value"]),
+            ("model_details", &["private-value"]),
+            ("model_scope", &["enter"]),
+            ("picker_rename", &["esc"]),
+        ]);
+        let checked = KeyMap::check_entries(&entries);
+        let text = checked.join("\n");
+        for withheld in ["private", "\"", &long] {
+            assert!(!text.contains(withheld), "{withheld}: {text}");
+        }
+        let (_, written) = KeyMap::from_entries(&entries);
+        assert_eq!(checked.len(), written.len(), "one notice for each problem");
+        assert_eq!(text.matches("[keys] <unknown> in").count(), 2, "{text}");
+        for part in [
+            "[keys] bogus-name in ~/.talaria/config.toml: it is not a known action.",
+            "[keys] line_start in ~/.talaria/config.toml: key 2 is not a key Talaria understands; \
+             ignoring it.",
+            "[keys] line_start in ~/.talaria/config.toml: key 3 is not a key",
+            "[keys] model_details in ~/.talaria/config.toml has no usable key",
+            "[keys] model_scope in ~/.talaria/config.toml: key 1 is reserved for model picker",
+            "[keys] picker_rename in ~/.talaria/config.toml: key 1 is unreadable in the session \
+             picker; the default",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
     fn from_entries_reports_each_problem_once() {
         let (map, notices) = KeyMap::from_entries(&entries(&[
             ("bogus", &["x"]),
@@ -4352,9 +4484,8 @@ mod tests {
             ("word_right", &["ctrl+o"]),
             ("yank", &[]),
         ]));
-        let known = Action::ALL
-            .iter()
-            .map(|action| action.config_name())
+        let known = Binding::all()
+            .map(Binding::config_name)
             .collect::<Vec<_>>()
             .join(", ");
         let expected = [

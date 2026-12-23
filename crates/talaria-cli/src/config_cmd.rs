@@ -4,7 +4,8 @@ use std::path::Path;
 
 use clap::{Arg, ArgAction, ColorChoice, Command};
 use serde_json::{Value, json};
-use talaria_app::config::{FileProblem, LoadedConfig, SettingsSource};
+use talaria_app::config::{FileProblem, LoadState, SettingsSource};
+use talaria_tui::keys::KeyMap;
 
 use crate::startup_config;
 
@@ -87,7 +88,10 @@ pub fn run(args: &[String], home: Option<&Path>) -> u8 {
     };
 
     let loaded = startup_config::get_or_load(home);
-    let (status, exit, problem) = classify(&loaded);
+    // The application crate keeps `[keys]` as text, because only the key map knows the actions.
+    let mut notices = loaded.notices.clone();
+    notices.extend(KeyMap::check_entries(&loaded.config.keys));
+    let (status, exit, problem) = classify(&loaded.state, &notices);
     let source = match loaded.state.source {
         SettingsSource::Missing => "missing",
         SettingsSource::File => "file",
@@ -102,7 +106,7 @@ pub fn run(args: &[String], home: Option<&Path>) -> u8 {
             "format": "talaria.config_check.v1",
             "status": status,
             "exit": exit,
-            "notices": loaded.notices,
+            "notices": notices,
             "problem": problem,
             "last_good": { "present": present, "usable": usable, "age_seconds": age_seconds },
             "effective": {
@@ -115,7 +119,7 @@ pub fn run(args: &[String], home: Option<&Path>) -> u8 {
         println!("{report}");
     } else {
         println!("Talaria settings: {status}");
-        for notice in &loaded.notices {
+        for notice in &notices {
             println!("{}", crate::terminal_text(notice));
         }
         let backup = if usable {
@@ -137,8 +141,8 @@ pub fn run(args: &[String], home: Option<&Path>) -> u8 {
     exit
 }
 
-fn classify(loaded: &LoadedConfig) -> (&'static str, u8, Value) {
-    match &loaded.state.problem {
+fn classify(state: &LoadState, notices: &[String]) -> (&'static str, u8, Value) {
+    match &state.problem {
         Some(FileProblem::Unreadable) => ("unreadable", 2, json!({"kind": "unreadable"})),
         Some(FileProblem::Syntax { line, column }) => (
             "syntax_error",
@@ -148,8 +152,8 @@ fn classify(loaded: &LoadedConfig) -> (&'static str, u8, Value) {
         Some(FileProblem::InvalidPrivacyValue { .. }) => {
             ("notices", 1, json!({"kind": "invalid_privacy_value"}))
         }
-        None if loaded.state.source == SettingsSource::Missing => ("missing", 0, Value::Null),
-        None if !loaded.notices.is_empty() => ("notices", 1, Value::Null),
+        None if state.source == SettingsSource::Missing => ("missing", 0, Value::Null),
+        None if !notices.is_empty() => ("notices", 1, Value::Null),
         None => ("clean", 0, Value::Null),
     }
 }

@@ -44,8 +44,8 @@ fn toggle_action_turns_vim_on_and_off_and_keeps_every_default() {
     bogus.insert("bogus".to_string(), vec!["x".to_string()]);
     let (_map, notices) = KeyMap::from_entries(&bogus);
     assert!(
-        notices[0].ends_with("toggle_vim."),
-        "known actions end with toggle_vim: {}",
+        notices[0].contains(", toggle_vim, "),
+        "known actions include toggle_vim: {}",
         notices[0]
     );
 
