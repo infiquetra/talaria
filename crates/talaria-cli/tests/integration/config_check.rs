@@ -372,6 +372,110 @@ fn notices_do_not_echo_quoted_paths_or_notification_values() {
     check(home.path(), &["config", "check"], 1);
 }
 
+/// The settings of [`CLEAN`] with a `[keys]` table that holds `entries`.
+fn settings_with_keys(entries: &str) -> Vec<u8> {
+    [CLEAN, b"[keys]\n", entries.as_bytes()].concat()
+}
+
+/// The sentences about `[keys]` in both forms of the report, which must agree.
+fn key_notices(home: &Path) -> Vec<String> {
+    let result = report(home, "notices", 1);
+    assert_eq!(result.get("problem"), Some(&Value::Null));
+    let fields: Vec<&str> = result
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut expected = [
+        "format",
+        "status",
+        "exit",
+        "notices",
+        "problem",
+        "last_good",
+        "effective",
+    ];
+    expected.sort_unstable();
+    let mut sorted = fields.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, expected, "the v1 fields stay as they are");
+    let notices: Vec<String> = result["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|notice| notice.as_str().unwrap().to_owned())
+        .collect();
+    let text = check(home, &["config", "check"], 1);
+    assert!(text.starts_with("Talaria settings: notices\n"), "{text}");
+    for notice in &notices {
+        assert!(text.contains(notice.as_str()), "{notice}\n{text}");
+    }
+    notices
+}
+
+#[test]
+fn unknown_key_actions_are_notices_that_do_not_repeat_a_quoted_name() {
+    let settings = settings_with_keys("bogus_action = ['x']\n'/home/private-user' = ['x']\n");
+    let home = settings_home(Some(&settings), None);
+    let notices = key_notices(home.path());
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    for name in ["bogus_action", "<unknown>"] {
+        let start = format!(
+            "Ignoring [keys] {name} in ~/.talaria/config.toml: it is not a known action. Known \
+             actions: "
+        );
+        assert!(
+            notices.iter().any(|notice| notice.starts_with(&start)),
+            "{name}: {notices:?}"
+        );
+    }
+    for name in ["submit", "model_picker", "settings_page_up"] {
+        assert!(notices[0].contains(name), "{name}: {}", notices[0]);
+    }
+}
+
+#[test]
+fn unusable_key_chords_are_notices_that_do_not_repeat_the_value() {
+    let settings = settings_with_keys("submit = ['private-value', 'private-value+a']\n");
+    let home = settings_home(Some(&settings), None);
+    assert_eq!(
+        key_notices(home.path()),
+        [
+            "[keys] submit in ~/.talaria/config.toml: key 1 is not a key Talaria understands; \
+             ignoring it.",
+            "[keys] submit in ~/.talaria/config.toml: key 2 is not a key Talaria understands; \
+             ignoring it.",
+            "[keys] submit in ~/.talaria/config.toml has no usable key; using the default (Enter).",
+        ]
+    );
+}
+
+#[test]
+fn valid_key_bindings_stay_clean() {
+    let settings = settings_with_keys("attention_next = ['f12']\nmodel_details = ['f2']\n");
+    let home = settings_home(Some(&settings), None);
+    report(home.path(), "clean", 0);
+    let text = check(home.path(), &["config", "check"], 0);
+    assert!(text.starts_with("Talaria settings: clean\n"), "{text}");
+}
+
+#[test]
+fn key_notices_from_a_backup_do_not_hide_a_syntax_error() {
+    let backup = settings_with_keys("bogus_action = ['x']\n");
+    let home = settings_home(Some(BROKEN), Some(&backup));
+    let out = check(home.path(), &["config", "check", "--json"], 2);
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["status"], "syntax_error");
+    assert_eq!(result["exit"], 2);
+    assert_eq!(result["effective"]["source"], "last_good");
+    assert!(
+        result["notices"]
+            .to_string()
+            .contains("[keys] bogus_action")
+    );
+}
+
 #[test]
 fn symbolic_link_is_not_a_recovery_source() {
     let home = settings_home(Some(BROKEN), None);

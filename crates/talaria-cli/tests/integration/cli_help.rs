@@ -227,6 +227,42 @@ fn top_level_help_lists_every_group_with_its_description() {
 }
 
 #[test]
+fn top_level_help_lists_the_print_exit_codes_the_reference_documents() {
+    let home = tempfile::tempdir().expect("home");
+    let output = talaria(home.path(), &["--help"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let help = stdout(&output);
+    let exits = help
+        .split_once("Print exits: ")
+        .and_then(|(_, rest)| rest.split_once('.'))
+        .expect("a sentence of print exits")
+        .0
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        exits.contains("141 output pipe closed with stream-json"),
+        "{exits}"
+    );
+    let codes = |cells: &mut dyn Iterator<Item = &str>| -> std::collections::BTreeSet<u8> {
+        cells
+            .map(|cell| cell.trim().parse().expect("a code"))
+            .collect()
+    };
+    let listed = codes(
+        &mut exits
+            .split(", ")
+            .map(|exit| exit.split_once(' ').expect("a code and its meaning").0),
+    );
+    let reference = include_str!("../../../../docs/formats/exit-codes.md");
+    let documented = codes(&mut reference.lines().filter_map(|line| {
+        let mut cells = line.strip_prefix('|')?.split('|').map(str::trim);
+        matches!(cells.next()?, "`print`" | "`stream`").then(|| cells.next())?
+    }));
+    assert_eq!(listed, documented);
+}
+
+#[test]
 fn every_group_answers_help_and_h_with_exit_0() {
     let home = tempfile::tempdir().expect("home");
     for group in GROUPS {

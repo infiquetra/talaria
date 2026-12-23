@@ -3540,7 +3540,11 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-    use super::{Action, CompletionAction, Key, KeyChord, KeyContext, KeyMap, ModelAction};
+    use super::{
+        Action, Binding, CAP_BINDINGS, CONFIGURE_BINDINGS, CONNECTORS_BINDINGS, CRON_BINDINGS,
+        CompletionAction, Key, KeyChord, KeyContext, KeyMap, MEMORY_BINDINGS, MODEL_ROLES_BINDINGS,
+        ModelAction, ROUTE_PICKER_BINDINGS, SETTINGS_BINDINGS,
+    };
 
     fn parse(text: &str) -> Result<KeyChord, String> {
         KeyChord::parse(text, KeyContext::Composer)
@@ -4341,6 +4345,41 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_action_notice_lists_every_accepted_name() {
+        let (_, notices) = KeyMap::from_entries(&entries(&[("bogus", &["x"])]));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let listed: Vec<&str> = notices[0]
+            .split_once("Known actions: ")
+            .and_then(|(_, list)| list.strip_suffix('.'))
+            .expect("a list of names")
+            .split(", ")
+            .collect();
+        for name in &listed {
+            assert!(Binding::from_config_name(name).is_some(), "{name}");
+        }
+        let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!((listed.len(), distinct.len()), (386, 386));
+        for action in Action::ALL {
+            assert!(distinct.contains(action.config_name()), "{action:?}");
+        }
+        for action in ModelAction::ALL {
+            assert!(distinct.contains(action.config_name()), "{action:?}");
+        }
+        for name in [
+            SETTINGS_BINDINGS[0].1,
+            MODEL_ROLES_BINDINGS[0].1,
+            ROUTE_PICKER_BINDINGS[0].1,
+            CAP_BINDINGS[0].1,
+            MEMORY_BINDINGS[0].1,
+            CRON_BINDINGS[0].1,
+            CONNECTORS_BINDINGS[0].1,
+            CONFIGURE_BINDINGS[0].1,
+        ] {
+            assert!(distinct.contains(name), "{name}");
+        }
+    }
+
+    #[test]
     fn from_entries_reports_each_problem_once() {
         let (map, notices) = KeyMap::from_entries(&entries(&[
             ("bogus", &["x"]),
@@ -4352,9 +4391,8 @@ mod tests {
             ("word_right", &["ctrl+o"]),
             ("yank", &[]),
         ]));
-        let known = Action::ALL
-            .iter()
-            .map(|action| action.config_name())
+        let known = Binding::all()
+            .map(Binding::config_name)
             .collect::<Vec<_>>()
             .join(", ");
         let expected = [
