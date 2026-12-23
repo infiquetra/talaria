@@ -713,7 +713,9 @@ presses within 2 seconds exit. The `completion_*` keys apply only while a list i
 inside pasted text is kept. `toggle_tasks` shows the task checklist; `attach_clipboard_image`
 attaches the clipboard's image. `attention_next` (Alt+A) starts a triage pass through waiting
 background requests, oldest first. `workflow_view` (Alt+W) opens the latest workflow run this window saw
-start after a Hyper-routed prompt in the foreground session, or the run list when it saw none. The model picker keys are not in the block: `model_picker` Alt+P,
+start after a Hyper-routed prompt in the foreground session, or the run list when it saw none. The block
+leaves out 31 action names. 22 of them are only in [keybindings](keybindings.md), such as `focus_help`
+and the keys of the workflow run view. The other 9 are the model picker keys: `model_picker` Alt+P,
 `effort_down` and `effort_up` Left and Right, `model_scope` Ctrl+G (also new sessions),
 `model_favourite` Ctrl+F, `model_refresh` Ctrl+R, `model_chips_next` Tab,
 `model_chips_prev` Shift+Tab, and `model_details` F2 or Ctrl+E. The chips change the list view
@@ -1094,13 +1096,25 @@ See [agent exit codes](formats/exit-codes.md) for probe and configuration failur
 
 ## Configuration tables
 
-The default block above is authoritative. Invalid values use the documented default and produce a notice; the application continues to start.
+The default block above is authoritative for the settings it shows. It does not show every key action; the next section says where the others are. Invalid values use the documented default and produce a notice; the application continues to start.
 
 ### `keys`
 
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
+
+`[keys]` accepts 386 action names. The default block holds 355 of them: 354 set to their default
+keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 140 names that
+belong to a single screen, such as the settings screen or the scheduled jobs screen.
+
+The block leaves out the other 31:
+
+- 9 model picker names. The [Keys](#keys) section names each one with its default keys.
+- 22 names that only [keybindings](keybindings.md) lists.
+
+[Keybindings](keybindings.md) lists 237 names, with what each one does. It leaves out the model
+picker names and the single-screen names, so the two pages together cover all 386.
 
 ### `editor`
 
