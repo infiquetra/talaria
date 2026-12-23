@@ -502,7 +502,7 @@ impl EnsureError {
 fn exit_next_step(code: i32, reason: Option<&str>) -> &'static str {
     match code {
         2 => "Talaria called Hermes incorrectly. Report a bug.",
-        3 => "Update Hermes to v0.22.3 or later and restart its gateway.",
+        3 => "Update Hermes to v0.23.0 or later and restart its gateway.",
         4 => match reason {
             Some("profile_mismatch") => {
                 "The gateway does not serve this Hermes home; check HERMES_HOME and run `hermes gateway status`."
@@ -607,7 +607,7 @@ impl DiscoveryError {
             Self::ControlRefused { .. } | Self::InvalidApiOrigin => {
                 "Check `hermes gateway status`."
             }
-            Self::Incompatible => "Update Hermes to v0.22.3 or later and restart its gateway.",
+            Self::Incompatible => "Update Hermes to v0.23.0 or later and restart its gateway.",
             Self::NotReady { state, .. } => match state {
                 ReportedState::Starting => "Wait a few seconds and try again.",
                 ReportedState::Draining => {

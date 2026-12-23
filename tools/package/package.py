@@ -495,7 +495,7 @@ def formula(version, sums_path, base_url=None):
         '    (man1/"talaria.1").write Utils.safe_popen_read(bin/"talaria", "completions", "man")\n'
         '  end\n\n'
         '  def caveats\n    <<~EOS\n'
-        '      Talaria needs a running Hermes gateway, v0.22.3 or newer.\n'
+        '      Talaria needs a running Hermes gateway, v0.23.0 or newer.\n'
         '      Run `talaria doctor` to check the connection and versions.\n'
         '    EOS\n  end\n\n'
         '  test do\n'

@@ -301,6 +301,22 @@ mod identify_parsing {
         }
     }
 
+    #[test]
+    fn incompatible_gateway_next_step_names_the_supported_floor() {
+        let home = Home::new();
+        let canonical = home.canonical();
+        let mut old = ready_identify(&canonical, "http://127.0.0.1:43521");
+        old["runtime_protocol"] = json!(2);
+        let Err(err) = Endpoint::from_identify(&old, Path::new(&canonical)) else {
+            panic!("an unknown runtime protocol was accepted");
+        };
+        assert!(matches!(err, DiscoveryError::Incompatible), "wrong error");
+        assert_eq!(
+            err.next_step(),
+            "Update Hermes to v0.23.0 or later and restart its gateway."
+        );
+    }
+
     #[tokio::test]
     async fn from_identify_rejects_bad_replies() {
         let home = Home::new();
@@ -1138,7 +1154,7 @@ mod ensure {
     fn step_for(code: i32, reason: Option<&str>) -> &'static str {
         match code {
             2 => "Talaria called Hermes incorrectly. Report a bug.",
-            3 => "Update Hermes to v0.22.3 or later and restart its gateway.",
+            3 => "Update Hermes to v0.23.0 or later and restart its gateway.",
             4 => match reason {
                 Some("profile_mismatch") => {
                     "The gateway does not serve this Hermes home; check HERMES_HOME and run `hermes gateway status`."

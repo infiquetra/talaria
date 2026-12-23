@@ -33,7 +33,7 @@ class Talaria < Formula
 
   def caveats
     <<~EOS
-      Talaria needs a running Hermes gateway, v0.22.3 or newer.
+      Talaria needs a running Hermes gateway, v0.23.0 or newer.
       Run `talaria doctor` to check the connection and versions.
     EOS
   end
