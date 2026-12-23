@@ -115,11 +115,12 @@ pub struct Usage {
     pub context_max: Option<i64>,
     /// Nested `context_percent`.
     pub context_percent: Option<f64>,
-    /// Nested `cache_hit_pct`.
+    /// Nested `cache_hit_pct`. A whole `session.usage` reading without one clears it.
     pub cache_hit_pct: Option<f64>,
-    /// Nested `cache_read`, or top-level `cache_read_tokens` while this is empty.
+    /// Nested `cache_read`, or top-level `cache_read_tokens` of a whole `session.usage` reading,
+    /// which replaces this each time and clears it when absent.
     pub cache_read: Option<i64>,
-    /// Nested `cache_write`, or top-level `cache_write_tokens` while this is empty.
+    /// Nested `cache_write`, or top-level `cache_write_tokens` by the same rule.
     pub cache_write: Option<i64>,
     /// Nested `compressions`, or top-level `compression_count` while this is empty.
     pub compressions: Option<i64>,

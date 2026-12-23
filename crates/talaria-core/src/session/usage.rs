@@ -1,8 +1,14 @@
 //! Field-by-field usage merge. Absent and null leave the stored value. Zero is a reading.
-//! A top-level counter fills a field only while that field is still empty, and only for the
-//! four names the nested view does not always carry: `cache_read`, `cache_write`,
-//! `compressions` and `context_max`. The top-level `last_turn_tokens` is the one per-turn
-//! figure: the nested view has none, so each frame that carries it replaces it.
+//! A top-level counter fills a field only while that field is still empty. The top-level
+//! `last_turn_tokens` is the one per-turn figure: the nested view has none, so each frame that
+//! carries it replaces it.
+//!
+//! The cache figures follow a whole `session.usage` reading, one with a nested view. Hermes sends
+//! the counts of cache reads and writes only at the top level, so there `cache_read_tokens` and
+//! `cache_write_tokens` replace the stored counts, zero included, and a reading without one clears
+//! it. A nested `cache_read` or `cache_write` wins over the top level in every event. The hit
+//! percentage is nested, and Hermes leaves it out while there are no cache reads, so a whole
+//! reading without it clears it. A partial frame and `message.complete` never clear any of them.
 //!
 //! Four fields follow their own rules. Top-level `fallback_model` is replaced whenever the key is
 //! present, so `null` restores the configured model. `plan_gauge` is decoded with the contract's
@@ -101,11 +107,8 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
     merge!(calls, as_i64);
     merge!(context_used, as_i64);
     merge!(context_max, as_i64);
-    merge!(cache_read, as_i64);
-    merge!(cache_write, as_i64);
     merge!(compressions, as_i64);
     merge!(context_percent, as_f64);
-    merge!(cache_hit_pct, as_f64);
     merge!(cost_usd, as_f64);
     alias!(input, "input_tokens");
     alias!(output, "output_tokens");
@@ -115,8 +118,6 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
     alias!(total, "total_tokens");
     alias!(calls, "api_calls");
     alias!(context_max, "context_length");
-    alias!(cache_read, "cache_read_tokens");
-    alias!(cache_write, "cache_write_tokens");
     alias!(compressions, "compression_count");
     if include_top_level && let Some(value) = payload["last_turn_tokens"].as_i64() {
         usage.last_turn_tokens = Some(value);
@@ -131,6 +132,7 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
     }
+    merge_cache(usage, payload, include_top_level);
     merge_plan_gauge(usage, payload, include_top_level);
     if let Some(value) = nested["cache_warm_until"].as_f64().or_else(|| {
         include_top_level
@@ -144,6 +146,28 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
             .as_str()
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
+    }
+}
+
+/// A cache figure in the nested view replaces the stored one. In `session.usage` with a nested
+/// view, a count the nested view lacks comes from the top level, and a figure found in neither
+/// place is cleared. A partial frame and `message.complete` never clear one.
+fn merge_cache(usage: &mut Usage, payload: &Value, include_top_level: bool) {
+    let nested = &payload["usage"];
+    let whole = include_top_level && nested.is_object();
+    for (stored, name, top_level_name) in [
+        (&mut usage.cache_read, "cache_read", "cache_read_tokens"),
+        (&mut usage.cache_write, "cache_write", "cache_write_tokens"),
+    ] {
+        if let Some(count) = nested[name].as_i64() {
+            *stored = Some(count);
+        } else if whole {
+            *stored = payload[top_level_name].as_i64();
+        }
+    }
+    let percent = nested["cache_hit_pct"].as_f64();
+    if whole || percent.is_some() {
+        usage.cache_hit_pct = percent;
     }
 }
 
@@ -187,22 +211,172 @@ mod tests {
         assert_eq!(usage.model, None);
     }
 
+    /// The stored cache read count, cache write count and hit percentage.
+    fn cache(usage: &Usage) -> (Option<i64>, Option<i64>, Option<f64>) {
+        (usage.cache_read, usage.cache_write, usage.cache_hit_pct)
+    }
+
+    fn cached(read: i64, write: i64, pct: f64) -> Usage {
+        Usage {
+            cache_read: Some(read),
+            cache_write: Some(write),
+            cache_hit_pct: Some(pct),
+            ..Usage::default()
+        }
+    }
+
     #[test]
-    fn top_level_cache_read_fills_only_while_empty() {
+    fn nested_cache_counts_win_field_by_field_in_every_event() {
+        // `message.complete`: only the nested view is read.
+        let mut usage = cached(1, 2, 3.0);
+        merge_usage(
+            &mut usage,
+            &json!({"usage": {"cache_read": 40}, "cache_read_tokens": 9, "cache_write_tokens": 9}),
+            false,
+        );
+        assert_eq!(cache(&usage), (Some(40), Some(2), Some(3.0)));
+        merge_usage(&mut usage, &json!({"usage": {"cache_write": 0}}), false);
+        assert_eq!(cache(&usage), (Some(40), Some(0), Some(3.0)));
+
+        // `session.usage`: the field the nested view lacks comes from the top level.
+        merge_usage(
+            &mut usage,
+            &json!({
+                "usage": {"cache_read": 50, "cache_hit_pct": 60},
+                "cache_read_tokens": 9,
+                "cache_write_tokens": 7
+            }),
+            true,
+        );
+        assert_eq!(cache(&usage), (Some(50), Some(7), Some(60.0)));
+        merge_usage(
+            &mut usage,
+            &json!({
+                "usage": {"cache_write": 8, "cache_hit_pct": 61},
+                "cache_read_tokens": 51,
+                "cache_write_tokens": 9
+            }),
+            true,
+        );
+        assert_eq!(cache(&usage), (Some(51), Some(8), Some(61.0)));
+    }
+
+    #[test]
+    fn a_whole_reading_refreshes_the_cache_figures_each_turn() {
+        let mut usage = Usage::default();
+        for (read, write, pct) in [(3_207, 12, 41.5), (283_212, 90, 97.25), (0, 0, 0.0)] {
+            merge_usage(
+                &mut usage,
+                &json!({
+                    "usage": {"model": "m", "input": 1, "cache_hit_pct": pct},
+                    "cache_read_tokens": read,
+                    "cache_write_tokens": write
+                }),
+                true,
+            );
+            assert_eq!(cache(&usage), (Some(read), Some(write), Some(pct)));
+        }
+    }
+
+    #[test]
+    fn a_whole_reading_without_cache_figures_clears_them() {
+        for payload in [
+            json!({"usage": {"model": "m"}}),
+            json!({
+                "usage": {"model": "m", "cache_read": null, "cache_hit_pct": null},
+                "cache_read_tokens": null,
+                "cache_write_tokens": null
+            }),
+        ] {
+            let mut usage = cached(7, 8, 9.5);
+            merge_usage(&mut usage, &payload, true);
+            assert_eq!(cache(&usage), (None, None, None), "{payload}");
+        }
+        for bad in [json!("7"), json!(true), json!([7]), json!({"n": 7})] {
+            let mut usage = cached(7, 8, 9.5);
+            merge_usage(
+                &mut usage,
+                &json!({
+                    "usage": {"model": "m", "cache_hit_pct": bad},
+                    "cache_read_tokens": bad,
+                    "cache_write_tokens": bad
+                }),
+                true,
+            );
+            assert_eq!(cache(&usage), (None, None, None), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_turn_end_or_a_frame_without_the_nested_view_keeps_the_cache_figures() {
+        let top_level = json!({"cache_read_tokens": 1, "cache_write_tokens": 1});
+        for (payload, include_top_level) in [
+            // `message.complete` has no top level to read, so its silence means nothing.
+            (json!({"usage": {"model": "m", "input": 2}}), false),
+            (
+                json!({"usage": {"model": "m"}, "cache_read_tokens": 1, "cache_write_tokens": 1}),
+                false,
+            ),
+            // Hermes's cold-cache frame carries only the cache time.
+            (json!({"prompt_cache_warm_until": 0.0}), true),
+            (top_level.clone(), true),
+            (json!({"usage": null, "cache_read_tokens": 1}), true),
+        ] {
+            let mut usage = cached(7, 8, 9.5);
+            merge_usage(&mut usage, &payload, include_top_level);
+            assert_eq!(
+                cache(&usage),
+                (Some(7), Some(8), Some(9.5)),
+                "{payload} {include_top_level}"
+            );
+        }
+
+        let mut empty = Usage::default();
+        merge_usage(&mut empty, &top_level, true);
+        assert_eq!(cache(&empty), (None, None, None), "no nested view to trust");
+
+        // A valid nested percentage still replaces the stored one at a turn's end.
+        let mut usage = cached(7, 8, 9.5);
+        merge_usage(
+            &mut usage,
+            &json!({"usage": {"cache_hit_pct": 12.75}}),
+            false,
+        );
+        assert_eq!(cache(&usage), (Some(7), Some(8), Some(12.75)));
+    }
+
+    #[test]
+    fn other_top_level_counters_fill_only_while_empty() {
+        let counters = |usage: &Usage| {
+            (
+                usage.input,
+                usage.output,
+                usage.compressions,
+                usage.context_max,
+            )
+        };
         let mut usage = Usage::default();
         merge_usage(
             &mut usage,
-            &json!({"usage": {"model": "m", "input": 1}, "cache_read_tokens": 7}),
+            &json!({
+                "input_tokens": 1, "output_tokens": 2,
+                "compression_count": 3, "context_length": 4
+            }),
             true,
         );
-        assert_eq!(usage.cache_read, Some(7));
+        assert_eq!(counters(&usage), (Some(1), Some(2), Some(3), Some(4)));
         merge_usage(
             &mut usage,
-            &json!({"usage": {"model": "m", "input": 2}, "cache_read_tokens": 1}),
+            &json!({
+                "usage": {"model": "m"},
+                "input_tokens": 10, "output_tokens": 20,
+                "compression_count": 30, "context_length": 40
+            }),
             true,
         );
-        assert_eq!(usage.cache_read, Some(7));
-        assert_eq!(usage.input, Some(2));
+        assert_eq!(counters(&usage), (Some(1), Some(2), Some(3), Some(4)));
+        merge_usage(&mut usage, &json!({"usage": {"model": "m"}}), true);
+        assert_eq!(counters(&usage), (Some(1), Some(2), Some(3), Some(4)));
     }
 
     #[test]
