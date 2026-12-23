@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use talaria_tui::keys::{Action, KeyContext, KeyMap};
+use talaria_tui::keys::{Action, KeyContext, KeyMap, ModelAction};
 
 const GUIDE: &str = "docs/guide.md";
 const KEYS: &str = "docs/keybindings.md";
@@ -18,6 +18,10 @@ const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
 const PRINT_GUIDE: &str = "docs/print-mode-in-scripts.md";
 const COMPARISON: &str = "docs/coming-from-other-agents.md";
 const SUMMARY: &str = "docs/SUMMARY.md";
+const STATUS_LINE: &str = "docs/formats/status-line.md";
+const CONTRACT_ADR: &str = "platform-specs/04-architecture/adrs/0008-protocol-types-are-generated-from-the-hermes-contract.md";
+/// The JSON Schema of the 0.6.x theme files. Talaria 1.0 themes are TOML files.
+const RETIRED_THEME_SCHEMA: &str = "formats/stored-theme.schema.json";
 const INTERNAL: [&str; 7] = [
     "handoff",
     "engineering-journal",
@@ -463,6 +467,151 @@ fn corrected_records_match_the_code() {
     for (text, needle) in absent {
         assert!(!text.contains(needle), "{needle}");
     }
+}
+
+/// `text` with every run of white space as one space, so that a sentence matches however its
+/// lines are wrapped.
+fn unwrapped(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn retired_stored_theme_schema_is_gone_and_unlinked() {
+    let root = root();
+    let schema = root.join("docs").join(RETIRED_THEME_SCHEMA);
+    assert!(!schema.exists(), "{RETIRED_THEME_SCHEMA} describes 0.6.x");
+    for page in [
+        "README.md",
+        "llms.txt",
+        "docs/00-index.md",
+        "docs/themes.md",
+        "docs/theme-tokens.md",
+        MIGRATION,
+        SUMMARY,
+    ] {
+        assert!(!read(&root, page).contains("stored-theme"), "{page}");
+    }
+}
+
+#[test]
+fn status_line_page_names_version_3_as_the_next_bump() {
+    let page = read(&root(), STATUS_LINE);
+    assert!(
+        page.lines().any(|line| line == "Version: 2"),
+        "{STATUS_LINE} stays at version 2"
+    );
+    let text = unwrapped(&page);
+    for sentence in [
+        "do not change without a `version: 3` bump",
+        "Accept `version` 2 or higher and ignore fields you do not know",
+    ] {
+        assert!(text.contains(sentence), "{STATUS_LINE}: {sentence}");
+    }
+    assert!(
+        !text.contains("without a `version: 2` bump"),
+        "{STATUS_LINE} is at version 2 already"
+    );
+}
+
+#[test]
+fn contract_decision_keeps_its_history_and_amends_clauses_1_and_4() {
+    let adr = read(&root(), CONTRACT_ADR);
+    let (decision, amendment) = adr
+        .split_once("\n## Amendment, 2026-12-23")
+        .unwrap_or_else(|| panic!("{CONTRACT_ADR}: missing amendment"));
+    let decision = unwrapped(decision);
+    for original in [
+        "Accepted: 2026-10-23",
+        "1. Talaria pins a Hermes release (the stable channel) and vendors that release's \
+         contract file. The pin is v0.22.3 or later:",
+        "4. A scheduled CI job regenerates against the newest Hermes stable release and fails on \
+         breaking changes; bumping the pin is an ordinary pull request.",
+    ] {
+        assert!(decision.contains(original), "{CONTRACT_ADR}: {original}");
+    }
+    let amendment = unwrapped(amendment);
+    for statement in [
+        "**Clause 1",
+        "Talaria does not pin Hermes",
+        "The oldest supported release is v0.23.0",
+        "**Clause 4",
+        "The weekly drift job reports a change and does not fail",
+    ] {
+        assert!(amendment.contains(statement), "{CONTRACT_ADR}: {statement}");
+    }
+}
+
+#[test]
+fn configuration_guide_counts_the_key_actions_it_lists_and_leaves_out() {
+    let root = root();
+    let guide = read(&root, CONFIG);
+    let keybindings = read(&root, KEYS);
+    let blocks: Vec<&str> = guide
+        .split("```toml\n")
+        .skip(1)
+        .map(|rest| rest.split_once("\n```").expect("closed block").0)
+        .collect();
+    assert_eq!(blocks.len(), 1, "{CONFIG} has one toml block");
+    let keys = blocks[0].split_once("[keys]\n").expect("a keys table").1;
+    let keys = keys.split("\n[").next().unwrap();
+    let names = |lines: &mut dyn Iterator<Item = &str>| -> BTreeSet<String> {
+        lines
+            .filter_map(|line| line.split_once(" = "))
+            .map(|(name, _)| name.trim().to_owned())
+            .collect()
+    };
+    let active = names(&mut keys.lines().filter(|line| !line.starts_with('#')));
+    let commented = names(&mut keys.lines().filter_map(|line| line.strip_prefix('#')));
+    let inline: BTreeSet<String> = active.union(&commented).cloned().collect();
+    let actions: BTreeSet<String> = Action::ALL
+        .iter()
+        .map(|action| action.config_name().to_owned())
+        .collect();
+    let model: BTreeSet<String> = ModelAction::ALL
+        .iter()
+        .map(|action| action.config_name().to_owned())
+        .collect();
+    let single_screen = inline.difference(&actions).count();
+    let elsewhere: Vec<&String> = actions.difference(&inline).collect();
+    assert!(inline.is_disjoint(&model), "the model picker names moved");
+    for name in &model {
+        assert!(guide.contains(&format!("`{name}`")), "{CONFIG}: {name}");
+    }
+    for name in &actions {
+        assert!(keybindings.contains(&format!("`{name}`")), "{KEYS}: {name}");
+    }
+
+    let total = actions.len() + model.len() + single_screen;
+    let text = unwrapped(&guide);
+    for sentence in [
+        format!("`[keys]` accepts {total} action names"),
+        format!(
+            "The default block holds {} of them: {} set to their default keys and {} as a comment",
+            inline.len(),
+            active.len(),
+            commented.len()
+        ),
+        format!("all {single_screen} names that belong to a single screen"),
+        format!("{} model picker names", model.len()),
+        format!(
+            "{} names that only [keybindings](keybindings.md) lists",
+            elsewhere.len()
+        ),
+        format!(
+            "[Keybindings](keybindings.md) lists {} names",
+            actions.len()
+        ),
+    ] {
+        assert!(text.contains(&sentence), "{CONFIG}: {sentence}");
+    }
+    assert_eq!(
+        (total, inline.len(), active.len(), commented.len()),
+        (386, 355, 354, 1)
+    );
+    assert_eq!(
+        (model.len(), elsewhere.len(), single_screen, actions.len()),
+        (9, 22, 140, 237)
+    );
 }
 
 #[test]
@@ -1016,7 +1165,10 @@ fn docs_site_rendered_pages_resolve() {
             "missing {image:?}"
         );
     }
-    assert!(site.join("formats/stored-theme.schema.json").is_file());
+    assert!(
+        !site.join(RETIRED_THEME_SCHEMA).exists(),
+        "the site still publishes {RETIRED_THEME_SCHEMA}"
+    );
     for (page, target) in [
         (
             "remote-gateways.html",

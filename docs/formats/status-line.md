@@ -8,7 +8,11 @@ Talaria can run an operator-supplied external command on an interval and show it
 status region — the same idea as a shell prompt's `git`/Kubernetes-context integration, applied to
 a Talaria session. This file is the contract for anyone writing that command. It is frozen (KTD5):
 the field set, the process behavior, and the environment rules below do not change without a
-`version: 2` bump.
+`version: 3` bump.
+
+Accept `version` 2 or higher and ignore fields you do not know in the document your command reads. A
+later version adds fields and keeps these, so a command written that way keeps working when Talaria
+is updated.
 
 ## Configuring a command
 

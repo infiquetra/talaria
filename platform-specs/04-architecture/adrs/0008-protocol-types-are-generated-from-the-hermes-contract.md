@@ -48,3 +48,21 @@ run unmodified outside the Hermes repository.
 
 - Hermes publishes a versioned client package or a stability promise for third-party clients.
 - The generator cannot keep up with contract churn (repeated new failure classes after preprocessing).
+
+## Amendment, 2026-12-23: Talaria records a tested release and does not pin one
+
+The text above stays as it was accepted on 2026-10-23. Two clauses of the decision no longer
+describe Talaria. The decisions of 2026-11-11 (Hermes v0.23.0 or later) and 2026-11-22 (Talaria does
+not pin Hermes) in the [engineering journal](../../../docs/engineering-journal/DECISIONS.md)
+replaced them. This amendment changes no other clause.
+
+- **Clause 1, the pin and its v0.22.3 minimum.** Talaria does not pin Hermes. It vendors the
+  contract file of one release, and `crates/hermes-contract/PINNED` records which one: the release
+  the types were generated from and tested against. Nothing at run time requires the gateway to
+  match it. The oldest supported release is v0.23.0 (`OLDEST_SUPPORTED` in
+  `crates/hermes-contract/src/pinned.rs`). An older gateway gets a warning and is never refused for
+  its age. A newer one gets no warning.
+- **Clause 4, the scheduled job that fails.** The weekly drift job reports a change and does not
+  fail. It still compares against the newest stable Hermes release, and its report step has
+  `continue-on-error: true` (`contract-drift` in `.github/workflows/contract.yml`). Moving the
+  record to a newer release is still an ordinary pull request.
