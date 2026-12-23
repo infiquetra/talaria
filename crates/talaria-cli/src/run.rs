@@ -9691,15 +9691,15 @@ fn show_connecting_footer(
 #[cfg(test)]
 mod tests {
     use super::{
-        CellLines, FlightInput, LocalZone, TuiScreen, ZonedTime, apply_editor_result,
-        attachment_key, composer_key_actions, confirmation_key, flight_paste_input, palette_submit,
-        paste_actions, paste_started_with_space, picker_key, preview_text, recall_draft,
-        record_composer_outcome, record_ran_line, reported_snapshot, should_record_submission,
-        status_inputs, sync_reported_draft, tool_cells,
+        CellLines, FlightInput, LocalZone, StatusDocument, TuiScreen, ZonedTime,
+        apply_editor_result, attachment_key, composer_key_actions, confirmation_key,
+        flight_paste_input, palette_submit, paste_actions, paste_started_with_space, picker_key,
+        preview_text, recall_draft, record_composer_outcome, record_ran_line, reported_snapshot,
+        should_record_submission, status_inputs, sync_reported_draft, tool_cells,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::json;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::time::{Duration, Instant};
     use talaria_app::app::AttachmentView;
     use talaria_app::app::{AppMessage, AppState, UserAction, update};
@@ -10645,6 +10645,64 @@ mod tests {
         let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
         assert_eq!(inputs.subagents_active, 9);
         assert_eq!(inputs.subagents_terminal, 0);
+    }
+
+    /// The document an external status command would read for `state`.
+    fn status_document(state: &AppState) -> serde_json::Value {
+        let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
+        let document = StatusDocument::from_inputs(&inputs).expect("a session is open");
+        serde_json::from_slice(&document.encode()).expect("the document is JSON")
+    }
+
+    #[test]
+    fn status_command_gets_the_usage_counts_once_both_are_known() {
+        let mut state = opened_fixture(|_| {});
+        apply_usage(
+            &mut state,
+            7,
+            json!({"usage": {"input": 1_200, "output": 34}}),
+        );
+        let document = status_document(&state);
+        assert_eq!(
+            document["usage"],
+            json!({"input_tokens": 1_200, "output_tokens": 34})
+        );
+        assert_eq!(document["version"], 2);
+        let fields: BTreeSet<&str> = document
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            fields,
+            BTreeSet::from(talaria_tui::status::DOCUMENT_FIELDS),
+            "version 2 keeps its nine fields"
+        );
+
+        // Zero is a reading, and a later turn replaces the counts.
+        apply_usage(&mut state, 8, json!({"usage": {"input": 0, "output": 0}}));
+        assert_eq!(
+            status_document(&state)["usage"],
+            json!({"input_tokens": 0, "output_tokens": 0})
+        );
+    }
+
+    #[test]
+    fn status_command_gets_null_usage_while_a_count_is_absent_or_negative() {
+        for (usage, why) in [
+            (json!({}), "neither count"),
+            (json!({"input": 5}), "no output count"),
+            (json!({"output": 5}), "no input count"),
+            (json!({"input": -1, "output": 5}), "negative input"),
+            (json!({"input": 5, "output": -1}), "negative output"),
+        ] {
+            let mut state = opened_fixture(|_| {});
+            apply_usage(&mut state, 7, json!({"usage": usage}));
+            let document = status_document(&state);
+            assert!(document["usage"].is_null(), "{why}: {document}");
+            assert_eq!(document["version"], 2, "{why}");
+        }
     }
 
     #[test]
