@@ -13,6 +13,19 @@ queued the event. An event from another thread could take the next number and be
 correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
 
 **Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+## 2026-12-24 — A command sent before a frame can still be handled after it
+
+**Evidence.** `a_gap_right_after_tracking_is_raised` in
+`crates/hermes-client/tests/integration/reconnect.rs` failed 10 times out of 10 before the change. In CI
+and under load it showed as `Hermes never read session.resume request 0` in the ACP bridge tests.
+
+**Mechanism.** The link task waits on its command channel and its socket in one `tokio::select!`, which
+picks at random when both are ready. The consumer sent `Track`, then told its editor the session was
+open, and the gateway reported a replay gap at once. Half of the time the link took the frame first,
+found no such session and passed the gap on as an ordinary event, so nothing resynced the session.
+
+**Generalizable rule.** When one task reads commands and the traffic those commands cause, apply every
+waiting command before each frame; `select!` gives no order between channels.
 
 ## 2026-12-22 — Draining a job queue is not the same as running one job
 
