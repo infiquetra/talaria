@@ -14,8 +14,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
-use talaria_app::hivecode_plan::{GraphRow, PlanGraph, View};
-use talaria_core::text::sanitize;
+use talaria_app::hivecode_plan::{PlanGraph, View};
+use talaria_core::{text::sanitize, work_map::Row};
 use talaria_workflow::hivecode_plan::HivecodePlan;
 use unicode_width::UnicodeWidthStr;
 
@@ -70,7 +70,7 @@ impl Layout {
         }
     }
 
-    pub(super) fn map<'a>(&self, graph: &'a PlanGraph) -> Map<'a, GraphRow> {
+    pub(super) fn map<'a>(&self, graph: &'a PlanGraph) -> Map<'a, Row> {
         let mut ancestors = Vec::new();
         let rows = graph.rows().iter().enumerate().map(|(index, row)| {
             ancestors.truncate(row.depth);
@@ -121,26 +121,20 @@ pub(super) fn draw(
     let selected = graph.selected();
     layout.map(graph).draw_tree(
         |index, row| {
-            let (label, status, accent) = if row.page == 0 {
-                (
-                    plan.name.clone(),
-                    format!("{} assignments", plan.nodes.len()),
-                    theme.normal,
-                )
+            let piece = graph.piece(row);
+            let (status, accent) = if row.piece == 0 {
+                (piece.state.clone(), theme.normal)
+            } else if row.is_reference {
+                ("↗ Reference".into(), cards.reference)
+            } else if piece.parents.len() > 1 {
+                (format!("⋈ {}", piece.state), cards.join)
             } else {
-                let node = &plan.nodes[row.page - 1];
-                if row.is_reference {
-                    (node.id.clone(), "↗ Reference".into(), cards.reference)
-                } else if node.depends_on.len() > 1 {
-                    (node.id.clone(), format!("⋈ {}", node.title), cards.join)
-                } else {
-                    (node.id.clone(), node.title.clone(), cards.assignment)
-                }
+                (piece.state.clone(), cards.assignment)
             };
             let selected = index == selected;
             let accent = if selected { cards.focused } else { accent };
             Card {
-                label,
+                label: piece.title.clone(),
                 status,
                 selected,
                 collapsed: row.collapsed,
@@ -154,9 +148,9 @@ pub(super) fn draw(
         Some(styles),
         buf,
     );
-    let focused = &graph.rows()[selected];
+    let focused = graph.focused();
     if let Some(panel) = layout.inspector {
-        inspector(plan, focused, panel, buf, theme, styles);
+        inspector(plan, &focused, panel, buf, theme, styles);
     }
     let footer = layout.footer;
     let right = if focused.is_reference {
@@ -198,7 +192,7 @@ pub(super) fn draw(
 
 fn inspector(
     plan: &HivecodePlan,
-    row: &GraphRow,
+    row: &Row,
     area: Rect,
     buf: &mut Buffer,
     theme: &WorkflowTheme,
@@ -209,7 +203,7 @@ fn inspector(
     block.render(area, buf);
     let inner = Rect::new(inner.x + 1, inner.y, inner.width - 2, inner.height);
     let bold = theme.normal.add_modifier(Modifier::BOLD);
-    if row.page == 0 {
+    if row.piece == 0 {
         put(inner, 0, &plan.name, bold, buf);
         put(
             inner,
@@ -227,7 +221,7 @@ fn inspector(
         paragraph("Description", &plan.description, description, theme, buf);
         return;
     }
-    let node = &plan.nodes[row.page - 1];
+    let node = &plan.nodes[row.piece - 1];
     put(inner, 0, &node.title, bold, buf);
     let kind = if row.is_reference {
         "Reference"
