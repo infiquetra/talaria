@@ -13,6 +13,7 @@ queued the event. An event from another thread could take the next number and be
 correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
 
 **Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+
 ## 2026-12-24 — A command sent before a frame can still be handled after it
 
 **Evidence.** `a_gap_right_after_tracking_is_raised` in
