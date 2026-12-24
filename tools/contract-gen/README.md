@@ -10,8 +10,8 @@ python3 tools/contract-gen/contract_gen.py generate --check
 
 `check --require-typify` is equivalent to `generate --check`. Without that flag,
 `check` skips when cargo-typify is unavailable. `CONTRACT_GEN_REQUIRE_TYPIFY=1`
-disables the skip. The default typify mode includes builders. All generated files
-are formatted with the workspace rustfmt; `RUSTFMT` is resolved from PATH when
+disables the skip. typify runs with `--no-builder`: write a struct literal
+instead of calling `builder()`. All generated files are formatted with the workspace rustfmt; `RUSTFMT` is resolved from PATH when
 the environment does not already select it.
 
 Talaria does not pin Hermes. `PINNED` records the one Hermes revision the contract is generated from
