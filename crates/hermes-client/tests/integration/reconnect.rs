@@ -1227,7 +1227,13 @@ async fn resume_naming_another_session_is_a_gap() {
 
 async fn hung_replay_case(method: &str, resume_completes: bool) {
     let gw = MockGateway::start().await;
-    let mut rig = Rig::start(&gw, roomy()).await;
+    // Long enough for the replay of `b`, which must not time out as well.
+    let timeout = Duration::from_secs(1);
+    let config = LinkConfig {
+        replay_timeout: timeout,
+        ..roomy()
+    };
+    let mut rig = Rig::start(&gw, config).await;
     let a = watch(&rig).await;
     let b = watch(&rig).await;
     emit(&gw, &a.id, 2);
@@ -1258,7 +1264,6 @@ async fn hung_replay_case(method: &str, resume_completes: bool) {
         .map(|l| l.at)
         .expect("gap logged");
     let waited = gap_at.duration_since(gw.last_handshake().expect("connected"));
-    let timeout = roomy().replay_timeout;
     assert!(
         waited >= timeout,
         "the gap cannot come before the timeout: {waited:?}"
