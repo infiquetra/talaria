@@ -87,11 +87,14 @@ fn approve(terminal: &mut Terminal, gateway: &StandaloneGateway, turn: usize, co
         s.contains("echo soak-approval") && s.contains("Enter confirm")
     });
     // Fresh cards block held keys. Probe with navigation until the selection visibly
-    // changes, then send exactly one answer, even if the gateway is slow.
+    // changes, then send exactly one answer, even if the gateway is slow. A busy machine can
+    // draw two probes at once, so the selection may already be past the second choice.
     let deadline = Instant::now() + LIMIT;
     loop {
         terminal.type_keys("\x1b[B");
-        if terminal.wait_screen(Duration::from_millis(100), |s| s.contains("› 2. Deny")) {
+        if terminal.wait_screen(Duration::from_millis(100), |s| {
+            s.contains("› 2. Deny") || s.contains("› 3. Deny")
+        }) {
             break;
         }
         assert!(
@@ -106,8 +109,9 @@ fn approve(terminal: &mut Terminal, gateway: &StandaloneGateway, turn: usize, co
     assert_eq!(answer.params["session_id"], SESSION_ID);
     assert_eq!(answer.params["prompt_id"], format!("approval-{turn}"));
     assert_eq!(answer.params["choice"], "once");
+    // An answered card stays until the gateway settles it, and takes every key until then.
     screen(terminal, "settled approval", |s| {
-        !s.contains("Enter confirm")
+        !s.contains("Approval needed")
     });
 }
 
@@ -150,7 +154,9 @@ fn submit(terminal: &mut Terminal, gateway: &StandaloneGateway, turn: usize, inj
         gateway.queue_replay_after("prompt.submit", std::mem::take(&mut frames));
     }
     terminal.type_keys(&format!("{prompt}\r"));
-    let seen = request(gateway, "prompt.submit", turn - 1);
+    let seen = gateway
+        .wait_request("prompt.submit", turn - 1, LIMIT)
+        .unwrap_or_else(|| panic!("{prompt} was never sent\n{}", terminal.screen_text()));
     assert_eq!(seen.params["session_id"], SESSION_ID);
     assert_eq!(seen.params["text"], prompt);
     if approval {
