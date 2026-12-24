@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — trybuild compiles its dependencies again outside `target/debug`
+
+**Evidence.** `native_method::legacy_session_compress_is_not_a_native_method` had a median of 250 seconds
+in five macOS CI runs, the longest of all tests. On four Linux cores it takes 149 seconds when
+`target/tests` is empty and 1 to 2 seconds when it is full. With a full directory and a changed
+`hermes-client` it takes 48.
+
+**Mechanism.** trybuild builds its scratch crate, and the crates under it, in `target/tests/trybuild`.
+The CI cache held only `target/debug`, so each run compiled them again while the test held a slot.
+
+**Rule.** When a test runs its own build, check where that build goes before caching a target directory.
+
 ## 2026-12-24 — A fixed number of tries for a lock cannot tell a busy lock from a stuck one
 
 **Evidence.** `a_writer_waits_while_others_are_still_saving` in
