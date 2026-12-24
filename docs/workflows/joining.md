@@ -152,7 +152,8 @@ plan. The reasons are:
 
 Some losses leave no trace. Git removes old log entries of commits that no branch holds, after 30
 days by default, and joins up the entries around them. Entries that led away from a commit and
-back to it can be missing unseen as well. Plan a run soon after it ends.
+back to it can be missing unseen as well, and so can entries next to a change to a branch without
+commits or a rename of the branch. Plan a run soon after it ends.
 
 ## What it writes
 
