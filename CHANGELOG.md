@@ -10,6 +10,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- The workflow view no longer freezes the terminal when subagents name each other as parents and a fold or a filter hides the selected one. The selection moves to their agent, or to the nearest row above it that is still shown.
+
 ## [0.9.8] - 2026-12-14
 
 See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.8/docs/release-notes/v0.9.8.md).
