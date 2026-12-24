@@ -375,7 +375,7 @@ workflow view already shows swarm turns as ordinary agents. Paths without a crat
 `crates/talaria-workflow/src`.
 
 **1. A swarm that investigates.** Coordinator, named workers, board and resume. One route per role, and nothing is
-joined.
+joined. It includes the board reader, so that the map for #1066 can start right after it.
 - Settings: `goal`, `criteria`, `roles` with one step, `at_once`. The run's own token budget is the limit.
 - Files: new `swarm/{mod,charter,state,brief,board}.rs`; `engine/{prelude.js,types.rs,runtime.rs}`,
   `journal/replay.rs`, `runner/execute.rs`, `script_check.rs`, `lib.rs`; an `--answers <file>` option for
@@ -384,7 +384,7 @@ joined.
   `an_unknown_role_route_stops_before_any_session`, `the_same_deliveries_give_the_same_actions`,
   `an_idle_worker_starts_no_session`, `a_failed_worker_is_replayed_as_failed`,
   `a_deleted_or_torn_board_is_rebuilt_byte_for_byte`, `a_script_without_a_swarm_writes_the_same_journal`,
-  `a_replaced_worker_does_not_make_the_run_exit_5`, and in `talaria-cli`
+  `a_replaced_worker_does_not_make_the_run_exit_5`, `the_board_reader_continues_from_a_byte_offset`, and in `talaria-cli`
   `detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically`.
 - You can run: a small swarm on the fake gateway, kill it and resume it, with no key and no tokens. Then the same
   script on a real gateway, to look for the cause of a bug.
@@ -445,17 +445,16 @@ out.
   `the_verifier_prefers_a_model_that_wrote_nothing`.
 - You can run: a real job that exits 0 only for an accepted commit.
 
-**8. You and the notes.** Notes, stopping a piece, changing its step, raising the ceiling, mentions, interface
-changes, and a board reader for #1066.
+**8. You and the notes.** Notes, stopping a piece, changing its step, raising the ceiling, mentions and interface
+changes.
 - Files: new `swarm/notes.rs`; `swarm/board.rs`; `runner/control.rs`; `schedule/scheduler.rs`; `progress/live.rs`;
   `talaria-cli/src/workflow.rs`.
 - Tests: `steer_note_persists_to_board_jsonl_and_delivers_at_next_turn_boundary`,
   `interface_bulletin_ablation_delivers_delta_once_per_peer_cursor_under_160_tokens`,
-  `a_mention_wakes_an_idle_worker_once_without_write_access`, `a_higher_ceiling_needs_a_new_approval`,
-  `the_board_reader_continues_from_a_byte_offset`.
+  `a_mention_wakes_an_idle_worker_once_without_write_access`, `a_higher_ceiling_needs_a_new_approval`.
 - You can run: `talaria workflow note <run> "look at the resize path"`, and watch the next turn use it.
 
-1 can start now. 2 and 3 follow it in either order. 4, 5 and 8 need 3, 6 needs 4 and 5, and 7 needs 6. The `verify`
+1 can start now. 2 and 3 follow it in either order, and so can the map for #1066. 4, 5 and 8 need 3, 6 needs 4 and 5, and 7 needs 6. The `verify`
 skill is a pull request of its own, because #1065 may not edit `.agents/skills`.
 
 ## What the issues would have to change
