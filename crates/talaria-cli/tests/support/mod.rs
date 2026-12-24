@@ -20,6 +20,44 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The start of the binary's start-up query: the cursor position request.
 const QUERY_MARK: &[u8] = b"\x1b[6n";
 
+/// The marks around one redraw when the terminal supports synchronized output.
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
+/// Output that is not on the screen yet. A redraw can reach the reader in several pieces, and
+/// a terminal with synchronized output shows none of it until its end mark. Without this a
+/// test can read a screen that has the new text but not yet its colours or its other half.
+#[derive(Default)]
+struct Unshown(Vec<u8>);
+
+impl Unshown {
+    /// Take more output and return what the terminal shows now, in order.
+    fn shown_after(&mut self, output: &[u8]) -> Vec<u8> {
+        self.0.extend_from_slice(output);
+        let find = |from: usize, mark: &[u8]| {
+            self.0[from..]
+                .windows(mark.len())
+                .position(|window| window == mark)
+                .map(|at| from + at)
+        };
+        let mut from = 0;
+        let shown = loop {
+            let Some(begin) = find(from, SYNC_BEGIN) else {
+                // The last bytes may be the first part of a begin mark.
+                let cut = (1..SYNC_BEGIN.len())
+                    .rev()
+                    .find(|&len| self.0[from..].ends_with(&SYNC_BEGIN[..len]));
+                break self.0.len() - cut.unwrap_or(0);
+            };
+            let Some(end) = find(begin, SYNC_END) else {
+                break begin;
+            };
+            from = end + SYNC_END.len();
+        };
+        self.0.drain(..shown).collect()
+    }
+}
+
 fn search_path(prefix: Option<&Path>) -> String {
     match prefix {
         Some(dir) => format!("{}:/usr/bin:/bin", dir.display()),
@@ -396,6 +434,7 @@ impl Launch {
             let answer_queries = self.answer_queries;
             std::thread::spawn(move || {
                 let mut answered = false;
+                let mut unshown = Unshown::default();
                 let mut chunk = [0u8; 4096];
                 loop {
                     let count = match reader.read(&mut chunk) {
@@ -403,9 +442,11 @@ impl Launch {
                         Ok(count) => count,
                     };
                     let read_at = Instant::now();
-                    lock(&raw).extend_from_slice(&chunk[..count]);
+                    // Taken before the bytes are counted, so whoever has seen them counted and
+                    // then asks for the screen gets one that includes them.
                     let mut parser = lock(&parser);
-                    parser.process(&chunk[..count]);
+                    lock(&raw).extend_from_slice(&chunk[..count]);
+                    parser.process(&unshown.shown_after(&chunk[..count]));
                     changed.notify_all();
                     if answer_queries && !answered {
                         let seen = lock(&raw);
@@ -802,6 +843,30 @@ pub fn signal(pid: u32, name: &str) {
     let _ = Command::new("/bin/kill")
         .args([name, &pid.to_string()])
         .status();
+}
+
+#[cfg(test)]
+mod whole_frame_tests {
+    use super::Unshown;
+
+    #[test]
+    fn a_redraw_is_shown_only_once_it_is_whole() {
+        let output = b"a\x1b[?2026$p\x1b[?2026hold\x1b[?2026lb\x1b[?2026h\x1b[1mnew\x1b[?2026lc";
+        for size in 1..=output.len() {
+            let mut unshown = Unshown::default();
+            let mut screen = Vec::new();
+            for piece in output.chunks(size) {
+                screen.extend(unshown.shown_after(piece));
+                let text = String::from_utf8_lossy(&screen);
+                assert_eq!(
+                    text.matches("\x1b[?2026h").count(),
+                    text.matches("\x1b[?2026l").count(),
+                    "part of a redraw is on the screen in pieces of {size}: {text:?}"
+                );
+            }
+            assert_eq!(screen, output, "in pieces of {size}");
+        }
+    }
 }
 
 #[cfg(test)]
