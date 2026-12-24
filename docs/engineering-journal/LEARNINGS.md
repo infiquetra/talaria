@@ -23,6 +23,12 @@ agent that only looked at a failed agent's commit got it as work to join, and th
 failed agent was not mentioned. A random check over thousands of runs had passed:
 it asked whether each commit was there once, never who had made it.
 
+Two more versions fixed that with a special case each, and each case opened the
+next hole. The last of them still gave a completed agent the commit it had
+fast-forwarded to and then reset away from. One ordered list of claims replaced
+them all: completed agents, the others, saved work, what was only checked out.
+Each commit goes to the first claim that reaches it.
+
 **Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
 repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
 Both can be read there without the folder. The
@@ -39,11 +45,17 @@ facts about that log, which hold in Git 2.31 and 2.43:
   the same line goes back.
 
 `git gc` removes old entries of unheld commits and joins up their neighbours, so
-that loss alone cannot be seen.
+the log that is left looks whole. The oldest entry left does not show it either,
+since the first ones can be gone too. What can be known is whether Git was
+allowed to: the plan compares the
+[limits in the settings](../../crates/talaria-workflow/src/worktree/git/expiry.rs)
+with the start of the run. Git 2.50 to 2.52 swap the two default limits, so an
+unheld commit's entry goes after 30 days by the setting that should allow 90.
 
 **Generalizable rule.** Do not decide for a person that work is obsolete: name it,
 say what it usually is, and let them look. When a check sorts things, make it ask
-where each one went, not only that none is missing.
+where each one went, not only that none is missing. When its rules need a third
+exception, look for the one rule they are exceptions to.
 
 ## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
 

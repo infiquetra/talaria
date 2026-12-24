@@ -61,14 +61,35 @@ remove any worktree, give each one you want to keep a branch: `git branch <name>
 goes for work to join marked `on no branch` as well.
 
 Every commit is listed once, under one agent, even when several branches hold it. It goes to the
-agent whose log shows that it made the commit or took it over: merged it, reset to it or built
-on it. When several did, a completed agent comes before one that did not complete. An agent
-takes nothing over by looking at a commit, or by going back to one with a reset. So a failed
-agent's commit stays saved, even when a completed agent had it checked out at the end. An agent
-that built on a commit while on no branch takes it over only when no branch holds it.
+first of these that reaches it, together with what it is built on:
 
-When no log shows who made a commit, it goes to an agent that had it checked out or on its
-branch. It is then marked `maker unknown`, and a note says how many there are.
+1. The agents that completed, in the order they finished. An agent's work is what it committed,
+   what it took over and still has at the end, and the branch Talaria made for it. It takes a
+   commit over with a fast-forward or with a reset that brings in something new.
+2. The other agents, in the same way.
+3. Uncommitted work Talaria saved.
+4. What an agent only had checked out.
+
+So a failed agent's commit stays saved when a completed agent only looked at it, tried something
+on top and dropped that again, or took it over and gave it back.
+
+A completed agent that built on a failed agent's commit, or still has it at the end, needs that
+commit. It is then to join with the completed agent's work. Its row says who made it, and a note
+names it:
+
+```text
+To join, in the order the agents finished:
+  builder (made by worker, failed): 1a2b3c4d5e6f half done
+  builder:                          5e6f7a8b9c0d finish it
+
+Notes:
+  1 commit to join with the work of agent builder was made by agent worker, which did not complete (failed): 1a2b3c4d5e6f
+```
+
+Look at such a commit before you join it. `--json` lists them as `from_incomplete_agents`.
+
+When no log shows who made a commit, or that an agent took it over, it is marked `maker unknown`,
+and a note says how many there are.
 
 When an agent started from a commit that already holds another agent's work, that work is not
 listed again. The text output then says how many commits are in which starting commit.
@@ -134,6 +155,8 @@ When Git cannot tell the whole story, the plan still prints. It then says that i
 and why, and the command exits with 1. Do not remove worktrees on the strength of an incomplete
 plan. The reasons are:
 
+- The run is so old that Git may have deleted commits its agents left on no branch. See
+  [Plan a run in time](#plan-a-run-in-time).
 - Git keeps no worktree at an agent's folder any more. `git worktree remove` and `git worktree
   prune` delete the log together with the worktree's data, and after `git worktree move` it
   belongs to the new place. A folder that was only deleted is no obstacle until then. A folder
@@ -150,10 +173,33 @@ plan. The reasons are:
 - An agent's folder holds a submodule or another repository.
 - A folder, a branch or a worktree record cannot be read.
 
-Some losses leave no trace. Git removes old log entries of commits that no branch holds, after 30
-days by default, and joins up the entries around them. Entries that led away from a commit and
-back to it can be missing unseen as well, and so can entries next to a change to a branch without
-commits or a rename of the branch. Plan a run soon after it ends.
+Two losses leave no trace, so the plan does not mention them:
+
+- Someone ran `git reflog expire --expire-unreachable=now` by hand. Git then joins up the entries
+  around those it removed.
+- An agent's worktree was removed and made again in the same place, at the same commit. Its new
+  log knows nothing of commits on no branch from before.
+
+## Plan a run in time
+
+Plan a run within 30 days, or within the limit your repository sets. After that, `git gc`, which
+Git also starts by itself, removes the log entries of commits on no branch and later the commits.
+The plan compares that limit with the start of the run and with the oldest entry in its agents'
+logs, and says when some may be gone:
+
+```text
+this run goes back 40 days, and in this repository Git forgets commits on no branch after 30 days, so some that its agents left may already be gone
+```
+
+`gc.reflogExpireUnreachable` and `gc.reflogExpire` set the limit. The plan goes by the shorter of
+the two, also when they are set for some logs only, as in `gc.<pattern>.reflogExpire`. It takes 30
+days for one that is not set, because some versions of Git mix up the two defaults. To keep
+everything, set both to `never` before you start the run:
+
+```bash
+git config gc.reflogExpireUnreachable never
+git config gc.reflogExpire never
+```
 
 ## What it writes
 
