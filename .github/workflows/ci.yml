@@ -177,12 +177,12 @@ jobs:
 
   # The whole suite on macOS, one part in each job.
   tests-macos:
-    name: tests (macos-14, ${{ matrix.part }}/2)
+    name: tests (macos-14, ${{ matrix.part }}/3)
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     runs-on: macos-15
     steps:
       - name: Check out repository
@@ -225,10 +225,10 @@ jobs:
       # Before the run: some tests start builds that would make Cargo compile again.
       - name: Check that the parts add up to the suite
         if: steps.scope.outputs.docs_only != 'true'
-        run: sh tools/ci/check-parts.sh 2
+        run: sh tools/ci/check-parts.sh 3
       - name: Test
         if: steps.scope.outputs.docs_only != 'true'
-        run: cargo nextest run --workspace --partition slice:${{ matrix.part }}/2
+        run: cargo nextest run --workspace --partition slice:${{ matrix.part }}/3
 
   # The whole suite on Linux, instrumented, one part in each job.
   tests-linux:
