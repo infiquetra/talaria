@@ -396,7 +396,7 @@ impl Ledger<'_> {
 
     /// Take out of `commits` what another agent of the run started from.
     fn take_started(
-        &self,
+        &mut self,
         commits: &mut Vec<Commit>,
         tip: &str,
         starting_commit: &str,
@@ -406,7 +406,14 @@ impl Ledger<'_> {
             let left = rev_list(self.repo, &[tip], &[starting_commit, start])?;
             let left: BTreeSet<&str> = left.iter().map(|commit| commit.id.as_str()).collect();
             let before = commits.len();
-            commits.retain(|commit| left.contains(commit.id.as_str()));
+            commits.retain(|commit| {
+                let keep = left.contains(commit.id.as_str());
+                if !keep {
+                    // Counted here, so it is not on no branch as well.
+                    self.listed.insert(commit.id.clone());
+                }
+                keep
+            });
             if commits.len() < before {
                 taken.push(InStart {
                     starting_commit: (*start).to_owned(),
