@@ -7,6 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use talaria_workflow::worktree::{GitWorktrees, save_agent_worktree};
 
@@ -29,6 +30,12 @@ fn git(folder: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+const DAY: u64 = 24 * 60 * 60;
+/// The time this many days ago, in seconds.
+fn days_ago(days: u64) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    (now - Duration::from_secs(days * DAY)).as_secs()
 }
 /// A rebase, merge or am that stops at a conflict.
 fn git_stops(folder: &Path, args: &[&str]) {
@@ -81,15 +88,6 @@ impl Run {
         let base = git(&repo, &["rev-parse", "HEAD"]);
         fs::write(dir.join("run.lock"), "").unwrap();
         fs::write(dir.join("launch.json"), json!({"cwd": repo}).to_string()).unwrap();
-        fs::write(
-            dir.join("manifest.json"),
-            json!({"v":1,"run_id":RUN,"created_at_ms":1000,
-                "workflow":{"name":"fixture","script_sha256":"b".repeat(64)},"args":null,
-                "started_at_ms":1000,"seed":7,"profile":"fixture","on_unknown":"wait",
-                "talaria_version":"0.7.0","hermes":{},"roster":{},"approval_policy":{}})
-            .to_string(),
-        )
-        .unwrap();
         let mut run = Self {
             temp,
             repo,
@@ -98,8 +96,22 @@ impl Run {
             records: Vec::new(),
             env: Vec::new(),
         };
+        run.started(0);
         run.record(json!({"t":"run_started","run_id":RUN,"script_sha256":"b".repeat(64)}));
         run
+    }
+    /// Let the run have started this many days ago.
+    fn started(&self, days: u64) {
+        let at = days_ago(days) * 1000;
+        fs::write(
+            self.dir.join("manifest.json"),
+            json!({"v":1,"run_id":RUN,"created_at_ms":at,
+                "workflow":{"name":"fixture","script_sha256":"b".repeat(64)},"args":null,
+                "started_at_ms":at,"seed":7,"profile":"fixture","on_unknown":"wait",
+                "talaria_version":"0.7.0","hermes":{},"roster":{},"approval_policy":{}})
+            .to_string(),
+        )
+        .unwrap();
     }
     fn record(&mut self, mut record: Value) {
         record["v"] = 1.into();
@@ -232,6 +244,10 @@ fn maker_unknown(agent: &Value) -> Vec<&str> {
         .flatten()
         .map(|id| id.as_str().unwrap())
         .collect()
+}
+/// The commits listed under an agent that others made which did not complete.
+fn not_completed(agent: &Value) -> Value {
+    agent["from_incomplete_agents"].clone()
 }
 /// What could not be read of one agent.
 fn problem<'a>(plan: &'a Value, label: &str) -> &'a str {
@@ -1378,6 +1394,293 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     ] {
         assert!(text.contains(&line), "{line}{text}");
     }
+}
+
+#[test]
+fn work_taken_over_and_given_back_stays_with_its_maker() {
+    let mut run = Run::new();
+    let worker = run.agent("worker");
+    let first = commit(&worker.tree, "a.txt", "half done");
+    let second = commit(&worker.tree, "b.txt", "still half done");
+    let take = |agent: &Agent| git(&agent.tree, &["merge", "-q", "--ff-only", &worker.branch]);
+    // Took it over and went back to where it was.
+    let integrator = run.agent("integrator");
+    take(&integrator);
+    git(&integrator.tree, &["reset", "-q", "--hard", "ORIG_HEAD"]);
+    // Took it over on a branch of its own and left that branch.
+    let visitor = run.agent("visitor");
+    git(&visitor.tree, &["switch", "-q", "-c", "trial"]);
+    take(&visitor);
+    git(&visitor.tree, &["switch", "-q", &visitor.branch]);
+    for agent in [&integrator, &visitor] {
+        run.complete(agent);
+    }
+    run.fail(&worker);
+    run.end("completed_with_failures");
+    let plan = run.plan();
+    let agent = of(&plan, "worker");
+    assert_eq!(
+        commits(agent, "saved"),
+        [first.as_str(), second.as_str()],
+        "{plan:#}"
+    );
+    for label in ["integrator", "visitor"] {
+        assert_eq!(of(&plan, label)["sources"], json!([]), "{label}");
+        assert_eq!(not_completed(of(&plan, label)), json!([]), "{label}");
+    }
+    assert_eq!(plan["notes"], json!([]));
+
+    // This one gives back only the second commit, so the first is still its choice.
+    let keeper = run.agent("keeper");
+    take(&keeper);
+    git(&keeper.tree, &["reset", "-q", "--hard", "HEAD~1"]);
+    run.complete(&keeper);
+    run.end("completed_with_failures");
+    let plan = run.plan();
+    assert_eq!(
+        commits(of(&plan, "keeper"), "join"),
+        std::slice::from_ref(&first)
+    );
+    assert_eq!(commits(of(&plan, "worker"), "saved"), [second]);
+    let from = &not_completed(of(&plan, "keeper"))[0];
+    assert_eq!(
+        (&from["commit"], &from["agent"]),
+        (&json!(first), &json!("worker"))
+    );
+}
+
+#[test]
+fn work_built_on_an_agent_that_did_not_complete_says_so() {
+    let mut run = Run::new();
+    let base = run.base.clone();
+    let on = |agent: &Agent, at: &str| git(&agent.tree, &["switch", "-q", "--detach", at]);
+    let worker = run.agent("worker");
+    let half = commit(&worker.tree, "a.txt", "half done");
+    // One builds on it on its branch, one on no branch, and one only copies it.
+    let builder = run.agent("builder");
+    git(&builder.tree, &["merge", "-q", "--ff-only", &worker.branch]);
+    let built = commit(&builder.tree, "b.txt", "the other half");
+    let cut = run.agent("cut");
+    let partial = commit(&cut.tree, "c.txt", "partial");
+    let loner = run.agent("loner");
+    on(&loner, &cut.branch);
+    let alone = commit(&loner.tree, "d.txt", "on top of the partial work");
+    let copier = run.agent("copier");
+    on(&copier, &base);
+    git(&copier.tree, &["cherry-pick", "--no-ff", &worker.branch]);
+    // Git has forgotten the folder of this one, so only its branch tells what it made.
+    let gone = run.agent("gone");
+    let from_gone = commit(&gone.tree, "e.txt", "who made this");
+    let heir = run.agent("heir");
+    git(
+        &heir.tree,
+        &["merge", "-q", "--no-ff", "--no-edit", &gone.branch],
+    );
+    let merged = git(&heir.tree, &["rev-parse", "HEAD"]);
+    fs::remove_dir_all(&gone.tree).unwrap();
+    git(&run.repo, &["worktree", "prune"]);
+    for agent in [&builder, &loner, &copier, &heir] {
+        run.complete(agent);
+    }
+    for agent in [&worker, &gone] {
+        run.fail(agent);
+    }
+    run.finish(
+        &cut,
+        json!({"kind":"completed","value":"partial","cut_short":{"steps":60,"limit":60}}),
+    );
+    run.end("completed_with_failures");
+
+    let plan = run.incomplete();
+    for (label, other, base, own, ending) in [
+        ("builder", &worker, &half, &built, "failed"),
+        ("loner", &cut, &partial, &alone, "cut_short"),
+        ("heir", &gone, &from_gone, &merged, "failed"),
+    ] {
+        let agent = of(&plan, label);
+        // Its own work needs the other agent's commit, so both are to join.
+        assert_eq!(
+            commits(agent, "join"),
+            [base.as_str(), own.as_str()],
+            "{agent:#}"
+        );
+        let call = other.tree.file_name().unwrap().to_str().unwrap();
+        let name = of(&plan, label)["agent"].as_str().unwrap();
+        assert_eq!(name, label);
+        let maker = &plan["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["call"] == call)
+            .unwrap()["agent"];
+        assert_eq!(
+            not_completed(agent),
+            json!([{"commit": base, "agent": maker, "call": call, "ending": ending}])
+        );
+    }
+    assert_eq!(not_completed(of(&plan, "copier")), json!([]));
+    let text = run.printed(&[], 1);
+    for line in [
+        format!(
+            "  builder (made by worker, failed): {} half done\n",
+            &half[..12]
+        ),
+        format!(
+            "  1 commit to join with the work of agent builder was made by agent worker, which did not complete (failed): {}\n",
+            &half[..12]
+        ),
+        format!(
+            "  loner (made by cut, cut short):   {} partial\n",
+            &partial[..12]
+        ),
+        format!(
+            "  1 commit to join with the work of agent loner was made by agent cut, which did not complete (cut short): {}\n",
+            &partial[..12]
+        ),
+    ] {
+        assert!(text.contains(&line), "{line}{text}");
+    }
+}
+
+#[test]
+fn a_run_git_may_have_forgotten_commits_of_is_incomplete() {
+    let mut run = Run::new();
+    run.started(40);
+    let worker = run.agent("worker");
+    git(&worker.tree, &["switch", "-q", "--detach"]);
+    let fix = commit(&worker.tree, "fix.py", "the only copy of the fix");
+    git(&worker.tree, &["switch", "-q", &worker.branch]);
+    let notes = commit(&worker.tree, "notes.md", "notes");
+    run.complete(&worker);
+    run.end("completed");
+    // Let the log be as old as the run. The time stands before the time zone.
+    let log = run.data(&worker).join("logs/HEAD");
+    let entries = fs::read_to_string(&log).unwrap();
+    let old = days_ago(40).to_string();
+    let aged: String = entries
+        .lines()
+        .map(|line| {
+            let (entry, action) = line.split_once('\t').unwrap_or((line, ""));
+            let mut words: Vec<&str> = entry.split(' ').collect();
+            let time = words.len() - 2;
+            words[time] = &old;
+            format!("{}\t{action}\n", words.join(" "))
+        })
+        .collect();
+    fs::write(&log, aged).unwrap();
+    let why = "this run goes back 40 days, and in this repository Git forgets commits on no branch after 30 days, so some that its agents left may already be gone";
+
+    // Nothing is lost yet, but nothing can tell.
+    let plan = run.incomplete();
+    assert_eq!(loose(of(&plan, "worker")), [fix.as_str()]);
+    assert_eq!(plan["notes"], json!([why]));
+    git(&run.repo, &["gc", "-q", "--prune=now"]);
+    let plan = run.incomplete();
+    let agent = of(&plan, "worker");
+    assert_eq!(commits(agent, "join"), [notes]);
+    assert_eq!(agent["on_no_branch"], json!([]), "Git kept the fix");
+    assert_eq!(plan["notes"], json!([why]));
+    let text = run.printed(&[], 1);
+    assert!(text.contains(&format!("  {why}\n")), "{text}");
+    assert!(text.contains("The notes say which.\n"), "{text}");
+
+    // Without the old entries the run's own start still tells how old they were.
+    let kept = fs::read_to_string(&log).unwrap();
+    fs::write(&log, kept.replace(&old, &days_ago(0).to_string())).unwrap();
+    assert_eq!(run.incomplete()["notes"], json!([why]));
+    // An entry can also be older than the run, when an agent sets the date Git writes.
+    run.started(0);
+    assert_eq!(run.plan()["notes"], json!([]));
+    fs::write(&log, kept).unwrap();
+    assert_eq!(run.incomplete()["notes"], json!([why]));
+}
+
+#[test]
+fn the_limit_git_uses_decides_when_a_plan_comes_too_late() {
+    let mut run = Run::new();
+    let agent = run.agent("agent");
+    commit(&agent.tree, "a.txt", "work");
+    run.complete(&agent);
+    run.end("completed");
+    let settings = run.temp.path().join("home/.gitconfig");
+    let both = |of: &str, limit: &str| {
+        format!("[gc{of}]\nreflogExpire = {limit}\nreflogExpireUnreachable = {limit}\n")
+    };
+    let short = "[gc]\nreflogExpireUnreachable = 2.days\n";
+    for (settings_text, days, limit) in [
+        (String::new(), 29, None),
+        (String::new(), 31, Some("after 30 days")),
+        (short.into(), 1, None),
+        (short.into(), 3, Some("after 2 days")),
+        // Entries older than this go too, whatever they tell of.
+        (
+            "[gc]\nreflogExpire = 1.week\n".into(),
+            8,
+            Some("after 7 days"),
+        ),
+        (both("", "now"), 0, Some("at once")),
+        (both("", "never"), 4000, None),
+        // Only one of the two is off. The other one still has its limit.
+        (
+            "[gc]\nreflogExpireUnreachable = never\n".into(),
+            100,
+            Some("after 30 days"),
+        ),
+        // Settings for some logs only. The one of a folder's HEAD goes by two names.
+        (both(" \"refs/*\"", "now"), 3, None),
+        (both(" \"*\"", "never"), 4000, None),
+        (both(" \"*HEAD\"", "never"), 4000, None),
+        (both(" \"worktrees/*\"", "never"), 31, Some("after 30 days")),
+        (
+            both(" \"worktrees/*/HEA?\"", "3.days"),
+            4,
+            Some("after 3 days"),
+        ),
+        // The first pattern that fits counts, and the last value for it.
+        (
+            both(" \"*\"", "never") + &both(" \"HEAD\"", "now"),
+            100,
+            None,
+        ),
+        (both(" \"*\"", "now") + &both(" \"*\"", "never"), 100, None),
+        // What such a pattern fits is not worked out, so the shorter limit counts.
+        (both(" \"[H]EAD\"", "3.days"), 4, Some("after 3 days")),
+        (both(" \"[H]EAD\"", "never"), 31, Some("after 30 days")),
+    ] {
+        fs::write(&settings, &settings_text).unwrap();
+        run.started(days);
+        let plan = if limit.is_some() {
+            run.incomplete()
+        } else {
+            run.plan()
+        };
+        let note = plan["notes"][0].as_str().unwrap_or("");
+        assert!(
+            limit.map_or(note.is_empty(), |limit| {
+                note.contains(&format!("Git forgets commits on no branch {limit},"))
+            }),
+            "{days} days, {settings_text}: {note}"
+        );
+    }
+    // The repository's own settings count as well.
+    fs::write(&settings, "").unwrap();
+    git(
+        &run.repo,
+        &["config", "gc.reflogExpireUnreachable", "5.days"],
+    );
+    run.started(6);
+    let plan = run.incomplete();
+    let note = plan["notes"][0].as_str().unwrap();
+    assert!(note.contains("goes back 6 days"), "{note}");
+    assert!(note.contains("after 5 days"), "{note}");
+    // A value that is no time stops Git as well.
+    git(
+        &run.repo,
+        &["config", "gc.reflogExpireUnreachable", "soon-ish"],
+    );
+    let plan = run.incomplete();
+    let note = plan["notes"][0].as_str().unwrap();
+    assert!(note.contains("cannot read how long Git keeps"), "{note}");
 }
 
 #[test]
