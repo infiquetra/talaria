@@ -7,8 +7,11 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+mod join;
 mod manage;
 mod save;
+pub(crate) use join::{AgentTree, Head, HeadKind, Survey, rev_list};
+pub use join::{Commit, FolderContents};
 pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,

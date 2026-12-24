@@ -10,6 +10,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+### Added
+
+- Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing.
+
 ## [0.9.8] - 2026-12-14
 
 See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.8/docs/release-notes/v0.9.8.md).

@@ -261,7 +261,7 @@ fn branch_work(repo: &Path, base: &str, tip: &str) -> Result<BranchWork, String>
 }
 
 /// Whether `name` is a branch that holds work saved from the worktree whose branch is `branch`.
-fn is_saved_name(branch: &str, name: &str) -> bool {
+pub(super) fn is_saved_name(branch: &str, name: &str) -> bool {
     name.strip_prefix(branch)
         .and_then(|rest| rest.strip_prefix(SAVED_SUFFIX))
         .is_some_and(|rest| {
@@ -820,7 +820,7 @@ fn verify_build_output(entry: &Path, name: &str) -> Result<(), String> {
     }
 }
 
-fn os_path(bytes: &[u8]) -> PathBuf {
+pub(super) fn os_path(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -832,8 +832,9 @@ fn os_path(bytes: &[u8]) -> PathBuf {
     }
 }
 
-/// Classify one ignored entry reported by `git status`, given its path relative to `folder`.
-fn classify_ignored(folder: &Path, raw: &[u8]) -> IgnoredEntry {
+/// Classify one ignored or new entry reported by `git status`, given its path relative to
+/// `folder`.
+pub(super) fn classify_ignored(folder: &Path, raw: &[u8]) -> IgnoredEntry {
     let relative = os_path(raw);
     let shown = relative.to_string_lossy().into_owned();
     let other = IgnoredEntry {
@@ -862,7 +863,18 @@ fn classify_ignored(folder: &Path, raw: &[u8]) -> IgnoredEntry {
     }
 }
 
-fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
+/// One entry of `git status` in an agent's folder.
+pub(super) enum StatusEntry {
+    /// A tracked file that is changed or staged, or a new file or folder (`new`).
+    Uncommitted {
+        path: Vec<u8>,
+        new: bool,
+    },
+    Ignored(Vec<u8>),
+}
+
+/// What `git status` reports in `folder`, with the paths as git printed them.
+pub(super) fn status_entries(folder: &Path) -> Result<Vec<StatusEntry>, String> {
     let out = checked(
         folder,
         &[
@@ -876,20 +888,34 @@ fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
             "--ignore-submodules=all".as_ref(),
         ],
     )?;
+    let mut entries = Vec::new();
+    let mut fields = out.split(|&b| b == 0).filter(|field| !field.is_empty());
+    while let Some(field) = fields.next() {
+        if let Some(path) = field.strip_prefix(b"!! ") {
+            entries.push(StatusEntry::Ignored(path.to_vec()));
+            continue;
+        }
+        entries.push(StatusEntry::Uncommitted {
+            path: field.get(3..).unwrap_or_default().to_vec(),
+            new: field.starts_with(b"??"),
+        });
+        // A rename or copy entry is followed by a second field holding the old path.
+        if field.iter().take(2).any(|&b| b == b'R' || b == b'C') {
+            fields.next();
+        }
+    }
+    Ok(entries)
+}
+
+fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
     let mut status = FolderStatus {
         changed: 0,
         ignored: Vec::new(),
     };
-    let mut fields = out.split(|&b| b == 0).filter(|field| !field.is_empty());
-    while let Some(field) = fields.next() {
-        if let Some(path) = field.strip_prefix(b"!! ") {
-            status.ignored.push(classify_ignored(folder, path));
-        } else {
-            status.changed += 1;
-            // A rename or copy entry is followed by a second field holding the old path.
-            if field.iter().take(2).any(|&b| b == b'R' || b == b'C') {
-                fields.next();
-            }
+    for entry in status_entries(folder)? {
+        match entry {
+            StatusEntry::Uncommitted { .. } => status.changed += 1,
+            StatusEntry::Ignored(path) => status.ignored.push(classify_ignored(folder, &path)),
         }
     }
     Ok(status)
@@ -966,7 +992,7 @@ fn reflog_creation(repo: &Path, name: &str) -> Creation {
 
 impl GitWorktrees {
     /// This run's worktrees folder, refused when a link would point it somewhere else.
-    fn worktrees_root(&self) -> Result<PathBuf, String> {
+    pub(super) fn worktrees_root(&self) -> Result<PathBuf, String> {
         let root = canonical(&self.directory())?;
         if root == self.run_dir.join("worktrees") {
             Ok(root)
@@ -979,7 +1005,7 @@ impl GitWorktrees {
     }
 
     /// Whether `folder` is a worktree of the source repository, whatever it has checked out.
-    fn is_repo_worktree(folder: &Path, repo: &Path) -> bool {
+    pub(super) fn is_repo_worktree(folder: &Path, repo: &Path) -> bool {
         folder.is_dir()
             && checked(folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()])
                 .ok()

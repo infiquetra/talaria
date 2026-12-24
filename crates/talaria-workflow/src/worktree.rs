@@ -5,13 +5,14 @@ mod provenance;
 mod report;
 
 pub(crate) use git::safe_command as safe_git_command;
+pub(crate) use git::{AgentTree, Head, HeadKind, Survey, rev_list};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
 
 pub use git::{
-    Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
-    GitWorktrees, IgnoredEntry, IgnoredKind, SAVED_SUFFIX, SavedBranch, SavedWork, WorktreeInfo,
-    WorktreeReport, save_uncommitted,
+    Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry, Commit,
+    FolderContents, GitWorktrees, IgnoredEntry, IgnoredKind, SAVED_SUFFIX, SavedBranch, SavedWork,
+    WorktreeInfo, WorktreeReport, save_uncommitted,
 };
 
 use crate::{engine::AgentRequest, hermes::WorktreeProvider};

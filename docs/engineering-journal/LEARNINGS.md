@@ -2,6 +2,26 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — A folder's reflog, not its branch, says what an agent committed there
+
+**Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
+runs eight agents that switch, rename and delete branches or commit on none.
+The branches the run made for them hold 3 of their 9 commits. The other 6 are
+found only through what each folder has, or had, checked out. In the
+[test for deleted folders](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs),
+a commit on no branch is still found after its folder is gone.
+
+**Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
+repository, under `worktrees/<name>/`, until `git worktree prune`. Both can be
+read there as `worktrees/<name>/HEAD` without the folder. A reflog also holds
+commits that were only visited, so the
+[reader](../../crates/talaria-workflow/src/worktree/git/join.rs) counts a
+checkout as the agent's work only when something other than a checkout moved
+`HEAD` to it.
+
+**Generalizable rule.** To find what someone did in a worktree, read its reflog
+from the main repository, and tell commits made there from commits looked at.
+
 ## 2026-12-22 — Draining a job queue is not the same as running one job
 
 **Evidence.** `rquickjs` 0.15.0 fixes RUSTSEC-2026-0709 and removes
