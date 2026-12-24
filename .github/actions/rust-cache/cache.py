@@ -8,6 +8,7 @@ import re
 import subprocess
 import tomllib
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 TYPIFY_ROLE = "typify-install-release"
@@ -27,6 +28,8 @@ TYPIFY_IDENTITY = {
 
 BUILD_PATHS = {
     "native-debug": "target/debug",
+    # Lints, doctests and the screenshot binaries. The test jobs build other objects.
+    "checks-debug": "target/debug",
     "coverage-debug": "target/llvm-cov-target/debug",
     "bench-release": "target/release",
     "contract-check-debug": "target/debug",
@@ -35,6 +38,9 @@ BUILD_PATHS = {
     "release-debug": "target/debug",
     TYPIFY_ROLE: TYPIFY_PATH,
 }
+
+# Roles whose build directory is saved again each day, with a record of its sources.
+DAILY_ROLES = {"native-debug", "checks-debug"}
 
 FLAGS = {"RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS"}
 BUILD_ENV = {
@@ -207,7 +213,12 @@ def digest(parts: list[bytes]) -> str:
 
 
 def plan(
-    root: Path, role: str, env: dict[str, str], compiler: str, cargo: str
+    root: Path,
+    role: str,
+    env: dict[str, str],
+    compiler: str,
+    cargo: str,
+    today: str | None = None,
 ) -> dict[str, str]:
     if role not in BUILD_PATHS:
         raise ValueError("unknown compilation role")
@@ -244,6 +255,7 @@ def plan(
     config = [
         Path(__file__).read_bytes(),
         Path(__file__).with_name("action.yml").read_bytes(),
+        Path(__file__).with_name("sources.py").read_bytes(),
     ]
     for path in sorted(files):
         if path.is_file():
@@ -275,9 +287,16 @@ def plan(
     build_key = prefix + ("-" + digest([tool]) if tool is not None else "") + "-" + role
     if tool is not None and len(build_key) > 512:
         raise ValueError("tool cache key exceeds the service limit")
+    # A daily role restores the newest save with the same platform, compiler, lockfile and
+    # configuration. Its record of sources decides which objects Cargo may reuse.
+    restore_key = ""
+    if role in DAILY_ROLES:
+        restore_key = build_key + "-"
+        build_key = restore_key + (today or datetime.now(UTC).strftime("%Y%m%d"))
     return {
         "download-key": prefix + "-downloads",
         "build-key": build_key,
+        "build-restore-key": restore_key,
         "build-path": BUILD_PATHS[role],
         "cargo-home": env.get("CARGO_HOME") or str(Path.home() / ".cargo"),
         "save-downloads": str(trusted and role != TYPIFY_ROLE).lower(),

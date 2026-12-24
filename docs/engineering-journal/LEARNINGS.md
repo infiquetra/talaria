@@ -14,6 +14,31 @@ change. The count now starts again whenever the saved file changes, which only a
 
 **Generalizable rule.** Limit the time without progress, not the time in the queue.
 
+## 2026-12-24 — A number given under a lock must leave under the same lock
+
+**Evidence.** `the_mock_sends_events_in_the_order_it_numbers_them` in
+`crates/talaria-app/tests/integration/prompts_replay.rs` failed 10 times out of 10 before the change. The
+20-turn soak test failed because of it with "Reconnected. The transcript was refreshed."
+
+**Mechanism.** The mock gateway numbered an event while it held its state, released the state and then
+queued the event. An event from another thread could take the next number and be queued first. The client
+correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
+
+**Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+
+## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
+
+**Evidence.** Under CPU load `graph_review_opens_an_assignment_and_returns_to_its_card` failed 12 times
+in 300 on a card whose title was drawn and whose highlight was not. With the change: 0 in 1,000.
+
+**Mechanism.** One redraw can reach the reader in several pieces. The harness gave each piece to its
+screen model at once, so a test that waited for a text and then looked at the rest of the screen could
+look between two pieces. Talaria marks each redraw with synchronized-output marks when the terminal
+answers that it supports them, as the harness does, and a real terminal shows nothing until the end mark.
+
+**Generalizable rule.** When a test double claims a capability, it must behave as that capability
+promises.
+
 ## 2026-12-24 — A command sent before a frame can still be handled after it
 
 **Evidence.** `a_gap_right_after_tracking_is_raised` in

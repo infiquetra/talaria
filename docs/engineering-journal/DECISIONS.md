@@ -2,6 +2,54 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-24
+
+### Continuous integration reuses main's build for sources that did not change
+
+**Decision.** The first successful run on `main` each day saves the native `target/debug`, with a
+record of every tracked file: its mode, content and modification time. A later job restores the
+newest save made with the same platform, compiler, lockfile, manifests, workflows and flags. It gives
+a file its recorded time back only when mode and content are the same
+([`sources.py`](../../.github/actions/rust-cache/sources.py)). Cargo then rebuilds what changed and
+what depends on it. Every test still runs. `nightly.yml` runs every check on both systems without a
+cache.
+
+**Rationale.** A checkout gives every file the current time, so Cargo compiled the whole workspace
+again after every cache hit. This amends the rule against restore prefixes from
+[2026-10-29](LEARNINGS.md#2026-10-29--rust-cache-identity-includes-compiler-mode-and-writer-provenance):
+the one prefix allowed differs from the key only by the day of the save.
+
+**Rejected.** One old time for every unchanged file: an object that an earlier job did not rebuild
+would then look newer than a source that had changed after it. Commit times have the same fault,
+because a commit made before the save can merge after it.
+
+**Revisit when.** A nightly run fails on a commit whose pull request passed because of a reused build,
+or the saves push other caches out of the repository's cache allowance.
+
+### CI runs its checks beside the test suite, and the suite in parts
+
+**Decision.** `ci.yml` runs lints, doctests, the keystroke budget and the screenshots in `checks`,
+beside the suite instead of before it. The suite runs in two parts on macOS and three on Linux, by
+cargo-nextest's `slice` partition. The required names, `rust-check (macos-14)` and
+`rust-check (ubuntu-latest)`, belong to a job that waits for all the others and accepts only
+success from each. The coverage floor is judged on the merged parts by
+[`merge_coverage.py`](../../tools/ci/merge_coverage.py), at 82%.
+
+**Rationale.** One job per system did everything in turn, so a result took about 30 minutes. Replaying
+recorded test times puts three Linux parts at 314 seconds against 796 for the whole, and two macOS
+parts at 619 against 1,115. LCOV counts a line of a generic function once, where cargo-llvm-cov
+counts it once for each use: one run read 87.82% merged and 86.83% from cargo-llvm-cov. The merged
+floor is higher so that it is not a looser check; `tools/prepush.sh` keeps the 80% figure.
+
+**Risk.** Branch protection counts a skipped job as passed. The required job therefore always runs,
+and a [test](../../crates/talaria-cli/tests/repository.rs) runs its script with every bad result
+from every job.
+
+**Rejected.** Three macOS parts: GitHub limits how many macOS jobs run at once, so a burst of pull
+requests would wait longer for a runner than a third part saves.
+
+**Revisit when.** macOS jobs start to queue, or one part takes much longer than the others.
+
 ## 2026-12-22
 
 ### Version 2 of the status-command input, including cache-hit counts

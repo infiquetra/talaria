@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 use talaria_app::bg::{
     LaunchFleet, LaunchNotice, LaunchOrigin, LaunchRequest, LaunchService, Stage, WorktreeWanted,
 };
-use talaria_app::fleet::{FleetConfig, FleetHandle, FleetService};
+use talaria_app::fleet::{FleetConfig, FleetHandle, FleetLinkState, FleetService, FleetSnapshot};
 use talaria_app::worktree::GitRunner;
 use talaria_core::directory::rows::RowKey;
 use talaria_core::fleet::SubscribedView;
@@ -126,17 +126,35 @@ async fn fleet_is_told_and_row_appears() {
     let repo = git_fixture::GitRepo::new();
     let folder = repo.repo.canonicalize().expect("repo");
     let notices = Arc::new(Mutex::new(Vec::new()));
+    // The periodic reads never come due, so the row can only come from what the launch reports.
+    let never = Duration::from_secs(24 * 60 * 60);
     let fleet = Arc::new(Recorded {
         fleet: FleetService::start(
             home.path().to_path_buf(),
             "fixture".into(),
-            FleetConfig::scaled_for_tests(),
+            FleetConfig {
+                hot_poll: never,
+                cold_poll: never,
+                backstop: never,
+                call_timeout: FleetConfig::default().call_timeout,
+                ..FleetConfig::scaled_for_tests()
+            },
             |_| {},
         ),
         calls: Mutex::new(Vec::new()),
     });
+    let until = |what: &str, ready: &dyn Fn(&FleetSnapshot) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready(&fleet.fleet.snapshot()) {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until("the fleet never connected", &|snapshot| {
+        matches!(snapshot.link, FleetLinkState::Connected)
+    });
+    assert!(fleet.fleet.snapshot().rows.is_empty());
     let service = service(home.path().to_path_buf(), GitRunner::from_env(), &notices);
-    let started = Instant::now();
     service
         .launch(
             request_in(folder.clone(), false),
@@ -150,13 +168,9 @@ async fn fleet_is_told_and_row_appears() {
         LaunchNotice::Progress { .. } => None,
     });
     assert_eq!(text.as_deref(), Some(NOTICE));
-    let deadline = started + Duration::from_secs(1);
-    let mut rows = fleet.fleet.snapshot().rows.clone();
-    while rows.is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-        rows = fleet.fleet.snapshot().rows.clone();
-    }
-    assert!(!rows.is_empty(), "no row within 1s");
+    until("the launch brought no row", &|snapshot| {
+        !snapshot.rows.is_empty()
+    });
     assert_eq!(
         fleet.calls(),
         ["observe_subscribed", "observe_unsubscribed", "refresh_now"]
