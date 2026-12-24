@@ -20,7 +20,7 @@ fn mock_binary() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
             let binary = target.join("debug/mock-herdr");
             if !binary.is_file() {
-                let status = Command::new("cargo")
+                let status = crate::nested_cargo::cargo()
                     .args(["build", "-p", "talaria-app", "--bin", "mock-herdr"])
                     .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                     .status()
