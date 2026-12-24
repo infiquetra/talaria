@@ -322,7 +322,9 @@ fn idle_interactive_loop_consumes_journal_without_keypresses_or_animation() {
             .unwrap();
             tx.send(UserAction::Quit).unwrap();
         };
-        let (outcome, ()) = tokio::join!(app::run(launch, setup, &mut screen, inputs), script);
+        // The script goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+        let (outcome, ()) =
+            tokio::join!(biased; app::run(launch, setup, &mut screen, inputs), script);
         assert_eq!(outcome.code, 0, "{}", outcome.stderr);
     });
 }

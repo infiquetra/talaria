@@ -52,7 +52,9 @@ runs:
       with:
         key: ${{ steps.plan.outputs.build-key }}
         restore-keys: ${{ steps.plan.outputs.build-restore-key }}
-        path: ${{ steps.plan.outputs.build-path }}
+        path: |
+          ${{ steps.plan.outputs.build-path }}
+          ${{ steps.plan.outputs.compile-tests-path }}
     - name: Build objects (reader)
       if: steps.plan.outputs.build-path != '' && steps.plan.outputs.save-build != 'true'
       continue-on-error: true
@@ -60,7 +62,9 @@ runs:
       with:
         key: ${{ steps.plan.outputs.build-key }}
         restore-keys: ${{ steps.plan.outputs.build-restore-key }}
-        path: ${{ steps.plan.outputs.build-path }}
+        path: |
+          ${{ steps.plan.outputs.build-path }}
+          ${{ steps.plan.outputs.compile-tests-path }}
     # Without this step every source looks newer than the restored objects, and Cargo compiles
     # the whole workspace again. When it fails or finds no record, that is what happens.
     - name: Keep the age of unchanged sources
