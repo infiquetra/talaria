@@ -137,16 +137,14 @@ impl Transport {
         match tokio::time::timeout(deadline, initialized).await {
             Ok(Ok(init)) => Ok((transport, init)),
             Ok(Err(mut error)) => {
-                transport.terminate().await;
-                let tail = transport.stderr.borrow().clone();
+                let tail = transport.last_words().await;
                 if !tail.is_empty() {
                     error.0.push_str(&format!(" ({tail})"));
                 }
                 Err(error)
             }
             Err(_) => {
-                transport.terminate().await;
-                let tail = transport.stderr.borrow().clone();
+                let tail = transport.last_words().await;
                 let detail = if tail.is_empty() {
                     String::new()
                 } else {
@@ -209,6 +207,17 @@ impl Transport {
             let status = self.child.wait().await.ok();
             self.record_exit(status, false);
         }
+    }
+
+    /// End the agent and return its diagnostics up to the last line. They are read by a task of
+    /// its own, which can still be behind when the process is gone. A program the agent started
+    /// may hold the stream open, so the wait ends with the grace given to the agent.
+    async fn last_words(&mut self) -> String {
+        let deadline = tokio::time::Instant::now() + EXIT_GRACE;
+        self.terminate().await;
+        let ended = async { while self.stderr.changed().await.is_ok() {} };
+        let _ = tokio::time::timeout_at(deadline, ended).await;
+        self.stderr.borrow().clone()
     }
 
     fn record_exit(&mut self, status: Option<ExitStatus>, crashed: bool) {
