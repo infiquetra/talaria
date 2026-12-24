@@ -2,6 +2,32 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-24
+
+### CI runs its checks beside the test suite, and the suite in parts
+
+**Decision.** `ci.yml` runs lints, doctests, the keystroke budget and the screenshots in `checks`,
+beside the suite instead of before it. The suite runs in two parts on macOS and three on Linux, by
+cargo-nextest's `slice` partition. The required names, `rust-check (macos-14)` and
+`rust-check (ubuntu-latest)`, belong to a job that waits for all the others and accepts only
+success from each. The coverage floor is judged on the merged parts by
+[`merge_coverage.py`](../../tools/ci/merge_coverage.py), at 82%.
+
+**Rationale.** One job per system did everything in turn, so a result took about 30 minutes. Replaying
+recorded test times puts three Linux parts at 314 seconds against 796 for the whole, and two macOS
+parts at 619 against 1,115. LCOV counts a line of a generic function once, where cargo-llvm-cov
+counts it once for each use: one run read 87.82% merged and 86.83% from cargo-llvm-cov. The merged
+floor is higher so that it is not a looser check; `tools/prepush.sh` keeps the 80% figure.
+
+**Risk.** Branch protection counts a skipped job as passed. The required job therefore always runs,
+and a [test](../../crates/talaria-cli/tests/repository.rs) runs its script with every bad result
+from every job.
+
+**Rejected.** Three macOS parts: GitHub limits how many macOS jobs run at once, so a burst of pull
+requests would wait longer for a runner than a third part saves.
+
+**Revisit when.** macOS jobs start to queue, or one part takes much longer than the others.
+
 ## 2026-12-22
 
 ### Version 2 of the status-command input, including cache-hit counts
