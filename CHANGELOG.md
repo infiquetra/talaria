@@ -14,6 +14,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 - Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing. When Git cannot tell of all the work, the plan says that it is incomplete and why, and the command exits with 1.
 
+### Changed
+
+- When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch.
+
 ## [0.9.8] - 2026-12-14
 
 See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.8/docs/release-notes/v0.9.8.md).

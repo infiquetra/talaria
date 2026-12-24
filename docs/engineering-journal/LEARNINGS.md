@@ -2,6 +2,33 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — Two worktrees that share a Cargo target directory can run each other's tests
+
+**Evidence.** A runner test that needs 0.7 seconds passed in 0.009 seconds while another worktree of
+this repository built into the same `CARGO_TARGET_DIR`. After `cargo test --no-run` with the same
+packages in the second worktree, the same `integration-<hash>` file held the second worktree's code.
+
+**Mechanism.** Cargo names a workspace member's binary without its folder, so equal packages, features
+and profile give equal file names, and `target/debug/talaria` is one path for all. Cargo rebuilds when
+the folder differs, but it holds its lock only while it builds. A binary replaced after nextest listed
+its tests is then run with the name of a test it does not have, and a test binary that matches no test
+exits with 0.
+
+**Generalizable rule.** Give each worktree its own target directory. When they must share one, hold
+Cargo's lock while the tests run and check whose binaries they are.
+
+## 2026-12-24 — `git ls-files --others --directory` can name a folder that `HEAD` tracks
+
+**Evidence.** After `git rm -r --cached node_modules`, the command names `node_modules/` as
+untracked. Leaving that folder out of a snapshot built on `HEAD` keeps the old files and loses the
+agent's edits to them. `a_file_git_knows_is_saved_whatever_its_folder_is_called` in the
+[save's tests](../../crates/talaria-workflow/src/worktree/git/save.rs) covers this.
+
+**Mechanism.** `--others` compares with the index only. `--with-tree=HEAD` adds the paths of `HEAD` to
+that comparison, so a folder is named whole only when neither knows a file in it.
+
+**Generalizable rule.** Before treating a folder as new, compare it with the index and with `HEAD`.
+
 ## 2026-12-24 — A folder's reflog, not its branch, says what an agent committed there
 
 **Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
