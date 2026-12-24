@@ -18,8 +18,15 @@ const COMPOSER_ROW: &str = "Type a message";
 /// Type a line and press Enter after a pause. Text that arrives in one burst is a paste to the
 /// composer, and an Enter inside the burst is part of it, so a person's separate Enter is
 /// sent separately here too.
+/// Type a line and press Enter. The text must be on the screen first: a program that reads both
+/// at once takes them for a paste, and Enter then adds a line instead of sending.
 fn type_line(terminal: &mut Terminal, text: &str) {
     terminal.type_keys(text);
+    assert!(
+        terminal.wait_for_text(text, Duration::from_secs(10)),
+        "{text:?} was not drawn:\n{}",
+        terminal.screen_text()
+    );
     press_enter(terminal);
 }
 
