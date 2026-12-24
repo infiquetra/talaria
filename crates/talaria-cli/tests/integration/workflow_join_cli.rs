@@ -621,6 +621,55 @@ fn commits_of_agents_cut_short_or_failed_are_saved_not_joined() {
 }
 
 #[test]
+fn what_a_finished_agent_left_uncommitted_is_saved_and_not_joined() {
+    let mut run = Run::new();
+    let save = |run: &Run, agent: &Agent| {
+        fs::write(agent.tree.join("notes.txt"), "keep me").unwrap();
+        fs::create_dir(agent.tree.join("__pycache__")).unwrap();
+        fs::write(agent.tree.join("__pycache__/tool.cpython-313.pyc"), "x").unwrap();
+        let name = format!("{}-saved", agent.branch);
+        save_agent_worktree(&run.dir, &agent.tree, &name, "Save uncommitted work").unwrap();
+        git(&run.repo, &["rev-parse", &name])
+    };
+    let coder = run.agent("coder");
+    let landed = commit(&coder.tree, "code.txt", "finished work");
+    let rest = save(&run, &coder);
+    let writer = run.agent("writer");
+    let only = save(&run, &writer);
+    run.complete(&coder);
+    run.complete(&writer);
+    run.end("completed");
+
+    // Complete, and without a note about work of unknown origin.
+    let plan = run.plan();
+    assert_eq!(plan["notes"], json!([]));
+    assert_eq!(plan["commits"], json!({"to_join": 1, "saved": 2}));
+    assert_eq!(commits(of(&plan, "coder"), "join"), [landed]);
+    assert_eq!(commits(of(&plan, "writer"), "join"), Vec::<String>::new());
+    for (label, agent, saved) in [("coder", &coder, &rest), ("writer", &writer, &only)] {
+        let entry = of(&plan, label);
+        assert_eq!(entry["ending"], "completed");
+        assert_eq!(commits(entry, "saved"), [saved.as_str()], "{label}");
+        let source = entry["sources"].as_array().unwrap().last().unwrap();
+        assert_eq!(source["saved_because"], "uncommitted_work");
+        assert_eq!(source["branch"], format!("{}-saved", agent.branch));
+        // What the plan calls work is in the saved commit, and what it calls build output is not.
+        assert_eq!(entry["folder"]["untracked"], json!(["notes.txt"]));
+        assert_eq!(entry["folder"]["build_output"], json!(["__pycache__/"]));
+        let files = git(&run.repo, &["show", "--format=", "--name-only", saved]);
+        assert_eq!(files, "notes.txt", "{label}");
+    }
+
+    let text = run.text();
+    let (to_join, saved) = text.split_once("\nSaved, not joined:\n").unwrap();
+    assert!(to_join.contains("finished work"), "{text}");
+    for label in ["coder", "writer"] {
+        let line = format!("  {label} (saved uncommitted work):");
+        assert!(saved.contains(&line), "{text}");
+    }
+}
+
+#[test]
 fn a_deleted_agent_folder_still_gives_its_commits() {
     let mut run = Run::new();
     // Git still remembers what this folder had checked out, which was no branch.

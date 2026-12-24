@@ -4,7 +4,11 @@
 //! built in a temporary index file, written as a tree, committed with the folder's HEAD as its
 //! parent and published under a new branch name. Nothing is stashed, staged or checked out.
 
-use super::*;
+use super::{
+    manage::{classify_ignored, os_path},
+    *,
+};
+use std::collections::BTreeMap;
 
 /// Added to a worktree's own branch name to name the branch its saved work goes to; a second
 /// save of different work gets `-saved-2`, and so on.
@@ -60,14 +64,14 @@ fn identity_configured(folder: &Folder) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedWork {
     /// The branch that holds the snapshot, or `None` when nothing git could read differs from
-    /// the folder's HEAD.
+    /// the folder's HEAD, new build output aside.
     pub branch: Option<String>,
     /// Paths git could not read (a file it may not open, a folder it may not list, a nested
     /// repository with no commit). They are not in the snapshot and stay in the folder.
     pub skipped: Vec<String>,
 }
 
-/// How many skipped paths a saved commit's message names; the rest are counted.
+/// How many paths of a kind a saved commit's message names; the rest are counted.
 const SKIPPED_IN_MESSAGE: usize = 50;
 /// How many skipped paths a journal note names; the rest are counted.
 const SKIPPED_IN_NOTE: usize = 5;
@@ -199,13 +203,50 @@ fn unreadable_paths(stderr: &str) -> Vec<String> {
     found
 }
 
-/// Save `folder`'s uncommitted changes, tracked and untracked (ignored files stay out), as a
-/// commit on a new branch named `branch` (or `branch-2`, `branch-3` and so on when that name is
-/// taken by other work). The branch is `None` when there is nothing to save. When a branch of
-/// that series already holds exactly this work on this HEAD, its name is returned and nothing
-/// new is made. A path git cannot read is left out, named in the commit's message and in
-/// [`SavedWork::skipped`], and everything else is still saved; only a snapshot that cannot be
-/// written at all fails the save.
+/// The new build output in `folder`, which a save leaves out: folders, at any depth, in which
+/// neither the folder's index nor its HEAD has a file. Paths are as git prints them. When git
+/// cannot tell, nothing is left out.
+fn build_output(folder: &Folder) -> Vec<Vec<u8>> {
+    let new_paths = |more: &[&str]| -> Vec<Vec<u8>> {
+        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard"];
+        args.extend(more);
+        let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+        let listed = run_with(folder.path, &args, folder.env).and_then(success);
+        let paths = listed.unwrap_or_default();
+        paths.split(|&b| b == 0).map(<[u8]>::to_vec).collect()
+    };
+    // Named once, with a slash at the end, and not file by file.
+    let mut folders = new_paths(&["--directory", "--with-tree=HEAD"]);
+    folders.retain(|path| path.ends_with(b"/"));
+    if folders.is_empty() {
+        return folders;
+    }
+    let mut judged: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
+    for file in new_paths(&[]) {
+        let Some(new) = folders.iter().find(|new| file.starts_with(new)) else {
+            continue;
+        };
+        for end in (new.len()..=file.len()).filter(|&end| file[end - 1] == b'/') {
+            let inside = &file[..end];
+            let left_out = *judged
+                .entry(inside.to_vec())
+                .or_insert_with(|| classify_ignored(folder.path, inside).holds_no_work());
+            if left_out {
+                break;
+            }
+        }
+    }
+    judged.retain(|_, left_out| *left_out);
+    judged.into_keys().collect()
+}
+
+/// Save `folder`'s uncommitted changes, tracked and untracked (ignored files and new build
+/// output stay out), as a commit on a new branch named `branch` (or `branch-2`, `branch-3` and
+/// so on when that name is taken by other work). The branch is `None` when there is nothing to
+/// save. When a branch of that series already holds exactly this work on this HEAD, its name is
+/// returned and nothing new is made. A path git cannot read is left out, named in the commit's
+/// message and in [`SavedWork::skipped`], and everything else is still saved; only a snapshot
+/// that cannot be written at all fails the save.
 pub fn save_uncommitted(folder: &Path, branch: &str, message: &str) -> Result<SavedWork, String> {
     save_in(
         &Folder {
@@ -244,6 +285,15 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
         ],
         &[],
     )?);
+    let build_output = build_output(folder);
+    let excluded: Vec<OsString> = build_output
+        .iter()
+        .map(|path| {
+            let mut spec = OsString::from(":(exclude,literal)");
+            spec.push(os_path(path.strip_suffix(b"/").unwrap_or(path)));
+            spec
+        })
+        .collect();
     let mut skipped = Vec::new();
     let tree = (|| {
         // Every command on the temporary index goes through the shared repository hardening:
@@ -253,17 +303,11 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
         let mut add_env = folder.env.to_vec();
         add_env.extend_from_slice(&env);
         add_env.push(("LC_ALL", OsStr::new("C")));
-        let added = run_with(
-            folder.path,
-            &[
-                "add".as_ref(),
-                "--all".as_ref(),
-                "--ignore-errors".as_ref(),
-                "--".as_ref(),
-                ":/".as_ref(),
-            ],
-            &add_env,
-        )?;
+        let mut add = ["add", "--all", "--ignore-errors", "--", ":/"]
+            .map(OsStr::new)
+            .to_vec();
+        add.extend(excluded.iter().map(OsString::as_os_str));
+        let added = run_with(folder.path, &add, &add_env)?;
         // With --ignore-errors git indexes everything it can read and exits 1 when it could
         // not read something; the snapshot still holds the rest.
         skipped = unreadable_paths(&String::from_utf8_lossy(&added.stderr));
@@ -286,14 +330,22 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
             skipped,
         });
     }
-    let message = if skipped.is_empty() {
-        message.to_owned()
-    } else {
-        format!(
-            "{message}\n\nGit could not read these paths, so this commit does not hold them; they are still in the worktree:\n{}",
-            listed(&skipped, SKIPPED_IN_MESSAGE, "\n")
-        )
-    };
+    let build_output: Vec<String> = build_output
+        .iter()
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    let mut message = message.to_owned();
+    for (why, paths) in [
+        ("Git could not read these paths", &skipped),
+        ("These folders look like build output", &build_output),
+    ] {
+        if !paths.is_empty() {
+            message.push_str(&format!(
+                "\n\n{why}, so this commit does not hold them; they are still in the worktree:\n{}",
+                listed(paths, SKIPPED_IN_MESSAGE, "\n")
+            ));
+        }
+    }
     let saved = |name: String| SavedWork {
         branch: Some(name),
         skipped: skipped.clone(),
@@ -508,6 +560,141 @@ mod tests {
         let second = branch(&tree);
         assert_eq!(second.as_deref(), Some("agent-saved-2"));
         assert_eq!(git(&repo, &["rev-parse", "agent-saved"]), tip);
+    }
+
+    /// The files the commit at `branch` holds beyond the fixture's own two.
+    fn saved_files(repo: &Path, branch: &str) -> Vec<String> {
+        git(repo, &["ls-tree", "-r", "--name-only", branch])
+            .lines()
+            .filter(|name| !["base.txt", ".gitignore"].contains(name))
+            .map(str::to_owned)
+            .collect()
+    }
+    fn write(tree: &Path, files: &[&str]) {
+        for file in files {
+            fs::create_dir_all(tree.join(file).parent().unwrap()).unwrap();
+            fs::write(tree.join(file), "x\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn new_build_output_is_not_saved_and_alone_makes_no_branch() {
+        let (_temp, repo, tree) = fixture();
+        // `gone/` is what a moved package leaves behind: a new folder with nothing else in it.
+        write(&tree, &["__pycache__/a.pyc", "gone/sub/__pycache__/b.pyc"]);
+        let saved = save_uncommitted(&tree, "agent-saved", "m").unwrap();
+        assert_eq!(saved, SavedWork::default());
+        assert_eq!(git(&repo, &["branch", "--list", "agent-saved*"]), "");
+        // Real files are saved without the output beside them. A listed name without its
+        // evidence is a real folder, and so is a `dist` folder even beside a manifest.
+        write(
+            &tree,
+            &[
+                "gone/kept.py",
+                "tools/__pycache__/by_hand.py",
+                "package.json",
+                "dist/page.html",
+                "node_modules/dep/index.js",
+            ],
+        );
+        let branch = save_uncommitted(&tree, "agent-saved", "m").unwrap().branch;
+        assert_eq!(branch.as_deref(), Some("agent-saved"));
+        assert_eq!(
+            saved_files(&repo, "agent-saved"),
+            [
+                "dist/page.html",
+                "gone/kept.py",
+                "package.json",
+                "tools/__pycache__/by_hand.py"
+            ]
+        );
+        // The commit says what it leaves out.
+        let message = git(&repo, &["log", "-1", "--format=%B", "agent-saved"]);
+        assert!(
+            message.ends_with("\n__pycache__/\ngone/sub/__pycache__/\nnode_modules/"),
+            "{message}"
+        );
+        // More build output later is not other work.
+        write(&tree, &["__pycache__/c.pyc", "tools/sub/__pycache__/d.pyc"]);
+        let again = save_uncommitted(&tree, "agent-saved", "m").unwrap().branch;
+        assert_eq!(again, branch);
+    }
+
+    #[test]
+    fn build_output_git_ignores_is_not_named_and_hides_no_message() {
+        let (_temp, repo, tree) = fixture();
+        write(&tree, &["pkg/real.py", "pkg/__pycache__/a.pyc"]);
+        fs::write(tree.join("pkg/.gitignore"), "__pycache__/\n").unwrap();
+        // Git reports what it cannot save, and nothing else.
+        git(&tree, &["init", "-q", "unborn"]);
+        let saved = save_uncommitted(&tree, "agent-saved", "m").unwrap();
+        assert_eq!(saved.skipped, ["unborn"]);
+        assert_eq!(
+            saved_files(&repo, "agent-saved"),
+            ["pkg/.gitignore", "pkg/real.py"]
+        );
+        let message = git(&repo, &["log", "-1", "--format=%B", "agent-saved"]);
+        assert!(!message.contains("__pycache__"), "{message}");
+    }
+
+    #[test]
+    fn a_file_git_knows_is_saved_whatever_its_folder_is_called() {
+        let (_temp, repo, tree) = fixture();
+        write(
+            &tree,
+            &["package.json", "node_modules/a.js", "node_modules/b.js"],
+        );
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-q", "-m", "vendored"]);
+        fs::write(tree.join("node_modules/a.js"), "edited\n").unwrap();
+        // The folder is untracked now, and still in the commit the save builds on.
+        git(&tree, &["rm", "-r", "-q", "--cached", "node_modules"]);
+        // The agent staged this one.
+        write(&tree, &["lib/__pycache__/staged.pyc"]);
+        git(&tree, &["add", "lib"]);
+        let branch = save_uncommitted(&tree, "agent-saved", "m").unwrap().branch;
+        let branch = branch.expect("the edit is saved");
+        assert_eq!(
+            git(&repo, &["show", &format!("{branch}:node_modules/a.js")]),
+            "edited"
+        );
+        assert!(saved_files(&repo, &branch).contains(&"lib/__pycache__/staged.pyc".to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_and_an_odd_name_do_not_mislead_the_look_for_build_output() {
+        use std::os::unix::ffi::OsStrExt;
+        let (temp, repo, tree) = fixture();
+        // Nothing outside the worktree is looked at through a link.
+        let outside = temp.path().join("outside");
+        write(&outside, &["__pycache__/a.pyc"]);
+        std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
+        fs::create_dir(tree.join("new")).unwrap();
+        std::os::unix::fs::symlink(outside.join("__pycache__"), tree.join("new/__pycache__"))
+            .unwrap();
+        // A name that reads like a pathspec, and one that is not UTF-8.
+        write(
+            &tree,
+            &[
+                ":(top)*/__pycache__/a.pyc",
+                "[a]/__pycache__/b.pyc",
+                "a/real.txt",
+            ],
+        );
+        let raw = tree.join(OsStr::from_bytes(b"caf\xe9"));
+        write(&raw, &["__pycache__/c.pyc", "real.txt"]);
+        let saved = save_uncommitted(&tree, "agent-saved", "m").unwrap();
+        assert_eq!(saved.branch.as_deref(), Some("agent-saved"));
+        assert_eq!(
+            saved_files(&repo, "agent-saved"),
+            [
+                "a/real.txt",
+                "\"caf\\351/real.txt\"",
+                "link",
+                "new/__pycache__"
+            ]
+        );
     }
 
     #[test]

@@ -604,6 +604,19 @@ pub struct IgnoredEntry {
     pub reason: Option<String>,
 }
 
+/// Build output that still counts as work: people also keep files of their own in folders with
+/// these names, and a project manifest beside one does not prove that a build wrote it.
+const MAY_HOLD_WORK: [&str; 2] = ["dist", "build"];
+
+impl IgnoredEntry {
+    /// Whether a join plan and a save of uncommitted work leave this entry out as build output.
+    pub(super) fn holds_no_work(&self) -> bool {
+        let name = self.path.trim_end_matches('/');
+        let name = name.rsplit('/').next().unwrap_or(name);
+        self.kind == IgnoredKind::BuildOutput && !MAY_HOLD_WORK.contains(&name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupAction {

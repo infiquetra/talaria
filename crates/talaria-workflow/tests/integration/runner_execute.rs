@@ -1376,6 +1376,9 @@ fn a_worktree_with_uncommitted_edits_is_listed_when_the_run_ends() {
     assert_eq!(listed.len(), 1, "{outcome}");
     assert_eq!(listed[0]["path"], worktree.to_string_lossy().as_ref());
     assert_eq!(listed[0]["changed_files"], 2, "{outcome}");
+    // The agent finished, and what it left is on a branch as well.
+    let branch = listed[0]["saved_branch"].as_str().unwrap();
+    assert!(branch.ends_with("-0-saved"), "{outcome}");
     let said = |m: &str| m.starts_with("uncommitted changes left in an agent working folder: ");
     assert!(
         events
@@ -1387,7 +1390,7 @@ fn a_worktree_with_uncommitted_edits_is_listed_when_the_run_ends() {
             .iter()
             .any(|r| r["event"]["message"].as_str().is_some_and(said))
     );
-    // Nothing was deleted or committed.
+    // Nothing was deleted or committed where the agent and the person work.
     assert!(worktree.join("one.txt").exists() && repo.join("shared.txt").exists());
 
     // An agent that ran in the shared directory lists nothing: Talaria did not make it.
@@ -1480,6 +1483,78 @@ fn a_failed_isolated_agent_has_its_uncommitted_work_saved_to_a_branch() {
     assert_eq!(git(&worktree, &["status", "--porcelain"]), "?? half.txt");
     assert!(git(&worktree, &["branch", "--show-current"]).starts_with("talaria/wf/"));
     assert!(!git(&worktree, &["branch", "--show-current"]).ends_with("-saved"));
+}
+
+#[test]
+fn a_finished_agents_files_are_saved_once_however_often_the_run_is_resumed() {
+    let h = Harness::new(
+        "const done = await agent('hold done', {label:'done', tier:'first', toolsets:['file'], isolation:'worktree'});
+         const other = await agent('hold other fakesaved', {label:'other', tier:'second'});
+         return [done, other];",
+    );
+    let repo = h.root.join("source-repo");
+    init_repository(&repo);
+    let mut request = h.request();
+    request.cwd = repo.canonicalize().unwrap();
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let of = |kind: &str, label: &str| {
+        let entries = records(&folder);
+        let key = entries
+            .iter()
+            .find(|r| r["t"] == "call_intent" && r["label"] == label)
+            .map(|r| r["key"].clone());
+        entries
+            .into_iter()
+            .find(|r| r["t"] == kind && Some(&r["key"]) == key.as_ref())
+    };
+    wait_for(|| of("turn_admitted", "done").is_some());
+    let launch = of("call_intent", "done").unwrap()["launch"].clone();
+    let worktree = PathBuf::from(launch["cwd"].as_str().unwrap());
+    fs::write(worktree.join("notes.txt"), "one").unwrap();
+    fs::create_dir(worktree.join("__pycache__")).unwrap();
+    fs::write(worktree.join("__pycache__/tool.cpython-313.pyc"), "x").unwrap();
+    h.wire.release("hold done");
+    wait_for(|| of("turn_admitted", "other").is_some());
+    let branches = || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["branch", "--list", "--format=%(refname:short)", "*-saved*"])
+            .output()
+            .unwrap();
+        let names = String::from_utf8(out.stdout).unwrap();
+        names.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    // The runner dies before the run ends, so nothing is saved yet.
+    worker.kill();
+    assert_eq!(branches(), Vec::<String>::new());
+
+    h.wire.release("hold other fakesaved");
+    let target = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let dir = RunDir::open(&folder).unwrap();
+    let end_again = |restart: bool| -> Value {
+        if restart {
+            let key = key_for(&folder, "other");
+            RunControl::request_restart(&dir, &key, i64::try_from(now_ms()).unwrap()).unwrap();
+        }
+        let (exit, _) =
+            Worker::start(Start::Resume(h.resume(&target)), services(&h.wire, true)).finish();
+        assert_eq!(exit.code, 5, "{:?}", exit.problems);
+        let outcome = fs::read_to_string(folder.join("outcome.json")).unwrap();
+        let outcome: Value = serde_json::from_str(&outcome).unwrap();
+        outcome["leftover_edits"][0]["saved_branch"].clone()
+    };
+    let first = end_again(false);
+    assert_eq!(branches(), [first.as_str().unwrap()]);
+    // The run ends once more, with the same files in the finished agent's folder.
+    assert_eq!(end_again(true), first);
+    assert_eq!(branches().len(), 1);
+    // They changed since, so the run names a new copy and keeps the old one.
+    fs::write(worktree.join("notes.txt"), "two").unwrap();
+    let second = format!("{}-2", first.as_str().unwrap());
+    assert_eq!(end_again(true), second.as_str());
+    assert_eq!(branches(), [first.as_str().unwrap(), second.as_str()]);
 }
 
 #[test]

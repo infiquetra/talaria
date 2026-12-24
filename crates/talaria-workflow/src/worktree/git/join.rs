@@ -2,16 +2,13 @@
 //! ref, an index or a file.
 
 use super::{
-    manage::{IgnoredKind, StatusEntry, classify_ignored, is_saved_name, parse_status},
+    manage::{StatusEntry, classify_ignored, is_saved_name, parse_status},
     *,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Build output that a plan still names as work: people also keep files of their own in folders
-/// with these names, and a project manifest beside one does not prove that a build wrote it.
-const MAY_HOLD_WORK: [&str; 2] = ["dist", "build"];
 /// The refs that keep a commit, as `for-each-ref` and as `rev-list` name them.
 const REFS: [&str; 3] = ["refs/heads", "refs/remotes", "refs/tags"];
 const ALL_REFS: [&str; 3] = ["--branches", "--remotes", "--tags"];
@@ -614,9 +611,7 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
             found.not_examined.push(shown(&path));
         }
         let judged = classify_ignored(folder, &path);
-        let name = judged.path.trim_end_matches('/');
-        let name = name.rsplit('/').next().unwrap_or(name);
-        if judged.kind == IgnoredKind::BuildOutput && !MAY_HOLD_WORK.contains(&name) {
+        if judged.holds_no_work() {
             found.build_output.push(judged.path);
         } else if new {
             found.untracked.push(judged.path);
