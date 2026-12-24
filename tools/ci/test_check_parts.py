@@ -47,7 +47,7 @@ class CheckPartsTests(unittest.TestCase):
             listing(RUN, EVERY), listing({"a one", "b one"}, EVERY), listing({"a two"}, EVERY)
         )
         self.assertEqual(code, 0, said)
-        self.assertIn("3 tests", said)
+        self.assertIn("4 tests: one runs elsewhere", said)
 
     def test_a_test_in_no_part_fails_and_is_named(self) -> None:
         code, said = self.check(
