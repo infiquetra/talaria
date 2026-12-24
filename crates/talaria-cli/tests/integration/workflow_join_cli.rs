@@ -1292,6 +1292,11 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     let tidy = run.agent("tidy");
     look(&tidy, &half);
     git(&tidy.tree, &["reset", "-q", "--hard"]);
+    // A third one tries something on top of it, on a branch, and goes back.
+    let tester = run.agent("tester");
+    git(&tester.tree, &["switch", "-q", "-c", "try", &half]);
+    let tried = commit(&tester.tree, "try.txt", "an experiment");
+    git(&tester.tree, &["reset", "-q", "--hard", "HEAD~1"]);
     // Failed and left its commit. Only the agent that found it still has it checked out.
     let quitter = run.agent("quitter");
     look(&quitter, "HEAD");
@@ -1299,7 +1304,8 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     git(&quitter.tree, &["switch", "-q", &quitter.branch]);
     let finder = run.agent("finder");
     look(&finder, &left);
-    // Two agents on one line of work. The first ends on what the second one added.
+    // Two agents on one line of work. The first ends on what the second one added, and a third
+    // goes one step back from there.
     let first = run.agent("first");
     look(&first, "HEAD");
     let sound = commit(&first.tree, "c.txt", "sound work");
@@ -1307,6 +1313,9 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     look(&second, &sound);
     let broken = commit(&second.tree, "d.txt", "broken work");
     look(&first, &broken);
+    let stepper = run.agent("stepper");
+    look(&stepper, &broken);
+    git(&stepper.tree, &["reset", "-q", "--hard", "HEAD~1"]);
     // No agent made this one.
     let guest = run.agent("guest");
     let tree = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a gift"];
@@ -1324,7 +1333,9 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     let seen = git(&run.repo, &tree);
     look(&glance, &seen);
     git(&glance.tree, &["switch", "-q", &glance.branch]);
-    for agent in [&reviewer, &tidy, &finder, &first, &guest, &glance] {
+    for agent in [
+        &reviewer, &tidy, &tester, &finder, &stepper, &first, &guest, &glance,
+    ] {
         run.complete(agent);
     }
     for agent in [&worker, &quitter, &second] {
@@ -1333,15 +1344,20 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     run.end("completed_with_failures");
 
     let plan = run.plan();
-    for (label, made) in [("worker", half), ("quitter", left), ("second", broken)] {
+    for (label, made, branch) in [
+        ("worker", half, Some("try")),
+        ("quitter", left, None),
+        ("second", broken, None),
+    ] {
         let agent = of(&plan, label);
         assert_eq!(commits(agent, "saved"), [made], "{agent:#}");
-        assert_eq!(branches(agent), [None], "{label}");
+        assert_eq!(branches(agent), [branch], "{label}");
         assert_eq!(maker_unknown(agent), [""; 0], "{label}");
     }
-    for label in ["reviewer", "tidy", "finder"] {
+    for label in ["reviewer", "tidy", "tester", "finder", "stepper"] {
         assert_eq!(of(&plan, label)["sources"], json!([]), "{label}");
     }
+    assert_eq!(loose(of(&plan, "tester")), [tried]);
     assert_eq!(commits(of(&plan, "first"), "join"), [sound]);
     let agent = of(&plan, "guest");
     assert_eq!(commits(agent, "join"), [gift.as_str()]);
@@ -1351,17 +1367,57 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     assert_eq!(maker_unknown(agent), [seen.as_str()]);
     assert_eq!(
         plan["commits"],
-        json!({"to_join": 2, "saved": 3, "on_no_branch": 1})
+        json!({"to_join": 2, "saved": 3, "on_no_branch": 2})
     );
     let text = run.text();
     for line in [
         format!("  guest (on no branch, maker unknown): {} a gift\n", &gift[..12]),
         format!("  glance (maker unknown): {} seen once\n", &seen[..12]),
         "  1 commit listed under agent guest was only checked out there or on its branch; no agent's log shows who made it\n".into(),
-        "\nNo commits of their own to join: reviewer, tidy, finder\n".into(),
+        "\nNo commits of their own to join: reviewer, tidy, finder, stepper\n".into(),
     ] {
         assert!(text.contains(&line), "{line}{text}");
     }
+}
+
+#[test]
+fn what_lies_below_saved_changes_is_not_called_uncommitted() {
+    let mut run = Run::new();
+    let save = |run: &Run, agent: &Agent| {
+        fs::write(agent.tree.join("README.md"), "edited\n").unwrap();
+        let branch = format!("{}-saved", agent.branch);
+        save_agent_worktree(&run.dir, &agent.tree, &branch, "Save uncommitted work").unwrap();
+        git(&run.repo, &["rev-parse", &branch])
+    };
+    // Edited files on top of a commit of an agent that failed.
+    let worker = run.agent("worker");
+    git(&worker.tree, &["switch", "-q", "--detach"]);
+    let half = commit(&worker.tree, "a.txt", "half done");
+    let reviewer = run.agent("reviewer");
+    git(&reviewer.tree, &["switch", "-q", "--detach", &half]);
+    let edits = save(&run, &reviewer);
+    // Only the branch with the saved changes still tells of this agent's commit.
+    let forgotten = run.agent("forgotten");
+    git(&forgotten.tree, &["switch", "-q", "--detach"]);
+    let done = commit(&forgotten.tree, "b.txt", "done");
+    let rest = save(&run, &forgotten);
+    fs::remove_dir_all(&forgotten.tree).unwrap();
+    git(&run.repo, &["worktree", "prune"]);
+    for agent in [&reviewer, &forgotten] {
+        run.complete(agent);
+    }
+    run.fail(&worker);
+    run.end("completed_with_failures");
+
+    let plan = run.incomplete();
+    assert_eq!(commits(of(&plan, "worker"), "saved"), [half], "{plan:#}");
+    let agent = of(&plan, "reviewer");
+    assert_eq!(commits(agent, "saved"), [edits]);
+    assert_eq!(commits(agent, "join"), [""; 0]);
+    let agent = of(&plan, "forgotten");
+    assert_eq!(commits(agent, "saved"), [rest]);
+    assert_eq!(commits(agent, "join"), [done.as_str()]);
+    assert_eq!(maker_unknown(agent), [done.as_str()]);
 }
 
 #[test]
