@@ -151,7 +151,7 @@ font is used.
   release build. They also search the kept pictures for private text.
 - The release gate `demo-scenes` in `tools/release/gates.tsv` runs `--check` against the
   release binary, as the tool does when it is run by hand without `--talaria`.
-- The `rust-check` job in `.github/workflows/ci.yml` runs `--check` on Linux when a pull
+- The `checks` job in `.github/workflows/ci.yml` runs `--check` on Linux when a pull
   request changes `crates/talaria-tui`, `crates/talaria-cli`, `tools/demo`,
   `fixtures/frames` or `docs/images`. Other pull requests skip the check. The workflow's
   triggers are not filtered by path; a step inside the job decides, and it asks Git about
