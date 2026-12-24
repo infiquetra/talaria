@@ -873,21 +873,8 @@ pub(super) enum StatusEntry {
     Ignored(Vec<u8>),
 }
 
-/// What `git status` reports in `folder`, with the paths as git printed them.
-pub(super) fn status_entries(folder: &Path) -> Result<Vec<StatusEntry>, String> {
-    let out = checked(
-        folder,
-        &[
-            "status".as_ref(),
-            "--porcelain".as_ref(),
-            "-z".as_ref(),
-            "--ignored".as_ref(),
-            // A user's `status.showUntrackedFiles=no` would hide every untracked and ignored file
-            // and make a folder that holds work look empty.
-            "--untracked-files=normal".as_ref(),
-            "--ignore-submodules=all".as_ref(),
-        ],
-    )?;
+/// What `git status --porcelain -z` printed, with the paths as git printed them.
+pub(super) fn parse_status(out: &[u8]) -> Vec<StatusEntry> {
     let mut entries = Vec::new();
     let mut fields = out.split(|&b| b == 0).filter(|field| !field.is_empty());
     while let Some(field) = fields.next() {
@@ -904,15 +891,28 @@ pub(super) fn status_entries(folder: &Path) -> Result<Vec<StatusEntry>, String> 
             fields.next();
         }
     }
-    Ok(entries)
+    entries
 }
 
 fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
+    let out = checked(
+        folder,
+        &[
+            "status".as_ref(),
+            "--porcelain".as_ref(),
+            "-z".as_ref(),
+            "--ignored".as_ref(),
+            // A user's `status.showUntrackedFiles=no` would hide every untracked and ignored file
+            // and make a folder that holds work look empty.
+            "--untracked-files=normal".as_ref(),
+            "--ignore-submodules=all".as_ref(),
+        ],
+    )?;
     let mut status = FolderStatus {
         changed: 0,
         ignored: Vec::new(),
     };
-    for entry in status_entries(folder)? {
+    for entry in parse_status(&out) {
         match entry {
             StatusEntry::Uncommitted { .. } => status.changed += 1,
             StatusEntry::Ignored(path) => status.ignored.push(classify_ignored(folder, &path)),

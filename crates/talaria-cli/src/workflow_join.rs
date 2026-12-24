@@ -15,6 +15,7 @@ use talaria_workflow::{
 
 use crate::{
     args::{required_path, required_text},
+    fleet_cmd::escape_line,
     workflow::safe,
 };
 
@@ -78,7 +79,7 @@ pub fn execute(args: JoinArgs) -> u8 {
             format: FORMAT,
             plan: &plan,
         }) {
-            Ok(body) => format!("{body}\n"),
+            Ok(body) => format!("{}\n", escape_line(&body)),
             Err(e) => return fail(e, 1),
         }
     } else {
@@ -98,12 +99,9 @@ fn refusal(run_id: &str, error: &JoinError) -> String {
             "was interrupted and its agents may still be working at Hermes; resume or stop it first"
                 .to_owned()
         }
-        JoinError::NotFinished(RunStatus::Parked) => {
+        JoinError::NotFinished(_) => {
             "is parked: an agent's outcome is unknown and it may still be working at Hermes; resolve or stop the run first"
                 .to_owned()
-        }
-        JoinError::NotFinished(_) => {
-            "has no readable record of how it ended, so its agents may still be working".to_owned()
         }
         JoinError::Unreadable(reason) => return format!("run {run_id}: {reason}"),
     };
@@ -179,10 +177,21 @@ fn commit_lines(plan: &JoinPlan, names: &[String], purpose: Purpose) -> String {
                 .iter()
                 .filter(|source| source.purpose == purpose && !source.commits.is_empty())
                 .map(move |source| {
-                    let who = match source.saved_because {
-                        Some(because) => format!("{name} ({}):", saved_note(agent, because)),
-                        None if source.branch.is_none() => format!("{name} (on no branch):"),
-                        None => format!("{name}:"),
+                    let mut why = Vec::new();
+                    why.extend(
+                        source
+                            .saved_because
+                            .map(|because| saved_note(agent, because)),
+                    );
+                    if source.branch.is_none()
+                        && source.saved_because != Some(SavedBecause::OnNoBranch)
+                    {
+                        why.push("on no branch");
+                    }
+                    let who = if why.is_empty() {
+                        format!("{name}:")
+                    } else {
+                        format!("{name} ({}):", why.join(", "))
                     };
                     (who, source)
                 })
@@ -245,11 +254,11 @@ fn folder_note(folder: &FolderContents) -> Option<String> {
 fn folder_lines(plan: &JoinPlan, names_of: &[String]) -> String {
     let mut text = String::new();
     let (mut clean, mut built, mut kinds) = (0, 0, BTreeSet::new());
-    let mut deleted: Vec<&str> = Vec::new();
+    let mut gone: Vec<&str> = Vec::new();
     for (agent, name) in plan.agents.iter().zip(names_of) {
         let folder = &agent.folder;
         if !folder.exists {
-            deleted.push(name);
+            gone.push(name);
         } else if let Some(note) = folder_note(folder) {
             text.push_str(&format!("  {name}: {note}\n"));
         } else if agent.problem.is_some() {
@@ -277,11 +286,11 @@ fn folder_lines(plan: &JoinPlan, names_of: &[String]) -> String {
             if clean == 1 { "holds" } else { "hold" }
         ));
     }
-    if !deleted.is_empty() {
+    if !gone.is_empty() {
         text.push_str(&format!(
-            "  {} deleted: {}\n",
-            deleted.len(),
-            names(deleted.iter().copied())
+            "  {} gone: {}\n",
+            gone.len(),
+            names(gone.iter().copied())
         ));
     }
     text
@@ -331,13 +340,31 @@ fn plan_text(plan: &JoinPlan) -> String {
         text.push_str("\nSaved, not joined:\n");
         text.push_str(&saved);
     }
+    let mut started_from = String::new();
+    for (agent, name) in plan.agents.iter().zip(&names_of) {
+        for held in agent.sources.iter().flat_map(|s| &s.in_starting_commits) {
+            started_from.push_str(&format!(
+                "  {name}: {}, in {}\n",
+                plural(held.commits, "commit"),
+                short(&held.starting_commit)
+            ));
+        }
+    }
+    if !started_from.is_empty() {
+        text.push_str("\nAlready in a commit that another agent started from:\n");
+        text.push_str(&started_from);
+    }
     let without: Vec<&str> = plan
         .agents
         .iter()
         .zip(&names_of)
         .filter(|(agent, _)| {
             agent.ending == Some(CallEnding::Completed)
-                && agent.sources.iter().all(|s| s.commits.is_empty())
+                && agent.problem.is_none()
+                && agent
+                    .sources
+                    .iter()
+                    .all(|s| s.commits.is_empty() && s.in_starting_commits.is_empty())
         })
         .map(|(_, name)| name.as_str())
         .collect();
@@ -348,13 +375,10 @@ fn plan_text(plan: &JoinPlan) -> String {
         ));
     }
     let replaced: usize = plan.agents.iter().map(|agent| agent.replaced.len()).sum();
-    if replaced > 0 {
-        text.push_str(&format!(
-            "\n{} that agents amended, rebased or dropped {} left out; --json lists {}.\n",
-            plural(replaced, "commit"),
-            if replaced == 1 { "is" } else { "are" },
-            if replaced == 1 { "it" } else { "them" },
-        ));
+    if replaced == 1 {
+        text.push_str("\n1 commit that an agent amended or rebased is left out, because what replaced it is listed; --json names it.\n");
+    } else if replaced > 1 {
+        text.push_str(&format!("\n{replaced} commits that agents amended or rebased are left out, because what replaced them is listed; --json names them.\n"));
     }
     let folders = folder_lines(plan, &names_of);
     if !folders.is_empty() {
@@ -411,6 +435,7 @@ mod tests {
                         subject: format!("part {n}"),
                     })
                     .collect(),
+                in_starting_commits: Vec::new(),
                 counted_elsewhere: 0,
             }],
             replaced: Vec::new(),
@@ -513,10 +538,6 @@ This is a plan. Nothing was changed.
                 "was interrupted",
             ),
             (JoinError::NotFinished(RunStatus::Parked), "is parked"),
-            (
-                JoinError::NotFinished(RunStatus::Unreadable),
-                "has no readable record of how it ended",
-            ),
             (JoinError::Unreadable("no git".into()), "no git"),
         ] {
             let text = refusal("run-1", &error);

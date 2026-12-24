@@ -5,9 +5,9 @@ use crate::{
     runner::{
         CallEnding, RunStatus,
         leftover::{Call, calls, untracked_work},
-        runs::{run_status, runner_alive},
+        runs::{runner_alive, summarize_folder},
     },
-    worktree::{AgentTree, GitWorktrees, Head, HeadKind, Survey, rev_list},
+    worktree::{AgentTree, GitWorktrees, Head, HeadKind, Survey, holder, patch, rev_list},
 };
 use serde::Serialize;
 use std::{
@@ -22,7 +22,7 @@ pub use crate::worktree::{Commit, FolderContents};
 pub enum JoinError {
     /// A runner holds the run, so its agents may still be committing.
     Running,
-    /// The run has no recorded end, so its agents may still be working or may be resumed.
+    /// The run is parked or was interrupted, so its agents may still be working or be resumed.
     NotFinished(RunStatus),
     Unreadable(String),
 }
@@ -43,8 +43,16 @@ pub enum SavedBecause {
     AgentDidNotComplete,
     /// They are the uncommitted changes Talaria saved from the agent's folder.
     UncommittedWork,
-    /// The agent left them on no branch when it checked out something else.
+    /// No branch, tag or remote branch holds them, and nothing shows that they were replaced.
     OnNoBranch,
+}
+
+/// The part of a source that a starting commit holds already.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InStart {
+    /// The commit another agent of the run started from.
+    pub starting_commit: String,
+    pub commits: usize,
 }
 
 /// One branch or checkout with an agent's work.
@@ -54,13 +62,15 @@ pub struct Source {
     pub purpose: Purpose,
     /// Set exactly when `purpose` is [`Purpose::Saved`].
     pub saved_because: Option<SavedBecause>,
-    /// `None` for commits on no branch.
+    /// The branch that holds the commits; a tag or remote branch as `tags/…` or `remotes/…`.
+    /// `None` when there is none.
     pub branch: Option<String>,
     pub tip: String,
     /// Oldest first. Every commit of a run is listed under one source only.
     pub commits: Vec<Commit>,
-    /// The other commits since the agent's starting commit: listed under another source, or
-    /// already in a commit that another agent of the run started from.
+    /// How many more commits are in another agent's starting commit, and in which.
+    pub in_starting_commits: Vec<InStart>,
+    /// How many more commits are listed under another source.
     pub counted_elsewhere: usize,
 }
 
@@ -76,7 +86,7 @@ pub struct JoinAgent {
     pub starting_commit: String,
     /// Only sources with commits since the starting commit.
     pub sources: Vec<Source>,
-    /// Commits the agent made and then replaced or dropped, for example by amending one.
+    /// Commits on no branch that the agent amended, or that make the same change as a listed one.
     pub replaced: Vec<Commit>,
     pub folder: FolderContents,
     /// What could not be read. The plan is incomplete when any agent has one.
@@ -108,13 +118,15 @@ pub struct JoinPlan {
 
 /// The plan for the finished run in `run_dir`.
 pub fn plan(run_dir: &Path) -> Result<JoinPlan, JoinError> {
-    let unreadable = |error: String| JoinError::Unreadable(error);
+    let unreadable = JoinError::Unreadable;
     if runner_alive(run_dir).map_err(|e| unreadable(format!("cannot test the run's lock: {e}")))? {
         return Err(JoinError::Running);
     }
-    let status = run_status(run_dir);
+    let summary = summarize_folder(run_dir);
+    let status = summary.status;
     match status {
         RunStatus::Running | RunStatus::Starting => return Err(JoinError::Running),
+        RunStatus::Unreadable => return Err(unreadable(summary.warning.unwrap_or_default())),
         status if !status.is_finished() => return Err(JoinError::NotFinished(status)),
         _ => {}
     }
@@ -154,7 +166,9 @@ fn sort(
         repo,
         mut trees,
         unusable_records,
-        unrecorded_branches,
+        unrecorded_folders,
+        mut unrecorded_branches,
+        has_stash,
     } = survey;
     let call_of = |tree: &AgentTree| known.get(&tree.call);
     trees.sort_by_key(|tree| call_of(tree).map_or(u64::MAX, |call| call.started));
@@ -171,39 +185,33 @@ fn sort(
             .unwrap_or(u64::MAX)
     });
 
-    let mut notes = missing_notes(&trees, &unrecorded_branches, known);
-    notes.extend(unusable_records.iter().map(|record| {
-        format!(
-            "the worktree record {record} cannot be used, so its agent's work is not in this plan"
-        )
-    }));
-    notes.extend(unrecorded_branches.iter().map(|branch| {
-        let agent = known
-            .get(call_in(branch))
-            .map_or_else(String::new, |call| format!(" (agent {})", call.label));
-        format!("branch {branch}{agent} has no usable worktree record that says where it started, so its commits are not in this plan")
-    }));
-    let mut complete = unusable_records.is_empty() && unrecorded_branches.is_empty();
-
     let mut ledger = Ledger {
         repo: &repo,
         starts: starting_commits.iter().map(String::as_str).collect(),
+        amended: trees.iter().flat_map(|tree| tree.amended.clone()).collect(),
         listed: BTreeSet::new(),
+        replaced: BTreeSet::new(),
+        patches: BTreeMap::new(),
         commits: CommitCounts::default(),
     };
-    let mut sources: Vec<Vec<(usize, Source)>> = trees.iter().map(|_| Vec::new()).collect();
+    let mut sources: Vec<Vec<Source>> = trees.iter().map(|_| Vec::new()).collect();
     // Work to join comes first, so a commit that a completed agent built on is joined with that
-    // agent's work even when the agent that made it failed.
-    for wanted in [Purpose::Join, Purpose::Saved] {
+    // agent's work even when the agent that made it failed. What an agent's own log does not
+    // tell of comes last, because another agent may have made it.
+    for turn in 0..3 {
         for (tree, sources) in trees.iter_mut().zip(&mut sources) {
             let ending = known.get(&tree.call).map(|call| call.ending);
-            for (place, head) in tree.heads.iter().enumerate() {
+            for head in &tree.heads {
                 let because = saved_because(head.kind, ending);
-                if because.map_or(Purpose::Join, |_| Purpose::Saved) != wanted {
+                let its_turn = match head.kind {
+                    HeadKind::Rest => 2,
+                    _ => usize::from(because.is_some()),
+                };
+                if its_turn != turn {
                     continue;
                 }
                 match ledger.source(head, &tree.starting_commit, because) {
-                    Ok(source) => sources.extend(source.map(|source| (place, source))),
+                    Ok(source) => sources.extend(source),
                     Err(error) => tree.problems.push(format!(
                         "cannot read the commits of {}: {error}",
                         head.branch.as_deref().unwrap_or(&head.tip)
@@ -212,42 +220,121 @@ fn sort(
             }
         }
     }
+    // Only now is every commit listed that can show another one to be replaced.
+    let mut replaced = Vec::new();
+    for (tree, sources) in trees.iter_mut().zip(&mut sources) {
+        let ending = known.get(&tree.call).map(|call| call.ending);
+        let because = saved_because(HeadKind::Rest, ending).unwrap_or(SavedBecause::OnNoBranch);
+        let (gone, saved) = ledger.on_no_branch(tree, because).unwrap_or_else(|error| {
+            tree.problems
+                .push(format!("cannot read the commits it left: {error}"));
+            Default::default()
+        });
+        replaced.push(gone);
+        sources.extend(saved);
+    }
 
-    let tips: Vec<String> = trees
+    unrecorded_branches.retain(|(_, tip)| !ledger.has(tip));
+    let agent_in = |call: &str| {
+        known
+            .get(call)
+            .map_or_else(String::new, |call| format!(" (agent {})", call.label))
+    };
+    let folders: Vec<(String, String)> = unrecorded_folders
         .iter()
-        .flat_map(|tree| &tree.heads)
-        .map(|head| head.tip.clone())
+        .map(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            (path.display().to_string(), name.into_owned())
+        })
         .collect();
+    let named: BTreeSet<&str> = trees
+        .iter()
+        .map(|tree| tree.call.as_str())
+        .chain(folders.iter().map(|(_, call)| call.as_str()))
+        .chain(unrecorded_branches.iter().map(|(name, _)| call_in(name)))
+        .collect();
+    let without_worktree = |isolated: bool| -> Vec<&str> {
+        let mut calls: Vec<&Call<'_>> = known
+            .iter()
+            .filter(|(name, call)| call.isolated == isolated && !named.contains(name.as_str()))
+            .map(|(_, call)| call)
+            .collect();
+        calls.sort_by_key(|call| call.started);
+        calls.iter().map(|call| call.label).collect()
+    };
+    let lost = without_worktree(true);
+    let mut complete = lost.is_empty()
+        && unusable_records.is_empty()
+        && folders.is_empty()
+        && unrecorded_branches.is_empty();
+    let mut notes = Vec::new();
+    match lost.as_slice() {
+        [] => {}
+        [one] => notes.push(format!(
+            "1 agent has no worktree left in this run, so what it committed is not known: {one}"
+        )),
+        many => notes.push(format!(
+            "{} agents have no worktree left in this run, so what they committed is not known: {}",
+            many.len(),
+            many.join(", ")
+        )),
+    }
+    match without_worktree(false).as_slice() {
+        [] => {}
+        [one] => notes.push(format!(
+            "1 agent ran without a worktree of its own, so its changes are already in the folder it worked in: {one}"
+        )),
+        many => notes.push(format!(
+            "{} agents ran without worktrees of their own, so their changes are already in the folders they worked in: {}",
+            many.len(),
+            many.join(", ")
+        )),
+    }
+    notes.extend(unusable_records.iter().map(|record| {
+        format!(
+            "the worktree record {} cannot be used, so its agent's work is not in this plan",
+            record.display()
+        )
+    }));
+    notes.extend(folders.iter().map(|(path, call)| {
+        let agent = agent_in(call);
+        format!("folder {path}{agent} has no usable worktree record that says where it started, so what it holds is not in this plan")
+    }));
+    notes.extend(unrecorded_branches.iter().map(|(branch, _)| {
+        let agent = agent_in(call_in(branch));
+        format!("branch {branch}{agent} has no usable worktree record that says where it started, so its commits are not in this plan")
+    }));
+
     let mut agents = Vec::new();
-    for (mut tree, mut sources) in trees.into_iter().zip(sources) {
-        sources.sort_by_key(|(place, _)| *place);
+    for ((mut tree, sources), replaced) in trees.into_iter().zip(sources).zip(replaced) {
         let call = known.get(&tree.call);
         let agent = call
             .map(|call| call.label)
             .filter(|label| !label.is_empty())
             .map(str::to_owned);
-        match ledger.not_its_own(&tree, agent.as_deref().unwrap_or(&tree.call)) {
-            Ok(note) => notes.extend(note),
+        match ledger.looked_at(&tree.visited, agent.as_deref().unwrap_or(&tree.call)) {
+            Ok(looked) => notes.extend(looked),
             Err(error) => tree.problems.push(format!(
                 "cannot read the commits its folder had checked out: {error}"
             )),
         }
-        let replaced = ledger.replaced(&tree.made, &tips).unwrap_or_else(|error| {
-            tree.problems
-                .push(format!("cannot read the commits it replaced: {error}"));
-            Vec::new()
-        });
         complete &= tree.problems.is_empty();
         agents.push(JoinAgent {
             agent,
             call: tree.call,
             ending: call.map(|call| call.ending),
             starting_commit: tree.starting_commit,
-            sources: sources.into_iter().map(|(_, source)| source).collect(),
+            sources,
             replaced,
             folder: tree.folder,
             problem: (!tree.problems.is_empty()).then(|| tree.problems.join("; ")),
         });
+    }
+    if has_stash {
+        notes.push(
+            "the repository has stash entries; this plan did not look at them, so check `git stash list` for work of this run"
+                .into(),
+        );
     }
     let commits = ledger.commits;
     JoinPlan {
@@ -267,28 +354,83 @@ struct Ledger<'a> {
     repo: &'a Path,
     /// The commits the run's agents started from.
     starts: Vec<&'a str>,
+    /// Commits an agent of the run amended.
+    amended: BTreeSet<String>,
     listed: BTreeSet<String>,
+    replaced: BTreeSet<String>,
+    /// What the commits compared so far change.
+    patches: BTreeMap<String, Option<[u8; 32]>>,
     commits: CommitCounts,
 }
 impl Ledger<'_> {
-    /// List the commits of `head` that have no place yet. `None` when the agent added nothing
-    /// to its starting commit there.
+    fn has(&self, id: &str) -> bool {
+        self.listed.contains(id) || self.replaced.contains(id) || self.starts.contains(&id)
+    }
+
+    /// List the commits of `head` that have no place yet. `None` when nothing is to say of it.
     fn source(
         &mut self,
         head: &Head,
         starting_commit: &str,
-        saved_because: Option<SavedBecause>,
+        because: Option<SavedBecause>,
     ) -> Result<Option<Source>, String> {
-        let mut commits = rev_list(self.repo, &[&head.tip], &[starting_commit])?;
+        let mut commits = head.commits.clone();
+        if head.kind == HeadKind::Detached {
+            // A stopped rebase leaves the folder at a copy of what the branch still holds.
+            commits.retain(|commit| !self.is_replaced(&commit.id));
+        }
+        let in_starting_commits = self.take_started(&mut commits, &head.tip, starting_commit)?;
         let since_start = commits.len();
-        if since_start == 0 {
-            return Ok(None);
-        }
-        // Another agent can have started from a commit that holds this work already.
-        if self.starts.len() > 1 {
-            commits = rev_list(self.repo, &[&head.tip], &self.starts)?;
-        }
         commits.retain(|commit| self.listed.insert(commit.id.clone()));
+        let counted_elsewhere = since_start - commits.len();
+        let says_something = !commits.is_empty()
+            || !in_starting_commits.is_empty()
+            || (counted_elsewhere > 0 && head.kind != HeadKind::Rest);
+        Ok(says_something.then(|| Source {
+            in_starting_commits,
+            counted_elsewhere,
+            ..self.count(head.branch.clone(), head.tip.clone(), commits, because)
+        }))
+    }
+
+    /// Take out of `commits` what another agent of the run started from.
+    fn take_started(
+        &self,
+        commits: &mut Vec<Commit>,
+        tip: &str,
+        starting_commit: &str,
+    ) -> Result<Vec<InStart>, String> {
+        let mut taken = Vec::new();
+        if self.starts.len() < 2 {
+            return Ok(taken);
+        }
+        let mut keep_since = |starts: &[&str]| -> Result<usize, String> {
+            let left = rev_list(self.repo, &[tip], starts)?;
+            let left: BTreeSet<&str> = left.iter().map(|commit| commit.id.as_str()).collect();
+            let before = commits.len();
+            commits.retain(|commit| left.contains(commit.id.as_str()));
+            Ok(before - commits.len())
+        };
+        for start in &self.starts {
+            let commits = keep_since(&[starting_commit, start])?;
+            if commits > 0 {
+                taken.push(InStart {
+                    starting_commit: (*start).to_owned(),
+                    commits,
+                });
+            }
+        }
+        Ok(taken)
+    }
+
+    /// A source with these commits, which are counted.
+    fn count(
+        &mut self,
+        branch: Option<String>,
+        tip: String,
+        commits: Vec<Commit>,
+        saved_because: Option<SavedBecause>,
+    ) -> Source {
         let purpose = if saved_because.is_some() {
             self.commits.saved += commits.len();
             Purpose::Saved
@@ -296,55 +438,98 @@ impl Ledger<'_> {
             self.commits.to_join += commits.len();
             Purpose::Join
         };
-        Ok(Some(Source {
+        Source {
             purpose,
             saved_because,
-            branch: head.branch.clone(),
-            tip: head.tip.clone(),
-            counted_elsewhere: since_start - commits.len(),
+            branch,
+            tip,
             commits,
-        }))
+            in_starting_commits: Vec::new(),
+            counted_elsewhere: 0,
+        }
     }
 
-    /// What to say about a checkout with commits that were not made in the agent's folder and
-    /// have no place in the plan.
-    fn not_its_own(&self, tree: &AgentTree, who: &str) -> Result<Option<String>, String> {
-        let Some((branch, tip)) = &tree.not_its_own else {
-            return Ok(None);
+    /// Whether an amend replaced this commit or a listed one makes the same change.
+    fn is_replaced(&mut self, id: &str) -> bool {
+        if self.amended.contains(id) {
+            return true;
+        }
+        let (repo, patches) = (self.repo, &mut self.patches);
+        let mut change = |id: &str| {
+            *patches
+                .entry(id.to_owned())
+                .or_insert_with(|| patch(repo, id))
         };
-        let there = rev_list(self.repo, &[tip], &self.starts)?;
-        let missing = there
-            .iter()
-            .filter(|commit| !self.listed.contains(&commit.id))
-            .count();
-        let which = match branch {
-            Some(branch) => format!("branch {branch}"),
-            None => format!("commit {tip}"),
-        };
-        let left_out = match missing {
-            0 => return Ok(None),
-            1 => "1 commit there was not made in its folder, so this plan leaves it out".to_owned(),
-            many => format!(
-                "{many} commits there were not made in its folder, so this plan leaves them out"
-            ),
-        };
-        Ok(Some(format!(
-            "agent {who} ended with {which} checked out; {left_out}"
-        )))
+        change(id).is_some_and(|own| self.listed.iter().any(|other| change(other) == Some(own)))
     }
 
-    /// The commits of `made` that no head in `tips` and no starting commit reaches.
-    fn replaced(&self, made: &[String], tips: &[String]) -> Result<Vec<Commit>, String> {
-        let gone: Vec<&str> = made
-            .iter()
-            .map(String::as_str)
-            .filter(|id| !self.listed.contains(*id))
+    /// Sort the commits of an agent that no ref holds: those with proof that they were replaced,
+    /// and the others as saved work.
+    fn on_no_branch(
+        &mut self,
+        tree: &AgentTree,
+        because: SavedBecause,
+    ) -> Result<(Vec<Commit>, Vec<Source>), String> {
+        let (mut replaced, mut left) = (Vec::new(), Vec::new());
+        for commit in &tree.loose {
+            if self.has(&commit.id) {
+                continue;
+            }
+            if self.is_replaced(&commit.id) {
+                self.replaced.insert(commit.id.clone());
+                replaced.push(commit.clone());
+            } else {
+                self.listed.insert(commit.id.clone());
+                left.push(commit.id.as_str());
+            }
+        }
+        let mut sources = Vec::new();
+        while let Some(tip) = left.first().map(|tip| (*tip).to_owned()) {
+            let mut commits = rev_list(self.repo, &[&tip], &[&tree.starting_commit])?;
+            let elsewhere = commits
+                .iter()
+                .filter(|commit| self.listed.contains(&commit.id))
+                .count();
+            commits.retain(|commit| left.contains(&commit.id.as_str()));
+            left.retain(|id| *id != tip && !commits.iter().any(|commit| commit.id == *id));
+            sources.push(Source {
+                counted_elsewhere: elsewhere - commits.len(),
+                ..self.count(None, tip, commits, Some(because))
+            });
+        }
+        Ok((replaced, sources))
+    }
+
+    /// What to say about commits an agent's folder had checked out that have no place in the
+    /// plan: they were there without the agent.
+    fn looked_at(&self, visited: &[String], who: &str) -> Result<Vec<String>, String> {
+        let visited: Vec<&str> = visited.iter().map(String::as_str).collect();
+        let mut missing: BTreeSet<String> = rev_list(self.repo, &visited, &self.starts)?
+            .into_iter()
+            .map(|commit| commit.id)
+            .filter(|id| !self.has(id))
             .collect();
-        let mut held = self.starts.clone();
-        held.extend(tips.iter().map(String::as_str));
-        let mut replaced = rev_list(self.repo, &gone, &held)?;
-        replaced.retain(|commit| gone.contains(&commit.id.as_str()));
-        Ok(replaced)
+        let mut notes = Vec::new();
+        for id in visited {
+            if !missing.contains(id) {
+                continue;
+            }
+            let before = missing.len();
+            for commit in rev_list(self.repo, &[id], &self.starts)? {
+                missing.remove(&commit.id);
+            }
+            let which = holder(self.repo, id, &[])?
+                .map_or_else(|| format!("commit {id}"), |name| format!("branch {name}"));
+            let left_out = match before - missing.len() {
+                1 => "1 commit there was not made in its folder, so this plan leaves it out"
+                    .to_owned(),
+                many => format!(
+                    "{many} commits there were not made in its folder, so this plan leaves them out"
+                ),
+            };
+            notes.push(format!("agent {who} had {which} checked out; {left_out}"));
+        }
+        Ok(notes)
     }
 }
 
@@ -353,8 +538,6 @@ fn saved_because(kind: HeadKind, ending: Option<CallEnding>) -> Option<SavedBeca
         Some(SavedBecause::UncommittedWork)
     } else if ending != Some(CallEnding::Completed) {
         Some(SavedBecause::AgentDidNotComplete)
-    } else if kind == HeadKind::Unreferenced {
-        Some(SavedBecause::OnNoBranch)
     } else {
         None
     }
@@ -363,48 +546,4 @@ fn saved_because(kind: HeadKind, ending: Option<CallEnding>) -> Option<SavedBeca
 /// The call a run's branch was made for: the last part of its name.
 fn call_in(branch: &str) -> &str {
     branch.rsplit('/').next().unwrap_or(branch)
-}
-
-/// Which agents have no worktree to read, and why that is.
-fn missing_notes(
-    trees: &[AgentTree],
-    unrecorded_branches: &[String],
-    known: &BTreeMap<String, Call<'_>>,
-) -> Vec<String> {
-    let named: BTreeSet<&str> = trees
-        .iter()
-        .map(|tree| tree.call.as_str())
-        .chain(unrecorded_branches.iter().map(|branch| call_in(branch)))
-        .collect();
-    let names = |isolated: bool| -> Vec<&str> {
-        let mut calls: Vec<&Call<'_>> = known
-            .iter()
-            .filter(|(name, call)| call.isolated == isolated && !named.contains(name.as_str()))
-            .map(|(_, call)| call)
-            .collect();
-        calls.sort_by_key(|call| call.started);
-        calls.iter().map(|call| call.label).collect()
-    };
-    let mut notes = Vec::new();
-    match names(true).as_slice() {
-        [] => {}
-        [one] => notes.push(format!("1 agent has no worktree left in this run: {one}")),
-        many => notes.push(format!(
-            "{} agents have no worktree left in this run: {}",
-            many.len(),
-            many.join(", ")
-        )),
-    }
-    match names(false).as_slice() {
-        [] => {}
-        [one] => notes.push(format!(
-            "1 agent ran without a worktree of its own, so its changes are already in the folder it worked in: {one}"
-        )),
-        many => notes.push(format!(
-            "{} agents ran without worktrees of their own, so their changes are already in the folders they worked in: {}",
-            many.len(),
-            many.join(", ")
-        )),
-    }
-    notes
 }

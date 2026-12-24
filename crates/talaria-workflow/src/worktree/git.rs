@@ -10,7 +10,7 @@ use std::{
 mod join;
 mod manage;
 mod save;
-pub(crate) use join::{AgentTree, Head, HeadKind, Survey, rev_list};
+pub(crate) use join::{AgentTree, Head, HeadKind, Survey, holder, patch, rev_list};
 pub use join::{Commit, FolderContents};
 pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
@@ -194,7 +194,11 @@ fn reason(output: &Output) -> String {
 }
 
 fn checked(repo: &Path, args: &[&OsStr]) -> Result<Vec<u8>, String> {
-    let output = run(repo, args)?;
+    success(run(repo, args)?)
+}
+
+/// What a command that succeeded printed, or why it failed.
+fn success(output: Output) -> Result<Vec<u8>, String> {
     if output.status.success() {
         Ok(output.stdout)
     } else {
