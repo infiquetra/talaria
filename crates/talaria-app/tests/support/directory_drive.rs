@@ -306,7 +306,8 @@ where
         inputs,
         log: log.clone(),
     };
-    let outcome = tokio::join!(run(launch, setup, &mut screen, receiver), async {
+    // The script goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+    let outcome = tokio::join!(biased; run(launch, setup, &mut screen, receiver), async {
         script(driver).await;
     })
     .0;
