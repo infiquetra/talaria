@@ -733,6 +733,17 @@ fn release_out(output: Out<Inbound>) {
 }
 
 impl LinkTask {
+    async fn command(&mut self, command: LinkCommand) {
+        match command {
+            LinkCommand::Track(id, cursor) => self.tracker.track(&id, cursor),
+            LinkCommand::Untrack(id) => self.tracker.untrack(&id),
+            LinkCommand::Resync(id, cursor) => {
+                let outs = self.tracker.resync(&id, cursor);
+                self.outputs(outs).await;
+            }
+        }
+    }
+
     fn note_reclaimed_event(&mut self, item: &Inbound) {
         let Inbound::Event(event) = item else {
             return;
@@ -964,12 +975,7 @@ impl LinkTask {
                 _ = self.cancel.changed() => break,
                 _ = self.events.closed() => break,
                 command = self.commands.recv(), if commands_open => match command {
-                    Some(LinkCommand::Track(id, cursor)) => self.tracker.track(&id, cursor),
-                    Some(LinkCommand::Untrack(id)) => self.tracker.untrack(&id),
-                    Some(LinkCommand::Resync(id, cursor)) => {
-                        let outs = self.tracker.resync(&id, cursor);
-                        self.outputs(outs).await;
-                    }
+                    Some(command) => self.command(command).await,
                     None => commands_open = false,
                 },
                 item = self.inbound.next() => match item {
@@ -986,6 +992,13 @@ impl LinkTask {
                         }
                     }
                     Some(item) if self.connected => {
+                        // The gateway may have sent this frame in answer to something the
+                        // consumer did after its last command. Apply waiting commands first,
+                        // or a session tracked a moment ago still counts as untracked here
+                        // and its replay gap is never raised.
+                        while let Ok(command) = self.commands.try_recv() {
+                            self.command(command).await;
+                        }
                         let generation = match &item {
                             Inbound::Event(event) => event.generation,
                             Inbound::ServerRequest(request) => request.generation,
