@@ -951,6 +951,34 @@ fn work_a_later_agent_started_from_is_not_joined_twice() {
 }
 
 #[test]
+fn a_starting_commit_only_a_checkout_holds_is_not_also_on_no_branch() {
+    let mut run = Run::new();
+    let early = run.agent("early");
+    git(&early.tree, &["switch", "-q", "--detach"]);
+    commit(&early.tree, "one.txt", "one");
+    let start = commit(&early.tree, "two.txt", "two");
+    let last = commit(&early.tree, "three.txt", "three");
+    // A later agent starts from the second commit and leaves it again.
+    git(&run.repo, &["switch", "-q", "--detach", &start]);
+    let late = run.agent("late");
+    git(&run.repo, &["switch", "-q", "main"]);
+    git(&late.tree, &["reset", "-q", "--hard", &run.base]);
+    run.complete(&early);
+    run.complete(&late);
+    run.end("completed");
+
+    let plan = run.plan();
+    let agent = of(&plan, "early");
+    assert_eq!(commits(agent, "join"), [last]);
+    assert_eq!(
+        agent["sources"][0]["in_starting_commits"],
+        json!([{"starting_commit": start, "commits": 2}])
+    );
+    assert_eq!(loose(agent), [""; 0]);
+    assert_eq!(loose(of(&plan, "late")), [""; 0]);
+}
+
+#[test]
 fn work_without_a_usable_record_is_named_and_the_plan_is_incomplete() {
     let mut run = Run::new();
     let known = run.agent("known");
