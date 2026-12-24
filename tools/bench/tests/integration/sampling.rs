@@ -4,7 +4,7 @@ use crate::support;
 
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use talaria_bench::{Sample, cpu_percent, sample};
 
@@ -29,49 +29,69 @@ fn spawn_fake_tui(args: &[&str]) -> ChildGuard {
     ChildGuard(child)
 }
 
-/// Samples the child twice, about one second apart, after giving it time to start.
-fn sample_twice(guard: &mut ChildGuard) -> (Sample, Sample) {
-    sleep(Duration::from_millis(500));
-    let pid = guard.0.id();
-    let earlier = sample(pid).unwrap_or_else(|error| panic!("first sample failed: {error}"));
-    sleep(Duration::from_secs(1));
-    let later = sample(pid).unwrap_or_else(|error| panic!("second sample failed: {error}"));
+fn sample_of(guard: &mut ChildGuard) -> Sample {
+    let taken = sample(guard.0.id()).unwrap_or_else(|error| panic!("sample failed: {error}"));
     if let Ok(Some(status)) = guard.0.try_wait() {
         panic!("fake-tui exited with {status} before the measurement ended");
     }
-    (earlier, later)
+    taken
 }
 
+/// Samples the child until `ready` holds, and returns every sample.
+fn sample_until(
+    guard: &mut ChildGuard,
+    what: &str,
+    ready: impl Fn(&[Sample]) -> bool,
+) -> Vec<Sample> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut samples = vec![sample_of(guard)];
+    while !ready(&samples) {
+        assert!(Instant::now() < deadline, "{what}: {:?}", samples.last());
+        sleep(Duration::from_millis(100));
+        samples.push(sample_of(guard));
+    }
+    samples
+}
+
+/// The child stops after two seconds of CPU time by its own clock. The sampler must read the
+/// same amount, however long a busy machine takes to grant it.
 #[test]
 fn sampler_reports_cpu_and_rss_of_a_child() {
-    // A child that burns a core uses most of one over a second.
     {
-        let mut child = spawn_fake_tui(&["--spin"]);
-        let (earlier, later) = sample_twice(&mut child);
-        assert!(later.at > earlier.at, "the samples are not in time order");
-        assert!(
-            later.cpu_seconds > earlier.cpu_seconds,
-            "cpu time did not grow: {} then {}",
-            earlier.cpu_seconds,
-            later.cpu_seconds
+        let mut child = spawn_fake_tui(&["--spin", "--spin-cpu-ms", "2000"]);
+        let samples = sample_until(
+            &mut child,
+            "the child never used its two seconds",
+            |taken| taken.last().is_some_and(|last| last.cpu_seconds >= 1.9),
         );
-        let percent = cpu_percent(&earlier, &later);
+        for pair in samples.windows(2) {
+            assert!(pair[1].at > pair[0].at, "the samples are not in time order");
+            assert!(
+                pair[1].cpu_seconds >= pair[0].cpu_seconds,
+                "CPU time went back"
+            );
+        }
+        // It has nothing left to do now but wait for keys.
+        sleep(Duration::from_millis(500));
+        let last = sample_of(&mut child);
         assert!(
-            percent > 80.0,
-            "a spinning child used {percent:.1}% of a core, not over 80%"
+            (1.9..2.3).contains(&last.cpu_seconds),
+            "a child that used 2 s of CPU time was reported to have used {} s",
+            last.cpu_seconds
         );
+        let first = &samples[0];
+        let wall = last.at.duration_since(first.at).as_secs_f64();
+        let expected = (last.cpu_seconds - first.cpu_seconds) / wall * 100.0;
+        assert!((cpu_percent(first, &last) - expected).abs() < 1e-9);
     }
 
     // A child that holds 64 MiB of touched memory has at least 64 MB resident.
     {
         let mut child = spawn_fake_tui(&["--ballast-mib", "64"]);
-        let (earlier, later) = sample_twice(&mut child);
-        for (label, sample) in [("first", &earlier), ("second", &later)] {
-            assert!(
-                sample.rss_bytes > 64 * 1_000_000,
-                "{label} sample: resident memory was {} bytes, not over 64 MB",
-                sample.rss_bytes
-            );
-        }
+        sample_until(&mut child, "resident memory never passed 64 MB", |taken| {
+            taken
+                .last()
+                .is_some_and(|last| last.rss_bytes > 64 * 1_000_000)
+        });
     }
 }
