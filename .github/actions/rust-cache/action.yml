@@ -17,7 +17,8 @@ runs:
 
     # Only successful default-branch push/schedule/dispatch jobs publish shared downloads.
     # PRs restore only. The dedicated tool role uses the caller's existing download cache.
-    # Do not add broad restore prefixes or cache installed tool binaries.
+    # The one restore prefix below differs from its key only by the day of the save. Do not add
+    # broader prefixes or cache installed tool binaries.
     - name: Cargo downloads (trusted writer)
       if: inputs.role != 'typify-install-release' && steps.plan.outputs.save-downloads == 'true'
       continue-on-error: true
@@ -50,6 +51,7 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         key: ${{ steps.plan.outputs.build-key }}
+        restore-keys: ${{ steps.plan.outputs.build-restore-key }}
         path: ${{ steps.plan.outputs.build-path }}
     - name: Build objects (reader)
       if: steps.plan.outputs.build-path != '' && steps.plan.outputs.save-build != 'true'
@@ -57,4 +59,14 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         key: ${{ steps.plan.outputs.build-key }}
+        restore-keys: ${{ steps.plan.outputs.build-restore-key }}
         path: ${{ steps.plan.outputs.build-path }}
+    # Without this step every source looks newer than the restored objects, and Cargo compiles
+    # the whole workspace again. When it fails or finds no record, that is what happens.
+    - name: Keep the age of unchanged sources
+      if: steps.plan.outputs.build-restore-key != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        BUILD_PATH: ${{ steps.plan.outputs.build-path }}
+      run: python3 -I "$GITHUB_ACTION_PATH/sources.py" "$BUILD_PATH"
