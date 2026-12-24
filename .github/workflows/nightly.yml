@@ -1,0 +1,57 @@
+name: Nightly
+
+# The whole suite in one piece and from an empty target directory, with cargo-llvm-cov's own
+# coverage figure held to 80%. Pull requests and main run the suite in parts and reuse
+# earlier builds. This run would show a build that was reused when it should not have been.
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full:
+    name: full (${{ matrix.os }})
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-nextest@0.9.146
+      - name: Install cargo-llvm-cov
+        if: matrix.os == 'ubuntu-latest'
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-llvm-cov
+      # No cache is restored in this workflow.
+      - name: Every Linux check
+        if: matrix.os == 'ubuntu-latest'
+        run: tools/prepush.sh
+      - name: Clippy
+        if: matrix.os == 'macos-15'
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        if: matrix.os == 'macos-15'
+        run: cargo nextest run --workspace
+      - name: Test workspace doctests
+        if: matrix.os == 'macos-15'
+        run: cargo test --workspace --doc

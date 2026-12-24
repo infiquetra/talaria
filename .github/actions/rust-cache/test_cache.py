@@ -88,6 +88,37 @@ class CachePolicyTests(CacheFixture):
                 self.assertNotEqual(original[key], changed[key])
                 self.assertFalse(changed[key].startswith(original[key]))
 
+    def test_a_daily_role_restores_older_saves_of_the_same_inputs_only(self) -> None:
+        def on(day: str, **changes: str) -> dict[str, str]:
+            return cache.plan(
+                self.root,
+                "native-debug",
+                self.env | changes,
+                self.compiler,
+                self.cargo,
+                day,
+            )
+
+        first, second = on("20261224"), on("20261225")
+        self.assertNotEqual(first["build-key"], second["build-key"])
+        prefix = second["build-restore-key"]
+        self.assertEqual(second["build-key"], prefix + "20261225")
+        self.assertTrue(first["build-key"].startswith(prefix))
+        self.assertTrue(prefix.endswith("-native-debug-"))
+        for change in ({"RUNNER_ARCH": "ARM64"}, {"RUSTFLAGS": "-C opt-level=1"}):
+            other = on("20261224", **change)
+            self.assertFalse(other["build-key"].startswith(prefix))
+        (self.root / "Cargo.lock").write_text("other dependencies\n")
+        self.assertFalse(on("20261224")["build-key"].startswith(prefix))
+        # The one test that compiles a crate of its own builds it outside target/debug.
+        self.assertEqual(first["compile-tests-path"], "target/tests")
+        self.assertEqual(self.plan("checks-debug")["compile-tests-path"], "")
+        for role in cache.BUILD_PATHS.keys() - cache.DAILY_ROLES:
+            if role != "typify-install-release":
+                self.assertEqual(self.plan(role)["compile-tests-path"], "")
+            if role != "typify-install-release":
+                self.assertEqual(self.plan(role)["build-restore-key"], "")
+
     def test_missing_lock_wrong_compiler_and_unknown_role_disable_planning(
         self,
     ) -> None:
@@ -724,10 +755,11 @@ class WorkflowPolicyTests(unittest.TestCase):
             .replace("role: temporary", "role: coverage-debug")
         )
         expected = {
-            "rust-check": [
-                ("native-debug", "target/debug"),
-                ("coverage-debug", "target/llvm-cov-target/debug"),
-            ],
+            "checks": [("checks-debug", "target/debug")],
+            "tests-macos": [("native-debug", "target/debug")],
+            "tests-linux": [("coverage-debug", "target/llvm-cov-target/debug")],
+            "coverage": [],
+            "rust-check": [],
             "rust-coverage": [],
         }
         with self.assertRaises(ValueError):
@@ -757,9 +789,17 @@ class WorkflowPolicyTests(unittest.TestCase):
             if cls.field(block, "continue-on-error", indent + 2) != "true":
                 raise ValueError("cache failure could block original work")
             if composite:
-                if re.findall(r"(?m)^        ([\w-]+):", block) != ["key", "path"]:
-                    raise ValueError("unexpected cache input or restore prefix")
                 key = cls.field(block, "key", indent + 4)
+                inputs = ["key", "path"]
+                if key == "${{ steps.plan.outputs.build-key }}":
+                    inputs.insert(1, "restore-keys")
+                if re.findall(r"(?m)^        ([\w-]+):", block) != inputs:
+                    raise ValueError("unexpected cache input or restore prefix")
+                if "restore-keys" in inputs and (
+                    cls.field(block, "restore-keys", indent + 4)
+                    != "${{ steps.plan.outputs.build-restore-key }}"
+                ):
+                    raise ValueError("restore prefix is not the planned one")
                 if key == "${{ steps.plan.outputs.download-key }}":
                     authority, prefix = (
                         "save-downloads",
@@ -780,10 +820,11 @@ class WorkflowPolicyTests(unittest.TestCase):
                         "save-build",
                         "steps.plan.outputs.build-path != '' && ",
                     )
-                    if (
-                        cls.field(block, "path", indent + 4)
-                        != "${{ steps.plan.outputs.build-path }}"
-                    ):
+                    paths = re.findall(r"(?m)^          (.+)$", block)
+                    if cls.field(block, "path", indent + 4) != "|" or paths != [
+                        "${{ steps.plan.outputs.build-path }}",
+                        "${{ steps.plan.outputs.compile-tests-path }}",
+                    ]:
                         raise ValueError(
                             "build cache does not use the planned role path"
                         )
@@ -822,10 +863,11 @@ class WorkflowPolicyTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         roles = {
             "ci.yml": {
-                "rust-check": [
-                    ("native-debug", "target/debug"),
-                    ("coverage-debug", "target/llvm-cov-target/debug"),
-                ],
+                "checks": [("checks-debug", "target/debug")],
+                "tests-macos": [("native-debug", "target/debug")],
+                "tests-linux": [("coverage-debug", "target/llvm-cov-target/debug")],
+                "coverage": [],
+                "rust-check": [],
                 "rust-coverage": [],
             },
             "bench.yml": {"bench": [("bench-release", "target/release")]},
@@ -848,6 +890,11 @@ class WorkflowPolicyTests(unittest.TestCase):
         }
         for name, expected in roles.items():
             source = (root / ".github/workflows" / name).read_text()
+            for job, inventory in expected.items():
+                # Source times fit one restored build. A second one could hide a change.
+                daily = [role for role, _ in inventory if role in cache.DAILY_ROLES]
+                self.assertLessEqual(len(daily), 1, f"{name} {job}")
+                self.assertFalse(daily and len(inventory) > 1, f"{name} {job}")
             with self.subTest(workflow=name):
                 self.check_cache_steps(source, 6)
                 self.check_job_bindings(source, expected)
@@ -856,11 +903,24 @@ class WorkflowPolicyTests(unittest.TestCase):
                     self.check_typify_installs(source)
         action = (Path(__file__).parent / "action.yml").read_text()
         self.check_cache_steps(action, 4, composite=True)
-        self.assertNotIn("restore-keys:", action)
+        # The only restore prefix keeps the platform, compiler, lockfile, configuration and role.
+        prefix = "        restore-keys: ${{ steps.plan.outputs.build-restore-key }}\n"
+        self.assertEqual(action.count("restore-keys:"), 2)
+        self.assertEqual(action.count(prefix), 2)
         self.assertNotIn("fail-on-cache-miss:", action)
         self.assertNotIn("/.cargo/bin", action)
         self.assertNotIn("target/criterion", action)
         self.assertNotIn("save-always:", action)
+
+    def test_the_nightly_run_never_restores_a_build(self) -> None:
+        root = Path(__file__).resolve().parents[3]
+        nightly = (root / ".github/workflows/nightly.yml").read_text()
+        self.assertNotIn("rust-cache", nightly)
+        self.assertNotIn("actions/cache", nightly)
+        self.assertRegex(nightly, r"(?m)^  schedule:\n    - cron: '\d+ \d+ \* \* \*'$")
+        self.assertIn("os: [macos-15, ubuntu-latest]", nightly)
+        for command in ("tools/prepush.sh", "cargo nextest run --workspace"):
+            self.assertRegex(nightly, rf"(?m)^        run: {re.escape(command)}$")
 
     def test_source_guards_reject_fail_closed_cache_steps_and_unguarded_writers(
         self,
@@ -934,6 +994,9 @@ class WorkflowPolicyTests(unittest.TestCase):
             action.replace("/registry/src", "/.crates2.json", 1),
             action.replace(
                 "        path:", "        restore-keys: cargo-\n        path:", 1
+            ),
+            action.replace(
+                "${{ steps.plan.outputs.build-restore-key }}", "cargo-v1-", 1
             ),
             action.replace("inputs.role != 'typify-install-release' && ", "", 1),
             action.replace(

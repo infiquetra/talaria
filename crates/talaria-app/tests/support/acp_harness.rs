@@ -133,36 +133,35 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(agent: AcpAgentEntry) -> Self {
+        Self::with_fleet(agent, FleetConfig::default())
+    }
+
+    pub fn with_fleet(agent: AcpAgentEntry, config: FleetConfig) -> Self {
         let snapshots = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&snapshots);
-        let fleet = FleetService::start(
-            root(),
-            "fixture".into(),
-            FleetConfig::default(),
-            move |notice| {
-                if let FleetNotice::Changed(snapshot) = notice {
-                    captured
-                        .lock()
-                        .expect("snapshots")
-                        .push((*snapshot).clone());
-                    if let Some(row) = snapshot
-                        .rows
-                        .iter()
-                        .find(|row| row.key.session_id == "session-1")
-                    {
-                        talaria_app::acp::trace_fixture_event(
-                            false,
-                            match row.state {
-                                talaria_core::fleet::RowState::Working => "fleet_working",
-                                talaria_core::fleet::RowState::Done => "fleet_done",
-                                talaria_core::fleet::RowState::Failed => "fleet_failed",
-                                _ => "fleet_other",
-                            },
-                        );
-                    }
+        let fleet = FleetService::start(root(), "fixture".into(), config, move |notice| {
+            if let FleetNotice::Changed(snapshot) = notice {
+                captured
+                    .lock()
+                    .expect("snapshots")
+                    .push((*snapshot).clone());
+                if let Some(row) = snapshot
+                    .rows
+                    .iter()
+                    .find(|row| row.key.session_id == "session-1")
+                {
+                    talaria_app::acp::trace_fixture_event(
+                        false,
+                        match row.state {
+                            talaria_core::fleet::RowState::Working => "fleet_working",
+                            talaria_core::fleet::RowState::Done => "fleet_done",
+                            talaria_core::fleet::RowState::Failed => "fleet_failed",
+                            _ => "fleet_other",
+                        },
+                    );
                 }
-            },
-        );
+            }
+        });
         Self {
             service: AcpService::start(
                 AcpConfig {

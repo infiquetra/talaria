@@ -100,6 +100,12 @@ fn ballast(options: &Options) -> Vec<u8> {
     std::hint::black_box(&bytes);
     bytes
 }
+
+fn own_cpu_time() -> Duration {
+    let used = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+    Duration::try_from(used).unwrap_or_default()
+}
+
 fn main() {
     let options = Options {
         args: std::env::args().skip(1).collect(),
@@ -115,9 +121,16 @@ fn main() {
         .stderr(std::process::Stdio::null())
         .status();
     if options.has("--spin") {
-        std::thread::spawn(|| {
-            loop {
-                std::hint::black_box(17u64.wrapping_mul(23));
+        // Without a limit it spins until the process ends. The limit is this process's CPU
+        // time by its own clock, however long the machine takes to grant it.
+        let limit = options
+            .value("--spin-cpu-ms")
+            .map(|_| std::time::Duration::from_millis(options.number("--spin-cpu-ms")));
+        std::thread::spawn(move || {
+            while limit.is_none_or(|limit| own_cpu_time() < limit) {
+                for _ in 0..100_000 {
+                    std::hint::black_box(17u64.wrapping_mul(23));
+                }
             }
         });
     }
