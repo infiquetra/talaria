@@ -42,6 +42,10 @@ BUILD_PATHS = {
 # Roles whose build directory is saved again each day, with a record of its sources.
 DAILY_ROLES = {"native-debug", "checks-debug"}
 
+# trybuild compiles its scratch crate, and hermes-client under it, in a directory of its own.
+# It is safe to reuse only beside a record of sources, so only a daily role may have one.
+COMPILE_TESTS_PATHS = {"native-debug": "target/tests"}
+
 FLAGS = {"RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS"}
 BUILD_ENV = {
     "CARGO_BUILD_JOBS",
@@ -298,6 +302,7 @@ def plan(
         "build-key": build_key,
         "build-restore-key": restore_key,
         "build-path": BUILD_PATHS[role],
+        "compile-tests-path": COMPILE_TESTS_PATHS.get(role, ""),
         "cargo-home": env.get("CARGO_HOME") or str(Path.home() / ".cargo"),
         "save-downloads": str(trusted and role != TYPIFY_ROLE).lower(),
         "save-build": str(bool(BUILD_PATHS[role]) and (trusted or release_tag)).lower(),

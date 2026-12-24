@@ -11,7 +11,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use talaria_core::models::{SavedChange, SavedModels};
 
-/// How often, and how far apart, a writer asks for the lock another client holds.
+/// How often, and how far apart, a writer asks for the lock while the saved file stays as it
+/// is. Another client's save starts the count again, because the lock is then in use, not stuck.
 const LOCK_TRIES: u32 = 100;
 const LOCK_PAUSE: Duration = Duration::from_millis(20);
 
@@ -96,10 +97,18 @@ fn writer_lock(path: &Path, parent: &Path) -> Result<File, String> {
     let file = options
         .open(parent.join(format!(".{name}.lock")))
         .map_err(|error| file_error("open the lock file", &error))?;
-    for _ in 0..LOCK_TRIES {
+    let last_save = || fs::metadata(path).and_then(|saved| saved.modified()).ok();
+    let mut seen = last_save();
+    let mut tries = 0;
+    while tries < LOCK_TRIES {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => thread::sleep(LOCK_PAUSE),
+            Err(TryLockError::WouldBlock) => {
+                thread::sleep(LOCK_PAUSE);
+                let now = last_save();
+                tries = if now == seen { tries + 1 } else { 0 };
+                seen = now;
+            }
             // A file system without locks still gets the atomic replacement below.
             Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
                 return Ok(file);
