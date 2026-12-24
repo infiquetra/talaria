@@ -29,7 +29,6 @@ filter = """
     | binary(review_timing)
     | test(/keystroke_with_list_open_stays_in_budget/)
     | test(/app_wiring_and_config/)
-    | test(/foreground_prompt_reaches_queue/)
     | test(/slow_split_never_blocks_the_loop/)
     | test(/first_frame_within_50ms_without_network/)
     | test(/records_flushed_within_50ms/)

@@ -2,7 +2,6 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::{self, JoinHandle};
@@ -204,8 +203,7 @@ fn demo_binary() -> PathBuf {
     static BUILD: Once = Once::new();
     BUILD.call_once(|| {
         let target_dir = profile.parent().expect("target directory");
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let mut command = Command::new(cargo);
+        let mut command = crate::nested_cargo::cargo();
         command.args([
             "build",
             "--quiet",

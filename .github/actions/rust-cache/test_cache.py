@@ -111,8 +111,10 @@ class CachePolicyTests(CacheFixture):
         (self.root / "Cargo.lock").write_text("other dependencies\n")
         self.assertFalse(on("20261224")["build-key"].startswith(prefix))
         # The one test that compiles a crate of its own builds it outside target/debug.
-        self.assertEqual(first["compile-tests-path"], "target/tests")
-        self.assertEqual(self.plan("checks-debug")["compile-tests-path"], "")
+        # Several test parts share a cache and one of them saves it, so it cannot hold what
+        # only another part built. Each system has a single `checks` job.
+        self.assertEqual(first["compile-tests-path"], "")
+        self.assertEqual(self.plan("checks-debug")["compile-tests-path"], "target/tests")
         for role in cache.BUILD_PATHS.keys() - cache.DAILY_ROLES:
             if role != "typify-install-release":
                 self.assertEqual(self.plan(role)["compile-tests-path"], "")

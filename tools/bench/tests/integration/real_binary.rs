@@ -9,7 +9,6 @@ use crate::support;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
@@ -107,7 +106,7 @@ fn debug_binary() -> &'static Path {
         let root = support::workspace_root();
         let path = target_dir(&root).join("debug/talaria");
         if !binary_is_fresh(&path, &root) {
-            let mut build = Command::new(env!("CARGO"));
+            let mut build = crate::nested_cargo::cargo();
             build
                 .args(["build", "-p", "talaria-cli"])
                 .current_dir(&root);
