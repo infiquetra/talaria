@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
 };
-use talaria_workflow::worktree::GitWorktrees;
+use talaria_workflow::worktree::{GitWorktrees, save_agent_worktree};
 
 const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
@@ -550,9 +550,8 @@ fn commits_of_agents_cut_short_or_failed_are_saved_not_joined() {
     fs::write(cut.tree.join("rest.txt"), "the rest").unwrap();
     // The branch the runner makes when it saves what a cut short agent left.
     let snapshot = format!("{}-saved", cut.branch);
-    git(&cut.tree, &["switch", "-q", "-c", &snapshot]);
-    let rest = commit(&cut.tree, "rest.txt", "Save uncommitted work");
-    git(&cut.tree, &["switch", "-q", &cut.branch]);
+    save_agent_worktree(&run.dir, &cut.tree, &snapshot, "Save uncommitted work").unwrap();
+    let rest = git(&run.repo, &["rev-parse", &snapshot]);
     let failed = run.agent("failed");
     let broken = commit(&failed.tree, "broken.txt", "broken work");
     let stopped = run.agent("stopped");
@@ -638,16 +637,20 @@ fn a_deleted_agent_folder_still_gives_its_commits() {
     assert_eq!(agent["folder"]["exists"], false);
     assert_eq!(agent["problem"], Value::Null);
     let text = run.text();
-    assert!(text.contains("  1 deleted: detached\n"), "{text}");
+    assert!(text.contains("  1 gone: detached\n"), "{text}");
 }
 
 #[test]
-fn a_folder_git_no_longer_knows_makes_the_plan_incomplete() {
+fn a_worktree_git_no_longer_keeps_makes_the_plan_incomplete() {
     let mut run = Run::new();
     let mut known = Vec::new();
     for label in ["pruned", "removed", "moved"] {
         let agent = run.agent(label);
-        let recorded = commit(&agent.tree, "a.txt", "on the run's branch");
+        let recorded = commit(
+            &agent.tree,
+            "a.txt",
+            &format!("{label}, on the run's branch"),
+        );
         // What the plan cannot find once Git has forgotten the folder.
         git(&agent.tree, &["switch", "-q", "--detach"]);
         commit(&agent.tree, "b.txt", "on no branch");
@@ -670,7 +673,7 @@ fn a_folder_git_no_longer_knows_makes_the_plan_incomplete() {
         assert_eq!(commits(of(&plan, label), "join"), [recorded], "{label}");
         let problem = problem(&plan, label);
         assert!(
-            problem.contains("Git no longer knows its folder"),
+            problem.contains("Git keeps no worktree at its folder"),
             "{label}: {problem}"
         );
     }
@@ -712,7 +715,7 @@ fn an_agent_whose_worktree_and_record_are_gone_is_named() {
     assert_eq!(
         plan["notes"],
         json!([
-            "1 agent has no worktree left in this run, so commits it left anywhere are not in this plan: gone"
+            "1 agent has no worktree left in this run, so what it committed is not known: gone"
         ])
     );
 }
@@ -859,7 +862,7 @@ fn each_worktree_that_cannot_be_read_says_why() {
     assert_eq!(commits(of(&plan, "linked"), "join"), [known]);
     for (label, why) in [
         ("linked", "leads outside the run's worktrees folder"),
-        ("vanished", "Git no longer knows its folder"),
+        ("vanished", "Git keeps no worktree at its folder"),
         ("unborn", ""),
     ] {
         let problem = problem(&plan, label);
@@ -1021,7 +1024,7 @@ fn text_an_agent_chose_cannot_write_to_the_terminal() {
     assert!(branches(agent).contains(&Some("b\u{202e}ranch\u{85}")));
     assert_eq!(
         agent["folder"]["untracked"],
-        json!(["n\u{9b}\u{2066}.txt", "new\u{1b}[31m.txt"])
+        json!(["new\u{1b}[31m.txt", "n\u{9b}\u{2066}.txt"])
     );
 }
 
@@ -1265,12 +1268,20 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
         .filter(|line| !line.contains("\tcommit: "))
         .collect();
     fs::write(log(&run, &torn), rest.join("\n") + "\n").unwrap();
+    // All but the last entry is gone, which only looks like a visit to a finished branch.
+    let left = run.agent("left");
+    git(&left.tree, &["switch", "-q", "-c", "finished"]);
+    let finished = commit(&left.tree, "e.txt", "on a finished branch");
+    git(&left.tree, &["switch", "-q", &left.branch]);
+    let entries = fs::read_to_string(log(&run, &left)).unwrap();
+    let last = entries.lines().last().unwrap();
+    fs::write(log(&run, &left), format!("{last}\n")).unwrap();
     // Never kept a log.
     git(&run.repo, &["config", "core.logAllRefUpdates", "false"]);
     let silent = run.agent("silent");
     git(&silent.tree, &["switch", "-q", "-c", "unlogged"]);
     let unlogged = commit(&silent.tree, "d.txt", "without a log");
-    for agent in [&expired, &late, &torn, &silent] {
+    for agent in [&expired, &late, &torn, &left, &silent] {
         run.complete(agent);
     }
     run.end("completed");
@@ -1280,6 +1291,7 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
         ("expired", "Git keeps no log"),
         ("late", "does not reach back"),
         ("torn", "entries are missing"),
+        ("left", "does not reach back"),
         ("silent", "Git keeps no log"),
     ] {
         let problem = problem(&plan, label);
@@ -1287,8 +1299,11 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
     }
     assert_eq!(commits(of(&plan, "late"), "join"), [on_own]);
     assert_eq!(commits(of(&plan, "torn"), "saved"), [lost]);
+    assert_eq!(commits(of(&plan, "left"), "join"), [finished]);
     assert_eq!(commits(of(&plan, "silent"), "join"), [unlogged]);
     assert_eq!(plan["notes"], json!([]), "no note may contradict the list");
+    let text = run.printed(&[], 1);
+    assert!(!text.contains("No commits of their own"), "{text}");
 }
 
 #[test]
