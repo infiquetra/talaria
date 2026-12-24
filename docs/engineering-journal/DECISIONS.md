@@ -4,6 +4,31 @@
 
 ## 2026-12-24
 
+### Choosing tests by what a change touches was tried and does not pay
+
+**Outcome.** The trial stopped and nothing was built. Every pull request still runs the whole suite. This
+records why the trial failed. Whether to skip tests at all is the operator's decision, not made here.
+
+**Rationale.** Two rules were tried on 276 merged changes from before 2026-12-02, against failures that
+CI had recorded. The bar, set beforehand, was a median change that runs under about 30% of the test time.
+
+| Rule | Median share of test time that still runs |
+| --- | --- |
+| Tests of every crate that depends on a change, and tests that read a changed file | 75% |
+| Tests that execute a changed function, for the 227 changes to Rust files | 72% |
+| The same, leaving out changes outside functions, which is not safe | 34% |
+
+The crates depend on each other, so the first rule mostly saves the smoke tests. The second must fall
+back to the first when a change touches a type, a constant or an import, and most do. Even the unsafe
+version misses the bar, and it could not place 3,485 of 15,501 changed functions, so its real share is
+higher. No rule shortens compiling.
+
+One trap on the way: a test that asks Git for the file list has no open file to trace. A documentation
+change broke `python_and_node_toolchain_files_are_gone`, and the first file map did not link the two.
+
+**Revisit when.** The product crates stop depending on each other, or the smoke tests become the main
+cost again. A later attempt starts with the failures since 2026-12-02, which were never looked at.
+
 ### Swarms beside Hyper, led by a coordinator that assigns the work
 
 **Context.** Hyper plans once: every assignment is approved, then the plan runs. #1064 and #1065 ask for a second way to
