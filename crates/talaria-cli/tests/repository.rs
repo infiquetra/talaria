@@ -43,9 +43,12 @@ const BASELINE_COMMANDS: &[&str] = &[
     "cargo clippy --all-targets -- -D warnings",
     "cargo nextest run --workspace",
     "cargo test --workspace --doc",
-    "cargo llvm-cov nextest --workspace --ignore-filename-regex /generated/ --fail-under-lines 80",
+    COVERAGE_COMMAND,
     "git diff --check origin/main...HEAD",
 ];
+
+const COVERAGE_COMMAND: &str =
+    "cargo llvm-cov nextest --workspace --ignore-filename-regex /generated/ --fail-under-lines 80";
 
 fn expected_profile() -> serde_json::Value {
     serde_json::json!({
@@ -124,18 +127,170 @@ fn saga_profile_declares_the_project_check() {
     assert_eq!(value, expected_profile());
 }
 
+/// The two test commands as ci.yml writes them: each job runs one part of the whole suite,
+/// and `coverage` holds the merged parts to the same floor.
+fn in_parts(command: &str) -> String {
+    match command {
+        "cargo nextest run --workspace" => {
+            format!("{command} --partition slice:${{{{ matrix.part }}}}/2")
+        }
+        COVERAGE_COMMAND => {
+            "cargo nextest run --workspace --partition slice:${{ matrix.part }}/3".to_owned()
+        }
+        other => other.to_owned(),
+    }
+}
+
+/// Each job of ci.yml: its name and its text.
+fn ci_jobs(ci: &str) -> Vec<(&str, String)> {
+    let (_, jobs) = ci
+        .split_once("\njobs:\n")
+        .unwrap_or_else(|| panic!("ci.yml has no jobs"));
+    let mut found: Vec<(&str, String)> = Vec::new();
+    for line in jobs.lines() {
+        let name = line
+            .strip_prefix("  ")
+            .filter(|rest| !rest.starts_with([' ', '#']))
+            .and_then(|rest| rest.strip_suffix(':'));
+        if let Some(name) = name {
+            found.push((name, String::new()));
+        } else if let Some((_, text)) = found.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    found
+}
+
+#[test]
+fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
+    let ci = read_repo_file(&workspace_root(), ".github/workflows/ci.yml");
+    let jobs = ci_jobs(&ci);
+    let job = |wanted: &str| {
+        jobs.iter()
+            .find(|(name, _)| *name == wanted)
+            .map(|(_, text)| text.as_str())
+            .unwrap_or_else(|| panic!("ci.yml has no job `{wanted}`"))
+    };
+    // A part missing from the list is a part of the suite that nothing runs.
+    for (name, parts, of) in [
+        ("tests-macos", "[1, 2]", 2),
+        ("tests-linux", "[1, 2, 3]", 3),
+    ] {
+        let text = job(name);
+        assert!(
+            text.contains(&format!("        part: {parts}\n")),
+            "{name} must run parts {parts}"
+        );
+        let slice = format!("--partition slice:${{{{ matrix.part }}}}/{of}\n");
+        assert_eq!(text.matches(&slice).count(), 1, "{name} must split in {of}");
+        assert_eq!(text.matches("--partition").count(), 1, "{name} splits once");
+        // Each job lists its own build and compares the parts with the whole suite.
+        assert!(
+            text.contains(&format!("sh tools/ci/check-parts.sh {of}\n")),
+            "{name} must check that its {of} parts add up"
+        );
+    }
+    // The Linux parts run instrumented: cargo-llvm-cov's environment comes before the run.
+    let linux = job("tests-linux");
+    let environment = linux.find("eval \"$(cargo llvm-cov show-env --sh)\"\n");
+    assert!(environment.is_some(), "tests-linux must measure coverage");
+    assert!(environment < linux.find("cargo nextest run "));
+    assert!(
+        job("coverage").contains(
+            "run: python3 -I tools/ci/merge_coverage.py --parts 3 --floor 82 \
+             --output lcov.info parts/*.info\n"
+        ),
+        "the floor must be judged on all three parts"
+    );
+}
+
+#[test]
+fn the_whole_suite_runs_in_one_piece_every_night() {
+    let nightly = read_repo_file(&workspace_root(), ".github/workflows/nightly.yml");
+    assert!(
+        nightly.contains("\non:\n  schedule:\n    - cron: '"),
+        "nightly.yml must run on a schedule"
+    );
+    assert!(
+        nightly.contains("        os: [macos-15, ubuntu-latest]\n"),
+        "nightly.yml must cover both systems"
+    );
+    // The Linux half is the local check, which holds every Ubuntu command in one piece.
+    for command in [
+        "tools/prepush.sh",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo nextest run --workspace",
+        "cargo test --workspace --doc",
+    ] {
+        assert!(
+            nightly.contains(&format!("        run: {command}\n")),
+            "nightly.yml must run {command}"
+        );
+    }
+    for cache in ["rust-cache", "actions/cache", "--partition"] {
+        assert!(!nightly.contains(cache), "nightly.yml must not use {cache}");
+    }
+}
+
+#[test]
+fn the_required_checks_accept_only_success_from_every_job() {
+    let ci = read_repo_file(&workspace_root(), ".github/workflows/ci.yml");
+    let jobs = ci_jobs(&ci);
+    let names: Vec<&str> = jobs.iter().map(|(name, _)| *name).collect();
+    let work = &names[..names.len() - 2];
+    assert_eq!(names[names.len() - 2..], ["rust-check", "rust-coverage"]);
+    let (_, required) = &jobs[jobs.len() - 2];
+    assert!(
+        required.contains(&format!("    needs: [{}]\n", work.join(", "))),
+        "rust-check must wait for every job: {work:?}"
+    );
+    for (name, text) in &jobs[..jobs.len() - 2] {
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with("    continue-on-error")),
+            "{name} must not hide its result"
+        );
+    }
+
+    let script = ci_step_script(&ci, "Require every job to have succeeded");
+    let passes = |results: &[&str]| {
+        Command::new("bash")
+            .arg("-c")
+            .arg(&script)
+            .env("RESULTS", results.join(" "))
+            .output()
+            .unwrap_or_else(|_| panic!("bash could not run"))
+            .status
+            .success()
+    };
+    let good = vec!["success"; work.len()];
+    assert!(passes(&good), "all jobs succeeded");
+    assert!(!passes(&good[1..]), "a job without a result must fail");
+    assert!(!passes(&[]), "no results must fail");
+    for index in 0..good.len() {
+        for bad in ["failure", "cancelled", "skipped", ""] {
+            let mut results = good.clone();
+            results[index] = bad;
+            assert!(!passes(&results), "`{bad}` from {} must fail", work[index]);
+        }
+    }
+}
+
 #[test]
 fn ci_workflow_runs_every_baseline_command() {
     let text = read_repo_file(&workspace_root(), ".github/workflows/ci.yml");
     let mut missing = Vec::new();
     for command in BASELINE_COMMANDS {
+        let command = &in_parts(command);
         let present = text.lines().any(|line| {
             let trimmed = line.trim_start();
             let command_line = trimmed.strip_prefix("run: ").unwrap_or(trimmed);
-            command_line == *command
+            command_line == command
         });
         if !present {
-            missing.push(*command);
+            missing.push(command.clone());
         }
     }
     assert!(
@@ -166,7 +321,7 @@ const UBUNTU_CI_COMMANDS: &[&str] = &[
     "cargo test -p talaria-app --test review_timing -- --exact keystroke_budget_while_gh_sleeps --list | grep -Fx 'keystroke_budget_while_gh_sleeps: test'",
     "cargo test -p talaria-app --test review_timing -- --exact keystroke_budget_while_gh_sleeps --include-ignored",
     "cargo test --workspace --doc",
-    "cargo llvm-cov nextest --workspace --ignore-filename-regex /generated/ --fail-under-lines 80",
+    COVERAGE_COMMAND,
     "cargo test -p patterns-check --test boundaries -- --ignored clippy_catches_each_banned_interface",
     "git diff --check origin/main...HEAD",
     r#"! git grep -nE '^(<{7}|={7}|>{7})( |$)' -- . || (echo "conflict marker" && false)"#,
@@ -347,7 +502,7 @@ fn prepush_script_matches_the_ubuntu_pull_request_checks() {
             "tools/prepush.sh is missing Ubuntu pull-request command: {command}"
         );
         assert!(
-            normalized_ci.contains(command),
+            normalized_ci.contains(&in_parts(command)),
             ".github/workflows/ci.yml is missing Ubuntu pull-request command: {command}"
         );
     }
@@ -527,17 +682,31 @@ fn docs_only_fast_path_keeps_the_required_checks_reporting() {
     }
 
     // A job-level condition is decided before the matrix expands, so a skipped matrix job
-    // never reports under the two required names. Only steps may be skipped.
+    // never reports under the two required names. `always()` is the one that cannot skip,
+    // and without it a failed job above would skip this one, which counts as passed.
     let ci = read_repo_file(&root, ".github/workflows/ci.yml");
     let required_job = ci
         .split_once("\n  rust-check:\n")
         .and_then(|(_, rest)| rest.split_once("\n  rust-coverage:\n"))
         .map(|(job, _)| job)
         .unwrap_or_else(|| panic!("ci.yml must define rust-check before rust-coverage"));
-    assert!(
-        !required_job.lines().any(|line| line.starts_with("    if:")),
-        "the rust-check job must not have a job-level condition"
+    let conditions: Vec<&str> = required_job
+        .lines()
+        .filter(|line| line.starts_with("    if:"))
+        .collect();
+    assert_eq!(
+        conditions,
+        ["    if: always()"],
+        "the rust-check job must always run"
     );
+    // The jobs that do the work start with no condition, so none of them can be skipped.
+    for (name, text) in ci_jobs(&ci) {
+        let condition = text.lines().find(|line| line.starts_with("    if:"));
+        assert!(
+            matches!(condition, None | Some("    if: always()")),
+            "{name} may be skipped: {condition:?}"
+        );
+    }
 }
 
 /// Places whose change can alter a screenshot or what draws it.
@@ -552,7 +721,7 @@ const SCREENSHOT_PLACES: &[&str] = &[
 const SCREENSHOT_CHECK: &str =
     "cargo run --locked --manifest-path tools/demo/Cargo.toml -- --check";
 
-/// The shell a named step of the `rust-check` job runs, with its indentation removed.
+/// The shell a named step of ci.yml runs, with its indentation removed.
 fn ci_step_script(ci: &str, name: &str) -> String {
     let (_, rest) = ci
         .split_once(&format!("\n      - name: {name}\n"))
