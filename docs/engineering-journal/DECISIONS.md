@@ -4,47 +4,52 @@
 
 ## 2026-12-24
 
-### Proposed: agents share a job by assignment, not through a shared board
+### Proposed: swarms beside Hyper, led by a coordinator that assigns the work
 
 **Status.** Proposed for issue #1064. It decides nothing until the owner accepts it; #1065 waits for that.
 
-**Context.** #1064 proposes equal agents that claim work and files on a shared `board.jsonl`. It was compared with a
-planner, workers and a judge on two merged pieces of Talaria work, graded by hidden tests. In eight counted runs the
-two did not separate on quality. On the one-file task the board scored 0.80 against 0.73 for 2.9 times the tokens. It
-had no conflicts because one agent did nearly all the work; the planner had conflicts because it gave one file to three
-workers. A planner told to give a file one writer had none either (two runs, added later). Method, numbers and limits:
-[Shared board or planner](../explorations/blackboard-swarms.md).
+**Context.** Hyper plans once: every assignment is approved, then the plan runs. #1064 and #1065 ask for a second way to
+work, for jobs whose parts are found on the way. A study compared Hyper's shape with equal agents that claim work on a
+board. It did not test a coordinator, and all its tasks listed their parts at the start, so it says nothing against a
+swarm. It does suggest that claims go badly and that one writer per file avoids conflicts. Design, numbers and limits:
+[Swarms](../explorations/blackboard-swarms.md).
 
 **Decision.**
 
-1. No `board.jsonl`, claims, bidding, messages between workers or interface bulletins. The journal, the plan and Git
-   hold the state of a run.
-2. A plan names the files each assignment may change. In one round a file has one writer: assignments that share a file
-   become one. A change outside the list is reported, not refused.
-3. Finished branches are joined by the planned `workflow join`, which a script can call. Dependent work starts from the
-   joined commit.
-4. The verdict is the check command's exit code on that commit. The judge explains and repairs; it cannot overrule it.
-5. After the planned rounds there is at most one repair round. Then the run ends as `completed_with_failures` and keeps
-   its branch.
+1. Talaria gets `swarm()` beside Hyper. A live coordinator hands out pieces of work and their files, reads results,
+   changes the plan and decides when to stop. Nobody claims or bids for work.
+2. A charter is approved before the start, by its SHA-256 like a Hyper plan: goal, checks, criteria, files, models,
+   agents, tokens and money. No member can use a model, provider or effort that is not in it.
+3. Each role has a ladder of steps. A piece moves up after two failed checks at one step. A usage limit only moves it to
+   another route of the same step, or pauses it. Every change gets a new session in the same worktree.
+4. A file has one writer at a time. A change outside a piece's files is kept on its branch and not joined.
+5. `journal.jsonl` alone decides the order. `board.jsonl` is written from it for people and members, and can be rebuilt.
+   Two new line types carry what the runner finds out itself. The journal stays at version 1.
+6. The runner joins finished work with the library of `talaria workflow join` and runs the checks. The verifier cannot
+   accept a failed one.
+7. A swarm that makes no progress replans once and then asks the owner.
 
 **Recorded decisions this touches.** None is reversed.
 
-- "Workflow runs get no artificial limits" (2026-11-22) says: "No wall-clock limit and no per-agent token ceiling were
-  added. The run's token budget remains the only limit." Point 5 adds a limit on rounds, inside one built-in script. The
-  runner gets none.
-- "What Talaria will not build" says: "Talaria will not build a client-side approval classifier or reviewer agent",
-  because "Hermes owns approval policy, so a classifier or reviewer agent in the client would be a second judge." The
-  judge here is an ordinary workflow agent that looks at code. It never answers an approval.
-- ADR-0011 says the runner "writes an append-only journal". That stands. Point 3 needs one new record type for the join.
-- ADR-0012 says: "No per-release receipt schemas, digest-bound evidence trees or release-record tests." Point 4
-  therefore adds no receipt format. #1064 asks for one that matches `outcome-receipt.v1`, which could not be read.
+- "Workflow runs get no artificial limits" (2026-11-22) says: "The run's token budget remains the only limit." Points 2 and
+  7 add limits that the owner sets for one swarm. Reaching one asks the owner or ends that
+  swarm, not the run. Other workflows get none.
+- "What Talaria will not build" names a "client-side approval classifier or reviewer agent" and "any key that spends
+  money". The verifier is an ordinary workflow agent that looks at code and never answers an approval. Raising a ceiling
+  needs a new approval of the charter, and moving a piece to another step asks first.
+- ADR-0011 stands: a headless runner with an append-only journal. Its list of script functions grows by one.
+- ADR-0012 says: "No per-release receipt schemas, digest-bound evidence trees or release-record tests." The verdict is a
+  line on the board, not a new receipt format.
+- [Staffing](../workflows/staffing.md#roster-and-routing) says that limits never change the resolved launch or its journal
+  key. That stays true: a fallback is a new call with its own launch.
 
-**Rejected.** The board, for now: more cost and new durable state for no measured gain in quality. Hermes `groups`
-rooms: they carry messages, not files or commits. Globs for file lists: whether two overlap can depend on files that do
-not exist yet. A stall counter that replans by itself.
+**Rejected.** Bidding: workers start with an empty session, so they know nothing the coordinator does not. Hermes
+`groups` rooms: they carry messages, not files or commits. Globs for file lists: whether two overlap can depend on files
+that do not exist yet. The board as a second source of order: after a kill the two files can disagree. Changing the model
+inside a session: the journal ties a call to one launch.
 
-**Revisit when.** Real jobs keep failing because their parts cannot be known at the start, which was not tested; or the
-same comparison with a stronger model or more agents shows the board ahead by 0.10 for at most 1.5 times the tokens.
+**Revisit when.** Swarms run and can be compared with Hyper and with one agent on work with unknown parts, or workers keep
+their sessions between pieces and could then judge what suits them.
 
 ## 2026-12-22
 
