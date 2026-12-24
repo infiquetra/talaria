@@ -27,6 +27,8 @@ TYPIFY_IDENTITY = {
 
 BUILD_PATHS = {
     "native-debug": "target/debug",
+    # Lints, doctests and the screenshot binaries. The test jobs build other objects.
+    "checks-debug": "target/debug",
     "coverage-debug": "target/llvm-cov-target/debug",
     "bench-release": "target/release",
     "contract-check-debug": "target/debug",

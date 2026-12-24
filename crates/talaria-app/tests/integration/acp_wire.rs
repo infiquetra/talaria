@@ -7,6 +7,7 @@ use harness::*;
 use serde_json::{Value, json};
 use std::time::Duration;
 use talaria_app::acp::{PermissionResponder, replay_recording};
+use talaria_app::fleet::FleetConfig;
 use talaria_core::fleet::acp::AcpCell;
 use talaria_core::fleet::{FleetBackend, Outcome, RowKey, RowState};
 
@@ -579,15 +580,33 @@ async fn mixed_backend_actions_send_no_hermes_requests() {
         "fixture",
         json!({"id":"session-1","title":"Hermes","status":"idle","message_count":0}),
     );
-    let mut h = Harness::new(agent());
+    // The periodic reads never come due, so nothing but the actions below could send a frame
+    // once the first round of reads is over.
+    let never = Duration::from_secs(24 * 60 * 60);
+    let mut h = Harness::with_fleet(
+        agent(),
+        FleetConfig {
+            hot_poll: never,
+            cold_poll: never,
+            backstop: never,
+            ..FleetConfig::default()
+        },
+    );
     let key = h
         .service
         .new_session("fixture", &root().join("work"), "")
         .await
         .expect("session");
     h.service.prompt(&key, "go").await.expect("prompt");
-    // Listing a Hermes session schedules a separate roster read. Wait for that
-    // request before measuring traffic caused by the external agent actions.
+    // The first round reads three things for each of the two served profiles, and the last of
+    // the three goes out only after the first is answered. Wait for all six requests before
+    // measuring traffic caused by the external agent actions.
+    let round_done = |method: &str| {
+        let read = gateway.requests(method);
+        ["default", "fixture"]
+            .iter()
+            .all(|profile| read.iter().any(|seen| seen.params["profile"] == *profile))
+    };
     wait_until(
         "both backends, the roster and the permission request",
         || {
@@ -600,8 +619,9 @@ async fn mixed_backend_actions_send_no_hermes_requests() {
                     .iter()
                     .any(|r| r.key.profile == "acp:fixture" && r.key.session_id == "session-1")
                 && snap.queue.len() == 1
-                && !gateway.requests("subagent.roster").is_empty()
-                && !gateway.requests("session.active_list").is_empty()
+                && ["session.list", "session.active_list", "subagent.roster"]
+                    .iter()
+                    .all(|method| round_done(method))
         },
     )
     .await;
