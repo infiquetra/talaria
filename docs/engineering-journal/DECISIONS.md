@@ -2,6 +2,50 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-24
+
+### Proposed: agents share a job by assignment, not through a shared board
+
+**Status.** Proposed for issue #1064. It decides nothing until the owner accepts it; #1065 waits for that.
+
+**Context.** #1064 proposes equal agents that claim work and files on a shared `board.jsonl`. It was compared with a
+planner, workers and a judge on two merged pieces of Talaria work, graded by hidden tests. In eight counted runs the
+two did not separate on quality. On the one-file task the board scored 0.80 against 0.73 for 2.9 times the tokens. It
+had no conflicts because one agent did nearly all the work; the planner had conflicts because it gave one file to three
+workers. A planner told to give a file one writer had none either (two runs, added later). Method, numbers and limits:
+[Shared board or planner](../explorations/blackboard-swarms.md).
+
+**Decision.**
+
+1. No `board.jsonl`, claims, bidding, messages between workers or interface bulletins. The journal, the plan and Git
+   hold the state of a run.
+2. A plan names the files each assignment may change. In one round a file has one writer: assignments that share a file
+   become one. A change outside the list is reported, not refused.
+3. Finished branches are joined by the planned `workflow join`, which a script can call. Dependent work starts from the
+   joined commit.
+4. The verdict is the check command's exit code on that commit. The judge explains and repairs; it cannot overrule it.
+5. After the planned rounds there is at most one repair round. Then the run ends as `completed_with_failures` and keeps
+   its branch.
+
+**Recorded decisions this touches.** None is reversed.
+
+- "Workflow runs get no artificial limits" (2026-11-22) says: "No wall-clock limit and no per-agent token ceiling were
+  added. The run's token budget remains the only limit." Point 5 adds a limit on rounds, inside one built-in script. The
+  runner gets none.
+- "What Talaria will not build" says: "Talaria will not build a client-side approval classifier or reviewer agent",
+  because "Hermes owns approval policy, so a classifier or reviewer agent in the client would be a second judge." The
+  judge here is an ordinary workflow agent that looks at code. It never answers an approval.
+- ADR-0011 says the runner "writes an append-only journal". That stands. Point 3 needs one new record type for the join.
+- ADR-0012 says: "No per-release receipt schemas, digest-bound evidence trees or release-record tests." Point 4
+  therefore adds no receipt format. #1064 asks for one that matches `outcome-receipt.v1`, which could not be read.
+
+**Rejected.** The board, for now: more cost and new durable state for no measured gain in quality. Hermes `groups`
+rooms: they carry messages, not files or commits. Globs for file lists: whether two overlap can depend on files that do
+not exist yet. A stall counter that replans by itself.
+
+**Revisit when.** Real jobs keep failing because their parts cannot be known at the start, which was not tested; or the
+same comparison with a stronger model or more agents shows the board ahead by 0.10 for at most 1.5 times the tokens.
+
 ## 2026-12-22
 
 ### Version 2 of the status-command input, including cache-hit counts
