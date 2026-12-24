@@ -132,14 +132,18 @@ fn saga_profile_declares_the_project_check() {
 fn in_parts(command: &str) -> String {
     match command {
         "cargo nextest run --workspace" => {
-            format!("{command} --partition slice:${{{{ matrix.part }}}}/3")
+            format!("{command} {PARTS_LEAVE_OUT} --partition slice:${{{{ matrix.part }}}}/3")
         }
-        COVERAGE_COMMAND => {
-            "cargo nextest run --workspace --partition slice:${{ matrix.part }}/3".to_owned()
-        }
+        COVERAGE_COMMAND => in_parts("cargo nextest run --workspace"),
         other => other.to_owned(),
     }
 }
+
+/// The test that `checks` runs by name. It compiles hermes-client again in a directory of its
+/// own, and only a job whose cache no other job saves can keep that directory.
+const RUNS_IN_CHECKS: &str = "native_method::legacy_session_compress_is_not_a_native_method";
+const PARTS_LEAVE_OUT: &str =
+    "-E 'not test(=native_method::legacy_session_compress_is_not_a_native_method)'";
 
 /// Each job of ci.yml: its name and its text.
 fn ci_jobs(ci: &str) -> Vec<(&str, String)> {
@@ -191,6 +195,20 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
             "{name} must check that its {of} parts add up"
         );
     }
+    // The one test the parts leave out runs in `checks`, on both systems and with no condition
+    // of its own, and check-parts.sh leaves out the same one.
+    assert!(PARTS_LEAVE_OUT.contains(RUNS_IN_CHECKS));
+    let step = format!(
+        "      - name: Test that a legacy method does not compile as a native one\n        \
+         if: steps.scope.outputs.docs_only != 'true'\n        \
+         run: cargo nextest run -p hermes-client --test integration -E 'test(={RUNS_IN_CHECKS})'\n"
+    );
+    assert!(job("checks").contains(&step), "checks must run it: {step}");
+    let script = read_repo_file(&workspace_root(), "tools/ci/check-parts.sh");
+    assert!(
+        script.contains(&format!("elsewhere={RUNS_IN_CHECKS}\n")),
+        "check-parts.sh must leave out the same test"
+    );
     // The Linux parts run instrumented: cargo-llvm-cov's environment comes before the run.
     let linux = job("tests-linux");
     let environment = linux.find("eval \"$(cargo llvm-cov show-env --sh)\"\n");
