@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — A future joined beside a loop that calls `try_recv` can sleep through its own wake-up
+
+**Evidence.** `every_server_request_gets_one_answer` in
+`crates/talaria-app/tests/integration/session_flow.rs` hung for 90 seconds in 5 CI runs. With tokio altered
+to pause senders halfway through a message, a longer version hung 56 times in 500; with the change, never.
+
+**Mechanism.** When a sender is halfway through a message, tokio's `try_recv` parks the thread until the
+message is complete. A future under `block_on` is woken through one flag for the whole thread, and that park
+uses it up. The loop polls everything again afterwards. A future that `join!` had already polled in the same
+turn does not, and its wake-up is gone.
+
+**Generalizable rule.** Poll a loop that calls `try_recv` first and whatever runs beside it second:
+`join!(biased; loop, other)`. Better still, spawn the two as tasks, which do not share that flag.
+
 ## 2026-12-24 — A number given under a lock must leave under the same lock
 
 **Evidence.** `the_mock_sends_events_in_the_order_it_numbers_them` in
