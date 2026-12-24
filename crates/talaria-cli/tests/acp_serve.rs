@@ -1453,24 +1453,25 @@ fn reconnect_waits_for_session_reattach_before_resubmitting_prompt() {
     let resume = rig.seen("session.resume", 0);
     assert_ne!(resume.connection, first_submit.connection);
 
-    // While session.resume is still pending on the new socket, the bridge must NOT resubmit.
-    std::thread::sleep(Duration::from_millis(180));
-    assert_eq!(
-        rig.gateway.requests("prompt.submit").len(),
-        1,
-        "bridge retried prompt.submit before session.resume completed"
-    );
-
+    // The new socket keeps reading while the session.resume reply is delayed, so an early
+    // resubmit would be read before that reply was written.
     let second_submit = rig.seen("prompt.submit", 1);
     assert_eq!(second_submit.connection, resume.connection);
     assert_eq!(
         second_submit.params["submission_id"],
         first_submit.params["submission_id"]
     );
+    let resumed_at = rig
+        .gateway
+        .written()
+        .into_iter()
+        .find(|reply| reply.method == "session.resume" && reply.connection == resume.connection)
+        .expect("session.resume was answered before the resubmit")
+        .at;
     assert!(
-        second_submit.at.duration_since(resume.at) >= Duration::from_millis(250),
-        "resubmit arrived too early relative to session.resume: {:?}",
-        second_submit.at.duration_since(resume.at)
+        second_submit.at >= resumed_at,
+        "bridge retried prompt.submit {:?} before session.resume was answered",
+        resumed_at.duration_since(second_submit.at)
     );
 
     rig.complete("adm-2", "completed", "Reattached cleanly.");

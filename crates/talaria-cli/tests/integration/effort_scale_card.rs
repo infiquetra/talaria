@@ -70,11 +70,18 @@ fn question_pane_accepts_the_clicked_answer_and_restores_the_composer() {
         "{}",
         terminal.screen_text()
     );
-    assert!(
-        terminal.wait_for_text("Type a message", limit),
-        "{}",
-        terminal.screen_text()
-    );
+    // The composer is drawn before the gateway answers. A question sent before that answer is
+    // older than the snapshot in it, which shows no open question. The line may already have
+    // left this small screen.
+    let deadline = Instant::now() + limit;
+    while !terminal
+        .history_and_screen()
+        .iter()
+        .any(|row| row.contains("── Resumed: "))
+    {
+        assert!(Instant::now() < deadline, "{}", terminal.screen_text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
     gateway.block_on(gateway.clarify_request(
         "choose",
         generation,
