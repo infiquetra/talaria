@@ -2,11 +2,12 @@
 //! ref, an index or a file.
 
 use super::{
+    expiry::forgotten_before,
     manage::{IgnoredKind, StatusEntry, classify_ignored, is_saved_name, parse_status},
     *,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Build output that a plan still names as work: people also keep files of their own in folders
 /// with these names, and a project manifest beside one does not prove that a build wrote it.
@@ -15,7 +16,7 @@ const MAY_HOLD_WORK: [&str; 2] = ["dist", "build"];
 const SEARCH_LIMIT: usize = 250_000;
 /// The refs that keep a commit, as `for-each-ref` and as `rev-list` name them.
 const REFS: [&str; 3] = ["refs/heads", "refs/remotes", "refs/tags"];
-const ALL_REFS: [&str; 3] = ["--branches", "--remotes", "--tags"];
+pub(crate) const ALL_REFS: [&str; 3] = ["--branches", "--remotes", "--tags"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Commit {
@@ -23,35 +24,15 @@ pub struct Commit {
     pub subject: String,
 }
 
-/// How a line of work was found, the best claim to it first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum HeadKind {
-    /// The folder's log shows that the agent made these commits, or took them over.
-    Work,
-    /// The branch the run made for the agent holds them, and its folder's log does not tell of
-    /// them.
-    Rest,
-    /// The uncommitted changes Talaria saved from the folder.
-    Snapshot,
-    /// The folder only had them checked out, as far as its log tells.
+/// How an agent's folder came to a commit, as the log of its HEAD tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// The entry made the commit. One written by a tool this does not know counts as well.
+    Made,
+    /// The commit was there, and a fast-forward or a reset took it over.
+    Taken,
+    /// The folder only had it checked out.
     Seen,
-}
-impl HeadKind {
-    /// Whether a log shows who made the commits. Without one, another agent may have.
-    pub fn maker_known(self) -> bool {
-        matches!(self, Self::Work | Self::Snapshot)
-    }
-}
-
-/// One line of an agent's work, by its newest commit.
-#[derive(Clone, Debug)]
-pub(crate) struct Head {
-    /// `None` when no ref holds the commits.
-    pub branch: Option<String>,
-    pub tip: String,
-    pub kind: HeadKind,
-    /// The commits since the agent's starting commit, oldest first.
-    pub commits: Vec<Commit>,
 }
 
 /// What an agent's folder holds beside its commits.
@@ -76,15 +57,17 @@ pub struct FolderContents {
 pub(crate) struct AgentTree {
     pub call: String,
     pub starting_commit: String,
-    pub heads: Vec<Head>,
-    /// Every commit the folder had checked out, or built on, that no ref holds, oldest first.
-    pub loose: Vec<Commit>,
-    /// The commits made here, or taken over, by the folder's log, newest first.
-    pub own: Vec<String>,
-    /// Those that no ref holds, with the ones they are built on.
-    pub built: BTreeSet<String>,
-    /// Commits the folder had checked out that a ref holds and no head reaches.
-    pub visited: Vec<String>,
+    /// What the log of its folder's HEAD tells, oldest first.
+    pub steps: Vec<(Step, String)>,
+    /// Whether the log tells of every commit the folder was at.
+    pub whole_log: bool,
+    /// The branch and the commit the folder has checked out.
+    pub branch: Option<String>,
+    pub tip: Option<String>,
+    /// The branch the run made for it, and the commit that is on when there still is one.
+    pub run_branch: (String, Option<String>),
+    /// The branches with uncommitted changes Talaria saved from the folder, and their commits.
+    pub saved: Vec<(String, String)>,
     /// A rebase that stopped in the folder, and the branch it is of when Git names one.
     pub stopped_rebase: Option<String>,
     pub folder: FolderContents,
@@ -102,12 +85,16 @@ pub(crate) struct Survey {
     /// Branches named like those of this run that no record names, and the commit each is on.
     pub unrecorded_branches: Vec<(String, String)>,
     pub has_stash: bool,
+    /// The time of the oldest entry in the agents' logs, in seconds since 1970.
+    pub oldest_entry: Option<u64>,
+    /// Git may have removed entries that are older than this, on its own.
+    pub forgotten_before: Result<u64, String>,
 }
 
 /// Run git for a plan. A partial clone fetches an object it lacks when a command needs one,
 /// which a plan must not do. Older Git does not know the first setting, and the second one
 /// allows no transport at all. The others keep a trace the user asked for out of the messages.
-fn look(repo: &Path, args: &[&str]) -> Result<Output, String> {
+pub(super) fn look(repo: &Path, args: &[&str]) -> Result<Output, String> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     let env = [
         ("GIT_NO_LAZY_FETCH", "1"),
@@ -127,7 +114,7 @@ fn look(repo: &Path, args: &[&str]) -> Result<Output, String> {
 }
 
 /// What a command of [`look`] printed. A name that is not UTF-8 is shown as well as it can be.
-fn told(repo: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn told(repo: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&success(look(repo, args)?)?).into_owned())
 }
 
@@ -158,16 +145,15 @@ pub(crate) fn rev_list(repo: &Path, tips: &[&str], not: &[&str]) -> Result<Vec<C
     Ok(commits)
 }
 
-/// The commits reachable from `tips` that neither `start` nor any ref holds, oldest first.
-fn unheld(repo: &Path, tips: &[&str], start: &str) -> Result<Vec<Commit>, String> {
-    let mut held = vec![start];
-    held.extend(ALL_REFS);
-    rev_list(repo, tips, &held)
-}
-
 /// The ref to name for `commit`: one of `known` when it holds the commit, else a branch that
-/// ends there, else any. A ref that is no branch is named as `tags/…` or `remotes/…`.
-pub(crate) fn holder(repo: &Path, commit: &str, known: &[&str]) -> Result<Option<String>, String> {
+/// ends there, else any, and one of `last` only when no other does. A ref that is no branch is
+/// named as `tags/…` or `remotes/…`.
+pub(crate) fn holder(
+    repo: &Path,
+    commit: &str,
+    known: &[&str],
+    last: &[&str],
+) -> Result<Option<String>, String> {
     let contains = format!("--contains={commit}");
     let mut args = vec![
         "for-each-ref",
@@ -179,6 +165,7 @@ pub(crate) fn holder(repo: &Path, commit: &str, known: &[&str]) -> Result<Option
         .lines()
         .filter_map(|line| line.split_once(" refs/"))
         .min_by_key(|(tip, name)| match name.strip_prefix("heads/") {
+            Some(branch) if last.contains(&branch) => 4,
             Some(branch) if known.contains(&branch) => 0,
             Some(_) if *tip == commit => 1,
             Some(_) => 2,
@@ -218,35 +205,47 @@ fn name_in_folder(kept: &Path, folder: &Path) -> Option<String> {
         .flatten()
 }
 
-/// What the log Git keeps of a folder's HEAD tells, newest first.
+/// What the log Git keeps of a folder's HEAD tells.
 #[derive(Debug, Default)]
 struct Trail {
-    /// Commits that the agent made there or took over, for example by a merge.
-    own: Vec<String>,
-    /// The other commits that were checked out.
-    visited: Vec<String>,
+    /// Every commit the folder was at, oldest first.
+    steps: Vec<(Step, String)>,
     /// Where the log ends.
     last: Option<String>,
+    /// The time of its oldest entry.
+    oldest: Option<u64>,
     /// Why it may not tell of every commit.
     gap: Option<&'static str>,
 }
 
-/// Whether a log entry only moved HEAD to a commit that was there. Any other entry counts as
-/// work of the agent, also one written by a tool this does not know.
-fn only_moves(action: &str) -> bool {
-    let verb = action.split(": ").next().unwrap_or_default();
+/// What a log entry with this action did to come to its commit.
+fn step(action: &str) -> Step {
+    let (verb, what) = action.split_once(": ").unwrap_or((action, ""));
     // Git writes a renamed branch as a move away from its commit and back.
-    matches!(verb, "checkout" | "Branch")
+    if matches!(verb, "checkout" | "Branch")
         || [" (start)", " (finish)", " (abort)"]
             .iter()
             .any(|step| verb.ends_with(step))
+    {
+        Step::Seen
+    } else if verb.starts_with("commit") {
+        // What follows is the first line of the message, whatever it says.
+        Step::Made
+    } else if matches!(verb, "reset" | "initial pull")
+        || what.eq_ignore_ascii_case("fast-forward")
+        || what.starts_with("Fast-forward (no commit created")
+    {
+        Step::Taken
+    } else {
+        Step::Made
+    }
 }
 
 impl Trail {
-    /// Read the text of a HEAD log. Each line is `<old id> <new id> <who and when>`, a tab and
-    /// the action. An id of zeros stands for no commit. `holds` tells whether one of the commits
-    /// is, or is built on, the other.
-    fn read(log: &str, start: &str, holds: impl Fn(&[String], &str) -> bool) -> Self {
+    /// Read the text of a HEAD log. Each line is `<old id> <new id> <who> <time> <zone>`, a tab
+    /// and the action. An id of zeros stands for no commit. `beyond` gives a commit and those it
+    /// is built on, as far as none of the others given holds them.
+    fn read(log: &str, start: &str, beyond: impl Fn(&str, &[String]) -> Vec<String>) -> Self {
         let mut trail = Self::default();
         // Where the folder was since it last checked something out.
         let mut places: Vec<String> = Vec::new();
@@ -256,6 +255,8 @@ impl Trail {
         }
         for (number, line) in log.lines().enumerate() {
             let (entry, action) = line.split_once('\t').unwrap_or((line, ""));
+            let time = entry.rsplit(' ').nth(1).and_then(|time| time.parse().ok());
+            trail.oldest = trail.oldest.into_iter().chain(time).min();
             let mut ids = entry.split(' ').map(|id| {
                 (valid_commit(id) && id.bytes().any(|b| b != b'0')).then(|| id.to_owned())
             });
@@ -273,28 +274,28 @@ impl Trail {
                 );
             }
             // The commit before a missing entry is still a place the folder was at.
-            if old != trail.last {
-                trail.visited.extend(old.clone());
-                places.extend(old.clone());
+            if let Some(old) = old.clone().filter(|_| old != trail.last) {
+                trail.steps.push((Step::Seen, old.clone()));
+                places.push(old);
             }
-            // The first entry of a new folder says nothing, one like `reset: moving to HEAD` goes
-            // nowhere, and a reset can go back. None of them makes a commit the agent's own.
-            let idle = old == new || (number == 0 && action.is_empty());
-            let moves = only_moves(action);
-            let back = |new: &String| action.starts_with("reset: ") && holds(&places, new);
-            if idle || moves || new.as_ref().is_some_and(back) {
-                trail.visited.extend(new.clone());
-            } else {
-                trail.own.extend(new.clone());
+            if let Some(new) = &new {
+                // The first entry of a new folder says nothing, and one like `reset: moving to
+                // HEAD` goes nowhere.
+                let idle = old.as_ref() == Some(new) || (number == 0 && action.is_empty());
+                let mut step = if idle { Step::Seen } else { step(action) };
+                if step == Step::Taken {
+                    // A reset can also go back, which takes nothing over.
+                    let taken = beyond(new, &places).into_iter();
+                    trail.steps.extend(taken.map(|id| (Step::Taken, id)));
+                    step = Step::Seen;
+                } else if step == Step::Seen && !idle {
+                    places.clear();
+                }
+                trail.steps.push((step, new.clone()));
+                places.push(new.clone());
             }
-            if moves {
-                places.clear();
-            }
-            places.extend(new.clone());
             trail.last = new;
         }
-        trail.own.reverse();
-        trail.visited.reverse();
         trail
     }
 }
@@ -308,6 +309,13 @@ struct Shared {
     registered: Vec<(PathBuf, String)>,
     /// Every local branch and the commit it is on.
     branches: BTreeMap<String, String>,
+}
+
+/// The logs that were read: the names of their worktrees and the time of the oldest entry.
+#[derive(Default)]
+struct Read {
+    names: Vec<String>,
+    oldest: Option<u64>,
 }
 
 impl GitWorktrees {
@@ -345,13 +353,15 @@ impl GitWorktrees {
             })
             .map(|(name, tip)| (name.clone(), tip.clone()))
             .collect();
-        let mut trees: Vec<AgentTree> = owned
+        let mut read = Read::default();
+        let trees = owned
             .iter()
-            .map(|(_, side)| self.agent_tree(&shared, &root.join(side.call()), side))
+            .map(|(_, side)| self.agent_tree(&shared, &root.join(side.call()), side, &mut read))
             .collect();
-        give_to_makers(&shared.repo, &mut trees);
         Ok(Survey {
             trees,
+            oldest_entry: read.oldest,
+            forgotten_before: forgotten_before(&shared.repo, &read.names),
             unusable_records,
             unrecorded_folders,
             unrecorded_branches,
@@ -360,7 +370,13 @@ impl GitWorktrees {
         })
     }
 
-    fn agent_tree(&self, shared: &Shared, folder: &Path, side: &Sidecar) -> AgentTree {
+    fn agent_tree(
+        &self,
+        shared: &Shared,
+        folder: &Path,
+        side: &Sidecar,
+        read: &mut Read,
+    ) -> AgentTree {
         let mut tree = AgentTree {
             call: side.call(),
             starting_commit: side.base_commit.clone(),
@@ -385,7 +401,7 @@ impl GitWorktrees {
                     .then(|| name_in_folder(&shared.kept, folder))
                     .flatten()
             });
-        if let Err(error) = find_work(shared, side, name.as_deref(), &mut tree) {
+        if let Err(error) = find_work(shared, side, name.as_deref(), &mut tree, read) {
             tree.problems
                 .push(format!("cannot read the commits it left: {error}"));
         }
@@ -460,53 +476,30 @@ fn checked_out(repo: &Path, name: &str) -> Result<(Option<String>, Option<String
     Ok((branch.filter(|_| tip.is_some()), tip))
 }
 
-/// A folder can end on commits that no ref holds and another agent made. List them as the work of
-/// each agent whose log made them or took them over.
-fn give_to_makers(repo: &Path, trees: &mut [AgentTree]) {
-    let ends: BTreeSet<String> = trees
-        .iter()
-        .flat_map(|tree| &tree.heads)
-        .filter(|head| head.branch.is_none())
-        .flat_map(|head| head.commits.iter().map(|commit| commit.id.clone()))
-        .collect();
-    for tree in trees {
-        let mut covered: BTreeSet<String> = BTreeSet::new();
-        for id in tree.own.iter().filter(|id| ends.contains(*id)) {
-            if covered.contains(id) {
-                continue;
-            }
-            match unheld(repo, &[id], &tree.starting_commit) {
-                Ok(commits) => {
-                    covered.extend(commits.iter().map(|commit| commit.id.clone()));
-                    tree.heads.push(Head {
-                        branch: None,
-                        tip: id.clone(),
-                        kind: HeadKind::Work,
-                        commits,
-                    });
-                }
-                Err(error) => tree
-                    .problems
-                    .push(format!("cannot read the commits of {id}: {error}")),
-            }
-        }
-        tree.heads.sort_by_key(|head| head.kind);
-    }
-}
-
-/// Find the commits an agent left: those the log of its folder's HEAD tells of, and those on the
-/// branches the run made for it. `name` is that of the folder's data, when there is any.
+/// Read what tells of the commits an agent left: the log of its folder's HEAD, what the folder has
+/// checked out, and the branches the run made for it. `name` is that of the folder's data, when
+/// there is any.
 fn find_work(
     shared: &Shared,
     side: &Sidecar,
     name: Option<&str>,
     tree: &mut AgentTree,
+    read: &mut Read,
 ) -> Result<(), String> {
     let repo = shared.repo.as_path();
-    let start = side.base_commit.as_str();
-    let (mut branch, mut tip) = (None, None);
-    let mut trail = if let Some(name) = name {
-        (branch, tip) = checked_out(repo, name)?;
+    tree.run_branch = (
+        side.branch.clone(),
+        shared.branches.get(&side.branch).cloned(),
+    );
+    let saved = shared.branches.iter();
+    let saved = saved.filter(|(name, _)| is_saved_name(&side.branch, name));
+    tree.saved = saved
+        .map(|(name, tip)| (name.clone(), tip.clone()))
+        .collect();
+    // `-saved`, then `-saved-2`, `-saved-3` and on past `-saved-10`.
+    tree.saved.sort_by_key(|(name, _)| name.len());
+    let gap = if let Some(name) = name {
+        (tree.branch, tree.tip) = checked_out(repo, name)?;
         let data = shared.kept.join(name);
         tree.problems.extend(set_aside(&data));
         tree.stopped_rebase = stopped_rebase(&data);
@@ -516,113 +509,29 @@ fn find_work(
         } else {
             Vec::new()
         };
-        Trail::read(&String::from_utf8_lossy(&text), start, |places, id| {
-            let places: Vec<&str> = places.iter().map(String::as_str).collect();
-            rev_list(repo, &[id], &places).is_ok_and(|rest| rest.is_empty())
-        })
-    } else {
-        Trail {
-            gap: Some("Git keeps no worktree at its folder any more"),
-            ..Trail::default()
-        }
-    };
-    if tip.is_some() && tip != trail.last {
-        trail.gap.get_or_insert(
+        let start = side.base_commit.as_str();
+        let trail = Trail::read(&String::from_utf8_lossy(&text), start, |id, places| {
+            let mut not: Vec<&str> = places.iter().map(String::as_str).collect();
+            not.push(start);
+            rev_list(repo, &[id], &not).map_or_else(
+                |_| vec![id.to_owned()],
+                |commits| commits.into_iter().map(|commit| commit.id).collect(),
+            )
+        });
+        read.names.push(name.to_owned());
+        read.oldest = read.oldest.into_iter().chain(trail.oldest).min();
+        tree.steps = trail.steps;
+        let elsewhere = tree.tip.is_some() && tree.tip != trail.last;
+        trail.gap.or_else(|| elsewhere.then_some(
             "the log of what its folder had checked out does not end where the folder is (entries are missing, or another folder moved its branch)",
-        );
-    }
-    if let Some(gap) = trail.gap {
-        tree.problems.push(format!(
-            "{gap}, so commits it left on another branch or on none may be missing here, and some listed here may be another agent's"
-        ));
-    }
-    let ids = |commits: &[Commit]| -> BTreeSet<String> {
-        commits.iter().map(|commit| commit.id.clone()).collect()
+        ))
+    } else {
+        Some("Git keeps no worktree at its folder any more")
     };
-    let own = trail.own.iter().map(String::as_str);
-    tree.built = ids(&unheld(repo, &own.clone().collect::<Vec<_>>(), start)?);
-    let places = own.chain(trail.visited.iter().chain(&tip).map(String::as_str));
-    tree.loose = unheld(repo, &places.collect::<Vec<_>>(), start)?;
-    // What has its place already: the starting commit, and commits that no ref holds.
-    let mut seen = ids(&tree.loose);
-    let on_none = tip.clone().filter(|tip| seen.contains(tip));
-    seen.insert(start.to_owned());
-    let known = [branch.as_deref().unwrap_or_default(), &side.branch];
-    // The newest commit of a line of work brings the ones before it.
-    for id in &trail.own {
-        if seen.insert(id.clone()) {
-            let commits = rev_list(repo, &[id], &[start])?;
-            seen.extend(ids(&commits));
-            tree.heads.push(Head {
-                branch: holder(repo, id, &known)?,
-                tip: id.clone(),
-                kind: HeadKind::Work,
-                commits,
-            });
-        }
-    }
-    tree.heads.reverse();
-    if let Some(tip) = on_none {
-        tree.heads.push(Head {
-            branch: None,
-            commits: unheld(repo, &[&tip], start)?,
-            tip,
-            kind: HeadKind::Seen,
-        });
-    }
-    let mut others = Vec::new();
-    if let Some(tip) = shared.branches.get(&side.branch) {
-        others.push((HeadKind::Rest, Some(side.branch.clone()), tip.clone()));
-    }
-    // After a gap, the log cannot rule out that the agent made what it had checked out.
-    if trail.gap.is_some() {
-        let visited = std::mem::take(&mut trail.visited);
-        for id in tip.into_iter().chain(visited) {
-            if !seen.contains(&id) {
-                others.push((HeadKind::Seen, holder(repo, &id, &known)?, id));
-            }
-        }
-    }
-    // `-saved`, then `-saved-2`, `-saved-3` and on past `-saved-10`.
-    let mut saved: Vec<_> = shared
-        .branches
-        .iter()
-        .filter(|(name, _)| is_saved_name(&side.branch, name))
-        .collect();
-    saved.sort_by_key(|(name, _)| (name.len(), *name));
-    others.extend(
-        saved
-            .into_iter()
-            .map(|(name, tip)| (HeadKind::Snapshot, Some(name.clone()), tip.clone())),
-    );
-    for (kind, branch, tip) in others {
-        if !seen.insert(tip.clone()) {
-            continue;
-        }
-        let mut commits = rev_list(repo, &[&tip], &[start])?;
-        seen.extend(ids(&commits));
-        if kind == HeadKind::Snapshot && commits.len() > 1 {
-            // What the changes were saved on top of is work like any other.
-            let changes = commits.split_off(commits.len() - 1);
-            tree.heads.push(Head {
-                branch: branch.clone(),
-                tip: commits[commits.len() - 1].id.clone(),
-                kind: HeadKind::Seen,
-                commits,
-            });
-            commits = changes;
-        }
-        tree.heads.push(Head {
-            branch,
-            tip,
-            kind,
-            commits,
-        });
-    }
-    tree.heads.retain(|head| !head.commits.is_empty());
-    tree.visited = trail.visited;
-    tree.visited.retain(|id| seen.insert(id.clone()));
-    tree.own = trail.own;
+    tree.whole_log = gap.is_none();
+    tree.problems.extend(gap.map(|gap| format!(
+        "{gap}, so commits it left on another branch or on none may be missing here, and some listed here may be another agent's"
+    )));
     Ok(())
 }
 
@@ -812,27 +721,49 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_move_is_not_the_agents_work() {
-        for action in [
-            "checkout: moving from a to b",
-            "Branch: renamed refs/heads/a to refs/heads/b",
-            "rebase (start): checkout main",
-            "rebase (finish): returning to refs/heads/x",
-            "rebase -i (abort): returning to refs/heads/x",
-            "pull --rebase https://example.invalid/x main (start): checkout 1",
+    fn an_action_tells_how_the_folder_came_to_a_commit() {
+        for (step_of, actions) in [
+            (
+                Step::Seen,
+                &[
+                    "checkout: moving from a to b",
+                    "Branch: renamed refs/heads/a to refs/heads/b",
+                    "rebase (start): checkout main",
+                    "rebase (finish): returning to refs/heads/x",
+                    "rebase -i (abort): returning to refs/heads/x",
+                    "pull --rebase https://example.invalid/x main (start): checkout 1",
+                ][..],
+            ),
+            (
+                Step::Taken,
+                &[
+                    "merge other: Fast-forward",
+                    "merge other: Fast-forward (no commit created; -m option ignored)",
+                    "pull origin main: Fast-forward",
+                    "cherry-pick: fast-forward",
+                    "reset: moving to HEAD~1",
+                    "initial pull",
+                ],
+            ),
+            (
+                Step::Made,
+                &[
+                    "",
+                    "commit: checkout: moving (start): x",
+                    "commit (amend): add x",
+                    "commit: allow Fast-forward",
+                    "commit: fast-forward when it can",
+                    "commit: Fast-forward",
+                    "commit (amend): fast-forward",
+                    "merge other: Merge made by the 'ort' strategy.",
+                    "rebase (pick): add x (start)",
+                    "a tool git does not know: add x",
+                ],
+            ),
         ] {
-            assert!(only_moves(action), "{action}");
-        }
-        for action in [
-            "",
-            "commit: checkout: moving (start): x",
-            "commit (amend): add x",
-            "merge other: Fast-forward",
-            "reset: moving to HEAD~1",
-            "rebase (pick): add x (start)",
-            "a tool git does not know: add x",
-        ] {
-            assert!(!only_moves(action), "{action}");
+            for action in actions {
+                assert_eq!(step(action), step_of, "{action}");
+            }
         }
     }
 
@@ -852,16 +783,38 @@ mod tests {
                 (0, 7, "Branch: renamed refs/heads/a to refs/heads/b"),
                 (0, 4, "commit (initial): b"),
                 // On to what is there, and back to something older.
-                (4, 5, "reset: moving to other"),
-                (5, 6, "reset: moving to HEAD~1"),
+                (4, 6, "merge other: Fast-forward"),
+                (6, 5, "reset: moving to HEAD~1"),
             ]),
             START,
-            |places, new| places.contains(&id(5)) && new == id(6),
+            // The commit 6 is built on 5, and 5 on 4.
+            |new, places| {
+                let line = [4, 5, 6].map(id);
+                let held = line.iter().rposition(|id| places.contains(id));
+                let new = line.iter().position(|id| id == new).unwrap();
+                let from = held.map_or(0, |held| held + 1);
+                line.get(from..=new).unwrap_or_default().to_vec()
+            },
         );
         assert_eq!(trail.gap, None);
-        assert_eq!(trail.own, [5, 4, 3, 2].map(id));
-        assert_eq!(trail.visited, [6, 7, 7, 7, 1, 1].map(id));
-        assert_eq!(trail.last, Some(id(6)));
+        use Step::{Made, Seen, Taken};
+        let steps = [
+            (Seen, 1),
+            (Seen, 1),
+            (Made, 2),
+            (Made, 3),
+            (Seen, 7),
+            (Seen, 7),
+            (Seen, 7),
+            (Made, 4),
+            (Taken, 5),
+            (Taken, 6),
+            (Seen, 6),
+            (Seen, 5),
+        ];
+        assert_eq!(trail.steps, steps.map(|(step, digit)| (step, id(digit))));
+        assert_eq!(trail.last, Some(id(5)));
+        assert_eq!(trail.oldest, Some(1_700_000_000));
     }
 
     #[test]
@@ -876,17 +829,22 @@ mod tests {
             ),
             (&[(0, 1, ""), (2, 1, "checkout: moving")], "are missing"),
         ] {
-            let trail = Trail::read(&log(moves), START, |_, _| false);
+            let trail = Trail::read(&log(moves), START, |_, _| Vec::new());
             assert!(trail.gap.is_some_and(|why| why.contains(gap)), "{moves:?}");
             let made = moves.first().is_some_and(|entry| entry.2 == "commit: a");
-            assert_eq!(trail.own.contains(&id(2)), made, "{moves:?}");
-            let named = [trail.own, trail.visited].concat();
-            assert_eq!(named.contains(&id(2)), !moves.is_empty(), "{moves:?}");
+            assert_eq!(
+                trail.steps.contains(&(Step::Made, id(2))),
+                made,
+                "{moves:?}"
+            );
+            let named = trail.steps.iter().any(|(_, named)| *named == id(2));
+            assert_eq!(named, !moves.is_empty(), "{moves:?}");
         }
         // An id that is none never reaches a git command.
-        let trail = Trail::read("--all --output=x who\tcommit: a\n", START, |_, _| false);
-        assert!(trail.gap.is_some());
-        assert!(trail.own.is_empty() && trail.visited.is_empty());
+        let trail = Trail::read("--all --output=x who\tcommit: a\n", START, |_, _| {
+            Vec::new()
+        });
+        assert!(trail.gap.is_some() && trail.steps.is_empty());
     }
 
     #[test]

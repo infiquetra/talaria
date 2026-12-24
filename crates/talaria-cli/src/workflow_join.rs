@@ -9,7 +9,10 @@ use std::{
 use clap::Args;
 use serde::Serialize;
 use talaria_workflow::{
-    join::{Commit, FolderContents, JoinAgent, JoinError, JoinPlan, Purpose, SavedBecause, plan},
+    join::{
+        Commit, FolderContents, JoinAgent, JoinError, JoinPlan, Purpose, SavedBecause,
+        incomplete_ending, plan,
+    },
     runner::{self, CallEnding, FindError, RunStatus},
 };
 
@@ -153,33 +156,42 @@ fn agent_names(plan: &JoinPlan) -> Vec<String> {
 fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
     match because {
         SavedBecause::UncommittedWork => "saved uncommitted work",
-        SavedBecause::AgentDidNotComplete => match agent.ending {
-            Some(CallEnding::CutShort) => "cut short",
-            Some(CallEnding::Failed) => "failed",
-            Some(CallEnding::Stopped) => "stopped",
-            Some(CallEnding::Skipped) => "skipped",
-            Some(CallEnding::Unfinished) => "never finished",
-            Some(CallEnding::Completed) | None => "no record of how it ended",
-        },
+        SavedBecause::AgentDidNotComplete => incomplete_ending(agent.ending),
     }
 }
 
 /// One row or more for `commits` of an agent: who they go by, with `why` behind the name, and
-/// the commits. Those whose maker no log shows have a row of their own.
+/// the commits. Those another agent made that did not complete, and those whose maker no log
+/// shows, have rows of their own.
 fn rows<'a>(
+    plan: &JoinPlan,
+    names: &[String],
     agent: &JoinAgent,
-    name: &str,
     why: &[&str],
     commits: &'a [Commit],
 ) -> Vec<(String, &'a [Commit])> {
-    let unknown = |commit: &Commit| agent.maker_unknown.contains(&commit.id);
+    let name_of = |call: &str| {
+        let mut agents = plan.agents.iter().zip(names);
+        agents.find_map(|(agent, name)| (agent.call == call).then_some(name.as_str()))
+    };
+    let maker = |commit: &Commit| -> Option<String> {
+        if agent.maker_unknown.contains(&commit.id) {
+            return Some("maker unknown".into());
+        }
+        let mut from = agent.from_incomplete_agents.iter();
+        let from = from.find(|from| from.commit == commit.id)?;
+        let maker = name_of(&from.call).unwrap_or(&from.call);
+        Some(format!(
+            "made by {maker}, {}",
+            incomplete_ending(from.ending)
+        ))
+    };
+    let name = name_of(&agent.call).unwrap_or(&agent.call);
     commits
-        .chunk_by(|one, next| unknown(one) == unknown(next))
+        .chunk_by(|one, next| maker(one) == maker(next))
         .map(|part| {
-            let mut why = why.to_vec();
-            if part.iter().any(unknown) {
-                why.push("maker unknown");
-            }
+            let maker = part.first().and_then(maker);
+            let why: Vec<&str> = why.iter().copied().chain(maker.as_deref()).collect();
             let who = if why.is_empty() {
                 format!("{name}:")
             } else {
@@ -197,14 +209,14 @@ fn sources<'a>(
     purpose: Purpose,
 ) -> Vec<(String, &'a [Commit])> {
     let mut all = Vec::new();
-    for (agent, name) in plan.agents.iter().zip(names) {
+    for agent in &plan.agents {
         for source in agent.sources.iter().filter(|s| s.purpose == purpose) {
             let why = source
                 .saved_because
                 .map(|because| saved_note(agent, because));
             let place = source.branch.is_none().then_some("on no branch");
             let why: Vec<&str> = why.into_iter().chain(place).collect();
-            all.extend(rows(agent, name, &why, &source.commits));
+            all.extend(rows(plan, names, agent, &why, &source.commits));
         }
     }
     all
@@ -364,11 +376,16 @@ fn plan_text(plan: &JoinPlan) -> String {
     let on_no_branch: Vec<(String, &[Commit])> = plan
         .agents
         .iter()
-        .zip(&names_of)
-        .flat_map(|(agent, name)| {
+        .flat_map(|agent| {
             let ended = (agent.ending != Some(CallEnding::Completed))
                 .then(|| saved_note(agent, SavedBecause::AgentDidNotComplete));
-            rows(agent, name, ended.as_slice(), &agent.on_no_branch)
+            rows(
+                plan,
+                &names_of,
+                agent,
+                ended.as_slice(),
+                &agent.on_no_branch,
+            )
         })
         .collect();
     let on_no_branch = commit_lines(&on_no_branch, NAMES_SHOWN);
@@ -472,6 +489,7 @@ mod tests {
             }],
             on_no_branch: Vec::new(),
             maker_unknown: Vec::new(),
+            from_incomplete_agents: Vec::new(),
             folder: FolderContents {
                 exists: true,
                 ..FolderContents::default()

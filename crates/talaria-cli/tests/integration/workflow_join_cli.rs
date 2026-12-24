@@ -813,7 +813,7 @@ fn the_json_plan_is_one_object_with_every_field() {
                     "counted_elsewhere": 0,
                 }],
                 "on_no_branch": [],
-                "maker_unknown": [],
+                "maker_unknown": [], "from_incomplete_agents": [],
                 "folder": {
                     "path": worker.tree,
                     "exists": true,
@@ -1123,7 +1123,7 @@ fn a_commit_a_live_branch_holds_is_always_listed() {
     let backup = run.agent("backup");
     let orphan = run.agent("orphan");
     let other = run.agent("other");
-    commit(&run.repo, "two.txt", "the person's change");
+    let change = commit(&run.repo, "two.txt", "the person's change");
     // A rebase that stopped at a conflict: the branch still holds the three commits.
     git(&stopped.tree, &["switch", "-q", "-c", "feat"]);
     let parts = ["one.txt", "two.txt", "three.txt"].map(|f| commit(&stopped.tree, f, f));
@@ -1150,14 +1150,18 @@ fn a_commit_a_live_branch_holds_is_always_listed() {
 
     let plan = run.plan();
     let agent = of(&plan, "stopped");
-    // The rebase wrote the first part again before it stopped, and the folder is there.
+    // The rebase wrote the first part again before it stopped, on top of the person's change, and
+    // the folder is there.
     let listed = commits(agent, "join");
-    assert_eq!((&listed[..3], listed.len()), (&parts[..], 4), "{agent:#}");
-    assert_eq!(branches(agent), [Some("feat"), None]);
+    assert_eq!((&listed[..3], listed.len()), (&parts[..], 5), "{agent:#}");
+    assert_eq!(listed[3], change);
+    assert_eq!(branches(agent), [Some("feat"), Some("main"), None]);
     let agent = of(&plan, "other");
     assert_eq!(branches(agent), [Some("feat-b"), Some("feat-a")]);
     let listed = commits(agent, "join");
-    assert_eq!((listed.len(), &listed[0]), (3, &on_b), "{agent:#}");
+    // This one's rebase brought the person's change along too, which has its place already.
+    assert_eq!((listed.len(), &listed[0]), (2, &on_b), "{agent:#}");
+    assert_eq!(agent["sources"][1]["counted_elsewhere"], 1);
     assert_eq!(loose(agent), [before]);
     let agent = of(&plan, "orphan");
     assert_eq!(commits(agent, "join"), [on_work, on_pages]);
