@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
+
+**Evidence.** Under CPU load `graph_review_opens_an_assignment_and_returns_to_its_card` failed 12 times
+in 300 on a card whose title was drawn and whose highlight was not. With the change: 0 in 1,000.
+
+**Mechanism.** One redraw can reach the reader in several pieces. The harness gave each piece to its
+screen model at once, so a test that waited for a text and then looked at the rest of the screen could
+look between two pieces. Talaria marks each redraw with synchronized-output marks when the terminal
+answers that it supports them, as the harness does, and a real terminal shows nothing until the end mark.
+
+**Generalizable rule.** When a test double claims a capability, it must behave as that capability
+promises.
+
 ## 2026-12-22 — Draining a job queue is not the same as running one job
 
 **Evidence.** `rquickjs` 0.15.0 fixes RUSTSEC-2026-0709 and removes
