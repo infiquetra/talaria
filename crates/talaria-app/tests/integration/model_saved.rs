@@ -178,32 +178,31 @@ fn writers_at_the_same_moment_all_keep_their_changes() {
     assert_eq!(kept, routes, "the lock lets no writer overwrite another");
 }
 
-/// Hold the lock another Talaria would hold, and save something every so often while doing so,
-/// as a queue of writers on a slow disk does.
-fn hold_the_lock(path: &Path, saves: u32) -> std::thread::JoinHandle<()> {
+/// The lock another Talaria holds while it saves. It is free again when the file is dropped.
+fn take_the_lock(path: &Path) -> fs::File {
     let name = path.file_name().expect("file name").to_string_lossy();
     let lock = fs::File::create(path.with_file_name(format!(".{name}.lock"))).expect("lock file");
     lock.lock().expect("the lock is free");
-    let path = path.to_path_buf();
-    std::thread::spawn(move || {
-        for save in 0..saves {
+    lock
+}
+
+#[test]
+fn a_writer_waits_while_others_are_still_saving() {
+    let file = TempModels::new();
+    let lock = take_the_lock(file.path());
+    let path = file.path().to_path_buf();
+    // A queue of writers on a slow disk: the lock stays taken for three seconds, and the saved
+    // file changes all the while.
+    let others = std::thread::spawn(move || {
+        for save in 0..6 {
             std::thread::sleep(std::time::Duration::from_millis(500));
             let body = json!({"version": 1, "favourites": [format!("p::{save}")], "defaults": {}});
             let next = path.with_extension("next");
             fs::write(&next, body.to_string()).expect("write");
             fs::rename(next, &path).expect("replace");
         }
-        if saves == 0 {
-            std::thread::sleep(std::time::Duration::from_secs(4));
-        }
         drop(lock);
-    })
-}
-
-#[test]
-fn a_writer_waits_while_others_are_still_saving() {
-    let file = TempModels::new();
-    let others = hold_the_lock(file.path(), 6);
+    });
     let saved = SavedModels::update(file.path(), &[favourite("one::beta")]);
     others.join().expect("the other writers");
     assert_eq!(saved.expect("saved").favourites, ["p::5", "one::beta"]);
@@ -212,11 +211,11 @@ fn a_writer_waits_while_others_are_still_saving() {
 #[test]
 fn a_writer_gives_up_on_a_lock_nobody_is_using() {
     let file = TempModels::new();
-    let stuck = hold_the_lock(file.path(), 0);
+    let stuck = take_the_lock(file.path());
     let error = SavedModels::update(file.path(), &[favourite("one::beta")]).expect_err("stuck");
+    drop(stuck);
     assert_unreadable(&error);
     assert!(!file.path().exists());
-    stuck.join().expect("the stuck writer");
 }
 
 fn two_providers() -> serde_json::Value {
