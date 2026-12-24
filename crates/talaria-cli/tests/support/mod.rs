@@ -562,19 +562,11 @@ impl Terminal {
         }
     }
 
-    /// Wait until the screen shows this text. False when the limit passes or the child exits
-    /// first and the text is not there.
+    /// Wait until the screen shows this text. False when the limit passes first. The child's
+    /// exit does not end the wait: its last output can still be on the way through the reader
+    /// thread.
     pub fn wait_for_text(&mut self, needle: &str, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
-        loop {
-            if self.screen_text().contains(needle) {
-                return true;
-            }
-            if self.exited() || Instant::now() >= deadline {
-                return self.screen_text().contains(needle);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        self.wait_screen(limit, |screen| screen.contains(needle))
     }
 
     /// Write keys to the terminal, as typed.
