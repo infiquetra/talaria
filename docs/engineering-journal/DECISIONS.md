@@ -4,9 +4,7 @@
 
 ## 2026-12-24
 
-### Proposed: swarms beside Hyper, led by a coordinator that assigns the work
-
-**Status.** Proposed for issue #1064. It decides nothing until the owner accepts it; #1065 waits for that.
+### Swarms beside Hyper, led by a coordinator that assigns the work
 
 **Context.** Hyper plans once: every assignment is approved, then the plan runs. #1064 and #1065 ask for a second way to
 work, for jobs whose parts are found on the way. A study compared Hyper's shape with equal agents that claim work on a
@@ -20,14 +18,16 @@ swarm. It does suggest that claims go badly and that one writer per file avoids 
    changes the plan and decides when to stop. Nobody claims or bids for work.
 2. A charter is approved before the start, by its SHA-256 like a Hyper plan: goal, checks, criteria, files, models,
    agents, tokens and money. No member can use a model, provider or effort that is not in it.
-3. Each role has a ladder of steps. A piece moves up after two failed checks at one step. A usage limit only moves it to
-   another route of the same step, or pauses it. Every change gets a new session in the same worktree.
+3. Each role has a ladder of steps. A piece moves up after two failed checks at one step, the coordinator after a round
+   without progress, the verifier when it cannot decide. A usage limit only moves a turn to another route of the same
+   step, or pauses it. Every change gets a new session in the same worktree.
 4. A file has one writer at a time. A change outside a piece's files is kept on its branch and not joined.
 5. `journal.jsonl` alone decides the order. `board.jsonl` is written from it for people and members, and can be rebuilt.
    Two new line types carry what the runner finds out itself. The journal stays at version 1.
 6. The runner joins finished work with the library of `talaria workflow join` and runs the checks. The verifier cannot
    accept a failed one.
-7. A swarm that makes no progress replans once and then asks the owner.
+7. A swarm that makes no progress replans once and then asks the owner. A question about one piece holds up only the
+   work that depends on it.
 
 **Recorded decisions this touches.** None is reversed.
 

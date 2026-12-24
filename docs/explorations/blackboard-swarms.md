@@ -1,7 +1,7 @@
 # Swarms: a coordinator, named workers and a shared board
 
 Issue #1064 asks how Talaria should run a swarm, so that #1065 can build it and #1066 can show it. This page settles
-that. Nothing here is built yet.
+that. The owner accepted it on 2026-12-24. Nothing here is built yet.
 
 ## When to use Hyper and when to use a swarm
 
@@ -40,6 +40,10 @@ const fix = await swarm({
 
 - **Done** means that every check passes and the verifier accepts the written criteria. The runner runs only commands
   that are in the charter.
+- **A check that must fail first.** `{ run: 'cargo test --test footer', fails_before: ['crates/talaria-tui/tests/'] }`
+  proves that a new test catches the bug. The runner also runs the command on the start commit with only those files
+  brought over, and there it must fail. A test that does not compile there fails too, so the verifier reads the log and
+  says whether it failed for the right reason.
 - **A ladder** is a list of steps, weakest first. A step is a list of tiers from `staffing.toml` that you consider
   equally strong; the first is preferred and the others are fallbacks. The ladder belongs in the charter because a
   tier in `staffing.toml` has no order, no strength and no fallback.
@@ -110,7 +114,11 @@ session, so it knows nothing that the coordinator cannot read on the board.
    again. A piece that replaces another starts no higher than that one had reached.
 
 A conflict is not a failure of the model, so it does not count. The coordinator may start a hard piece higher; its
-reason is recorded. If the stall count runs out, its replanning turn moves up its own ladder.
+reason is recorded.
+
+The other two roles have no checks of their own. The coordinator moves up one step after a round without progress. The
+verifier may answer that it cannot decide, and then the next step decides; at the top it asks you. No role moves down by
+itself.
 
 **Investigations have no check to fail.** For them the rule is: if a question is still open after two answers at one
 step, the next answer comes from one step higher. This is the one place where the coordinator's judgment counts, and
@@ -166,7 +174,7 @@ choose something else. If the count runs out again, the swarm asks you.
 
 You answer a question from a swarm like a parked call, with Alt+A or `talaria workflow resolve`: `rerun` allows
 another try, `fail` ends the swarm with what it has (exit 5), `abort` stops the run (exit 3). Waiting costs nothing
-and has no time limit. Reaching `agents` asks too, but going on needs a higher number, which you approve. With
+and has no time limit. A question about one piece holds up that piece and those that need its result; the others go on. Reaching `agents` asks too, but going on needs a higher number, which you approve. With
 `--on-unknown fail` the swarm ends instead of asking.
 
 When the swarm has used its own `tokens` or `usd`, no new turn starts and `swarm()` returns what it has, so that a
@@ -287,6 +295,17 @@ It starts with the goal and grows. Each card shows its title, its state and the 
 | Team | Members, state, current piece, route, spend | `started`, `route`, `result` |
 | Board | Every line, with a filter | `board.jsonl` |
 | Checks | Commands, exit codes, logs, verdicts | `checked`, `verdict` |
+
+The owner accepted a clickable mock-up of these views. It settled this:
+
+- Tokens are the main meter. Money is shown beside it, and work on a route without a price says so.
+- A check shows its exit code and the verifier's judgment separately, because a command can pass while the work is
+  refused.
+- The header names the round, never a total, because nobody knows it.
+- Enter opens a piece, `o` its agent's session, and Space folds a branch. Hyper's running view gets the same keys.
+- Lines may converge on a piece that joins several others when all of them fit on the screen. Otherwise it gets
+  reference cards, as in Hyper.
+- Below 78 columns the map is one panel, and the piece page carries the details.
 
 Opening a member's session is the existing step from a workflow agent to its session, by `call`. Stepping back needs
 nothing extra: the state at any earlier point is the first *n* lines of the board, and each `planned` line starts a
@@ -440,7 +459,9 @@ out.
 
 **7. The verifier.**
 - Files: new `swarm/verifier.rs`; `swarm/{state,brief,route}.rs`.
+- Settings: `criteria` judged, `fails_before`.
 - Tests: `verifier_gate_blinds_worker_spin_rejects_rubric_tampering_and_requires_command_receipt`,
+  `a_new_test_must_fail_on_the_old_code`, `an_undecided_verifier_moves_up_one_step`,
   `a_failed_check_cannot_be_accepted`, `an_unfinished_part_means_not_done`,
   `the_verifier_prefers_a_model_that_wrote_nothing`.
 - You can run: a real job that exits 0 only for an accepted commit.
