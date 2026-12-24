@@ -134,9 +134,9 @@ fn in_parts(command: &str) -> String {
         "cargo nextest run --workspace" => {
             format!("{command} --partition slice:${{{{ matrix.part }}}}/2")
         }
-        COVERAGE_COMMAND => "cargo llvm-cov nextest --workspace --no-report \
-                             --partition slice:${{ matrix.part }}/3"
-            .to_owned(),
+        COVERAGE_COMMAND => {
+            "cargo nextest run --workspace --partition slice:${{ matrix.part }}/3".to_owned()
+        }
         other => other.to_owned(),
     }
 }
@@ -191,6 +191,11 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
             "{name} must check that its {of} parts add up"
         );
     }
+    // The Linux parts run instrumented: cargo-llvm-cov's environment comes before the run.
+    let linux = job("tests-linux");
+    let environment = linux.find("eval \"$(cargo llvm-cov show-env --sh)\"\n");
+    assert!(environment.is_some(), "tests-linux must measure coverage");
+    assert!(environment < linux.find("cargo nextest run "));
     assert!(
         job("coverage").contains(
             "run: python3 -I tools/ci/merge_coverage.py --parts 3 --floor 82 \

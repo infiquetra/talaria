@@ -83,6 +83,15 @@ class MergeCoverageTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("different", said)
 
+    def test_a_line_only_one_part_measured_still_counts(self) -> None:
+        # A program that some tests build adds a line or two. An uncovered one lowers the total.
+        lines = {n: 1 for n in range(1, 2001)}
+        code, said = self.run_merge(
+            report({"a.rs": lines | {2001: 0}}), report({"a.rs": lines})
+        )
+        self.assertEqual(code, 0, said)
+        self.assertIn("2000 of 2001 lines", said)
+
 
 if __name__ == "__main__":
     unittest.main()

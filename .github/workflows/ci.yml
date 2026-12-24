@@ -222,12 +222,13 @@ jobs:
         uses: ./.github/actions/rust-cache
         with:
           role: native-debug
-      - name: Test
-        if: steps.scope.outputs.docs_only != 'true'
-        run: cargo nextest run --workspace --partition slice:${{ matrix.part }}/2
+      # Before the run: some tests start builds that would make Cargo compile again.
       - name: Check that the parts add up to the suite
         if: steps.scope.outputs.docs_only != 'true'
         run: sh tools/ci/check-parts.sh 2
+      - name: Test
+        if: steps.scope.outputs.docs_only != 'true'
+        run: cargo nextest run --workspace --partition slice:${{ matrix.part }}/2
 
   # The whole suite on Linux, instrumented, one part in each job.
   tests-linux:
@@ -290,9 +291,18 @@ jobs:
           mkdir -p target/llvm-cov-target
           test -f target/llvm-cov-target/CACHEDIR.TAG ||
             printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/llvm-cov-target/CACHEDIR.TAG
+      # What `cargo llvm-cov nextest` does, in steps: its environment, its clean, a build and a
+      # run. The parts are compared between the build and the run, because some tests start
+      # builds that would make Cargo compile much of the workspace again.
       - name: Test
         if: steps.scope.outputs.docs_only != 'true'
-        run: cargo llvm-cov nextest --workspace --no-report --partition slice:${{ matrix.part }}/3
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
+          eval "$(cargo llvm-cov show-env --sh)"
+          sh tools/ci/check-parts.sh 3
+          cargo nextest run --workspace --partition slice:${{ matrix.part }}/3
       # A failed test still leaves a report, so the merged one shows what the rest covered.
       - name: Write this part's coverage
         if: always() && steps.scope.outputs.docs_only != 'true'
@@ -307,14 +317,6 @@ jobs:
           path: part-${{ matrix.part }}.info
           if-no-files-found: error
           retention-days: 5
-      - name: Check that the parts add up to the suite
-        if: steps.scope.outputs.docs_only != 'true'
-        # The same environment and directory as the step above, so nothing is built again.
-        run: |
-          set -euo pipefail
-          export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
-          eval "$(cargo llvm-cov show-env --sh)"
-          sh tools/ci/check-parts.sh 3
 
   # The floor holds for the whole suite, so it is judged on all parts together. LCOV counts a
   # line of a generic function once, where cargo-llvm-cov counts it once for each use. The same

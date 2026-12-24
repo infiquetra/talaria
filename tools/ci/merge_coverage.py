@@ -1,7 +1,7 @@
 """Merge the LCOV reports of a suite that ran in parts, and hold the total to the floor.
 
 A line counts as covered when any part ran it. Every part instruments the same commit, so a
-part that is missing, empty or measured different lines fails the check.
+part that is missing, empty, or measured other files or clearly fewer lines fails the check.
 """
 
 import argparse
@@ -32,15 +32,25 @@ def read(path: Path) -> dict[str, dict[int, int]]:
     return files
 
 
+# Some tests build programs of their own, and those can add a line that other parts do not
+# have: one of 274,635 in the first run. A part that lacks more than this was built wrong.
+MISSING_LINES_ALLOWED = 0.001
+
+
 def merge(parts: list[dict[str, dict[int, int]]]) -> dict[str, dict[int, int]]:
-    shape = {name: lines.keys() for name, lines in parts[0].items()}
-    for other in parts[1:]:
-        if {name: lines.keys() for name, lines in other.items()} != shape:
+    if any(part.keys() != parts[0].keys() for part in parts):
+        raise ValueError("the parts measured different files")
+    merged: dict[str, dict[int, int]] = {}
+    for part in parts:
+        for name, lines in part.items():
+            total = merged.setdefault(name, {})
+            for number, count in lines.items():
+                total[number] = total.get(number, 0) + count
+    every = sum(map(len, merged.values()))
+    for part in parts:
+        if every - sum(map(len, part.values())) > every * MISSING_LINES_ALLOWED:
             raise ValueError("the parts measured different lines")
-    return {
-        name: {number: sum(part[name][number] for part in parts) for number in numbers}
-        for name, numbers in shape.items()
-    }
+    return merged
 
 
 def main(arguments: list[str] | None = None) -> int:
