@@ -1249,14 +1249,7 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
     let on_own = commit(&late.tree, "b.txt", "on its own branch");
     let entries = fs::read_to_string(log(&run, &late)).unwrap();
     let last = entries.lines().last().unwrap();
-    fs::write(
-        log(&run, &late),
-        format!(
-            "{last}
-"
-        ),
-    )
-    .unwrap();
+    fs::write(log(&run, &late), format!("{last}\n")).unwrap();
     // One entry in the middle is gone. The next one still names the commit it made.
     let torn = run.agent("torn");
     git(&torn.tree, &["switch", "-q", "--detach"]);
@@ -1268,6 +1261,12 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
         .filter(|line| !line.contains("\tcommit: "))
         .collect();
     fs::write(log(&run, &torn), rest.join("\n") + "\n").unwrap();
+    // Nothing is gone, but the branch was moved from outside, which leaves the same trace.
+    let moved = run.agent("moved");
+    commit(&moved.tree, "f.txt", "before the move");
+    let to = format!("refs/heads/{}", moved.branch);
+    git(&run.repo, &["update-ref", &to, "main"]);
+    let after = commit(&moved.tree, "g.txt", "after the move");
     // All but the last entry is gone, which only looks like a visit to a finished branch.
     let left = run.agent("left");
     git(&left.tree, &["switch", "-q", "-c", "finished"]);
@@ -1281,7 +1280,7 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
     let silent = run.agent("silent");
     git(&silent.tree, &["switch", "-q", "-c", "unlogged"]);
     let unlogged = commit(&silent.tree, "d.txt", "without a log");
-    for agent in [&expired, &late, &torn, &left, &silent] {
+    for agent in [&expired, &late, &torn, &moved, &left, &silent] {
         run.complete(agent);
     }
     run.end("completed");
@@ -1291,6 +1290,7 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
         ("expired", "Git keeps no log"),
         ("late", "does not reach back"),
         ("torn", "entries are missing"),
+        ("moved", "or another folder moved its branch"),
         ("left", "does not reach back"),
         ("silent", "Git keeps no log"),
     ] {
@@ -1299,6 +1299,7 @@ fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
     }
     assert_eq!(commits(of(&plan, "late"), "join"), [on_own]);
     assert_eq!(commits(of(&plan, "torn"), "saved"), [lost]);
+    assert_eq!(commits(of(&plan, "moved"), "join"), [after]);
     assert_eq!(commits(of(&plan, "left"), "join"), [finished]);
     assert_eq!(commits(of(&plan, "silent"), "join"), [unlogged]);
     assert_eq!(plan["notes"], json!([]), "no note may contradict the list");

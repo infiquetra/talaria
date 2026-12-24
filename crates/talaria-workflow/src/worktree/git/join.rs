@@ -280,7 +280,7 @@ impl Trail {
                 }
             } else if old.is_some() && old != trail.last {
                 trail.gap.get_or_insert(
-                    "entries are missing from the log of what its folder had checked out",
+                    "the log of what its folder had checked out has a gap (entries are missing, or another folder moved its branch)",
                 );
             }
             // The commit before a missing entry is still a place the folder was at.
