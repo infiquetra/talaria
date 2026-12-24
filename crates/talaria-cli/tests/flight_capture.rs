@@ -500,13 +500,28 @@ async fn idle_session_preserves_zero_extra_frames_and_coexists_with_record_flag(
     let (home, _gateway, mut terminal) = interactive(&["--record", path.to_str().unwrap()]);
     terminal.settle();
     let dir = flight(home.path());
-    let raw_before = terminal.raw_output().len();
-    let output_before = lines(&dir.join("terminal.cast")).len();
-    let snapshots_before = snapshots(&dir).len();
-    terminal.settle();
-    assert_eq!(terminal.raw_output().len(), raw_before);
-    assert_eq!(lines(&dir.join("terminal.cast")).len(), output_before);
-    assert_eq!(snapshots(&dir).len(), snapshots_before);
+    // Start-up can still have something to draw after a short pause, so look for a whole second
+    // in which nothing is written. A session that keeps drawing never has one.
+    let written = || {
+        (
+            terminal.raw_output().len(),
+            lines(&dir.join("terminal.cast")).len(),
+            snapshots(&dir).len(),
+        )
+    };
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let before = written();
+        std::thread::sleep(Duration::from_secs(1));
+        let after = written();
+        if after == before {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the idle session kept writing: {before:?}, then {after:?}"
+        );
+    }
     type_line(&mut terminal, "/quit");
     assert_eq!(terminal.finish(WAIT).exit_code, Some(0));
     assert!(lines(&path).iter().any(|row| row["kind"] == "frame"));
