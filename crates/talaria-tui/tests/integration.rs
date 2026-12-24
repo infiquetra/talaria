@@ -8,6 +8,8 @@ mod composer_support;
 mod events;
 #[path = "markdown_support/mod.rs"]
 mod markdown_support;
+#[path = "support/nested_cargo.rs"]
+mod nested_cargo;
 mod pager_support;
 #[cfg(unix)]
 #[path = "status_support/mod.rs"]
