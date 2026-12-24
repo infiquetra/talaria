@@ -19330,14 +19330,17 @@ impl Executor {
         Fut: Future<Output = (Vec<Event>, Vec<String>)> + Send + 'static,
     {
         let prompts = Arc::clone(prompts);
-        self.send_later(async move {
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
             let (events, notices) = task(Arc::clone(&prompts)).await;
-            let masked = Some(prompts.lock().await.masked_requests());
-            AppMessage::PromptDone {
+            // Sent before the lock is released. The loop keeps the last list it gets, so an
+            // older list that overtook a newer one would drop a card that is still open.
+            let prompts = prompts.lock().await;
+            let _ = sender.send(AppMessage::PromptDone {
                 events,
                 notices,
-                masked,
-            }
+                masked: Some(prompts.masked_requests()),
+            });
         });
     }
 }
@@ -27574,6 +27577,36 @@ mod comfort_event_tests {
             .await
             .expect("the prompt task should finish")
             .expect("the prompt channel stays open")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_last_word_on_open_cards_names_every_open_card() {
+        const REQUESTS: usize = 8;
+        let mut state = state();
+        let foreground = state.opened.as_ref().unwrap().session_id.clone();
+        // Each round is one chance for two finishing tasks to overtake each other.
+        for round in 0..2_500 {
+            let prompts = PromptService::new(Box::new(|| "talaria-order-1".into()));
+            state.prompts = Some(Arc::new(Mutex::new(prompts)));
+            let (sender, mut receiver) = mpsc::unbounded_channel();
+            let executor = Executor::new(sender);
+            for request in 0..REQUESTS {
+                let id = format!("srq-{round}-{request}");
+                enqueue_server_request(&state, &executor, sudo_request(&id, &foreground));
+            }
+            let mut last = 0;
+            for _ in 0..REQUESTS {
+                let AppMessage::PromptDone {
+                    masked: Some(cards),
+                    ..
+                } = prompt_done(&mut receiver).await
+                else {
+                    panic!("the prompt service must publish masked cards");
+                };
+                last = cards.len();
+            }
+            assert_eq!(last, REQUESTS, "round {round}: an older list came last");
+        }
     }
 
     #[test]

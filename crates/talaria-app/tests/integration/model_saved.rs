@@ -5,7 +5,6 @@ use crate::mock_gateway::MockGateway;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use talaria_app::models::ModelService;
 use talaria_app::models_file::SavedModelsFile;
 use talaria_core::models::{
@@ -13,31 +12,24 @@ use talaria_core::models::{
 };
 use talaria_core::mutation::MutationOutcome;
 
+/// A saved-models file in a folder of its own. A name made from the clock is not unique: two
+/// tests that start in the same tick of it share one file and read each other's choices.
 struct TempModels {
     path: PathBuf,
+    _folder: tempfile::TempDir,
 }
 
 impl TempModels {
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("talaria-models-{nanos}.json"));
-        Self { path }
+        let folder = tempfile::tempdir().expect("temporary folder");
+        Self {
+            path: folder.path().join("models.json"),
+            _folder: folder,
+        }
     }
 
     fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for TempModels {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-        if let (Some(folder), Some(name)) = (self.path.parent(), self.path.file_name()) {
-            let _ = fs::remove_file(folder.join(format!(".{}.lock", name.to_string_lossy())));
-        }
     }
 }
 
@@ -184,6 +176,46 @@ fn writers_at_the_same_moment_all_keep_their_changes() {
         .favourites;
     kept.sort();
     assert_eq!(kept, routes, "the lock lets no writer overwrite another");
+}
+
+/// The lock another Talaria holds while it saves. It is free again when the file is dropped.
+fn take_the_lock(path: &Path) -> fs::File {
+    let name = path.file_name().expect("file name").to_string_lossy();
+    let lock = fs::File::create(path.with_file_name(format!(".{name}.lock"))).expect("lock file");
+    lock.lock().expect("the lock is free");
+    lock
+}
+
+#[test]
+fn a_writer_waits_while_others_are_still_saving() {
+    let file = TempModels::new();
+    let lock = take_the_lock(file.path());
+    let path = file.path().to_path_buf();
+    // A queue of writers on a slow disk: the lock stays taken for three seconds, and the saved
+    // file changes all the while.
+    let others = std::thread::spawn(move || {
+        for save in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let body = json!({"version": 1, "favourites": [format!("p::{save}")], "defaults": {}});
+            let next = path.with_extension("next");
+            fs::write(&next, body.to_string()).expect("write");
+            fs::rename(next, &path).expect("replace");
+        }
+        drop(lock);
+    });
+    let saved = SavedModels::update(file.path(), &[favourite("one::beta")]);
+    others.join().expect("the other writers");
+    assert_eq!(saved.expect("saved").favourites, ["p::5", "one::beta"]);
+}
+
+#[test]
+fn a_writer_gives_up_on_a_lock_nobody_is_using() {
+    let file = TempModels::new();
+    let stuck = take_the_lock(file.path());
+    let error = SavedModels::update(file.path(), &[favourite("one::beta")]).expect_err("stuck");
+    drop(stuck);
+    assert_unreadable(&error);
+    assert!(!file.path().exists());
 }
 
 fn two_providers() -> serde_json::Value {

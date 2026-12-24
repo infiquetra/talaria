@@ -121,7 +121,11 @@ impl Diamond {
 
     fn queue_reply(&self, number: usize, text: &str) {
         // Every successful create in this fixture accepts exactly one submission.
-        let session = format!("local-session-{number}");
+        self.queue_reply_for(number, number, text);
+    }
+
+    fn queue_reply_for(&self, session: usize, number: usize, text: &str) {
+        let session = format!("local-session-{session}");
         let admission = format!("adm-{number}");
         self.gateway.push_matched_result(
             "prompt.receipt",
@@ -148,9 +152,14 @@ impl Diamond {
     }
 
     fn queue_full_rerun(&self) {
-        for (session, reply) in [(3, FRESH_A), (4, NEW_B), (5, FRESH_C), (6, NEW_D)] {
-            self.queue_reply(session, reply);
+        self.queue_reply(3, FRESH_A);
+        // B and C start together. The gateway numbers sessions and submissions separately, so
+        // the first session may make the second submission. The submission decides the reply.
+        for session in [4, 5] {
+            self.queue_reply_for(session, 4, NEW_B);
+            self.queue_reply_for(session, 5, FRESH_C);
         }
+        self.queue_reply(6, NEW_D);
     }
 
     fn dispatches(&self) -> (usize, usize) {
