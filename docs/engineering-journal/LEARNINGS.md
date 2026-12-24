@@ -13,6 +13,7 @@ folder, so on a slow disk a queue of healthy writers outlasts two seconds and th
 change. The count now starts again whenever the saved file changes, which only a working holder causes.
 
 **Generalizable rule.** Limit the time without progress, not the time in the queue.
+
 ## 2026-12-24 — A command sent before a frame can still be handled after it
 
 **Evidence.** `a_gap_right_after_tracking_is_raised` in
