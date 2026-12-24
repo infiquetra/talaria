@@ -2,8 +2,6 @@
 
 use crate::mock_gateway;
 
-use std::time::{Duration, Instant};
-
 use mock_gateway::StandaloneGateway;
 use talaria_app::fleet::{FleetConfig, FleetService};
 use talaria_core::attention::NeedSummary;
@@ -41,7 +39,7 @@ fn view(session_id: &str) -> (RowKey, SubscribedView) {
     (key, view)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn foreground_prompt_reaches_queue() {
     let home = tempfile::tempdir().expect("a temporary home");
     let _gateway = StandaloneGateway::start(home.path());
@@ -52,26 +50,18 @@ async fn foreground_prompt_reaches_queue() {
         |_| {},
     );
     let (key, open) = view("local-session-1");
-    let started = Instant::now();
     // The application names its foreground session before it reports the session's view.
     handle.set_foreground(Some(key.clone()));
     handle.observe_subscribed(key.clone(), open);
-    let budget = Duration::from_millis(50);
-    while started.elapsed() < budget {
-        let snapshot = handle.snapshot();
-        if snapshot.queue.iter().any(|item| item.foreground) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    // This runtime has one thread and nothing was awaited since the service started, so its
+    // task has not run and no poll was sent. What is in the queue came from the owner's view.
     let snapshot = handle.snapshot();
     assert!(
         snapshot
             .queue
             .iter()
-            .any(|item| { item.foreground && item.id.key.session_id == "local-session-1" })
-            && started.elapsed() <= budget,
-        "the foreground need is flagged within 50 ms"
+            .any(|item| item.foreground && item.id.key.session_id == "local-session-1"),
+        "the foreground need is flagged as soon as its owner reports it"
     );
     assert!(
         snapshot

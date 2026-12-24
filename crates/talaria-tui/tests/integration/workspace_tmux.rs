@@ -58,7 +58,7 @@ fn workspace_survives_resizes_and_returns_every_line_once() {
         std::env::var_os("CARGO_TARGET_DIR").expect("shared CARGO_TARGET_DIR required"),
     );
     assert!(
-        Command::new("cargo")
+        crate::nested_cargo::cargo()
             .args(["build", "-p", "talaria-tui", "--example", "workspace_demo"])
             .status()
             .unwrap()

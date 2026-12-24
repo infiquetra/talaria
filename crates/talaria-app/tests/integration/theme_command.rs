@@ -656,7 +656,8 @@ fn application_loop_applies_theme_files_and_reports_reload_results() {
             observed(&mut receiver, |event| matches!(event, Observation::Lines(lines) if lines.contains("themes/session.toml") && lines.contains("bold") && lines.contains("line 3"))).await;
             tx.send(UserAction::Quit).unwrap();
         };
-        let (outcome, ()) = tokio::join!(app::run(launch, setup, &mut screen, inputs), script);
+        // The script goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+        let (outcome, ()) = tokio::join!(biased; app::run(launch, setup, &mut screen, inputs), script);
         assert_eq!(outcome.code, 0, "{}", outcome.stderr);
         assert_eq!(screen.report.unwrap().base, "light");
     });

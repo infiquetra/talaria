@@ -29,14 +29,7 @@ pub fn resolve(file: Option<&ThemeFile>) -> ThemeFileResolution {
 
 pub fn warm_syntax() {
     talaria_tui::markdown::warm_up();
-    let started = std::time::Instant::now();
-    while !talaria_tui::markdown::highlight::is_loaded() {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(15),
-            "syntax resources did not load"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    crate::markdown_support::syntaxes::wait_until_loaded();
 }
 
 pub fn full_file() -> ThemeFile {

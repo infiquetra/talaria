@@ -2,6 +2,33 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — Jobs that share a cache key save the build of whichever ends first
+
+**Evidence.** #1094 added `target/tests` to the cache of the macOS test parts. In the first `main` run
+after it, part 1 ran the trybuild test in 201 seconds, part 3 ended first and saved the cache, and the
+saved size was 1.36 GB, as before. The directory was not in it.
+
+**Mechanism.** The parts share one key, and GitHub keeps the first save. Parts build the same objects
+under `target/debug`, so it does not matter there which one saves. Only the part that runs the trybuild
+test has `target/tests`.
+
+**Rule.** A cache shared by several jobs may hold only what every one of them builds. Give anything
+else to a job that saves alone. After a cache change, check that the saved size changed.
+
+## 2026-12-24 — A future joined beside a loop that calls `try_recv` can sleep through its own wake-up
+
+**Evidence.** `every_server_request_gets_one_answer` in
+`crates/talaria-app/tests/integration/session_flow.rs` hung for 90 seconds in 5 CI runs. With tokio altered
+to pause senders halfway through a message, a longer version hung 56 times in 500; with the change, never.
+
+**Mechanism.** When a sender is halfway through a message, tokio's `try_recv` parks the thread until the
+message is complete. A future under `block_on` is woken through one flag for the whole thread, and that park
+uses it up. The loop polls everything again afterwards. A future that `join!` had already polled in the same
+turn does not, and its wake-up is gone.
+
+**Generalizable rule.** Poll a loop that calls `try_recv` first and whatever runs beside it second:
+`join!(biased; loop, other)`. Better still, spawn the two as tasks, which do not share that flag.
+
 ## 2026-12-24 — trybuild compiles its dependencies again outside `target/debug`
 
 **Evidence.** `native_method::legacy_session_compress_is_not_a_native_method` had a median of 250 seconds

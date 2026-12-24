@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use hermes_client::liveness::{Dial, DialFailure, Dialed};
@@ -65,6 +65,7 @@ struct State {
     tickets: HashMap<String, bool>,
     ticket_seq: u64,
     upgrades: u64,
+    last_handshake: Option<Instant>,
     upgrade_tickets: Vec<String>,
     sessions: HashMap<String, Session>,
     session_seq: u64,
@@ -75,6 +76,7 @@ struct State {
     hang_upgrades: bool,
     close_after: Option<Duration>,
     delays: Vec<(String, String, Duration)>,
+    held: Vec<(mpsc::UnboundedSender<String>, String)>,
     next_conn: u64,
     sub_seq: u64,
     outs: HashMap<u64, mpsc::UnboundedSender<String>>,
@@ -119,6 +121,7 @@ impl MockGateway {
                 tickets: HashMap::new(),
                 ticket_seq: 1,
                 upgrades: 0,
+                last_handshake: None,
                 upgrade_tickets: Vec::new(),
                 sessions: HashMap::new(),
                 session_seq: 1,
@@ -129,6 +132,7 @@ impl MockGateway {
                 hang_upgrades: false,
                 close_after: None,
                 delays: Vec::new(),
+                held: Vec::new(),
                 next_conn: 1,
                 sub_seq: 0,
                 outs: HashMap::new(),
@@ -267,6 +271,25 @@ impl MockGateway {
             .push((method.to_owned(), session.to_owned(), delay));
     }
 
+    /// Keep these replies back until `release_replies()`.
+    pub fn hold_replies(&self, method: &str, session: &str) {
+        self.delay_replies(method, session, Duration::MAX);
+    }
+
+    /// Send every held reply, ahead of anything the mock writes from now on.
+    pub fn release_replies(&self) {
+        let mut state = self.lock();
+        for (out, body) in state.held.drain(..) {
+            let _ = out.send(body);
+        }
+    }
+
+    /// When the newest connection finished its handshake, taken before the last answer of the
+    /// handshake left. The client cannot know of it any earlier.
+    pub fn last_handshake(&self) -> Option<Instant> {
+        self.lock().last_handshake
+    }
+
     /// Forget every `delay_replies` rule. Replies already scheduled still arrive late.
     pub fn clear_delays(&self) {
         self.lock().delays.clear();
@@ -380,6 +403,8 @@ async fn accept_loop(listener: TcpListener, inner: Arc<Inner>) {
         let Ok((stream, _)) = listener.accept().await else {
             break;
         };
+        // Otherwise a second small answer waits about 40 ms for the first to be acknowledged.
+        let _ = stream.set_nodelay(true);
         let hang = inner.state.lock().expect("mock lock").hang_upgrades;
         if hang {
             hung.push(stream);
@@ -507,6 +532,9 @@ async fn session(
             incoming = stream.next() => {
                 let Some(Ok(Message::Text(text))) = incoming else { break };
                 let reply = handle_text(&inner, conn, text.as_str());
+                if reply.handshake_done {
+                    inner.state.lock().expect("mock lock").last_handshake = Some(Instant::now());
+                }
                 if reply.handshake_done
                     && let Some(sender) = timer_tx.take()
                 {
@@ -525,8 +553,13 @@ async fn session(
                     if let Some(wait) = reply.delay {
                         // A delayed reply must not stall the rest of the connection: pings,
                         // other sessions' replies and live frames keep flowing meanwhile.
-                        let tx = inner.state.lock().expect("mock lock").outs.get(&conn).cloned();
+                        let mut state = inner.state.lock().expect("mock lock");
+                        let tx = state.outs.get(&conn).cloned();
                         if let Some(tx) = tx {
+                            if wait == Duration::MAX {
+                                state.held.push((tx, body));
+                                continue;
+                            }
                             tokio::spawn(async move {
                                 tokio::time::sleep(wait).await;
                                 let _ = tx.send(body);
