@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — A number given under a lock must leave under the same lock
+
+**Evidence.** `the_mock_sends_events_in_the_order_it_numbers_them` in
+`crates/talaria-app/tests/integration/prompts_replay.rs` failed 10 times out of 10 before the change. The
+20-turn soak test failed because of it with "Reconnected. The transcript was refreshed."
+
+**Mechanism.** The mock gateway numbered an event while it held its state, released the state and then
+queued the event. An event from another thread could take the next number and be queued first. The client
+correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
+
+**Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+
 ## 2026-12-22 — Draining a job queue is not the same as running one job
 
 **Evidence.** `rquickjs` 0.15.0 fixes RUSTSEC-2026-0709 and removes
