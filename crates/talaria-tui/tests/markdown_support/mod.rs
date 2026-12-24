@@ -4,13 +4,13 @@
 
 #![allow(dead_code)]
 
+pub mod syntaxes;
+
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use talaria_tui::markdown::highlight::is_loaded;
 use talaria_tui::markdown::{MarkdownOptions, MarkdownTheme, render_markdown, warm_up};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -127,13 +127,7 @@ pub fn to_ansi(lines: &[Line<'static>]) -> Vec<u8> {
 
 pub fn ensure_highlighter() {
     warm_up();
-    let started = Instant::now();
-    while !is_loaded() {
-        if started.elapsed() >= Duration::from_secs(10) {
-            panic!("highlighter was not ready within 10 seconds");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    syntaxes::wait_until_loaded();
 }
 
 pub fn span_colour(lines: &[Line<'static>], needle: &str) -> Option<Color> {

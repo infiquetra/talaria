@@ -110,7 +110,12 @@ class CachePolicyTests(CacheFixture):
             self.assertFalse(other["build-key"].startswith(prefix))
         (self.root / "Cargo.lock").write_text("other dependencies\n")
         self.assertFalse(on("20261224")["build-key"].startswith(prefix))
+        # The one test that compiles a crate of its own builds it outside target/debug.
+        self.assertEqual(first["compile-tests-path"], "target/tests")
+        self.assertEqual(self.plan("checks-debug")["compile-tests-path"], "")
         for role in cache.BUILD_PATHS.keys() - cache.DAILY_ROLES:
+            if role != "typify-install-release":
+                self.assertEqual(self.plan(role)["compile-tests-path"], "")
             if role != "typify-install-release":
                 self.assertEqual(self.plan(role)["build-restore-key"], "")
 
@@ -815,10 +820,11 @@ class WorkflowPolicyTests(unittest.TestCase):
                         "save-build",
                         "steps.plan.outputs.build-path != '' && ",
                     )
-                    if (
-                        cls.field(block, "path", indent + 4)
-                        != "${{ steps.plan.outputs.build-path }}"
-                    ):
+                    paths = re.findall(r"(?m)^          (.+)$", block)
+                    if cls.field(block, "path", indent + 4) != "|" or paths != [
+                        "${{ steps.plan.outputs.build-path }}",
+                        "${{ steps.plan.outputs.compile-tests-path }}",
+                    ]:
                         raise ValueError(
                             "build cache does not use the planned role path"
                         )

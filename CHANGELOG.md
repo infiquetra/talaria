@@ -10,6 +10,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- A card that asks for a sudo password, a secret or a vault code no longer disappears while Hermes still waits for the answer, and an answered card no longer comes back. This could happen when two requests were handled at the same moment.
+
 ## [0.9.8] - 2026-12-14
 
 See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.8/docs/release-notes/v0.9.8.md).

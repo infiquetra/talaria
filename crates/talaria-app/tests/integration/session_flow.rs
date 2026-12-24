@@ -574,7 +574,11 @@ impl Rig {
                 .await
                 .unwrap_or_else(|_| panic!("{}", self.stuck(&log, scripted.get())))
         };
-        let (outcome, ()) = tokio::join!(running, script);
+        // The order matters. The loop's `try_recv` parks this thread for a moment when a sender
+        // is halfway through, and that park uses up the thread's one wake-up, whoever it was
+        // for. The loop polls everything again afterwards, but a script polled before the loop
+        // would never hear of its own. Polled second, it always looks after the last park.
+        let (outcome, ()) = tokio::join!(biased; running, script);
         (outcome, log)
     }
 }
