@@ -835,7 +835,8 @@ async fn fallback_after_switch(reply: SubmitReply, occupied: bool) {
         }
         send(&input, UserAction::Quit);
     };
-    let (outcome, ()) = tokio::join!(run(launch, setup, &mut screen, rx), script);
+    // The script goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+    let (outcome, ()) = tokio::join!(biased; run(launch, setup, &mut screen, rx), script);
     assert_eq!(outcome.code, 0, "{}", outcome.stderr);
     assert_eq!(gateway.requests("session.steer").len(), 1, "{reply:?}");
     assert_eq!(gateway.requests("prompt.submit").len(), 1, "{reply:?}");
