@@ -1,11 +1,8 @@
 use super::{put, status};
 use crate::{
     theme::surfaces::ViewStyles,
-    workflow_view::{
-        WorkflowTheme,
-        map::{Card, Map},
-        workflow_block,
-    },
+    work_map::{Card, Map},
+    workflow_view::{WorkflowTheme, workflow_block},
 };
 use ratatui::{
     buffer::Buffer,
