@@ -131,7 +131,7 @@ impl Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
         command
             .args(["workflow", "join", target, "--runs-dir"])
-            .arg(root.join("runs"))
+            .arg(self.dir.parent().unwrap())
             .args(extra)
             .current_dir(&root)
             .env_clear()
@@ -142,18 +142,27 @@ impl Run {
         }
         command.output().unwrap()
     }
-    /// The plan as text, from a command that succeeded and said nothing on standard error.
-    fn text(&self) -> String {
-        let output = self.join_run(RUN, &[]);
-        assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    /// What the command printed, when it ended with `code` and said nothing on standard error.
+    fn printed(&self, extra: &[&str], code: i32) -> String {
+        let output = self.join_run(RUN, extra);
         assert_eq!(err(&output), "");
+        assert_eq!(output.status.code(), Some(code), "{}", out(&output));
         out(&output)
     }
+    /// The complete plan as text.
+    fn text(&self) -> String {
+        self.printed(&[], 0)
+    }
     fn plan(&self) -> Value {
-        let output = self.join_run(RUN, &["--json"]);
-        assert_eq!(output.status.code(), Some(0), "{}", err(&output));
-        assert_eq!(err(&output), "");
-        serde_json::from_str(&out(&output)).unwrap()
+        let plan: Value = serde_json::from_str(&self.printed(&["--json"], 0)).unwrap();
+        assert_eq!(plan["complete"], true);
+        plan
+    }
+    /// The plan of a run some of whose work could not be read.
+    fn incomplete(&self) -> Value {
+        let plan: Value = serde_json::from_str(&self.printed(&["--json"], 1)).unwrap();
+        assert_eq!(plan["complete"], false);
+        plan
     }
 }
 fn out(output: &Output) -> String {
@@ -182,6 +191,20 @@ fn commits(agent: &Value, purpose: &str) -> Vec<String> {
         .flat_map(|source| source["commits"].as_array().unwrap().clone())
         .map(|commit| commit["id"].as_str().unwrap().to_owned())
         .collect()
+}
+/// The commits of one agent the plan counts as replaced.
+fn replaced(agent: &Value) -> Vec<&str> {
+    let commits = agent["replaced"].as_array().unwrap();
+    commits.iter().map(|c| c["id"].as_str().unwrap()).collect()
+}
+/// The branch each of the agent's sources names, in order.
+fn branches(agent: &Value) -> Vec<Option<&str>> {
+    let sources = agent["sources"].as_array().unwrap();
+    sources.iter().map(|s| s["branch"].as_str()).collect()
+}
+/// What could not be read of one agent.
+fn problem<'a>(plan: &'a Value, label: &str) -> &'a str {
+    of(plan, label)["problem"].as_str().unwrap_or("")
 }
 
 #[test]
@@ -295,7 +318,7 @@ fn commits_on_switched_branches_and_detached_heads_are_found() {
     git(&looked.tree, &["switch", "-q", "older"]);
     // Replaced its first commit: only the second one is its work.
     let amended = run.agent("amended");
-    let replaced = commit(&amended.tree, "f.txt", "first try");
+    let first_try = commit(&amended.tree, "f.txt", "first try");
     git(
         &amended.tree,
         &["commit", "-q", "--amend", "-m", "second try"],
@@ -328,11 +351,11 @@ fn commits_on_switched_branches_and_detached_heads_are_found() {
     run.end("completed");
 
     let plan = run.plan();
-    assert_eq!(plan["commits"], json!({"to_join": 7, "saved": 2}));
+    assert_eq!(plan["commits"], json!({"to_join": 7, "saved": 3}));
     let agent = of(&plan, "switched");
     assert_eq!(commits(agent, "join"), [on_recorded, on_own]);
-    assert_eq!(agent["sources"][0]["branch"], switched.branch);
-    assert_eq!(agent["sources"][1]["branch"], "own-branch");
+    // The branch it finished on holds both commits.
+    assert_eq!(branches(agent), [Some("own-branch")]);
     let agent = of(&plan, "detached");
     assert_eq!(commits(agent, "join"), std::slice::from_ref(&on_none));
     assert_eq!(agent["sources"][0]["branch"], Value::Null);
@@ -348,22 +371,20 @@ fn commits_on_switched_branches_and_detached_heads_are_found() {
     assert_eq!(
         plan["notes"],
         json!([
-            "agent looked ended with branch older checked out; 1 commit there was not made in its folder, so this plan leaves it out"
+            "agent looked had branch older checked out; 1 commit there was not made in its folder, so this plan leaves it out"
         ])
     );
     let agent = of(&plan, "amended");
     assert_eq!(commits(agent, "join"), [kept]);
-    assert_eq!(agent["replaced"][0]["id"], replaced);
-    assert_eq!(agent["replaced"].as_array().unwrap().len(), 1);
+    assert_eq!(replaced(agent), [first_try]);
     let agent = of(&plan, "renamed");
     assert_eq!(commits(agent, "join"), [under_a_new_name]);
     assert_eq!(agent["sources"][0]["branch"], "better-name");
     let agent = of(&plan, "rebased");
     assert_eq!(commits(agent, "join"), [rewritten]);
-    let replaced: Vec<_> = agent["replaced"].as_array().unwrap().iter().collect();
-    assert_eq!(replaced.len(), 2);
-    assert!(replaced.iter().any(|commit| commit["id"] == first));
-    assert!(replaced.iter().any(|commit| commit["id"] == second));
+    // Nothing says that the first one was not wanted, only that it is on no branch.
+    assert_eq!(replaced(agent), [second]);
+    assert_eq!(commits(agent, "saved"), [first]);
     let agent = of(&plan, "deleted");
     assert_eq!(commits(agent, "saved"), [dropped]);
     assert_eq!(agent["sources"][0]["saved_because"], "on_no_branch");
@@ -373,9 +394,9 @@ fn commits_on_switched_branches_and_detached_heads_are_found() {
         "  detached (on no branch): ",
         "  returned (left on no branch): ",
         "No commits of their own to join: looked\n",
-        "3 commits that agents amended, rebased or dropped are left out; --json lists them.\n",
+        "2 commits that agents amended or rebased are left out, because what replaced them is listed; --json names them.\n",
         "  8 hold nothing uncommitted\n",
-        "  agent looked ended with branch older checked out; ",
+        "  agent looked had branch older checked out; ",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -603,31 +624,97 @@ fn commits_of_agents_cut_short_or_failed_are_saved_not_joined() {
 #[test]
 fn a_deleted_agent_folder_still_gives_its_commits() {
     let mut run = Run::new();
-    // Its branch is all that is left: Git was told that the folder is gone.
-    let pruned = run.agent("pruned");
-    let on_branch = commit(&pruned.tree, "a.txt", "on the run's branch");
-    fs::remove_dir_all(&pruned.tree).unwrap();
-    git(&run.repo, &["worktree", "prune"]);
     // Git still remembers what this folder had checked out, which was no branch.
     let detached = run.agent("detached");
     git(&detached.tree, &["switch", "-q", "--detach"]);
     let on_none = commit(&detached.tree, "b.txt", "on no branch");
     fs::remove_dir_all(&detached.tree).unwrap();
-    run.complete(&pruned);
     run.complete(&detached);
     run.end("completed");
 
     let plan = run.plan();
-    assert_eq!(plan["commits"], json!({"to_join": 2, "saved": 0}));
-    assert_eq!(plan["complete"], true);
-    for (label, commit) in [("pruned", on_branch), ("detached", on_none)] {
-        let agent = of(&plan, label);
-        assert_eq!(commits(agent, "join"), [commit], "{label}");
-        assert_eq!(agent["folder"]["exists"], false, "{label}");
-        assert_eq!(agent["problem"], Value::Null, "{label}");
-    }
+    let agent = of(&plan, "detached");
+    assert_eq!(commits(agent, "join"), [on_none]);
+    assert_eq!(agent["folder"]["exists"], false);
+    assert_eq!(agent["problem"], Value::Null);
     let text = run.text();
-    assert!(text.contains("  2 deleted: pruned, detached\n"), "{text}");
+    assert!(text.contains("  1 deleted: detached\n"), "{text}");
+}
+
+#[test]
+fn a_folder_git_no_longer_knows_makes_the_plan_incomplete() {
+    let mut run = Run::new();
+    let mut known = Vec::new();
+    for label in ["pruned", "removed", "moved"] {
+        let agent = run.agent(label);
+        let recorded = commit(&agent.tree, "a.txt", "on the run's branch");
+        // What the plan cannot find once Git has forgotten the folder.
+        git(&agent.tree, &["switch", "-q", "--detach"]);
+        commit(&agent.tree, "b.txt", "on no branch");
+        run.complete(&agent);
+        known.push((label, agent, recorded));
+    }
+    run.end("completed");
+    fs::remove_dir_all(&known[0].1.tree).unwrap();
+    git(&run.repo, &["worktree", "prune"]);
+    let tree = |n: usize| known[n].1.tree.to_str().unwrap();
+    git(&run.repo, &["worktree", "remove", "--force", tree(1)]);
+    let elsewhere = run.temp.path().join("kept");
+    git(
+        &run.repo,
+        &["worktree", "move", tree(2), elsewhere.to_str().unwrap()],
+    );
+
+    let plan = run.incomplete();
+    for (label, _, recorded) in known {
+        assert_eq!(commits(of(&plan, label), "join"), [recorded], "{label}");
+        let problem = problem(&plan, label);
+        assert!(
+            problem.contains("Git no longer knows its folder"),
+            "{label}: {problem}"
+        );
+    }
+}
+
+#[test]
+fn a_moved_runs_folder_is_read_from_the_agents_folders() {
+    let mut run = Run::new();
+    let switched = run.agent("switched");
+    git(&switched.tree, &["switch", "-q", "-c", "own-work"]);
+    let on_own = commit(&switched.tree, "a.txt", "on its own branch");
+    let detached = run.agent("detached");
+    git(&detached.tree, &["switch", "-q", "--detach"]);
+    let on_none = commit(&detached.tree, "b.txt", "on no branch");
+    run.complete(&switched);
+    run.complete(&detached);
+    run.end("completed");
+    let moved = run.temp.path().canonicalize().unwrap().join("moved");
+    fs::rename(run.dir.parent().unwrap(), &moved).unwrap();
+    run.dir = moved.join(RUN);
+
+    let plan = run.plan();
+    assert_eq!(commits(of(&plan, "switched"), "join"), [on_own]);
+    assert_eq!(commits(of(&plan, "detached"), "join"), [on_none]);
+}
+
+#[test]
+fn an_agent_whose_worktree_and_record_are_gone_is_named() {
+    let mut run = Run::new();
+    let gone = run.agent("gone");
+    git(&gone.tree, &["switch", "-q", "-c", "own-work"]);
+    commit(&gone.tree, "a.txt", "on its own branch");
+    run.complete(&gone);
+    run.end("completed");
+    GitWorktrees::new(run.dir.clone(), run.repo.clone(), RUN.into())
+        .remove(&gone.tree, true)
+        .unwrap();
+    let plan = run.incomplete();
+    assert_eq!(
+        plan["notes"],
+        json!([
+            "1 agent has no worktree left in this run, so commits it left anywhere are not in this plan: gone"
+        ])
+    );
 }
 
 #[test]
@@ -667,6 +754,7 @@ fn the_json_plan_is_one_object_with_every_field() {
                     "branch": worker.branch,
                     "tip": id,
                     "commits": [{"id": id, "subject": "work"}],
+                    "in_starting_commits": [],
                     "counted_elsewhere": 0,
                 }],
                 "replaced": [],
@@ -677,6 +765,7 @@ fn the_json_plan_is_one_object_with_every_field() {
                     "untracked": ["new.txt"],
                     "ignored": ["local.env"],
                     "build_output": ["target/"],
+                    "not_examined": [],
                 },
                 "problem": null,
             }],
@@ -756,7 +845,7 @@ fn each_worktree_that_cannot_be_read_says_why() {
     fs::remove_dir_all(&vanished.tree).unwrap();
     git(&run.repo, &["worktree", "prune"]);
     git(&run.repo, &["branch", "-q", "-D", &vanished.branch]);
-    // On a new branch without a commit.
+    // On a new branch without a commit, which hides nothing.
     let unborn = run.agent("unborn");
     git(&unborn.tree, &["switch", "-q", "--orphan", "empty"]);
     for agent in [&linked, &vanished, &unborn] {
@@ -770,10 +859,11 @@ fn each_worktree_that_cannot_be_read_says_why() {
     assert_eq!(commits(of(&plan, "linked"), "join"), [known]);
     for (label, why) in [
         ("linked", "leads outside the run's worktrees folder"),
-        ("vanished", "is gone"),
-        ("unborn", "it is on a branch without a commit"),
+        ("vanished", "Git no longer knows its folder"),
+        ("unborn", ""),
     ] {
-        let problem = of(&plan, label)["problem"].to_string();
+        let problem = problem(&plan, label);
+        assert_eq!(problem.is_empty(), why.is_empty(), "{label}: {problem}");
         assert!(problem.contains(why), "{label}: {problem}");
     }
 }
@@ -818,7 +908,11 @@ fn work_a_later_agent_started_from_is_not_joined_twice() {
     assert_eq!(commits(of(&plan, "late"), "join"), [work]);
     let agent = of(&plan, "early");
     assert_eq!(agent["sources"][0]["commits"], json!([]));
-    assert_eq!(agent["sources"][0]["counted_elsewhere"], 1);
+    assert_eq!(
+        agent["sources"][0]["in_starting_commits"],
+        json!([{"starting_commit": next, "commits": 1}])
+    );
+    assert_eq!(agent["sources"][0]["counted_elsewhere"], 0);
     let text = run.text();
     assert!(
         text.contains(&format!(
@@ -829,9 +923,13 @@ fn work_a_later_agent_started_from_is_not_joined_twice() {
         "{text}"
     );
     assert!(
-        text.contains("No commits of their own to join: early\n"),
+        text.contains(&format!(
+            "\nAlready in a commit that another agent started from:\n  early: 1 commit, in {}\n",
+            &next[..12]
+        )),
         "{text}"
     );
+    assert!(!text.contains("No commits of their own"), "{text}");
 }
 
 #[test]
@@ -845,16 +943,22 @@ fn work_without_a_usable_record_is_named_and_the_plan_is_incomplete() {
     let record = |agent: &Agent| agent.tree.with_extension("json");
     fs::remove_file(record(&unrecorded)).unwrap();
     let damaged = run.agent("damaged");
+    commit(&damaged.tree, "worse.txt", "work behind a damaged record");
     fs::write(record(&damaged), "{").unwrap();
-    for agent in [&known, &unrecorded, &damaged] {
+    // Without its record and under another branch name, only the folder is left to name.
+    let renamed = run.agent("renamed");
+    commit(&renamed.tree, "nice.txt", "work under a nicer name");
+    git(&renamed.tree, &["branch", "-m", "nice-name"]);
+    fs::remove_file(record(&renamed)).unwrap();
+    // No agent of the run is known to have made this one.
+    let stray = run.dir.join("worktrees/stray");
+    fs::create_dir(&stray).unwrap();
+    for agent in [&known, &unrecorded, &damaged, &renamed] {
         run.complete(agent);
     }
     run.end("completed");
 
-    let output = run.join_run(RUN, &["--json"]);
-    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
-    let plan: Value = serde_json::from_str(&out(&output)).unwrap();
-    assert_eq!(plan["complete"], false);
+    let plan = run.incomplete();
     assert_eq!(plan["agents"].as_array().unwrap().len(), 1, "{plan:#}");
     let notes = plan["notes"].to_string();
     for (branch, label) in [
@@ -866,6 +970,16 @@ fn work_without_a_usable_record_is_named_and_the_plan_is_incomplete() {
             "{notes}"
         );
     }
+    for (folder, agent) in [
+        (&unrecorded.tree, " (agent unrecorded)"),
+        (&damaged.tree, " (agent damaged)"),
+        (&renamed.tree, " (agent renamed)"),
+        (&stray, ""),
+    ] {
+        let named = format!("folder {}{agent} has no usable", folder.display());
+        assert!(notes.contains(&named), "{notes}");
+    }
+    assert!(!notes.contains("no worktree left"), "{notes}");
     assert!(notes.contains(&format!("{} cannot be used", record(&damaged).display())));
     let text = out(&run.join_run(RUN, &[]));
     assert!(
@@ -892,4 +1006,519 @@ fn text_an_agent_chose_cannot_write_to_the_terminal() {
         "{text:?}"
     );
     assert!(text.contains("evil"), "{text}");
+    // The JSON is as harmless to look at, and a reader still gets the exact text.
+    git(&agent.tree, &["switch", "-q", "-c", "b\u{202e}ranch\u{85}"]);
+    fs::write(agent.tree.join("n\u{9b}\u{2066}.txt"), "x").unwrap();
+    let line = run.printed(&["--json"], 0);
+    let shown = line.trim_end_matches('\n');
+    assert!(
+        !shown.chars().any(talaria_core::text::is_neutralized),
+        "{shown:?}"
+    );
+    let plan: Value = serde_json::from_str(&line).unwrap();
+    let agent = &plan["agents"][0];
+    assert_eq!(agent["agent"], "evil\u{1b}[2J\nname");
+    assert!(branches(agent).contains(&Some("b\u{202e}ranch\u{85}")));
+    assert_eq!(
+        agent["folder"]["untracked"],
+        json!(["n\u{9b}\u{2066}.txt", "new\u{1b}[31m.txt"])
+    );
+}
+
+#[test]
+fn a_commit_a_live_branch_holds_is_always_listed() {
+    let mut run = Run::new();
+    // The person changes a file on main that the first agent also changes.
+    let stopped = run.agent("stopped");
+    let backup = run.agent("backup");
+    let orphan = run.agent("orphan");
+    let other = run.agent("other");
+    commit(&run.repo, "two.txt", "the person's change");
+    // A rebase that stopped at a conflict: the branch still holds the three commits.
+    git(&stopped.tree, &["switch", "-q", "-c", "feat"]);
+    let parts = ["one.txt", "two.txt", "three.txt"].map(|f| commit(&stopped.tree, f, f));
+    let halted = Command::new("git")
+        .arg("-C")
+        .arg(&stopped.tree)
+        .args(["-c", "user.name=Test", "-c", "user.email=t@example.invalid"])
+        .args(["rebase", "main"])
+        .output()
+        .unwrap();
+    assert!(!halted.status.success());
+    // `git rebase <upstream> <branch>` checks the branch out without a checkout entry.
+    git(&other.tree, &["switch", "-q", "-c", "feat-a"]);
+    let before = commit(&other.tree, "a.txt", "on feat-a");
+    git(&other.tree, &["switch", "-q", "-c", "feat-b", &run.base]);
+    let on_b = commit(&other.tree, "b.txt", "on feat-b");
+    git(&other.tree, &["rebase", "-q", "main", "feat-a"]);
+    // A branch without history writes no checkout entry either.
+    git(&orphan.tree, &["switch", "-q", "-c", "work"]);
+    let on_work = commit(&orphan.tree, "c.txt", "on work");
+    git(&orphan.tree, &["switch", "-q", "--orphan", "pages"]);
+    let on_pages = commit(&orphan.tree, "index.html", "on pages");
+    // Kept under another name, then taken off the run's branch.
+    let kept = commit(&backup.tree, "d.txt", "kept elsewhere");
+    git(&backup.tree, &["branch", "feature-x"]);
+    git(&backup.tree, &["reset", "-q", "--hard", &run.base]);
+    for agent in [&stopped, &other, &orphan, &backup] {
+        run.complete(agent);
+    }
+    run.end("completed");
+
+    let plan = run.plan();
+    let agent = of(&plan, "stopped");
+    assert_eq!(commits(agent, "join"), parts, "{agent:#}");
+    assert_eq!(branches(agent), [Some("feat")]);
+    // The rebase wrote the first part again before it stopped.
+    assert_eq!(replaced(agent).len(), 1);
+    let agent = of(&plan, "other");
+    assert_eq!(branches(agent), [Some("feat-b"), Some("feat-a")]);
+    let listed = commits(agent, "join");
+    assert_eq!((listed.len(), &listed[0]), (3, &on_b), "{agent:#}");
+    assert_eq!(replaced(agent), [before]);
+    let agent = of(&plan, "orphan");
+    assert_eq!(commits(agent, "join"), [on_work, on_pages]);
+    assert_eq!(branches(agent), [Some("work"), Some("pages")]);
+    let agent = of(&plan, "backup");
+    assert_eq!(commits(agent, "join"), [kept]);
+    assert_eq!(branches(agent), [Some("feature-x")]);
+    for label in ["stopped", "other", "orphan", "backup"] {
+        assert!(commits(of(&plan, label), "saved").is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn a_branch_name_used_twice_hides_no_commit() {
+    let mut run = Run::new();
+    // The second agent takes the name by force.
+    let first = run.agent("first");
+    let second = run.agent("second");
+    git(&first.tree, &["switch", "-q", "-c", "fix"]);
+    let taken = commit(&first.tree, "a.txt", "the first fix");
+    git(&first.tree, &["switch", "-q", &first.branch]);
+    git(&second.tree, &["checkout", "-q", "-B", "fix", &run.base]);
+    let kept = commit(&second.tree, "b.txt", "the second fix");
+    // The third deletes its branch, and the fourth then uses the free name.
+    let third = run.agent("third");
+    let fourth = run.agent("fourth");
+    git(&third.tree, &["switch", "-q", "-c", "try"]);
+    let dropped = commit(&third.tree, "c.txt", "the third try");
+    git(&third.tree, &["switch", "-q", &third.branch]);
+    git(&third.tree, &["branch", "-q", "-D", "try"]);
+    git(&fourth.tree, &["switch", "-q", "-c", "try"]);
+    let tried = commit(&fourth.tree, "d.txt", "the fourth try");
+    for agent in [&first, &second, &third, &fourth] {
+        run.complete(agent);
+    }
+    run.end("completed");
+
+    let plan = run.plan();
+    for (label, lost) in [("first", taken), ("third", dropped)] {
+        let agent = of(&plan, label);
+        assert_eq!(commits(agent, "saved"), [lost], "{agent:#}");
+        assert_eq!(agent["sources"][0]["saved_because"], "on_no_branch");
+        assert!(replaced(agent).is_empty());
+    }
+    assert_eq!(commits(of(&plan, "second"), "join"), [kept]);
+    assert_eq!(commits(of(&plan, "fourth"), "join"), [tried]);
+}
+
+#[test]
+fn a_commit_counts_as_replaced_only_with_proof() {
+    let mut run = Run::new();
+    let amended = run.agent("amended");
+    let drafts = ["first", "second"].map(|text| {
+        fs::write(amended.tree.join("a.txt"), text).unwrap();
+        git(&amended.tree, &["add", "a.txt"]);
+        let how: &[&str] = if text == "first" { &[] } else { &["--amend"] };
+        let args = [&["commit", "-q", "-m", text][..], how].concat();
+        git(&amended.tree, &args);
+        git(&amended.tree, &["rev-parse", "HEAD"])
+    });
+    git(&amended.tree, &["commit", "-q", "--amend", "-m", "third"]);
+    // Three commits made one: the plan does not guess that nothing of them is missing.
+    let squashed = run.agent("squashed");
+    let parts = ["b.txt", "c.txt"].map(|file| commit(&squashed.tree, file, file));
+    git(&squashed.tree, &["reset", "-q", "--soft", &run.base]);
+    git(&squashed.tree, &["commit", "-q", "-m", "both"]);
+    // The same change by hand, and one that only differs in white space.
+    let redone = run.agent("redone");
+    let twin = commit(
+        &redone.tree,
+        "d.txt",
+        "a line
+",
+    );
+    git(&redone.tree, &["reset", "-q", "--hard", &run.base]);
+    let spaced = commit(
+        &redone.tree,
+        "e.txt",
+        "  a line
+",
+    );
+    git(&redone.tree, &["reset", "-q", "--hard", &run.base]);
+    fs::write(
+        redone.tree.join("d.txt"),
+        "a line
+",
+    )
+    .unwrap();
+    fs::write(
+        redone.tree.join("e.txt"),
+        "a line
+",
+    )
+    .unwrap();
+    for file in ["d.txt", "e.txt"] {
+        git(&redone.tree, &["add", file]);
+        git(&redone.tree, &["commit", "-q", "-m", "again"]);
+    }
+    // Two versions of a dropped commit: one of them is listed.
+    let dropped = run.agent("dropped");
+    commit(&dropped.tree, "f.txt", "unwanted");
+    commit(&run.repo, "g.txt", "the person's change");
+    git(&dropped.tree, &["rebase", "-q", "main"]);
+    let latest = git(&dropped.tree, &["rev-parse", "HEAD"]);
+    git(&dropped.tree, &["reset", "-q", "--hard", &run.base]);
+    for agent in [&amended, &squashed, &redone, &dropped] {
+        run.complete(agent);
+    }
+    run.end("completed");
+
+    let plan = run.plan();
+    let agent = of(&plan, "amended");
+    let mut gone = replaced(agent);
+    gone.sort_unstable();
+    let mut drafts = drafts.to_vec();
+    drafts.sort_unstable();
+    assert_eq!(gone, drafts);
+    let agent = of(&plan, "squashed");
+    assert_eq!(commits(agent, "saved"), parts);
+    assert!(replaced(agent).is_empty());
+    let agent = of(&plan, "redone");
+    assert_eq!(replaced(agent), [twin]);
+    assert_eq!(commits(agent, "saved"), [spaced]);
+    let agent = of(&plan, "dropped");
+    assert_eq!(commits(agent, "saved"), [latest]);
+    assert_eq!(replaced(agent).len(), 1);
+}
+
+#[test]
+fn a_branch_two_agents_shared_gives_each_its_own_commits() {
+    let mut run = Run::new();
+    let good = run.agent("good");
+    let bad = run.agent("bad");
+    git(&good.tree, &["switch", "-q", "-c", "shared"]);
+    let sound = commit(&good.tree, "a.txt", "sound work");
+    git(
+        &bad.tree,
+        &["switch", "-q", "--ignore-other-worktrees", "shared"],
+    );
+    let broken = commit(&bad.tree, "b.txt", "broken work");
+    run.finish(&bad, json!({"kind":"failed","reason":"gave up"}));
+    run.complete(&good);
+    run.end("completed_with_failures");
+
+    let plan = run.plan();
+    let agent = of(&plan, "good");
+    assert_eq!(commits(agent, "join"), [sound], "{plan:#}");
+    assert_eq!(branches(agent), [Some("shared")]);
+    let agent = of(&plan, "bad");
+    assert_eq!(commits(agent, "saved"), [broken]);
+    assert_eq!(agent["sources"][0]["counted_elsewhere"], 1);
+}
+
+#[test]
+fn a_log_that_does_not_reach_the_start_makes_the_plan_incomplete() {
+    let mut run = Run::new();
+    let log = |run: &Run, agent: &Agent| {
+        let name = agent.tree.file_name().unwrap();
+        run.repo.join(".git/worktrees").join(name).join("logs/HEAD")
+    };
+    let expired = run.agent("expired");
+    git(&expired.tree, &["switch", "-q", "-c", "hidden"]);
+    commit(&expired.tree, "a.txt", "left behind");
+    git(&expired.tree, &["switch", "-q", &expired.branch]);
+    fs::write(log(&run, &expired), "").unwrap();
+    // The oldest entries are gone, and the agent finished on a branch of its own.
+    let late = run.agent("late");
+    git(&late.tree, &["switch", "-q", "-c", "own"]);
+    let on_own = commit(&late.tree, "b.txt", "on its own branch");
+    let entries = fs::read_to_string(log(&run, &late)).unwrap();
+    let last = entries.lines().last().unwrap();
+    fs::write(
+        log(&run, &late),
+        format!(
+            "{last}
+"
+        ),
+    )
+    .unwrap();
+    // One entry in the middle is gone. The next one still names the commit it made.
+    let torn = run.agent("torn");
+    git(&torn.tree, &["switch", "-q", "--detach"]);
+    let lost = commit(&torn.tree, "c.txt", "left on no branch");
+    git(&torn.tree, &["switch", "-q", &torn.branch]);
+    let entries = fs::read_to_string(log(&run, &torn)).unwrap();
+    let rest: Vec<&str> = entries
+        .lines()
+        .filter(|line| !line.contains("\tcommit: "))
+        .collect();
+    fs::write(log(&run, &torn), rest.join("\n") + "\n").unwrap();
+    // Never kept a log.
+    git(&run.repo, &["config", "core.logAllRefUpdates", "false"]);
+    let silent = run.agent("silent");
+    git(&silent.tree, &["switch", "-q", "-c", "unlogged"]);
+    let unlogged = commit(&silent.tree, "d.txt", "without a log");
+    for agent in [&expired, &late, &torn, &silent] {
+        run.complete(agent);
+    }
+    run.end("completed");
+
+    let plan = run.incomplete();
+    for (label, why) in [
+        ("expired", "Git keeps no log"),
+        ("late", "does not reach back"),
+        ("torn", "entries are missing"),
+        ("silent", "Git keeps no log"),
+    ] {
+        let problem = problem(&plan, label);
+        assert!(problem.contains(why), "{label}: {problem}");
+    }
+    assert_eq!(commits(of(&plan, "late"), "join"), [on_own]);
+    assert_eq!(commits(of(&plan, "torn"), "saved"), [lost]);
+    assert_eq!(commits(of(&plan, "silent"), "join"), [unlogged]);
+    assert_eq!(plan["notes"], json!([]), "no note may contradict the list");
+}
+
+#[test]
+fn repositories_inside_an_agents_folder_are_named_and_not_examined() {
+    let mut run = Run::new();
+    let new_repository = |at: &Path| {
+        fs::create_dir_all(at).unwrap();
+        git(at, &["init", "-q", "-b", "main"]);
+        commit(at, "page.html", "page");
+    };
+    // A submodule, added before the run. Each new worktree has an empty folder for it.
+    let library = run.temp.path().join("library");
+    new_repository(&library);
+    let source = library.to_str().unwrap();
+    let allow = ["-c", "protocol.file.allow=always", "submodule"];
+    git(
+        &run.repo,
+        &[&allow[..], &["--quiet", "add", source, "lib"]].concat(),
+    );
+    git(&run.repo, &["commit", "-q", "-m", "add the library"]);
+    let filled = |run: &mut Run, label: &str| {
+        let agent = run.agent(label);
+        git(
+            &agent.tree,
+            &[&allow[..], &["--quiet", "update", "--init"]].concat(),
+        );
+        agent
+    };
+    let empty = run.agent("empty");
+    let committed = filled(&mut run, "committed");
+    commit(&committed.tree.join("lib"), "fix.txt", "fix in the library");
+    let edited = filled(&mut run, "edited");
+    fs::write(edited.tree.join("lib/page.html"), "edited").unwrap();
+    let staged = filled(&mut run, "staged");
+    commit(&staged.tree.join("lib"), "fix.txt", "fix in the library");
+    git(&staged.tree, &["add", "lib"]);
+    // Repositories the agent made: one left alone, one committed as a link.
+    let nested = run.agent("nested");
+    new_repository(&nested.tree.join("web"));
+    let linked = run.agent("linked");
+    new_repository(&linked.tree.join("app"));
+    git(&linked.tree, &["add", "app"]);
+    git(&linked.tree, &["commit", "-q", "-m", "add the app"]);
+    // A program the inner repository names must not run.
+    let marker = run.temp.path().join("a-program-ran");
+    let program = format!("touch '{}'", marker.display());
+    git(
+        &edited.tree.join("lib"),
+        &["config", "core.fsmonitor", &program],
+    );
+    for agent in [&empty, &committed, &edited, &staged, &nested, &linked] {
+        run.complete(agent);
+    }
+    run.end("completed");
+
+    let plan = run.incomplete();
+    for (label, changed, untracked, inside) in [
+        ("empty", None, None, None),
+        ("committed", Some("lib"), None, Some("lib/")),
+        ("edited", None, None, Some("lib/")),
+        ("staged", Some("lib"), None, Some("lib/")),
+        ("nested", None, Some("web/"), Some("web/")),
+        ("linked", None, None, Some("app/")),
+    ] {
+        let folder = &of(&plan, label)["folder"];
+        let list = |name: Option<&str>| json!(name.into_iter().collect::<Vec<_>>());
+        assert_eq!(folder["changed"], list(changed), "{label}");
+        assert_eq!(folder["untracked"], list(untracked), "{label}");
+        assert_eq!(folder["not_examined"], list(inside), "{label}");
+        let problem = problem(&plan, label);
+        match inside {
+            Some(inside) => assert!(
+                problem.contains(&format!("{inside} is a repository of its own")),
+                "{label}: {problem}"
+            ),
+            None => assert_eq!(problem, "", "{label}"),
+        }
+    }
+    let text = run.printed(&[], 1);
+    assert!(text.contains("  1 holds nothing uncommitted\n"), "{text}");
+    assert!(!marker.exists(), "a program the inner repository names ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_git_status_warns_about_makes_the_plan_incomplete() {
+    let mut run = Run::new();
+    let agent = run.agent("worker");
+    fs::create_dir(agent.tree.join("data")).unwrap();
+    fs::write(agent.tree.join("data/new.txt"), "new").unwrap();
+    // Git cannot open an ignore file that is a link to itself. It warns and goes on.
+    std::os::unix::fs::symlink(".gitignore", agent.tree.join("data/.gitignore")).unwrap();
+    run.complete(&agent);
+    run.end("completed");
+    let plan = run.incomplete();
+    assert_eq!(of(&plan, "worker")["folder"]["untracked"], json!(["data/"]));
+    let problem = problem(&plan, "worker");
+    assert!(problem.contains("data/.gitignore"), "{problem}");
+}
+
+#[test]
+fn stash_entries_are_mentioned_once() {
+    let mut run = Run::new();
+    let agents = ["one", "two"].map(|label| run.agent(label));
+    for agent in &agents {
+        fs::write(agent.tree.join("README.md"), "a day of work\n").unwrap();
+        git(&agent.tree, &["stash", "push", "-q"]);
+        run.complete(agent);
+    }
+    run.end("completed");
+    assert_eq!(
+        run.plan()["notes"],
+        json!([
+            "the repository has stash entries; this plan did not look at them, so check `git stash list` for work of this run"
+        ])
+    );
+}
+
+#[test]
+fn a_plan_fetches_nothing_in_a_partial_clone() {
+    let mut run = Run::new();
+    // The server has a file the clone does not: the start of a rename.
+    let server = run.temp.path().join("server");
+    fs::create_dir(&server).unwrap();
+    git(&server, &["init", "-q", "-b", "main"]);
+    git(&server, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &server,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let lines: String = (0..200).map(|n| format!("line {n}\n")).collect();
+    fs::write(server.join("old.txt"), &lines).unwrap();
+    git(&server, &["add", "."]);
+    git(&server, &["commit", "-q", "-m", "one"]);
+    git(&server, &["mv", "old.txt", "new.txt"]);
+    fs::write(server.join("new.txt"), lines + "more\n").unwrap();
+    git(&server, &["commit", "-q", "-a", "-m", "two"]);
+    fs::remove_dir_all(&run.repo).unwrap();
+    let url = format!("file://{}", server.display());
+    git(
+        run.temp.path(),
+        &["clone", "-q", "--filter=blob:none", &url, "repo"],
+    );
+    let agent = run.agent("worker");
+    // The same files on top of the older commit, once left on no branch and once staged.
+    git(&agent.tree, &["reset", "-q", "--soft", "HEAD~1"]);
+    git(&agent.tree, &["commit", "-q", "-m", "all of it"]);
+    let lost = git(&agent.tree, &["rev-parse", "HEAD"]);
+    git(&agent.tree, &["reset", "-q", "--soft", "HEAD~1"]);
+    run.complete(&agent);
+    run.end("completed");
+    let marker = run.temp.path().join("fetched");
+    let serve = format!("touch '{}'; git-upload-pack", marker.display());
+    git(&run.repo, &["config", "remote.origin.uploadpack", &serve]);
+    let objects = || {
+        let missing = ["rev-list", "--objects", "--all", "--missing=print"];
+        git(&run.repo, &missing)
+    };
+    let before = objects();
+    assert!(before.contains("\n?"), "the clone lacks nothing: {before}");
+
+    let plan = run.plan();
+    let agent = of(&plan, "worker");
+    assert_eq!(agent["folder"]["changed"], json!(["new.txt", "old.txt"]));
+    // What the commit changed cannot be read here, so nothing proves it was replaced.
+    assert_eq!(commits(agent, "saved"), [lost]);
+    assert!(!marker.exists(), "the plan fetched from the server");
+    assert_eq!(objects(), before);
+}
+
+// Other systems refuse a file name that is not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_branch_name_that_is_not_utf_8_does_not_stop_the_plan() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut run = Run::new();
+    let agent = run.agent("worker");
+    let work = commit(&agent.tree, "a.txt", "work");
+    let odd = run.agent("odd");
+    let named = Command::new("git")
+        .arg("-C")
+        .arg(&odd.tree)
+        .args(["switch", "-q", "-c"])
+        .arg(OsStr::from_bytes(b"caf\xe9"))
+        .output()
+        .unwrap();
+    assert!(named.status.success(), "{}", err(&named));
+    let served = commit(&odd.tree, "b.txt", "coffee");
+    run.complete(&agent);
+    run.complete(&odd);
+    run.end("completed");
+    let plan = run.plan();
+    assert_eq!(commits(of(&plan, "worker"), "join"), [work]);
+    let agent = of(&plan, "odd");
+    assert_eq!(commits(agent, "join"), [served]);
+    assert_eq!(branches(agent), [Some("caf\u{fffd}")]);
+}
+
+#[test]
+fn a_branch_an_agent_named_after_the_runs_branch_is_its_own() {
+    let mut run = Run::new();
+    let agent = run.agent("worker");
+    let branch = format!("{}-fix", agent.branch);
+    git(&agent.tree, &["switch", "-q", "-c", &branch]);
+    let fixed = commit(&agent.tree, "a.txt", "fixed");
+    run.complete(&agent);
+    run.end("completed");
+    let plan = run.plan();
+    assert_eq!(commits(of(&plan, "worker"), "join"), [fixed]);
+    assert_eq!(branches(of(&plan, "worker")), [Some(branch.as_str())]);
+    assert_eq!(plan["notes"], json!([]));
+}
+
+#[test]
+fn a_run_whose_files_cannot_be_read_exits_one() {
+    let mut run = Run::new();
+    let agent = run.agent("worker");
+    run.complete(&agent);
+    run.end("completed");
+    let journal = run.dir.join("journal.jsonl");
+    let good = fs::read_to_string(&journal).unwrap();
+    fs::write(&journal, format!("{{garbage\n{good}")).unwrap();
+    let refused = run.join_run(RUN, &[]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(out(&refused), "");
+    assert!(err(&refused).contains("corrupt journal.jsonl at line 1"));
+    fs::write(&journal, good).unwrap();
+    fs::remove_file(run.dir.join("manifest.json")).unwrap();
+    let refused = run.join_run(RUN, &["--json"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(out(&refused), "");
+    assert!(err(&refused).contains("missing manifest.json"));
 }
