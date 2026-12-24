@@ -87,6 +87,9 @@ pub struct JoinAgent {
     /// The agent's other commits, which no ref and no agent's checkout holds. An amend, a rebase
     /// and a reset leave such commits, but nothing here says which ones are still wanted.
     pub on_no_branch: Vec<Commit>,
+    /// The ids of its commits above that no agent's log shows being made or taken over. The
+    /// agent had them checked out or on its branch, so they are listed here.
+    pub maker_unknown: Vec<String>,
     pub folder: FolderContents,
     /// What could not be read. The plan is incomplete when any agent has one.
     pub problem: Option<String>,
@@ -192,23 +195,26 @@ fn sort(
         commits: CommitCounts::default(),
     };
     let mut sources: Vec<Vec<Source>> = trees.iter().map(|_| Vec::new()).collect();
+    let mut maker_unknown: Vec<Vec<String>> = trees.iter().map(|_| Vec::new()).collect();
     // Work to join comes first, so a commit that a completed agent built on is joined with that
-    // agent's work even when the agent that made it failed. What an agent's own log does not
-    // tell of comes last, because another agent may have made it.
-    for turn in 0..3 {
-        for (tree, sources) in trees.iter_mut().zip(&mut sources) {
+    // agent's work even when the agent that made it failed. What no log tells of comes last.
+    use HeadKind::{Rest, Seen, Snapshot, Work};
+    let turns = [Work, Rest, Snapshot, Seen].map(|kind| [(kind, false), (kind, true)]);
+    for turn in turns.into_iter().flatten() {
+        for (index, tree) in trees.iter_mut().enumerate() {
             let ending = known.get(&tree.call).map(|call| call.ending);
             for head in &tree.heads {
                 let because = saved_because(head.kind, ending);
-                let its_turn = match head.kind {
-                    HeadKind::Rest => 2,
-                    _ => usize::from(because.is_some()),
-                };
-                if its_turn != turn {
+                if (head.kind, because.is_some()) != turn {
                     continue;
                 }
                 match ledger.source(head, &tree.starting_commit, because) {
-                    Ok(source) => sources.extend(source),
+                    Ok(source) => {
+                        let new = source.iter().flat_map(|source| &source.commits);
+                        let new = new.filter(|_| !head.kind.maker_known());
+                        maker_unknown[index].extend(new.map(|commit| commit.id.clone()));
+                        sources[index].extend(source);
+                    }
                     Err(error) => tree.problems.push(format!(
                         "cannot read the commits of {}: {error}",
                         head.branch.as_deref().unwrap_or(&head.tip)
@@ -217,17 +223,24 @@ fn sort(
             }
         }
     }
-    // What is left goes by the agent that made it, before one that only had it checked out.
+    // What is left goes by the agent that made it, before one that built on it, before one that
+    // only had it checked out.
     let mut on_no_branch: Vec<Vec<Commit>> = trees.iter().map(|_| Vec::new()).collect();
-    for own in [true, false] {
-        for (tree, left) in trees.iter().zip(&mut on_no_branch) {
-            let loose = tree.loose.iter();
-            left.extend(
-                loose
-                    .filter(|commit| !own || tree.own.contains(&commit.id))
-                    .filter(|commit| ledger.listed.insert(commit.id.clone()))
-                    .cloned(),
-            );
+    for turn in 0..=2 {
+        for (index, tree) in trees.iter().enumerate() {
+            for commit in &tree.loose {
+                let its_turn = match &commit.id {
+                    id if tree.own.contains(id) => 0,
+                    id if tree.built.contains(id) => 1,
+                    _ => 2,
+                };
+                if its_turn == turn && ledger.listed.insert(commit.id.clone()) {
+                    on_no_branch[index].push(commit.clone());
+                    if turn == 2 {
+                        maker_unknown[index].push(commit.id.clone());
+                    }
+                }
+            }
         }
     }
     ledger.commits.on_no_branch = on_no_branch.iter().map(Vec::len).sum();
@@ -304,13 +317,29 @@ fn sort(
     }));
 
     let mut agents = Vec::new();
-    for ((mut tree, sources), on_no_branch) in trees.into_iter().zip(sources).zip(on_no_branch) {
+    let lists = sources.into_iter().zip(on_no_branch).zip(maker_unknown);
+    for (mut tree, ((sources, on_no_branch), maker_unknown)) in trees.into_iter().zip(lists) {
         let call = known.get(&tree.call);
         let agent = call
             .map(|call| call.label)
             .filter(|label| !label.is_empty())
             .map(str::to_owned);
-        match ledger.looked_at(&tree.visited, agent.as_deref().unwrap_or(&tree.call)) {
+        let who = agent.as_deref().unwrap_or(&tree.call);
+        if let Some(rebase) = &tree.stopped_rebase {
+            notes.push(format!(
+                "{rebase} stopped in the folder of agent {who}, so a rewritten commit and its original may both be listed"
+            ));
+        }
+        match maker_unknown.len() {
+            0 => {}
+            1 => notes.push(format!(
+                "1 commit listed under agent {who} was only checked out there or on its branch; no agent's log shows who made it"
+            )),
+            many => notes.push(format!(
+                "{many} commits listed under agent {who} were only checked out there or on its branch; no agent's log shows who made them"
+            )),
+        }
+        match ledger.looked_at(&tree.visited, who) {
             Ok(looked) => notes.extend(looked),
             Err(error) => tree.problems.push(format!(
                 "cannot read the commits its folder had checked out: {error}"
@@ -324,6 +353,7 @@ fn sort(
             starting_commit: tree.starting_commit,
             sources,
             on_no_branch,
+            maker_unknown,
             folder: tree.folder,
             problem: (!tree.problems.is_empty()).then(|| tree.problems.join("; ")),
         });
@@ -374,7 +404,7 @@ impl Ledger<'_> {
         let counted_elsewhere = since_start - commits.len();
         if commits.is_empty()
             && in_starting_commits.is_empty()
-            && (counted_elsewhere == 0 || head.kind == HeadKind::Rest)
+            && (counted_elsewhere == 0 || !head.kind.maker_known())
         {
             return Ok(None);
         }
@@ -406,13 +436,9 @@ impl Ledger<'_> {
             let left = rev_list(self.repo, &[tip], &[starting_commit, start])?;
             let left: BTreeSet<&str> = left.iter().map(|commit| commit.id.as_str()).collect();
             let before = commits.len();
+            // One that is counted here has its place. It is not counted again for another branch.
             commits.retain(|commit| {
-                let keep = left.contains(commit.id.as_str());
-                if !keep {
-                    // Counted here, so it is not on no branch as well.
-                    self.listed.insert(commit.id.clone());
-                }
-                keep
+                left.contains(commit.id.as_str()) || !self.listed.insert(commit.id.clone())
             });
             if commits.len() < before {
                 taken.push(InStart {

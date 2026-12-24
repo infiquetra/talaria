@@ -164,13 +164,39 @@ fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
     }
 }
 
-/// Who made the commits of each source the plan puts to `purpose`, and the commits.
+/// One row or more for `commits` of an agent: who they go by, with `why` behind the name, and
+/// the commits. Those whose maker no log shows have a row of their own.
+fn rows<'a>(
+    agent: &JoinAgent,
+    name: &str,
+    why: &[&str],
+    commits: &'a [Commit],
+) -> Vec<(String, &'a [Commit])> {
+    let unknown = |commit: &Commit| agent.maker_unknown.contains(&commit.id);
+    commits
+        .chunk_by(|one, next| unknown(one) == unknown(next))
+        .map(|part| {
+            let mut why = why.to_vec();
+            if part.iter().any(unknown) {
+                why.push("maker unknown");
+            }
+            let who = if why.is_empty() {
+                format!("{name}:")
+            } else {
+                format!("{name} ({}):", why.join(", "))
+            };
+            (who, part)
+        })
+        .collect()
+}
+
+/// The rows of each source the plan puts to `purpose`.
 fn sources<'a>(
     plan: &'a JoinPlan,
     names: &[String],
     purpose: Purpose,
 ) -> Vec<(String, &'a [Commit])> {
-    let mut rows = Vec::new();
+    let mut all = Vec::new();
     for (agent, name) in plan.agents.iter().zip(names) {
         for source in agent.sources.iter().filter(|s| s.purpose == purpose) {
             let why = source
@@ -178,15 +204,10 @@ fn sources<'a>(
                 .map(|because| saved_note(agent, because));
             let place = source.branch.is_none().then_some("on no branch");
             let why: Vec<&str> = why.into_iter().chain(place).collect();
-            let who = if why.is_empty() {
-                format!("{name}:")
-            } else {
-                format!("{name} ({}):", why.join(", "))
-            };
-            rows.push((who, source.commits.as_slice()));
+            all.extend(rows(agent, name, &why, &source.commits));
         }
     }
-    rows
+    all
 }
 
 /// One line per commit: who made it, its id and its subject. A row shows up to `limit` commits
@@ -344,7 +365,11 @@ fn plan_text(plan: &JoinPlan) -> String {
         .agents
         .iter()
         .zip(&names_of)
-        .map(|(agent, name)| (format!("{name}:"), agent.on_no_branch.as_slice()))
+        .flat_map(|(agent, name)| {
+            let ended = (agent.ending != Some(CallEnding::Completed))
+                .then(|| saved_note(agent, SavedBecause::AgentDidNotComplete));
+            rows(agent, name, ended.as_slice(), &agent.on_no_branch)
+        })
         .collect();
     let on_no_branch = commit_lines(&on_no_branch, NAMES_SHOWN);
     if !on_no_branch.is_empty() {
@@ -446,6 +471,7 @@ mod tests {
                 counted_elsewhere: 0,
             }],
             on_no_branch: Vec::new(),
+            maker_unknown: Vec::new(),
             folder: FolderContents {
                 exists: true,
                 ..FolderContents::default()
