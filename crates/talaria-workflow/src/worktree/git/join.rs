@@ -58,7 +58,8 @@ pub struct FolderContents {
     pub untracked: Vec<String>,
     /// Entries Git ignores, build output aside.
     pub ignored: Vec<String>,
-    /// Folders the files in or beside them show to be build output, ignored or not.
+    /// Folders that their name and a file in or beside them mark as build output, ignored or
+    /// not. That does not prove that a tool wrote everything in them.
     pub build_output: Vec<String>,
     /// Submodules and other repositories inside the folder. No command runs in them.
     pub not_examined: Vec<String>,

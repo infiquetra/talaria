@@ -6,21 +6,30 @@
 
 **Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
 runs eight agents that switch, rename and delete branches or commit on none.
-The branches the run made for them hold 3 of their 9 commits. The other 6 are
-found only through what each folder has, or had, checked out. In the
-[test for deleted folders](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs),
-a commit on no branch is still found after its folder is gone.
+The branches the run made for them hold 3 of the 10 commits its plan lists. The
+other 7 are found only through what each folder has, or had, checked out. The
+first version of the plan took a commit it could not place for one the agent had
+dropped. A stopped rebase, or a second agent that used the same branch name, then
+hid real work in a plan that said it was complete.
 
 **Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
-repository, under `worktrees/<name>/`, until `git worktree prune`. Both can be
-read there as `worktrees/<name>/HEAD` without the folder. A reflog also holds
-commits that were only visited, so the
-[reader](../../crates/talaria-workflow/src/worktree/git/join.rs) counts a
-checkout as the agent's work only when something other than a checkout moved
-`HEAD` to it.
+repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
+Both can be read there without the folder. The
+[reader](../../crates/talaria-workflow/src/worktree/git/join.rs) relies on three
+facts about that log, which hold in Git 2.31 and 2.43:
 
-**Generalizable rule.** To find what someone did in a worktree, read its reflog
-from the main repository, and tell commits made there from commits looked at.
+- Its first line goes from an id of zeros to the starting commit. Any other first
+  line means that older entries are gone.
+- Each line starts where the one before it ended. Where it does not, entries are
+  missing or another folder moved the branch.
+- The action tells a commit made there from one that was only checked out.
+
+`git gc` removes old entries of unheld commits and joins up their neighbours, so
+that loss alone cannot be seen.
+
+**Generalizable rule.** Call work replaced only with proof, such as an amend entry
+or a listed commit with the same change. When the log cannot tell, report the gap
+and do not guess.
 
 ## 2026-12-22 — Draining a job queue is not the same as running one job
 

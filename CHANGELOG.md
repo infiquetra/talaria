@@ -12,7 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
-- Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing.
+- Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing. When Git cannot tell of all the work, the plan says that it is incomplete and why, and the command exits with 1.
 
 ## [0.9.8] - 2026-12-14
 

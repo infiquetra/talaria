@@ -27,6 +27,7 @@ commits a finished run's agents left and what their folders hold. See
           "commits": [
             {"id": "53747948bec7455646a3ead9565a18c08356f1c2", "subject": "add the parser"}
           ],
+          "in_starting_commits": [],
           "counted_elsewhere": 0
         }
       ],
@@ -37,7 +38,8 @@ commits a finished run's agents left and what their folders hold. See
         "changed": [],
         "untracked": [],
         "ignored": [],
-        "build_output": ["__pycache__/"]
+        "build_output": ["__pycache__/"],
+        "not_examined": []
       },
       "problem": null
     }
@@ -56,7 +58,7 @@ commits a finished run's agents left and what their folders hold. See
 | `commits` | How many distinct commits are to join and how many are saved. |
 | `agents` | One entry per agent with a worktree of its own, in the order they finished. Agents without a recorded end come last. |
 | `notes` | Sentences about work or agents that no entry covers. |
-| `complete` | `false` when something could not be read, so that work may be missing. The command then exits with 1. |
+| `complete` | `false` when Git cannot tell of all the work, so that some may be missing. The agents' `problem` fields and `notes` say why. The command then exits with 1. |
 
 In an agent's entry:
 
@@ -67,8 +69,8 @@ In an agent's entry:
 | `ending` | `completed`, `cut_short`, `failed`, `stopped`, `skipped` or `unfinished`. `null` when the journal does not know the agent. |
 | `starting_commit` | The commit its worktree was made from. |
 | `sources` | The branches and checkouts that hold its commits. Empty when it added none. |
-| `replaced` | Commits it made and then amended, rebased or dropped. |
-| `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. All four lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
+| `replaced` | Commits on no branch that something listed stands for: the agent amended them, or a listed commit makes the same change. |
+| `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. `not_examined` names the submodules and other repositories inside it that hold files. All lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
 | `problem` | What could not be read, or `null`. |
 
 In a source:
@@ -77,10 +79,14 @@ In a source:
 | --- | --- |
 | `use` | `join` for the work of an agent that completed, `saved` for work that is kept and not joined. |
 | `saved_because` | `agent_did_not_complete`, `uncommitted_work` or `on_no_branch`; `null` for `join`. |
-| `branch` | The branch, or `null` for commits on no branch. |
+| `branch` | A branch that holds the commits, or `null` when nothing holds them. When only a tag or a remote branch does, it is named as `tags/…` or `remotes/…`. |
 | `tip` | The newest commit. |
 | `commits` | Oldest first. Each commit of the run appears under one source only. |
-| `counted_elsewhere` | How many more commits this source has since the starting commit. They are listed under another source, or a commit that another agent started from holds them. |
+| `in_starting_commits` | Commits of this source that another agent started from and that are not listed again: one object for each such `starting_commit`, with the number of `commits` it holds. |
+| `counted_elsewhere` | How many more commits this source has that are listed under another source. |
+
+Control and formatting characters in names and subjects are written as `\u` escapes, so the
+line is safe to print. A name that is not UTF-8 is shown with replacement characters.
 
 Errors go to standard error and print no object. The [exit codes](exit-codes.md) are 0 for a
 complete plan, 1 for an incomplete plan or a run that cannot be read, and 2 for a run that is
