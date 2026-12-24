@@ -1,236 +1,488 @@
-# Shared board or planner: how several agents should share one job
+# Swarms: a coordinator, named workers and a shared board
 
-Issue #1064 asks how to build a "blackboard swarm": equal agents that split work themselves through a shared
-`board.jsonl`. This page compares that idea with a planner, workers and a judge, answers the issue's five questions
-and plans #1065.
+Issue #1064 asks how Talaria should run a swarm, so that #1065 can build it and #1066 can show it. This page settles
+that. Nothing here is built yet.
 
-## Recommendation
+## When to use Hyper and when to use a swarm
 
-Build the planner, workers and judge as a workflow on today's runner. Do not build the board.
+Talaria gets both. Hyper plans once: you approve every assignment, then the plan runs. A swarm decides as it goes: a
+coordinator hands out work, reads what comes back and chooses the next step.
 
-Take one rule from the board: **no file has two writers in a round**. The workflow checks it when the plan is made,
-so nothing has to be claimed, waited for or released while agents work. Dependent work waits for the next round, which
-starts from the joined code.
-
-| Part | What it is |
-| --- | --- |
-| Planner | One `agent()` call that returns one or more rounds of assignments, each with the files it may change |
-| File check | Assignments in one round that share a file become one assignment |
-| Workers | `parallel()` calls, each in its own worktree |
-| Join | The planned `workflow join`: merges finished branches and runs the check command |
-| Judge | One `agent()` call in the joined tree. It sees the task, the diff and the check result, repairs, and says what is still wrong. What is left goes to one repair round, then the run ends |
-
-The evidence supports "not the board, not yet" better than it supports "the planner is better": see
-[How sure this is](#how-sure-this-is).
-
-## The comparison
-
-Both designs were prototyped outside the product, as workflow scripts and a small file-based board, and run on real
-merged work. The measures and the decision rule were written down before the first run.
-
-| | Planner design | Board design |
+| | Hyper | Swarm |
 | --- | --- | --- |
-| Agents | 1 planner, 3 workers, 1 last agent | 4 equal agents, 1 last agent |
-| Sharing work | The planner assigns | One agent writes the task list; each agent claims a task and its files |
-| Files | Named in the assignment, not enforced | A claim on a file in use is refused; changes outside a claim block "done" |
-| Messages | None | Posts of up to 640 characters, plus changed names taken from the diff |
-| Same for both | One small model at low effort, tools, work rules, at most 22 steps an agent (planner 14), token limit, join script, last-step prompt | |
+| Use it when | You can list the parts, their files and their order now | The next step depends on what the last one finds |
+| For example | Five commands to add; a migration over known files | A bug with an unknown cause; a refactor that keeps uncovering callers |
+| You approve | Every assignment | The charter: goal, what done means, models, limits |
+| Changing course | Revise the plan and start a new run | The coordinator does it, inside the charter |
+| Cost | Can be estimated before it starts | Known only as a ceiling |
+| It ends | When every assignment is done | When the checks pass and the verifier accepts, or it is stuck, or the budget is gone |
 
-**Tasks.** Agents saw a repository with one commit and never saw the tests.
+If you can write the list of assignments, use Hyper. If one agent could do the job, use one agent.
 
-- *One file*: the packaging helper `tools/package/package.py`, cut to 5 parts. Everything belongs in one file. Graded
-  by the 11 tests merged with `fcf3a1fb`.
-- *Several files*: four additions to `talaria-core`, two of which change the same two files. Graded by 20 tests merged
-  with `ee386aa0`, `67fe40d6` and `f2e00f79`.
+## The charter: everything fixed before it starts
 
-**Score** is the share of hidden tests that pass, averaged over the parts of the task. "Joined" is before the last agent,
-"final" after it. Tokens include cache reads, which were 78 to 90% of them.
+```js
+const fix = await swarm({
+  charter: {
+    goal: 'Find out why the footer is drawn twice and fix it.',
+    criteria: ['The cause is named.', 'A test fails without the fix.'],
+    files: { allowed: ['crates/talaria-tui/'], off_limits: ['tests/golden/'] },
+  },
+  roles: {
+    coordinator: { tools: ['file'], ladder: [['strong', 'strong-b']] },
+    worker: { tools: ['file', 'terminal'], ladder: [['cheap', 'cheap-b'], ['strong', 'strong-b']] },
+    verifier: { tools: ['file', 'terminal'], ladder: [['strong-b', 'strong']] },
+  },
+  verifier: { checks: { quick: 'cargo test -p talaria-tui', all: 'cargo test --workspace' } },
+  budget: { tokens: 3000000, usd: 10, held_back: 0.15, at_once: 4, agents: 60, stall: 2, wait_minutes: 10 },
+});
+```
+
+- **Done** means that every check passes and the verifier accepts the written criteria. The runner runs only commands
+  that are in the charter.
+- **A ladder** is a list of steps, weakest first. A step is a list of tiers from `staffing.toml` that you consider
+  equally strong; the first is preferred and the others are fallbacks. The ladder belongs in the charter because a
+  tier in `staffing.toml` has no order, no strength and no fallback.
+- **Limits.** `at_once` counts agents working at the same time and `agents` counts sessions in total. `held_back` is
+  the share of the budget that only the verifier and the coordinator's last turn may use. Joining and running checks
+  cost no tokens.
+- **Money.** `usd` counts settled turns with a known price only
+  ([Spend and budgets](../workflows/staffing.md#spend-and-budgets)). The approval says which routes have none.
+  `tokens` and `usd` are the swarm's part of the run's budget. `talaria workflow run` refuses a swarm without a run
+  token budget, as `attempts` does; a charter file sets it.
+
+`/swarm` and `talaria workflow run` take the same thing as a `.charter.json` file, with the model, provider and effort
+of every tier written out. It is hashed and approved like a Hyper plan. Nobody, the coordinator included, can use a
+route that is not in it, and editing `staffing.toml` later changes nothing. A route that the catalogue does not offer
+stops the start (exit 2) before any token is spent.
+
+## How it works
+
+| Member | What it does |
+| --- | --- |
+| Coordinator | Cuts work into pieces, gives each a worker and files, reads results, changes the plan, decides when to stop. It may read the code, but its own changes are never joined |
+| Workers | Named by the coordinator, for example `@parser`. One piece at a time |
+| Verifier | Checks the joined code. It never sees what workers say about their work |
+| Runner | Not a model. It enforces the rules, joins branches, runs checks and writes the board |
+
+1. The coordinator gets the goal and the board, and replies with pieces, a short plan and its open questions.
+2. The runner starts each piece as an ordinary `agent()` call with a new session. The brief says what the worker owns,
+   what done means, why the piece exists and what other pieces found.
+3. When a worker ends, the runner records what it changed, joins it and runs its checks. Then it wakes the
+   coordinator. One coordinator turn runs at a time; results that arrive meanwhile wait for the next.
+4. When the coordinator says the work is done, the verifier decides whether it is.
+
+**An idle member costs nothing**, because it has no session. The price: a worker does not remember its last piece, so
+its brief repeats what it reported. Members also post only when a turn ends.
+
+**The coordinator assigns; nobody claims.** #1064 asks for bidding. This design drops that and keeps the board:
+
+- **Our runs.** Equal agents spent 36 to 61% of their time waiting on one task and 85% on the other. One claimed two
+  of four parts within three seconds, hit its step cap and kept both. Another never got a task.
+- **Cursor** tried equals with a shared file and locks. Twenty agents fell to the throughput of two or three, and
+  avoided the hard work. Planners that hand out tasks replaced them
+  ([Scaling long-running autonomous coding](https://cursor.com/blog/scaling-agents)). It publishes no data.
+- **Google's `/swarm`** has a coordinator that gives each named worker its files. Its documentation has no claims or
+  bids ([Swarm](https://www.antigravity.google/docs/swarm)).
+
+Bidding helps when workers know better than the coordinator what suits them. Here a worker starts with an empty
+session, so it knows nothing that the coordinator cannot read on the board.
+
+### One writer per file
+
+- A piece lists the files it may write, or folders ending in `/`, inside `files.allowed`. No globs: whether two globs
+  overlap can depend on files that do not exist yet.
+- Reading is free. A piece that writes nothing is an investigation, and its changes are never joined.
+- Two running pieces never share a file. The second waits until the first is joined or set aside, then starts from the
+  joined code. A worker never holds or releases a file, so nothing deadlocks and a failed worker cannot keep one.
+- A shared file such as `Cargo.toml` or a `mod.rs` is a piece of its own: first, or last if several workers need a
+  line in it. Whatever a worker could not finish goes in `not_done`, and a swarm with anything left there is not done.
+- **A change outside the list**, or to an `off_limits` path, is kept on the worker's branch and not joined. The
+  coordinator either gives the piece those files, once they are free, or hands the work out again.
+
+### Moving up: the model is not good enough
+
+1. The runner joins a piece and runs the checks named for it. If they fail, it confirms that this piece is the cause,
+   as the join engine does, and sends the piece back with the command, the exit code and the end of the log.
+2. After a second failure the piece moves up one step. The worktree stays; the findings go along. A turn that a usage
+   limit ended does not count as a failure.
+3. After two failures at the top, the coordinator must split the piece or ask you. It cannot hand out the same piece
+   again. A piece that replaces another starts no higher than that one had reached.
+
+A conflict is not a failure of the model, so it does not count. The coordinator may start a hard piece higher; its
+reason is recorded. If the stall count runs out, its replanning turn moves up its own ladder.
+
+**Investigations have no check to fail.** For them the rule is: if a question is still open after two answers at one
+step, the next answer comes from one step higher. This is the one place where the coordinator's judgment counts, and
+the board says so.
+
+### Moving sideways: a usage limit
+
+A limit says nothing about quality, so it never changes the step.
+
+1. Before every turn the runner looks for an open route of the step, in order. If the preferred one opens again within
+   `wait_minutes`, it waits. The 60-second pause after one rate-limit error is such a wait. An unknown reset time or
+   an account without credit is not.
+2. Otherwise it takes the next open fallback of the same step.
+3. If none is open, that piece pauses, the others go on, and it shows as needing you. It continues by itself when a
+   route opens. You can also stop it or move it to another step. It never drops to a weaker step by itself.
+
+For the verifier the runner prefers a route whose model did not write any of the joined work.
+
+Today a limited provider's calls wait for as long as it takes and are retried once on the same route. A swarm turn
+that is still queued there, or fails on a limit that will not clear in time, is given back instead, so that step 1 can
+choose again. Ordinary scripts keep today's behaviour.
+
+### Same worktree, new session
+
+Hermes can change the model and effort of a live session; `/model` and `/effort` do it with `config.set`. A swarm does
+not use that. Every try is a new session in the piece's worktree, for three reasons:
+
+- the runner's journal ties a call to one launch, and has no record for a change in the middle;
+- a new model would have to read the whole old conversation again, without a cache and perhaps with a smaller window;
+- Talaria already continues this way when an agent runs out of context: new session, same folder, and a note that says
+  so.
+
+The brief names the newest joined commit, so that the worker can merge it first. Worktrees are named after a call
+today, so a piece needs a name of its own for one. The folder provider accepts that unchanged, but it refuses a folder
+where the agent left another branch checked out; the next try then gets a new folder at that agent's last commit.
+Raising only the effort inside a session may be worth adding later.
+
+### Notes between members
+
+- **Interface changes.** A worker may name signatures it changed, as `was` and `now`. The runner keeps an item only if
+  the diff removes the one and adds the other, and posts at most 640 bytes (about 160 tokens). Each worker sees a note
+  once, in its next brief. *NP-Bench* found late warnings no better than none, so the real safeguard is the check on
+  joined code.
+- **Mentions.** A mention of a working member waits for its next brief. A mention of an idle worker wakes it for one
+  answer, without write access. An answer cannot mention anyone.
+
+### When it gets stuck
+
+A coordinator turn made progress if one of its pieces landed, turned a failing check into a passing one, or closed a
+question for the first time. When all its pieces have ended without that, the stall count goes up by one. Progress
+sets it back to zero. Above the limit (`stall`, 2 unless you change it) there is one replanning turn, which must
+choose something else. If the count runs out again, the swarm asks you.
+
+You answer a question from a swarm like a parked call, with Alt+A or `talaria workflow resolve`: `rerun` allows
+another try, `fail` ends the swarm with what it has (exit 5), `abort` stops the run (exit 3). Waiting costs nothing
+and has no time limit. Reaching `agents` asks too, but going on needs a higher number, which you approve. With
+`--on-unknown fail` the swarm ends instead of asking.
+
+When the swarm has used its own `tokens` or `usd`, no new turn starts and `swarm()` returns what it has, so that a
+later phase can still run. The run's token budget stops everything with exit 4, as today.
+
+### What you can do while it runs
+
+| Action | Effect |
+| --- | --- |
+| Leave a note for the coordinator, a worker or everyone | Read at the start of the next turn. It never interrupts one |
+| Stop a piece | Its turn is stopped, its work is kept, and the coordinator is told that you stopped it |
+| Move a piece to another step of its ladder | Counts from its next turn. Asks first, because Talaria has no key that spends money |
+| Raise the tokens, the money or `agents`, or add a route | A new charter revision, approved like the first |
+
+## The board
+
+`board.jsonl` in the run folder holds what members and people need to see: one JSON object a line. Only the runner
+writes it. Each line has `v`, `n` (line number), `swarm`, `after` (the journal delivery that caused it), `by`
+(`runner`, `you` or a member) and `type`. The time of a line is the time of that journal delivery.
+
+| `type` | Other fields | Name in #1064 |
+| --- | --- | --- |
+| `opened` | `charter`, `revision`, `base` commit | |
+| `planned` | `turn`, `plan`, `questions` (id, text, open or closed), `replan` | `ProgressTick` |
+| `piece` | `piece`, `title`, `why`, `from` (piece, question or goal), `needs` (pieces whose results it gets), `brief`, `done_when`, `checks`, `writes`, `step` | `TaskAnnounced`, `LeaseAwarded` |
+| `started` | `piece`, `worker`, `try`, `call` (the journal key), `base` commit | |
+| `route` | `piece` or `role`, `from`, `to` (step, model, provider, effort), `kind` (start, up, sideways, you), `reason` | |
+| `result` | `piece`, `outcome`, `summary`, `commits`, `changed`, `outside`, `not_done`, `saved_branch` | |
+| `released` | `piece`, `writes`, `reason` | `LeaseReleased` |
+| `joined` | `pieces`, `commit`, `set_aside` (piece, reason, files) | |
+| `checked` | `pieces`, `commit`, `tree`, `command`, `exit_code`, `log` | `VerifierVerdict` |
+| `verdict` | `commit`, `accepted`, `criteria` (text, met, why), `problems` (file, text), `test_files_changed` | `VerifierVerdict` |
+| `interface` | `piece`, `commit`, `items` (file, was, now), `left_out` | `InterfaceBulletin` |
+| `mention` | `to`, `piece`, `text` | `MentionPosted` |
+| `you` | `action` (note, stop, step, charter), `to`, `text` | `SteerNoteQueued` |
+| `asked`, `answered` | `key`, `cause` (stalled, top step, no route, `agents`), `answer` | `ProgressTick` |
+| `closed` | `outcome`, `reason`, `commit`, `branch`, `not_done` | |
+
+`BidSubmitted` has no record, because nobody bids.
+
+## Resume
+
+**`journal.jsonl` alone decides the order. `board.jsonl` is written from it and is never read to decide anything.**
+
+1. The swarm's rules are one pure function: the state so far and one delivery go in, the next actions come out. It
+   reads no clock, file, catalogue or live budget.
+2. Whatever the runner finds out itself is a delivery too, with the sequence number that agent results already share.
+   Two new journal lines carry it: `host_started` and `host_finished`. They cover the start commit, the route that was
+   open, changed files, a join, a check, an answer or action of yours, and the budget share running out.
+3. After a kill, recorded deliveries go back in the same order. The same actions come out with the same briefs, so
+   every finished turn is found in the journal and none is paid for twice. Unfinished turns are reattached as today;
+   an unfinished host step runs again.
+4. The board is computed again and compared. A torn last line is cut and missing lines are added. If a complete line
+   differs, the run stops. Deleting the board and resuming must give the same bytes; that is a test.
+
+How a change of model replays:
+
+| What happens | What the journal holds | After a resume |
+| --- | --- | --- |
+| The runner picks a route | `host_finished` with the route and the reason | The same route. The catalogue is not asked again |
+| The turn runs | An ordinary call that names its model, provider and effort | Found by its key |
+| A limit ends the turn | The failed call, then a new `host_finished` with the fallback | The failure is delivered again, then the same fallback |
+| A piece moves up | Nothing of its own. Two failed checks are in the journal, and the rule follows from them | The rule gives the same step |
+
+So "limits never change the resolved launch or its journal key" stays true: a fallback is a new call with its own
+launch.
+
+**Journal version 2 is not needed, and by #1064's own rule neither is an ADR.** Lines stay `"v":1`. `agent_refused`
+and `call_report_restart_requested` were added in the same way after journals had shipped. A run without a swarm
+writes the same bytes as before. An older Talaria refuses a journal with a swarm in it and reads every other one.
+
+Two things differ from other scripts, because one changed answer changes everything after it:
+
+- **A failed turn stays failed.** Today a resume runs failed calls again. Here the coordinator has already seen the
+  failure and moved on, so it is delivered as it was. Restart requests for one swarm turn are refused.
+- **A brief that no longer matches the recorded one stops the resume**, for example after an upgrade that words briefs
+  differently. It never silently pays again. The joined branch is kept, and a new swarm can start from it.
+
+## Joining and the verdict
+
+The planned `talaria workflow join` merges branches in finish order, sets conflicts aside, runs a check, searches for
+the branch that broke it and keeps a ledger. Hyper and the swarm use the same library:
+
+- **Swarm:** one join at a time, taking every branch that is waiting. The next piece starts from the result. It works
+  on its own branch and never touches your checkout, pushes or merges.
+- **Hyper:** join the prerequisites before a dependent assignment starts, and everything at the end. Today a dependent
+  gets only the text of earlier replies, and every worktree starts at the checkout's committed `HEAD`. That change is
+  not part of #1065.
+
+The library therefore has to accept a start commit and a list of commits, not only a finished run, and let a runner
+that already holds the run's lock call it.
+
+The runner runs the checks as part of verifying, so an exit code is a fact and not something an agent reports. When
+the coordinator says the work is done, all checks run, and the verifier gets a worktree at that commit, the charter,
+the diff and the output. It may run more commands. It does not get workers' summaries or the plan.
+
+- It cannot accept a failed check. It can reject a passing one, with files and reasons, and the coordinator hands out
+  the fixes.
+- Changes to `off_limits` paths never land, so the tests that judge the work stay as they were. Other changed test
+  files are listed.
+- An unfinished part, including a "known limit", means not done.
+- Only an accepted commit gives exit 0. Otherwise the run ends with exit 5, the branch and the list of what is
+  missing. A failed worker whose piece was finished by another does not count against it.
+
+This rests on work that could not be opened: `infiquetra-sdlc#236` and `infiquetra-agent-plugins#444` and `#445`. The
+fields of `outcome-receipt.v1` are known here only from #1064. `checked` and `verdict` carry what #1064 lists. Compare
+the names before promising compatibility.
+
+## The screen for #1066
+
+The map shows **pieces of work, not agents**, because one worker can do several and a piece can pass between workers.
+It starts with the goal and grows. Each card shows its title, its state and the model and effort now.
+
+| View | Shows | Comes from |
+| --- | --- | --- |
+| Map | Pieces under the piece, question or goal they came from; other pieces they need, as reference cards | `piece`, `result`, `joined` |
+| Piece | Assignment, who added it, when and why, files, results it got and gave, checks, every route with its reason, spend, its posts | Lines naming the piece; the brief and the spend by `call` from the journal |
+| Team | Members, state, current piece, route, spend | `started`, `route`, `result` |
+| Board | Every line, with a filter | `board.jsonl` |
+| Checks | Commands, exit codes, logs, verdicts | `checked`, `verdict` |
+
+Opening a member's session is the existing step from a workflow agent to its session, by `call`. Stepping back needs
+nothing extra: the state at any earlier point is the first *n* lines of the board, and each `planned` line starts a
+round.
+
+What the current widgets give:
+
+| Widget | Free | Missing |
+| --- | --- | --- |
+| `workflow_view/map.rs` | Layout, cards, connectors, scrolling around the selection and mouse hits for any key type and any tree | Moving up and down works only for workflow nodes; one parent per card |
+| `hivecode_plan/graph.rs` in both crates | Reference cards for a second parent, folding, the split into map and details | Private to Hyper and built from a `HivecodePlan`; both need a general row |
+| `picker_frame` | The searchable model list with details, for the ladder editor | Ordered steps and fallbacks |
+| The Hyper planner | Approval of a saved SHA-256 revision, effort choices per route, price estimates | A ceiling instead of a total |
+
+## What the comparison did and did not test
+
+Two prototypes ran on two pieces of merged Talaria work, graded by hidden tests. One planned once and ran (**Hyper's
+shape**). In the other, four equal agents claimed work and files on a board.
+
+**It did not test the swarm on this page.** No run had a coordinator that came back after a result, and every task
+listed its parts at the start, which is Hyper's home ground. It says nothing for or against a coordinator-led swarm,
+or about work whose parts are found on the way.
 
 | Task | Design | Runs | Joined | Final | Tokens, millions | Minutes | Branches set aside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| One file | Planner | 3 | 0.20, 0.27, 0.20 | 0.73, 0.73, 0.73 | 0.9 | 3.6 | 6 of 9 |
-| One file | Board | 3 | 0.93, 0.73, 0.73 | 0.93, 0.73, 0.73 | 2.5 | 8.7 | 0 of 12 |
-| One file | Planner, one writer per file | 2 | 0.73, 0.73 | 0.73, 0.73 | 1.3 | 5.1 | 0 of 6 |
-| Several files | Planner | 1 | 0.00 | 0.97 | 3.8 | 7.2 | 0 of 3 |
-| Several files | Board | 1 | 0.00 | 0.00 | 3.0 | 25.8 | 0 of 3 |
+| One file, 5 parts | Plan once | 3 | 0.20, 0.27, 0.20 | 0.73, 0.73, 0.73 | 0.9 | 3.6 | 6 of 9 |
+| One file, 5 parts | Equals with claims | 3 | 0.93, 0.73, 0.73 | 0.93, 0.73, 0.73 | 2.5 | 8.7 | 0 of 12 |
+| One file, 5 parts | Plan once, one writer per file (added later) | 2 | 0.73, 0.73 | 0.73, 0.73 | 1.3 | 5.1 | 0 of 6 |
+| Several files, 4 parts | Plan once | 1 | 0.00 | 0.97 | 3.8 | 7.2 | 0 of 3 |
+| Several files, 4 parts | Equals with claims | 1 | 0.00 | 0.00 | 3.0 | 25.8 | 0 of 3 |
 
-The third row was added after three scores were seen. It explains the result and did not decide it.
+The score is the share of hidden tests that pass, before and after a last repairing agent. Tokens include cache reads
+(78 to 90%). All agents were one small model at low effort with a cap of 22 steps. The hidden tests came with
+`fcf3a1fb`, `ee386aa0`, `67fe40d6` and `f2e00f79`.
 
-One hidden assertion on the one-file task checks a constant whose name the agents were never told, so passing it was
-luck. Without it the final scores are: planner 0.73, 0.93, 0.93; board 0.93 three times; planner with one writer per
-file 0.93 twice. The board's lead stays 0.07. This correction was also made after seeing scores.
+- **Quality: no difference shown** (p = 1.0). One hidden assertion needs a constant whose name agents were never told.
+  Without it the one-file finals are 0.73, 0.93, 0.93 against 0.93 three times, and 0.93 twice for the third row.
+- **One writer per file worked.** The planner gave one file to three workers in all three runs, and two of three
+  branches conflicted each time. Told the rule, it complied and nothing conflicted. The swarm keeps this.
+- **The several-files runs show what can happen, not how often.** Neither compiled after joining, because the
+  prototype also merged what a cut-off agent had left uncommitted. Without that they score 0.47 (plan once) and 0.25
+  (equals).
 
-What happened in the runs:
-
-- **The planner gave one file to three workers, three times out of three**, and listed the file in all three
-  assignments. Two of the three branches then conflicted, and the last agent rebuilt their work. Told that a file has one
-  writer, the planner complied both times and nothing conflicted.
-- **The board avoided conflicts by letting one agent work.** Refused claims meant that one agent wrote
-  `package.py` while the others waited, wrote tests or made small fixes later. Agents spent 36%, 54% and 61% of their
-  time waiting for news.
-- **A claim outlived its agent.** On the several-files task one agent claimed two of the four parts within three seconds
-  and was stopped at its step cap with both still claimed. One agent never got a task, another was blocked on the claimed
-  files, and 85% of agent time was waiting.
-- **Unfinished work broke both several-files runs.** The prototype join also merged what a cut-off agent had left
-  uncommitted, and the result did not compile. The planner's last agent repaired it and the board's did not. The planned
-  `workflow join` keeps such work apart. Without it the joined trees score 0.47 (planner) and 0.25 (board, where one
-  agent of four had committed anything). So 0.97 against 0.00 depends largely on the last agent: this pair shows what
-  can happen, not how often.
-- **No finished branches merged cleanly and then broke together**, so these runs say nothing about silent interference.
-
-### How sure this is
-
-The rule set beforehand: choose the board only if it scores at least 0.10 higher (p < 0.10) for at most 1.5 times the
-tokens, or about the same for at most 0.75 times. It did neither. Averaged over the two tasks the board scored 0.45 lower
-(p = 1.0), and 0.07 higher on the one-file task for 2.9 times the tokens. **The runs do not separate the two on
-quality**, so the simpler design wins the tie, as agreed beforehand. The rule also said to keep the part of the board
-that made conflicts rarer, which is the file rule.
-
-- Fairly sure: a board is not worth building now. It cost more on the one-file task in every run, it needs new durable
-  state, and its one clear benefit comes from a rule the planner can follow.
-- Not sure: that the planner gives better work. Eight counted runs, one small model, five agents and a cap of 22 steps
-  cannot show that. The several-files task ran once for each design.
-- The set-up changed after calibration, and earlier runs were discarded: tasks were cut down, all agents got step
-  advice and a cap, and a fault in the board that favoured the planner was fixed.
-
-## Where the issue's assumptions do not hold
-
-All seven papers exist. Several do not say what the issue takes from them.
+### What the papers say
 
 | Issue #1064 says | What the source says |
 | --- | --- |
-| *NP-Bench* shows disjoint scopes remove conflicts among 2 to 32 workers | The 2 to 32 range is a scripted simulation on one file; live runs stop at 8 agents. The paper tests an up-front **planner** that assigns scopes, not agents that claim them ([2610.07261](https://arxiv.org/abs/2610.07261)) |
-| *STALE*: 97% of cleanly merging parallel edits interfere silently | 105 of 108 on 36 constructed cases. On 834 runs over 417 real pull request pairs, one interfered. The authors say the constructed rates "do not estimate how often these problems occur in practice" ([2609.25396](https://arxiv.org/abs/2609.25396)) |
-| A 130-token bulletin recovers 82% | That message was generated from the scripted change, so it was complete and correct. Whether agents can write one is left open there |
-| Papers prove an execution-backed verifier beats majority vote by 8.4 to 11 points | The winner is one model chosen on labelled data, judging logs for prompt injection. The 8.4 interval includes zero. No code was run ([2612.11523](https://arxiv.org/abs/2612.11523), [2606.29270](https://arxiv.org/abs/2606.29270)) |
-| Central checks cut error growth from 17.2x to 4.4x | Correct, and it favours a central coordinator. On SWE-bench Verified every multi-agent set-up scored below one agent ([2512.08296](https://arxiv.org/abs/2512.08296)) |
-| *Magentic-One* and *MAST* support a stall counter of 2 | *Magentic-One* used 2, in a system led by an orchestrator. *MAST* is a list of failure types and has no such counter ([2411.04468](https://arxiv.org/abs/2411.04468), [2503.13657](https://arxiv.org/abs/2503.13657)) |
+| Central checks cut error growth from 17.2x to 4.4x | Correct (7.8x for decentralized). The gain depends on the work. Against one agent, central coordination scored +80.8% on Finance Agent (decentralized +74.5%), -3.1% on SWE-bench Verified (decentralized -5.4%) and -19.2% on Terminal-Bench. The last two used 20 tasks each ([2512.08296](https://arxiv.org/abs/2512.08296)) |
+| *NP-Bench* shows disjoint scopes remove conflicts among 2 to 32 workers | The 2 to 32 range is a scripted simulation; live runs stop at 8. An up-front planner assigned the scopes ([2610.07261](https://arxiv.org/abs/2610.07261)) |
+| *STALE*: 97% of cleanly merging parallel edits interfere silently; a 130-token bulletin recovers 82% | 105 of 108 constructed cases. Of 834 runs on real pull requests, one interfered. The bulletin was generated from the scripted change, so it was complete and correct ([2609.25396](https://arxiv.org/abs/2609.25396)) |
+| An execution-backed verifier beats majority vote by 8.4 to 11 points | One calibrated judge, reading logs for prompt injection. The 8.4 interval includes zero and no code was run ([2612.11523](https://arxiv.org/abs/2612.11523), [2606.29270](https://arxiv.org/abs/2606.29270)) |
+| *Magentic-One* and *MAST* support a stall counter of 2 | *Magentic-One* does, in a system led by an orchestrator. *MAST* lists failure types and has no counter ([2411.04468](https://arxiv.org/abs/2411.04468), [2503.13657](https://arxiv.org/abs/2503.13657)) |
 
-Cursor reports the same direction from practice: equal agents with a shared file and locks slowed twenty agents to the
-throughput of two or three, and planners, workers and a judge replaced them
-([Scaling long-running autonomous coding](https://cursor.com/blog/scaling-agents)). It publishes no data. It also
-dropped a separate integrator agent as a bottleneck, which is why the join here is a command.
+So a swarm on code is a bet on work that cannot be planned; no source here proves it. Google itself offers `/swarm`
+for tasks that divide cleanly.
 
-Two repository facts also differ from the issue. `-saved` branches exist only for agents that ended badly
-([Worktrees](../workflows/worktrees.md)). A merged multi-session transcript is a recorded non-goal of the old v0.2
-client, not an item in "What Talaria will not build".
+## Answers to the five questions
 
-## The five questions
+1. **Where the board lives.** `board.jsonl` beside `journal.jsonl`, written from it.
 
-### 1. Where the board lives, and outside agents
+   | | `board.jsonl` written from the journal (chosen) | Hermes `groups.*` rooms | Rooms as a read-only copy |
+   | --- | --- | --- | --- |
+   | Survives a kill | Yes, rebuilt from the journal | Kept by Hermes, outside the run | As the board |
+   | Knows files and commits | Yes | No: messages between profiles | No |
+   | One order of events | Yes | No, a second one | Yes |
 
-No board file. `journal.jsonl` stays the only record of a run. The planned join keeps its own ledger.
+   Outside `[[acp.agents]]` seats come later. The runner starts Hermes sessions only, and an outside agent's
+   permission requests wait for a person. A worker needs only a folder, a brief and a commit, so a seat can become
+   another route.
+2. **Files.** [Files and folders](#one-writer-per-file), given by the coordinator and checked by the runner.
+3. **Bulletins.** Both sources: the worker names the change and the diff proves it
+   ([Notes between members](#notes-between-members)).
+4. **Resume, stalls, parking.** [Resume](#resume) and [When it gets stuck](#when-it-gets-stuck). A rejected finish
+   counts towards the stall limit unless something landed since the last turn.
+5. **Verdict and skill.** [Joining and the verdict](#joining-and-the-verdict). The `verify` skill for this repository
+   (`.agents/skills/verify/SKILL.md`, linked from `.claude/skills/verify`) is half a page: run `tools/prepush.sh`; for
+   a document change `sh tools/release/doc-scan.sh` and `cargo test --locked -p talaria-cli --test docs`; for a
+   visible change use the `tui-test` skill; then report each command, its exit code, the commit, and which changed
+   files are tests or gates. It adds no receipt format, because ADR-0012 rules out "per-release receipt schemas".
 
-| | `board.jsonl` in the run folder | Hermes `groups.*` rooms | Room as a read-only copy | Journal, plan and Git (chosen) |
-| --- | --- | --- | --- | --- |
-| Survives a kill | Needs its own replay beside the journal | Hermes keeps it, outside the run | As the board | Yes, today |
-| Knows files and commits | If built | No: messages between profiles | No | Yes |
-| New durable format | Yes | No | Yes | One record, for `join()` |
-| Needs a newer Hermes | No | No, v1.0.0 has 23 `groups` methods | No | No |
+## #1065 as pull requests
 
-Each fact the issue wants on a board already has a home:
+In build order. Tests are written first; names from #1065 are kept so that its acceptance commands still work. A
+setting whose pull request has not landed is refused by name, never ignored. None of them touches `app.rs`. Today's
+workflow view already shows swarm turns as ordinary agents. Paths without a crate are in
+`crates/talaria-workflow/src`.
 
-| Issue's event | Where it lives instead |
+**1. A swarm that investigates.** Coordinator, named workers, board and resume. One route per role, and nothing is
+joined.
+- Settings: `goal`, `criteria`, `roles` with one step, `at_once`. The run's own token budget is the limit.
+- Files: new `swarm/{mod,charter,state,brief,board}.rs`; `engine/{prelude.js,types.rs,runtime.rs}`,
+  `journal/replay.rs`, `runner/execute.rs`, `script_check.rs`, `lib.rs`; an `--answers <file>` option for
+  `examples/journal_resume.rs`; `docs/workflows/{swarms,script-api,journal}.md`.
+- Tests: `prelude_validates_swarm_charter_roles_budget_and_verifier_options`,
+  `an_unknown_role_route_stops_before_any_session`, `the_same_deliveries_give_the_same_actions`,
+  `an_idle_worker_starts_no_session`, `a_failed_worker_is_replayed_as_failed`,
+  `a_deleted_or_torn_board_is_rebuilt_byte_for_byte`, `a_script_without_a_swarm_writes_the_same_journal`,
+  `a_replaced_worker_does_not_make_the_run_exit_5`, and in `talaria-cli`
+  `detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically`.
+- You can run: a small swarm on the fake gateway, kill it and resume it, with no key and no tokens. Then the same
+  script on a real gateway, to look for the cause of a bug.
+
+  ```sh
+  cargo run -p talaria-workflow --features mock,fake-gateway --example journal_resume -- run \
+    --runs ./runs --gateway-state ./gateway.json --script swarm.js --answers answers.json
+  ```
+
+**2. The charter file.** `.charter.json`, checked, hashed and approved like a `.plan.json`, with every route written
+out.
+- Files: `swarm/charter.rs`; `talaria-cli/src/workflow.rs`; `docs/workflows/swarms.md`.
+- Tests: `an_edited_charter_needs_a_new_approval`, `a_charter_names_every_route_in_full`,
+  `editing_staffing_after_approval_changes_no_route`.
+- You can run: `talaria workflow check fix.charter.json`, then `talaria workflow run` with the revision it prints.
+
+**3. Stop and ask.** Stall count, replanning, questions to you. First use of `host_started` and `host_finished`.
+- Settings: `stall`, `agents`, `tokens`, `usd`, `held_back`.
+- Files: `swarm/state.rs`; `engine/{types,runtime}.rs`; `journal/{record,replay}.rs`; `runner/{execute,runs}.rs`;
+  `docs/workflows/runner.md`.
+- Tests: `progress_ledger_stall_counter_triggers_replan_at_two_and_parks_on_repeat`,
+  `budget_ceiling_stops_active_swarm_seats_and_exits_code_4`, `the_held_back_share_is_left_for_the_verifier`,
+  `an_open_question_is_asked_once_across_a_resume`.
+- You can run: a swarm that goes in circles, and answer it with `resolve`, in the same example or in `talaria
+  workflow`.
+
+**4. Fallbacks.** Several routes in a step, waiting, pausing a piece.
+- Settings: fallbacks inside a step, `wait_minutes`.
+- Files: new `swarm/route.rs`; `schedule/scheduler.rs`; `runner/{control,execute}.rs`; `docs/workflows/staffing.md`.
+- Tests: `a_near_reset_waits_and_a_far_one_uses_the_fallback`,
+  `a_queued_turn_is_given_back_when_its_provider_is_limited`,
+  `no_open_route_pauses_one_piece_and_lets_the_others_go_on`, `a_limit_never_lowers_the_step`,
+  `a_resume_uses_the_recorded_route_without_reading_the_catalogue`.
+- You can run: the `workflow-mock` build with a catalogue that marks one provider as limited, and see the piece run on
+  the fallback.
+
+**5. One writer per file.** Also a worktree that belongs to the piece.
+- Settings: `files`.
+- Files: new `swarm/files.rs`, `worktree/git/changed.rs`; `worktree.rs` (saved branches named after a piece);
+  `swarm/{state,brief}.rs`; `runner/execute.rs`.
+- Tests: `disjoint_write_globs_admit_concurrently_while_overlapping_globs_queue_or_reject`,
+  `post_turn_diff_outside_awarded_lease_creates_git_rescue_branch_and_rejects_merge`,
+  `a_failed_worker_frees_its_files`, `a_second_try_finds_the_first_ones_files`.
+- You can run: a swarm that writes code on separate branches, then join them by hand with `talaria workflow join`.
+
+**6. Join, check, move up.** Needs the `workflow join` pull requests for the check, the restart and the search.
+- Settings: `checks`, more than one step in a ladder.
+- Files: new `swarm/land.rs`; `join/`; `worktree/git.rs` (start from a named commit); `swarm/state.rs`.
+- Tests: `a_worker_starts_from_work_that_has_landed`, `two_failed_checks_move_a_piece_up_one_step`,
+  `a_conflict_or_a_flaky_check_moves_nothing_up`, `at_the_top_a_piece_is_split_or_you_are_asked`,
+  `a_kill_during_a_join_lands_the_same_commit_once`.
+- You can run: a swarm that ends with one branch on which your checks pass.
+
+**7. The verifier.**
+- Files: new `swarm/verifier.rs`; `swarm/{state,brief,route}.rs`.
+- Tests: `verifier_gate_blinds_worker_spin_rejects_rubric_tampering_and_requires_command_receipt`,
+  `a_failed_check_cannot_be_accepted`, `an_unfinished_part_means_not_done`,
+  `the_verifier_prefers_a_model_that_wrote_nothing`.
+- You can run: a real job that exits 0 only for an accepted commit.
+
+**8. You and the notes.** Notes, stopping a piece, changing its step, raising the ceiling, mentions, interface
+changes, and a board reader for #1066.
+- Files: new `swarm/notes.rs`; `swarm/board.rs`; `runner/control.rs`; `schedule/scheduler.rs`; `progress/live.rs`;
+  `talaria-cli/src/workflow.rs`.
+- Tests: `steer_note_persists_to_board_jsonl_and_delivers_at_next_turn_boundary`,
+  `interface_bulletin_ablation_delivers_delta_once_per_peer_cursor_under_160_tokens`,
+  `a_mention_wakes_an_idle_worker_once_without_write_access`, `a_higher_ceiling_needs_a_new_approval`,
+  `the_board_reader_continues_from_a_byte_offset`.
+- You can run: `talaria workflow note <run> "look at the resize path"`, and watch the next turn use it.
+
+1 can start now. 2 and 3 follow it in either order. 4, 5 and 8 need 3, 6 needs 4 and 5, and 7 needs 6. The `verify`
+skill is a pull request of its own, because #1065 may not edit `.agents/skills`.
+
+## What the issues would have to change
+
+| #1065 says | Why it cannot work, or no longer fits | Change to |
+| --- | --- | --- |
+| Resume "with zero duplicate admissions" | Failed calls run again on every resume today | Failures are replayed as failures |
+| Resume folds `journal.jsonl` and `board.jsonl` | Two files cannot be written in one step, so after a kill they can disagree | The board is written from the journal |
+| `NeedsOperator` for a stall | It belongs to one call whose outcome is unknown | A question is a journaled step of its own, answered the same way |
+| Leases, then merging | Every worktree starts at the committed `HEAD`, so later work would not see earlier work | Start from the joined commit |
+| `globset` leases, bidding | See [One writer per file](#one-writer-per-file) and [How it works](#how-it-works) | Files and folders, assigned |
+| Exit 5 for a rejected verdict | Any failed agent gives exit 5 today, so a swarm that recovers would get it too | The swarm's own outcome decides |
+| `swarm({ charter, roles, budget, verifier })` without their contents | The owner wants ladders, fallbacks, limits and checks approved up front | The four options as shown in [The charter](#the-charter-everything-fixed-before-it-starts) |
+| 17 files in one change, `scheduler.rs` not among them | It cannot be tried until all of it exists, and limits are handled in the scheduler | Eight pull requests |
+
+| #1066 says | Change to |
 | --- | --- |
-| `TaskAnnounced`, `LeaseAwarded` | The planner's result in the journal: assignments and their files |
-| `BidSubmitted`, `LeaseReleased`, `MentionPosted` | Not needed: nothing is claimed, and workers do not message each other |
-| `InterfaceBulletin` | The commit. The next round starts from it |
-| `ProgressTick`, `VerifierVerdict` | The join ledger: commits landed, command, exit code, tree |
-| `SteerNoteQueued` | Not built. The workflow view can already steer a running agent |
-
-Outside `[[acp.agents]]` seats do not take part yet. The runner starts Hermes sessions only, and an outside agent's
-permission requests wait for a person. A seat could later be one more way to run a worker, because a worker needs only
-a folder, a prompt and a commit.
-
-### 2. File rules
-
-- An assignment lists files, or folders ending in `/`, relative to the repository. No globs: whether two globs overlap
-  depends on files that do not exist yet.
-- The list is for writing. Everyone may read everything.
-- Two lists that share a file, or a folder that holds one, become one assignment. If that leaves too little to do side
-  by side, the plan has fewer workers. This is decided before anyone starts, so there is no waiting and no deadlock.
-- Files that several assignments need before they can compile (`Cargo.toml`, `mod.rs`) are changed in a first round of
-  their own. Files that only record the change (the journals, the changelog, a test that counts something) belong to
-  the judge. In a replay of 32 real pull requests, 40% of the independent ones were refused only because all of them
-  wrote to the same journal files.
-- The join compares each branch with its list. A change outside it is reported to the judge and the owner, not thrown
-  away and not refused: a missed file in the plan is the planner's mistake.
-
-### 3. Interface bulletins
-
-Do not build them. Workers in one round do not depend on each other, and the next round starts from joined code, which
-says more than a summary of it. The prototype posted the changed names from `git show --unified=0` when a task was
-finished. That costs no tokens to write, but it can only arrive after the edit, and *NP-Bench* found late warnings no
-better than none. If a bulletin is ever needed, the runner should take it from the diff; an agent's own summary is a
-claim.
-
-### 4. Resume, stalls and asking the owner
-
-- **Resume** needs one new thing, a `join()` that is journaled by tree and command. The planner, workers and judge are
-  ordinary `agent()` calls. A resumed runner returns finished ones from the journal in the order they finished, so a
-  script that decides only from results takes the same path. The rounds come from the plan and never from
-  `budget.remaining()`, which can change after a resume ([Script API](../workflows/script-api.md#budgets)). The
-  issue's `prep`, swarm, `package` is the same thing: a round before and a round after.
-- **Stalls.** A round made progress if a commit landed or a failing check now passes. A round without progress ends
-  the run, and so does the repair round. Nothing replans by itself after that.
-- **Ending** is not parking. The run finishes as `completed_with_failures` (exit 5) with its branch and the judge's
-  list. `JournalNotice::NeedsOperator` stays what it is, a call whose outcome is unknown. Its answers (fail,
-  rerun, abort, use the reply) do not fit "the work is not good enough".
-
-### 5. The verdict
-
-The verdict is a command's exit code on a named tree and commit, from the join ledger. The judge explains and repairs; it
-cannot turn a failed check into a pass. It gets the task, the diff and the check output, not the workers' replies.
-Agents can weaken tests, so the verdict lists every changed file that is a test or is named in the check command.
-A part that a worker or the judge reports as a "known limit" counts as not done, and the run ends with exit 5.
-
-This part rests on work that could not be opened: `infiquetra-sdlc#236` and `infiquetra-agent-plugins#444` and `#445`.
-The fields of `outcome-receipt.v1` are known here only from #1064. The ledger can supply what #1064 lists
-(command, exit code, commit, changed rubric files). Check the names there before promising compatibility.
-
-A `verify` skill for this repository (`.agents/skills/verify/SKILL.md`, linked from `.claude/skills/verify`) should be
-half a page: run `tools/prepush.sh`; for a document change `sh tools/release/doc-scan.sh` and
-`cargo test --locked -p talaria-cli --test docs`; for a visible change use the `tui-test` skill; then report each
-command, its exit code and the commit, and which changed files are tests or gates. No new receipt format: ADR-0012
-rules out "per-release receipt schemas, digest-bound evidence trees", and the same reason holds here.
-
-## Plan for #1065
-
-Each pull request stands alone. All but the first need the planned `workflow join` ([Order](#order)).
-
-1. **One writer per file in a plan.** Optional `files` on a Hyper assignment; a pure function that finds shared files;
-   the planner view and `workflow check` name them. Test: overlaps of file with file, file with folder, and none.
-2. **`join()` in a script.** Calls the join library, returns commit, exit code, set-aside branches and changes outside
-   the list, and is journaled by tree and command. This adds a record type to `journal.jsonl`, and an older Talaria
-   refuses a line it does not know, so the owner decides between a new type and journal version 2 with an ADR. Test:
-   kill the runner before, during and after it, resume, and get the same tree with no second check.
-3. **Worktrees start from a named commit.** `agent()` takes `base: <commit>` from a `join()` result. Test: a second-round
-   agent sees first-round code, and a changed base is a new call after a resume.
-4. **Built-in workflow `crew`.** Planner, file check, workers, `join()`, judge, at most one repair round. It starts no
-   agent without a token budget, as `attempts` does. Test with the mock gateway; then repeat this page's two tasks and
-   one whose parts are not known at the start.
-
-### Order
-
-1 can start now. 2 follows the pull request that gives `workflow join` its check and ledger. 3 follows 2, and 4 follows
-all of them. This drops from #1065: `swarm()`, `board.jsonl`, `globset` claims, bidding, mentions, bulletins and
-steer notes.
-
-## What #1066 needs
-
-- Approval, routes, effort and estimates: the Hyper planner already has them. It gains the `files` row from pull
-  request 1.
-- A live view: the workflow view already folds the journal, opens one agent and steers it. It gains each agent's files
-  and one row for the join (landed, set aside, command, exit code) from pull request 2.
-- From #1065 it needs three settled things: the shape of `files`, the journal record of `join()`, and the judge's reply
-  (what is done, what is still wrong).
-- It no longer needs a `/swarm` command, a board pane, an incremental `board.jsonl` reader or a durable steer note. The
-  owner may want a smaller #1066 or none.
+| A board and a members view | Add the map of pieces, the piece page and the checks view, and stepping back through rounds |
+| The charter editor edits routes, efforts, globs and budgets | Ladders with fallbacks, checks, criteria, files, limits. It approves the `.charter.json` revision |
+| Leases and bids on the board | Files per piece; no bids |
+| Steer notes | Also stop a piece, change its step, and approve a higher ceiling |
+| Parked calls in Alt+A | Also a piece with no open route. That entry goes away by itself |
+| New widgets | First make `Map` and Hyper's graph rows general, as a change that alters nothing on screen |
 
 ## Not settled
 
-- **Work whose parts are not known at the start.** This is the issue's best argument for a board, and it was not tested.
-  A task of that kind was prepared and cut for cost. The repair round is an answer on paper only.
-- Whether a stronger model shares a board better, and whether 8 or 30 agents change the picture.
-- Whether bulletins help. The prototype did not separate their effect from the claims.
-- Whether one good agent beats both designs on tasks this small. The published SWE-bench result suggests it can.
+- Whether a swarm beats Hyper or one agent on work with unknown parts. Compare them once pull request 7 runs.
+- Whether two failures per step and ten minutes of waiting are the right numbers. They are guesses.
+- Whether new sessions lose more than they save when a worker fixes its own mistake.
+- Whether notes between members help, and how large a swarm can get before one coordinator is the bottleneck.
