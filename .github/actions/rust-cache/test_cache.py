@@ -724,10 +724,11 @@ class WorkflowPolicyTests(unittest.TestCase):
             .replace("role: temporary", "role: coverage-debug")
         )
         expected = {
-            "rust-check": [
-                ("native-debug", "target/debug"),
-                ("coverage-debug", "target/llvm-cov-target/debug"),
-            ],
+            "checks": [("checks-debug", "target/debug")],
+            "tests-macos": [("native-debug", "target/debug")],
+            "tests-linux": [("coverage-debug", "target/llvm-cov-target/debug")],
+            "coverage": [],
+            "rust-check": [],
             "rust-coverage": [],
         }
         with self.assertRaises(ValueError):
@@ -822,10 +823,11 @@ class WorkflowPolicyTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         roles = {
             "ci.yml": {
-                "rust-check": [
-                    ("native-debug", "target/debug"),
-                    ("coverage-debug", "target/llvm-cov-target/debug"),
-                ],
+                "checks": [("checks-debug", "target/debug")],
+                "tests-macos": [("native-debug", "target/debug")],
+                "tests-linux": [("coverage-debug", "target/llvm-cov-target/debug")],
+                "coverage": [],
+                "rust-check": [],
                 "rust-coverage": [],
             },
             "bench.yml": {"bench": [("bench-release", "target/release")]},
