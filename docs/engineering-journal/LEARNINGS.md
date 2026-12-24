@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — A fixed number of tries for a lock cannot tell a busy lock from a stuck one
+
+**Evidence.** `a_writer_waits_while_others_are_still_saving` in
+`crates/talaria-app/tests/integration/model_saved.rs` failed 10 times out of 10 before the change. In CI
+one of twelve writers gave up with "another Talaria is still writing it".
+
+**Mechanism.** A writer asked for the lock every 20 ms, 100 times. Each holder syncs the file and its
+folder, so on a slow disk a queue of healthy writers outlasts two seconds and the last one loses its
+change. The count now starts again whenever the saved file changes, which only a working holder causes.
+
+**Generalizable rule.** Limit the time without progress, not the time in the queue.
+
 ## 2026-12-22 — Draining a job queue is not the same as running one job
 
 **Evidence.** `rquickjs` 0.15.0 fixes RUSTSEC-2026-0709 and removes
