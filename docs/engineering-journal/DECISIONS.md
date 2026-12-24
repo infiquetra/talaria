@@ -4,6 +4,75 @@
 
 ## 2026-12-24
 
+### Swarms beside Hyper, led by a coordinator that assigns the work
+
+**Context.** Hyper plans once: every assignment is approved, then the plan runs. #1064 and #1065 ask for a second way to
+work, for jobs whose parts are found on the way. A study compared Hyper's shape with equal agents that claim work on a
+board. It did not test a coordinator, and all its tasks listed their parts at the start, so it says nothing against a
+swarm. It does suggest that claims go badly and that one writer per file avoids conflicts. Design, numbers and limits:
+[Swarms](../explorations/blackboard-swarms.md).
+
+**Decision.**
+
+1. Talaria gets `swarm()` beside Hyper. A live coordinator hands out pieces of work and their files, reads results,
+   changes the plan and decides when to stop. Nobody claims or bids for work.
+2. A charter is approved before the start, by its SHA-256 like a Hyper plan: goal, checks, criteria, files, models,
+   agents, tokens and money. No member can use a model, provider or effort that is not in it.
+3. Each role has a ladder of steps. A piece moves up after two failed checks at one step, the coordinator after a round
+   without progress, the verifier when it cannot decide. A usage limit only moves a turn to another route of the same
+   step, or pauses it. Every change gets a new session in the same worktree.
+4. A file has one writer at a time. A change outside a piece's files is kept on its branch and not joined.
+5. `journal.jsonl` alone decides the order. `board.jsonl` is written from it for people and members, and can be rebuilt.
+   Two new line types carry what the runner finds out itself. The journal stays at version 1.
+6. The runner joins finished work with the library of `talaria workflow join` and runs the checks. The verifier cannot
+   accept a failed one.
+7. A swarm that makes no progress replans once and then asks the owner. A question about one piece holds up only the
+   work that depends on it.
+
+**Recorded decisions this touches.** None is reversed.
+
+- "Workflow runs get no artificial limits" (2026-11-22) says: "The run's token budget remains the only limit." Points 2 and
+  7 add limits that the owner sets for one swarm. Reaching one asks the owner or ends that
+  swarm, not the run. Other workflows get none.
+- "What Talaria will not build" names a "client-side approval classifier or reviewer agent" and "any key that spends
+  money". The verifier is an ordinary workflow agent that looks at code and never answers an approval. Raising a ceiling
+  needs a new approval of the charter, and moving a piece to another step asks first.
+- ADR-0011 stands: a headless runner with an append-only journal. Its list of script functions grows by one.
+- ADR-0012 says: "No per-release receipt schemas, digest-bound evidence trees or release-record tests." The verdict is a
+  line on the board, not a new receipt format.
+- [Staffing](../workflows/staffing.md#roster-and-routing) says that limits never change the resolved launch or its journal
+  key. That stays true: a fallback is a new call with its own launch.
+
+**Rejected.** Bidding: workers start with an empty session, so they know nothing the coordinator does not. Hermes
+`groups` rooms: they carry messages, not files or commits. Globs for file lists: whether two overlap can depend on files
+that do not exist yet. The board as a second source of order: after a kill the two files can disagree. Changing the model
+inside a session: the journal ties a call to one launch.
+
+**Revisit when.** Swarms run and can be compared with Hyper and with one agent on work with unknown parts, or workers keep
+their sessions between pieces and could then judge what suits them.
+
+### Continuous integration reuses main's build for sources that did not change
+
+**Decision.** The first successful run on `main` each day saves the native `target/debug`, with a
+record of every tracked file: its mode, content and modification time. A later job restores the
+newest save made with the same platform, compiler, lockfile, manifests, workflows and flags. It gives
+a file its recorded time back only when mode and content are the same
+([`sources.py`](../../.github/actions/rust-cache/sources.py)). Cargo then rebuilds what changed and
+what depends on it. Every test still runs. `nightly.yml` runs every check on both systems without a
+cache.
+
+**Rationale.** A checkout gives every file the current time, so Cargo compiled the whole workspace
+again after every cache hit. This amends the rule against restore prefixes from
+[2026-10-29](LEARNINGS.md#2026-10-29--rust-cache-identity-includes-compiler-mode-and-writer-provenance):
+the one prefix allowed differs from the key only by the day of the save.
+
+**Rejected.** One old time for every unchanged file: an object that an earlier job did not rebuild
+would then look newer than a source that had changed after it. Commit times have the same fault,
+because a commit made before the save can merge after it.
+
+**Revisit when.** A nightly run fails on a commit whose pull request passed because of a reused build,
+or the saves push other caches out of the repository's cache allowance.
+
 ### CI runs its checks beside the test suite, and the suite in parts
 
 **Decision.** `ci.yml` runs lints, doctests, the keystroke budget and the screenshots in `checks`,
@@ -23,10 +92,27 @@ floor is higher so that it is not a looser check; `tools/prepush.sh` keeps the 8
 and a [test](../../crates/talaria-cli/tests/repository.rs) runs its script with every bad result
 from every job.
 
-**Rejected.** Three macOS parts: GitHub limits how many macOS jobs run at once, so a burst of pull
-requests would wait longer for a runner than a third part saves.
+**Rejected.** Three macOS parts, on the belief that GitHub allows few macOS jobs at once. That was
+wrong; the next entry corrects it.
 
 **Revisit when.** macOS jobs start to queue, or one part takes much longer than the others.
+
+### The suite runs in three parts on macOS
+
+**Decision.** Split the macOS suite in three, like the Linux one.
+
+**Rationale.** macOS decides how long a result takes. The entry above kept it at two parts because of a
+supposed limit of about five macOS jobs at once. Job times on 2026-12-24 show 34 running together, and
+one job of 92 waiting more than 20 seconds for a runner, for 30 seconds. Replaying the test times of
+two runs, the slowest part's test run goes from 10.2 and 11.6 minutes with two parts to 8.6 and 8.0
+with three.
+
+**Rejected.** Four parts: 6.1 and 8.0 minutes in the same replay, because one test alone takes four to
+six minutes. A pull request would then use five macOS jobs instead of four, and eleven pull requests
+ran at once that day.
+
+**Revisit when.** That long test gets shorter, or macOS jobs wait for a runner. Any limit above 34
+jobs is not known.
 
 ## 2026-12-22
 

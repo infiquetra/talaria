@@ -3344,6 +3344,7 @@ version = "0.9.9-rc.3"
 dependencies = [
  "hermes-client",
  "portable-pty",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

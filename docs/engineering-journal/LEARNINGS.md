@@ -2,6 +2,42 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — trybuild compiles its dependencies again outside `target/debug`
+
+**Evidence.** `native_method::legacy_session_compress_is_not_a_native_method` had a median of 250 seconds
+in five macOS CI runs, the longest of all tests. On four Linux cores it takes 149 seconds when
+`target/tests` is empty and 1 to 2 seconds when it is full. With a full directory and a changed
+`hermes-client` it takes 48.
+
+**Mechanism.** trybuild builds its scratch crate, and the crates under it, in `target/tests/trybuild`.
+The CI cache held only `target/debug`, so each run compiled them again while the test held a slot.
+
+**Rule.** When a test runs its own build, check where that build goes before caching a target directory.
+
+## 2026-12-24 — A fixed number of tries for a lock cannot tell a busy lock from a stuck one
+
+**Evidence.** `a_writer_waits_while_others_are_still_saving` in
+`crates/talaria-app/tests/integration/model_saved.rs` failed 10 times out of 10 before the change. In CI
+one of twelve writers gave up with "another Talaria is still writing it".
+
+**Mechanism.** A writer asked for the lock every 20 ms, 100 times. Each holder syncs the file and its
+folder, so on a slow disk a queue of healthy writers outlasts two seconds and the last one loses its
+change. The count now starts again whenever the saved file changes, which only a working holder causes.
+
+**Generalizable rule.** Limit the time without progress, not the time in the queue.
+
+## 2026-12-24 — A number given under a lock must leave under the same lock
+
+**Evidence.** `the_mock_sends_events_in_the_order_it_numbers_them` in
+`crates/talaria-app/tests/integration/prompts_replay.rs` failed 10 times out of 10 before the change. The
+20-turn soak test failed because of it with "Reconnected. The transcript was refreshed."
+
+**Mechanism.** The mock gateway numbered an event while it held its state, released the state and then
+queued the event. An event from another thread could take the next number and be queued first. The client
+correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
+
+**Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+
 ## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
 
 **Evidence.** Under CPU load `graph_review_opens_an_assignment_and_returns_to_its_card` failed 12 times
