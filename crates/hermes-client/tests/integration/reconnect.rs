@@ -1227,7 +1227,13 @@ async fn resume_naming_another_session_is_a_gap() {
 
 async fn hung_replay_case(method: &str, resume_completes: bool) {
     let gw = MockGateway::start().await;
-    let mut rig = Rig::start(&gw, roomy()).await;
+    // Long enough for the replay of `b`, which must not time out as well.
+    let timeout = Duration::from_secs(1);
+    let config = LinkConfig {
+        replay_timeout: timeout,
+        ..roomy()
+    };
+    let mut rig = Rig::start(&gw, config).await;
     let a = watch(&rig).await;
     let b = watch(&rig).await;
     emit(&gw, &a.id, 2);
@@ -1237,9 +1243,8 @@ async fn hung_replay_case(method: &str, resume_completes: bool) {
     })
     .await;
 
-    // The answer for `a` is delayed 10 times the replay timeout (100 ms, 10 s production
-    // turned into 1 s here).
-    gw.delay_replies(method, &a.id, Duration::from_secs(1));
+    // The answer for `a` stays away until the gap is there, so the gap cannot come from it.
+    gw.hold_replies(method, &a.id);
     gw.kill();
     rig.until("Reconnecting", |log| !reconnecting(log).is_empty())
         .await;
@@ -1249,25 +1254,29 @@ async fn hung_replay_case(method: &str, resume_completes: bool) {
     rig.until("b caught up", |log| last_delivered(log, &b.id) == Some(5))
         .await;
 
-    let connected_at = rig.log[connected_ix(&rig.log, 2).expect("connected")].at;
+    // Measured from the gateway's last answer of the handshake. The client's timer starts
+    // after that, and this test can only see the gap late, so a busy machine makes the time
+    // longer and never shorter.
     let gap_at = rig
         .log
         .iter()
         .find(|l| matches!(l.rec, Rec::Gap(_)))
         .map(|l| l.at)
         .expect("gap logged");
-    let waited = gap_at.duration_since(connected_at);
+    let waited = gap_at.duration_since(gw.last_handshake().expect("connected"));
     assert!(
-        waited >= ms(90),
+        waited >= timeout,
         "the gap cannot come before the timeout: {waited:?}"
     );
-    assert!(
-        waited <= ms(300),
-        "the gap comes at the timeout, not at the late answer: {waited:?}"
-    );
 
-    // Let the late answer arrive; it must change nothing.
-    rig.pump(Duration::from_millis(1200)).await;
+    // Let the late answer arrive; it must change nothing. An event written after it shows
+    // when the client has read it.
+    gw.release_replies();
+    emit(&gw, &b.id, 1);
+    rig.until("the event after the late answer", |log| {
+        last_delivered(log, &b.id) == Some(6)
+    })
+    .await;
     let seen = gaps(&rig.log);
     assert_eq!(seen.len(), 1, "exactly one gap\n{}", dump(&rig.log));
     assert_eq!(seen[0].session_id, a.id);
@@ -1279,7 +1288,7 @@ async fn hung_replay_case(method: &str, resume_completes: bool) {
     );
     assert_eq!(
         delivered(&rig.log, &b.id),
-        vec![1, 2, 3, 4, 5],
+        vec![1, 2, 3, 4, 5, 6],
         "b is unaffected"
     );
     assert!(gone(&rig.log).is_empty());

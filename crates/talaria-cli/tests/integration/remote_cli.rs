@@ -34,19 +34,18 @@ impl Gateway {
                     .and_then(|p| p.parent())
                     .and_then(|p| p.parent())
                     .expect("target dir");
-                let status =
-                    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                        .args([
-                            "build",
-                            "-p",
-                            "hermes-client",
-                            "--example",
-                            "mock_gated_gateway",
-                        ])
-                        .arg("--target-dir")
-                        .arg(target_dir)
-                        .status()
-                        .expect("build mock_gated_gateway example");
+                let status = crate::nested_cargo::cargo()
+                    .args([
+                        "build",
+                        "-p",
+                        "hermes-client",
+                        "--example",
+                        "mock_gated_gateway",
+                    ])
+                    .arg("--target-dir")
+                    .arg(target_dir)
+                    .status()
+                    .expect("build mock_gated_gateway example");
                 assert!(status.success(), "build mock_gated_gateway example failed");
             }
         });
