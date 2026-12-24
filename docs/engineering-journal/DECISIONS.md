@@ -4,6 +4,34 @@
 
 ## 2026-12-24
 
+### The coverage build reuses main's objects too
+
+**Decision.** The Linux test parts restore the instrumented build with its record of sources, as the
+other jobs do since #1086, and no longer clean the workspace first. After the build,
+[`drop_stale_binaries.py`](../../tools/ci/drop_stale_binaries.py) removes every program that Cargo did
+not list as current. With no
+matching save, or a record that cannot be read, everything is built as before. The nightly run
+restores nothing, so once a day the whole suite is built and measured from an empty directory.
+
+**Rationale.** The coverage report reads every program it finds. A restored directory can hold a program
+whose test was deleted, or a variant that only some test builds for itself, and Cargo does not look at
+those. For three commits, coverage from a build restored from the parent was compared with coverage
+from an empty directory, with a fixed seed for property tests (`PROPTEST_RNG_SEED`):
+
+| Commit | Change | Files | Lines | Covered, both builds | Lines that differ |
+| --- | --- | --- | --- | --- | --- |
+| `73a1bc48` | Source and a test | 656 | 274,660 | 54,456 | 0 |
+| `3ef45966` | Six Rust files deleted | 605 | 201,648 | 45,403 | 0 |
+| `5c1a813c` | Only a test | 656 | 274,660 | 54,456 | 0 |
+
+Without the seed, 17 and 20 lines differed on the first two commits, because random inputs reach
+different lines. The comparison ran about 1,500 to 1,900 tests, not the whole suite.
+
+**Cost.** The daily saves grow from about 3.6 to 5.4 GB, so GitHub's 10 GB hold one day and most of the day
+before. Jobs read only the newest.
+
+**Revisit when.** The nightly figure and the merged figure of the same commit move apart.
+
 ### Choosing tests by what a change touches was tried and does not pay
 
 **Outcome.** The trial stopped and nothing was built. Every pull request still runs the whole suite. This
