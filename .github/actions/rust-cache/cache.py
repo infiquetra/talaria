@@ -43,8 +43,10 @@ BUILD_PATHS = {
 DAILY_ROLES = {"native-debug", "checks-debug"}
 
 # trybuild compiles its scratch crate, and hermes-client under it, in a directory of its own.
-# It is safe to reuse only beside a record of sources, so only a daily role may have one.
-COMPILE_TESTS_PATHS = {"native-debug": "target/tests"}
+# It is safe to reuse only beside a record of sources, so only a daily role may have one. The
+# role must belong to a single job that runs the test: when several jobs share a cache, the one
+# that saves it may not have built this directory.
+COMPILE_TESTS_PATHS = {"checks-debug": "target/tests"}
 
 FLAGS = {"RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS"}
 BUILD_ENV = {

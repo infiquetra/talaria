@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — Jobs that share a cache key save the build of whichever ends first
+
+**Evidence.** #1094 added `target/tests` to the cache of the macOS test parts. In the first `main` run
+after it, part 1 ran the trybuild test in 201 seconds, part 3 ended first and saved the cache, and the
+saved size was 1.36 GB, as before. The directory was not in it.
+
+**Mechanism.** The parts share one key, and GitHub keeps the first save. Parts build the same objects
+under `target/debug`, so it does not matter there which one saves. Only the part that runs the trybuild
+test has `target/tests`.
+
+**Rule.** A cache shared by several jobs may hold only what every one of them builds. Give anything
+else to a job that saves alone. After a cache change, check that the saved size changed.
+
 ## 2026-12-24 — A future joined beside a loop that calls `try_recv` can sleep through its own wake-up
 
 **Evidence.** `every_server_request_gets_one_answer` in
