@@ -4,6 +4,8 @@ use crate::directory_drive::{Rig, drive_setup, locked};
 use crate::mock_gateway::{MockGateway, SESSION_ID};
 use hermes_client::liveness::GatewayDial;
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use talaria_app::app::{
     AppEffect, AppMessage, AppState, LinkView, Slash, UserAction, slash_line, update,
 };
@@ -93,6 +95,18 @@ fn remote_handoff_skips_local_metadata_and_reports_a_failure_after_queueing() {
     let gateway = &rig.gateway;
     let failure = "The destination is offline.";
     queue(gateway);
+    // Other start-up work may still be asking this machine's gateway for tickets, so count
+    // only reads of the platform list.
+    let read = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::clone(&read);
+    gateway.configure_rest_route(
+        "GET",
+        "/api/messaging/platforms?profile=fixture",
+        move |_| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            (200, json!({"platforms":[]}))
+        },
+    );
     gateway.push_matched_result(
         "handoff.state",
         json!({"session_id":SESSION_ID}),
@@ -112,16 +126,15 @@ fn remote_handoff_skips_local_metadata_and_reports_a_failure_after_queueing() {
         setup.remote_gateway = true;
         drive_setup(launch, setup, |driver| async move {
             driver.opened().await;
-            let before = gateway.control_requests().len();
             driver.submit("/handoff");
             driver.line("Try /handoff <platform> directly").await;
-            assert_eq!(gateway.control_requests().len(), before);
             driver.submit("/handoff telegram");
             driver.line(failure).await;
             driver.quit();
         })
         .await;
     });
+    assert_eq!(read.load(Ordering::SeqCst), 0, "local platforms were read");
     assert_eq!(gateway.requests("handoff.request").len(), 1);
     assert!(gateway.requests("slash.exec").is_empty());
     assert!(gateway.violations().is_empty());
