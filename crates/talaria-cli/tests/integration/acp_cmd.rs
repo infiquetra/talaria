@@ -142,6 +142,37 @@ fn probe_wrong_version_exits_one() {
     );
 }
 
+/// The reason an agent gives for stopping is the last thing it writes, so the probe must read to
+/// the end of its diagnostics even when the process is already gone.
+#[test]
+fn probe_failure_shows_the_last_line_the_agent_wrote() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let agent = tmp.path().join("agent.sh");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\nyes 'starting up' | head -n 300 >&2\necho 'sign in first' >&2\nexit 1\n",
+    )
+    .expect("agent script");
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("agent mode");
+    config(tmp.path(), &agent_config(&agent));
+    // `output` reads while the command runs; this much text can fill a pipe nobody reads.
+    let out = Command::new(env!("CARGO_BIN_EXE_talaria"))
+        .args(["acp", "agents", "--probe"])
+        .env("HOME", tmp.path())
+        .env("HERMES_HOME", tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("probe command");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("sign in first"),
+        "the last line is missing after {} bytes of diagnostics",
+        stderr.len()
+    );
+}
+
 #[test]
 fn probe_failure_diagnostics_are_sanitized() {
     use std::os::unix::fs::PermissionsExt;
