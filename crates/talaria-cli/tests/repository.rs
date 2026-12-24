@@ -132,7 +132,7 @@ fn saga_profile_declares_the_project_check() {
 fn in_parts(command: &str) -> String {
     match command {
         "cargo nextest run --workspace" => {
-            format!("{command} --partition slice:${{{{ matrix.part }}}}/2")
+            format!("{command} --partition slice:${{{{ matrix.part }}}}/3")
         }
         COVERAGE_COMMAND => {
             "cargo nextest run --workspace --partition slice:${{ matrix.part }}/3".to_owned()
@@ -174,7 +174,7 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
     };
     // A part missing from the list is a part of the suite that nothing runs.
     for (name, parts, of) in [
-        ("tests-macos", "[1, 2]", 2),
+        ("tests-macos", "[1, 2, 3]", 3),
         ("tests-linux", "[1, 2, 3]", 3),
     ] {
         let text = job(name);
