@@ -9,11 +9,11 @@ talaria workflow join <run-id>
 talaria workflow join --json <run-id>
 ```
 
-The command only reads. It changes no branch, folder or file of the run or the repository
-([one exception](#what-it-writes) can come from your own Git filters), starts no agent and does
-not contact Hermes. It prints the plan and stops there. To combine the commits, use Git
-yourself, or [apply one branch at a time](worktrees.md#applying-a-branch-to-your-checkout) from
-the results screen. `--runs-dir <folder>` looks for the run in another runs folder.
+The command only reads. It changes no branch, folder or file of the run or the repository, with
+[two small exceptions](#what-it-writes) inside Git's own data. It starts no agent and does not
+contact Hermes. It prints the plan and stops there. To combine the commits, use Git yourself, or
+[apply one branch at a time](worktrees.md#applying-a-branch-to-your-checkout) from the results
+screen. `--runs-dir <folder>` looks for the run in another runs folder.
 
 ```text
 Run 01JB2X9Q4M8Z7K3T5V6W8Y0A1C (completed with failures): 3 commits from 2 agents to join, starting from 8ee27f60d823.
@@ -45,15 +45,20 @@ refuses with exit code 2. Resume or stop such a run first.
 The plan reads the log Git keeps of everything an agent's folder had checked out (its `HEAD`
 reflog), the branch Talaria made for the agent, and the branches Talaria
 [saved uncommitted work](worktrees.md#saving-work-an-agent-left-uncommitted) to. Every commit
-the agent made in its folder then has one of three places:
+the agent made in its folder then has one of two places:
 
-- A branch, a tag or a remote branch holds it. The plan lists it, and `--json` names the
-  branch.
-- Nothing holds it and it was replaced: the agent amended it, or a listed commit makes the same
-  change, as after a rebase. The text output counts these commits in one line, and `--json`
-  lists them.
-- Nothing holds it and nothing shows that it was replaced. The plan lists it as saved, left on
-  no branch.
+- A branch, a tag or a remote branch holds it, or an agent's folder still has it checked out.
+  The plan lists it, to join or as saved, and `--json` names the branch. What a completed agent
+  has checked out at the end is work to join, also when it is on no branch.
+- Nothing holds it. The plan names it under **On no branch**, and `--json` lists it as
+  `on_no_branch`. These are usually older versions of listed commits, left by an amend, a rebase
+  or a reset, so they do not make the plan incomplete. Talaria does not check that: look at any
+  you do not recognise. The text output names the first five of each agent and counts the rest.
+
+Git deletes commits on no branch in time. `talaria workflow worktrees remove` does not keep a
+folder because of them, and removing the folder takes away the log that names them. So before you
+remove any worktree, give each one you want to keep a branch: `git branch <name> <commit>`. That
+goes for work to join marked `on no branch` as well.
 
 Every commit is listed once, under one agent, even when several branches hold it. A commit that
 a completed agent and a failed one share is listed with the completed one. When an agent
@@ -67,7 +72,6 @@ each with its reason:
 | --- | --- |
 | `cut short`, `failed`, `stopped`, `skipped`, `never finished` | The agent did not complete, so its commits may be half done. |
 | `saved uncommitted work` | Talaria saved these changes from the agent's folder. The agent did not commit them. |
-| `left on no branch` | The agent committed these and then left them, for example with `git reset --hard` or by checking out something else. Git deletes such commits in time. Give one a branch to keep it: `git branch <name> <commit>`. |
 
 Commits that an agent took over from elsewhere count as its work. If it merged your branch,
 fast-forwarded to it or reset to it, commits of yours that are newer than its starting commit
@@ -80,6 +84,8 @@ The plan does not look at:
 
 - the stash. A note says so when the repository has stash entries;
 - commits made in another worktree or another clone, including one the agent made itself;
+- commits made without checking them out, as with `git commit-tree`, also when a branch of
+  another name holds them;
 - whether your own branch already holds a commit.
 
 ## Agent folders
@@ -106,7 +112,9 @@ The evidence shows what kind of folder it is, not that a tool wrote every file i
 agent put into `target`, is counted as build output and not named.
 
 Talaria runs no Git command inside a submodule or another repository in an agent's folder. The
-plan names each one that holds any files as not examined and is then incomplete.
+plan names each one that holds any files as not examined and is then incomplete. It looks for
+them in new and ignored folders at any depth, build output included, without following links. It
+stops after 250,000 entries for one agent, says so, and is then incomplete too.
 
 ## An incomplete plan
 
@@ -118,26 +126,34 @@ plan. The reasons are:
   prune` delete the log together with the worktree's data, and after `git worktree move` it
   belongs to the new place. A folder that was only deleted is no obstacle until then. A folder
   that was moved together with the runs folder is read from the folder itself.
-- The log is missing, does not reach back to the start of the worktree, or has a gap. A gap also
-  appears when another folder moved the branch the agent had checked out.
+- The log is missing, does not reach back to the start of the worktree, does not end at the
+  commit a folder on no branch has checked out, or has a gap. A gap also appears when another
+  folder moved the branch the agent had checked out.
+- A rebase or merge that stopped in the folder still keeps uncommitted changes aside
+  (`--autostash`). The plan names the commit that holds them.
 - An isolated agent has no worktree left, for example after `talaria workflow worktrees remove`.
 - A folder or branch of the run has no usable worktree record.
-- `git status` printed a warning, for example about a folder it may not open.
+- `git status` printed a warning, for example about a folder it may not open. A warning that Git
+  prints in every command, such as one about an outdated setting, does not count.
 - An agent's folder holds a submodule or another repository.
 - A folder, a branch or a worktree record cannot be read.
 
-One loss leaves no trace. Git removes old log entries of commits that no branch holds, after 30
-days by default, and joins up the entries around them. Plan a run soon after it ends.
+Two losses leave no trace. Git removes old log entries of commits that no branch holds, after 30
+days by default, and joins up the entries around them. And a log that lost its newest entries
+while the folder is on a branch looks like one whose branch another folder moved. Plan a run
+soon after it ends.
 
 ## What it writes
 
-The command changes nothing in the run or the repository, and it fetches nothing: in a partial
-clone it works with the objects that are there. Two things are written elsewhere:
+The command fetches nothing: in a partial clone it works with the objects that are there. Like
+every `talaria` command, it records its flight in Talaria's own folder. Git itself can write two
+things while it reads:
 
-- Like every `talaria` command, it records its flight in Talaria's own folder.
 - `git status` runs the filters your own Git configuration names, such as Git LFS, on files that
   may have changed. Such a filter can write to its own cache, which Git LFS keeps under
   `.git/lfs`. Filters that only the repository's configuration names do not run.
+- In a repository with a split index (`core.splitIndex`), reading the index renews the time
+  stamp of the shared index file. Its content stays the same.
 
 For scripts, `--json` prints [one object](../formats/workflow-join-plan-v1.md). The
 [exit codes](../formats/exit-codes.md) are 0 for a complete plan, 1 for an incomplete one or a

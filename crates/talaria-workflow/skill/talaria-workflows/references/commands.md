@@ -81,7 +81,7 @@ When an isolated agent is cut short, fails or is stopped with uncommitted change
 
 ## Join
 
-`workflow join --json <run-id>` plans how to join a finished run's isolated agents' commits, on any branch or none. It merges nothing. agents, in the order they finished, have sources, replaced (commits a listed one stands for), folder (what no commit holds) and problem. A source has use (join, or saved with saved_because), branch and commits, oldest first. Before merging, tell the developer what is saved and why, and the notes. complete: false (exit 1): work may be missing. Exit 2: unfinished or unknown run, usage.
+`workflow join --json <run-id>` plans how to join a finished run's isolated agents' commits. It merges nothing. agents, in the order they finished, have sources, on_no_branch (mostly older versions, unchecked), folder (what no commit holds) and problem. A source has use (join, or saved with saved_because), branch and commits, oldest first. Before merging, tell the developer what is saved or on_no_branch and why, and the notes. complete: false (exit 1): work may be missing. Exit 2: unfinished or unknown run, usage.
 
 ## Lessons
 

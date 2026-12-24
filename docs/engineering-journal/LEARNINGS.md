@@ -6,11 +6,17 @@
 
 **Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
 runs eight agents that switch, rename and delete branches or commit on none.
-The branches the run made for them hold 3 of the 10 commits its plan lists. The
-other 7 are found only through what each folder has, or had, checked out. The
-first version of the plan took a commit it could not place for one the agent had
-dropped. A stopped rebase, or a second agent that used the same branch name, then
-hid real work in a plan that said it was complete.
+The branches the run made for them hold 3 of the 12 commits its plan names. The
+other 9 are found only through what each folder has, or had, checked out.
+
+Two versions of the plan tried to tell which commits on no branch were no longer
+wanted, and both hid real work in a plan that said it was complete. The first
+took every commit it could not place for a dropped one. The second asked for
+proof, an amend entry in the log or a listed commit with the same change. An
+agent can take an amend back, though, and the same line added in two places of a
+file is two changes that look like one. The
+[test for commits on no branch](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
+has these cases.
 
 **Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
 repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
@@ -20,16 +26,16 @@ facts about that log, which hold in Git 2.31 and 2.43:
 
 - Its first line goes from an id of zeros to the starting commit. Any other first
   line means that older entries are gone.
-- Each line starts where the one before it ended. Where it does not, entries are
-  missing or another folder moved the branch.
+- Each line starts where the one before it ended, and the last one ends at the
+  commit a detached `HEAD` is on. Where that is not so, entries are missing. On a
+  branch, it can also mean that another folder moved the branch.
 - The action tells a commit made there from one that was only checked out.
 
 `git gc` removes old entries of unheld commits and joins up their neighbours, so
 that loss alone cannot be seen.
 
-**Generalizable rule.** Call work replaced only with proof, such as an amend entry
-or a listed commit with the same change. When the log cannot tell, report the gap
-and do not guess.
+**Generalizable rule.** Do not decide for a person that work is obsolete: name it,
+say what it usually is, and let them look.
 
 ## 2026-12-24 — A command sent before a frame can still be handled after it
 
