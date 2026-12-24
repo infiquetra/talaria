@@ -69,7 +69,7 @@ In an agent's entry:
 | `ending` | `completed`, `cut_short`, `failed`, `stopped`, `skipped` or `unfinished`. `null` when the journal does not know the agent. |
 | `starting_commit` | The commit its worktree was made from. |
 | `sources` | The branches and checkouts that hold its commits. Empty when it added none. |
-| `on_no_branch` | Its other commits: no branch, tag or remote branch holds them, and no agent's folder has them checked out. Usually older versions of commits in `sources`, but nothing checks that. |
+| `on_no_branch` | Its other commits: no branch, tag or remote branch holds them, and no agent's folder has them checked out, other than as the commit it started from. Usually older versions of commits in `sources`, but nothing checks that. |
 | `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. `not_examined` names the submodules and other repositories inside it that hold files. All lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
 | `problem` | What could not be read, or `null`. |
 
