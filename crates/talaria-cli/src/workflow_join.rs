@@ -9,7 +9,7 @@ use std::{
 use clap::Args;
 use serde::Serialize;
 use talaria_workflow::{
-    join::{FolderContents, JoinAgent, JoinError, JoinPlan, Purpose, SavedBecause, Source, plan},
+    join::{Commit, FolderContents, JoinAgent, JoinError, JoinPlan, Purpose, SavedBecause, plan},
     runner::{self, CallEnding, FindError, RunStatus},
 };
 
@@ -153,7 +153,6 @@ fn agent_names(plan: &JoinPlan) -> Vec<String> {
 fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
     match because {
         SavedBecause::UncommittedWork => "saved uncommitted work",
-        SavedBecause::OnNoBranch => "left on no branch",
         SavedBecause::AgentDidNotComplete => match agent.ending {
             Some(CallEnding::CutShort) => "cut short",
             Some(CallEnding::Failed) => "failed",
@@ -165,52 +164,53 @@ fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
     }
 }
 
-/// One line per commit the plan puts to `purpose`: who made it, its id and its subject.
-fn commit_lines(plan: &JoinPlan, names: &[String], purpose: Purpose) -> String {
-    let rows: Vec<(String, &Source)> = plan
-        .agents
-        .iter()
-        .zip(names)
-        .flat_map(|(agent, name)| {
-            agent
-                .sources
-                .iter()
-                .filter(|source| source.purpose == purpose && !source.commits.is_empty())
-                .map(move |source| {
-                    let mut why = Vec::new();
-                    why.extend(
-                        source
-                            .saved_because
-                            .map(|because| saved_note(agent, because)),
-                    );
-                    if source.branch.is_none()
-                        && source.saved_because != Some(SavedBecause::OnNoBranch)
-                    {
-                        why.push("on no branch");
-                    }
-                    let who = if why.is_empty() {
-                        format!("{name}:")
-                    } else {
-                        format!("{name} ({}):", why.join(", "))
-                    };
-                    (who, source)
-                })
-        })
-        .collect();
+/// Who made the commits of each source the plan puts to `purpose`, and the commits.
+fn sources<'a>(
+    plan: &'a JoinPlan,
+    names: &[String],
+    purpose: Purpose,
+) -> Vec<(String, &'a [Commit])> {
+    let mut rows = Vec::new();
+    for (agent, name) in plan.agents.iter().zip(names) {
+        for source in agent.sources.iter().filter(|s| s.purpose == purpose) {
+            let why = source
+                .saved_because
+                .map(|because| saved_note(agent, because));
+            let place = source.branch.is_none().then_some("on no branch");
+            let why: Vec<&str> = why.into_iter().chain(place).collect();
+            let who = if why.is_empty() {
+                format!("{name}:")
+            } else {
+                format!("{name} ({}):", why.join(", "))
+            };
+            rows.push((who, source.commits.as_slice()));
+        }
+    }
+    rows
+}
+
+/// One line per commit: who made it, its id and its subject. A row shows up to `limit` commits
+/// and counts the rest.
+fn commit_lines(rows: &[(String, &[Commit])], limit: usize) -> String {
     let width = rows
         .iter()
+        .filter(|(_, commits)| !commits.is_empty())
         .map(|(who, _)| who.chars().count())
         .filter(|width| *width <= NAME_WIDTH)
         .max()
         .unwrap_or(0);
     let mut text = String::new();
-    for (who, source) in rows {
-        for commit in &source.commits {
+    for (who, commits) in rows {
+        for commit in commits.iter().take(limit) {
             text.push_str(&format!(
                 "  {who:width$} {} {}\n",
                 short(&commit.id),
                 safe(&commit.subject)
             ));
+        }
+        if commits.len() > limit {
+            let more = commits.len() - limit;
+            text.push_str(&format!("  {who:width$} {more} more, which --json names\n"));
         }
     }
     text
@@ -330,15 +330,27 @@ fn plan_text(plan: &JoinPlan) -> String {
             )
         }
     );
-    let to_join = commit_lines(plan, &names_of, Purpose::Join);
+    let to_join = commit_lines(&sources(plan, &names_of, Purpose::Join), usize::MAX);
     if !to_join.is_empty() {
         text.push_str("\nTo join, in the order the agents finished:\n");
         text.push_str(&to_join);
     }
-    let saved = commit_lines(plan, &names_of, Purpose::Saved);
+    let saved = commit_lines(&sources(plan, &names_of, Purpose::Saved), usize::MAX);
     if !saved.is_empty() {
         text.push_str("\nSaved, not joined:\n");
         text.push_str(&saved);
+    }
+    let on_no_branch: Vec<(String, &[Commit])> = plan
+        .agents
+        .iter()
+        .zip(&names_of)
+        .map(|(agent, name)| (format!("{name}:"), agent.on_no_branch.as_slice()))
+        .collect();
+    let on_no_branch = commit_lines(&on_no_branch, NAMES_SHOWN);
+    if !on_no_branch.is_empty() {
+        text.push_str("\nOn no branch, not joined:\n");
+        text.push_str(&on_no_branch);
+        text.push_str("  These are usually older versions of the commits above, left by an amend, a rebase or a reset. Talaria does not check that, so look at any you do not recognise.\n");
     }
     let mut started_from = String::new();
     for (agent, name) in plan.agents.iter().zip(&names_of) {
@@ -361,6 +373,7 @@ fn plan_text(plan: &JoinPlan) -> String {
         .filter(|(agent, _)| {
             agent.ending == Some(CallEnding::Completed)
                 && agent.problem.is_none()
+                && agent.on_no_branch.is_empty()
                 && agent
                     .sources
                     .iter()
@@ -373,12 +386,6 @@ fn plan_text(plan: &JoinPlan) -> String {
             "\nNo commits of their own to join: {}\n",
             names(without.into_iter())
         ));
-    }
-    let replaced: usize = plan.agents.iter().map(|agent| agent.replaced.len()).sum();
-    if replaced == 1 {
-        text.push_str("\n1 commit that an agent amended or rebased is left out, because what replaced it is listed; --json names it.\n");
-    } else if replaced > 1 {
-        text.push_str(&format!("\n{replaced} commits that agents amended or rebased are left out, because what replaced them is listed; --json names them.\n"));
     }
     let folders = folder_lines(plan, &names_of);
     if !folders.is_empty() {
@@ -416,7 +423,7 @@ fn plan_text(plan: &JoinPlan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use talaria_workflow::join::{Commit, CommitCounts};
+    use talaria_workflow::join::{CommitCounts, Source};
 
     fn agent(label: Option<&str>, digest: char, commits: usize) -> JoinAgent {
         JoinAgent {
@@ -438,7 +445,7 @@ mod tests {
                 in_starting_commits: Vec::new(),
                 counted_elsewhere: 0,
             }],
-            replaced: Vec::new(),
+            on_no_branch: Vec::new(),
             folder: FolderContents {
                 exists: true,
                 ..FolderContents::default()
@@ -455,6 +462,7 @@ mod tests {
             commits: CommitCounts {
                 to_join: agents.iter().map(|a| a.sources[0].commits.len()).sum(),
                 saved: 0,
+                on_no_branch: 0,
             },
             agents,
             notes: Vec::new(),

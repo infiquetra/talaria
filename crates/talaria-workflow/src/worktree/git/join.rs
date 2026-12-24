@@ -6,12 +6,13 @@ use super::{
     *,
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Build output that a plan still names as work: people also keep files of their own in folders
 /// with these names, and a project manifest beside one does not prove that a build wrote it.
 const MAY_HOLD_WORK: [&str; 2] = ["dist", "build"];
+/// How many entries of new and ignored folders to look at, for each agent, to find repositories.
+const SEARCH_LIMIT: usize = 250_000;
 /// The refs that keep a commit, as `for-each-ref` and as `rev-list` name them.
 const REFS: [&str; 3] = ["refs/heads", "refs/remotes", "refs/tags"];
 const ALL_REFS: [&str; 3] = ["--branches", "--remotes", "--tags"];
@@ -25,10 +26,9 @@ pub struct Commit {
 /// How a line of work was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeadKind {
-    /// A ref holds what the agent made or took over in its folder.
+    /// What the agent made or took over in its folder and a ref holds, or what the folder has
+    /// checked out.
     Work,
-    /// No ref holds it, and the folder has it checked out.
-    Detached,
     /// A branch Talaria saved uncommitted work to.
     Snapshot,
     /// The run's branch or the checked-out one ends in a commit the folder's log does not tell
@@ -61,7 +61,7 @@ pub struct FolderContents {
     /// Folders that their name and a file in or beside them mark as build output, ignored or
     /// not. That does not prove that a tool wrote everything in them.
     pub build_output: Vec<String>,
-    /// Submodules and other repositories inside the folder. No command runs in them.
+    /// Submodules and other repositories inside the folder. No Git command runs in them.
     pub not_examined: Vec<String>,
 }
 
@@ -70,10 +70,10 @@ pub(crate) struct AgentTree {
     pub call: String,
     pub starting_commit: String,
     pub heads: Vec<Head>,
-    /// Every commit the folder had checked out, or built on, that no ref holds, newest first.
+    /// Every commit the folder had checked out, or built on, that no ref holds, oldest first.
     pub loose: Vec<Commit>,
-    /// Commits that `git commit --amend` replaced in this folder.
-    pub amended: BTreeSet<String>,
+    /// The commits made here, or taken over, by the folder's log.
+    pub own: Vec<String>,
     /// Commits the folder had checked out that a ref holds and no head reaches.
     pub visited: Vec<String>,
     pub folder: FolderContents,
@@ -95,16 +95,23 @@ pub(crate) struct Survey {
 
 /// Run git for a plan. A partial clone fetches an object it lacks when a command needs one,
 /// which a plan must not do. Older Git does not know the first setting, and the second one
-/// allows no transport at all.
+/// allows no transport at all. The others keep a trace the user asked for out of the messages.
 fn look(repo: &Path, args: &[&str]) -> Result<Output, String> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    let env = [
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_ALLOW_PROTOCOL", ""),
+        ("GIT_TRACE", "0"),
+        ("GIT_TRACE_SETUP", "0"),
+        ("GIT_TRACE_PERFORMANCE", "0"),
+        ("GIT_TRACE2", "0"),
+        ("GIT_TRACE2_EVENT", "0"),
+        ("GIT_TRACE2_PERF", "0"),
+    ];
     run_with(
         repo,
         &args,
-        &[
-            ("GIT_NO_LAZY_FETCH", OsStr::new("1")),
-            ("GIT_ALLOW_PROTOCOL", OsStr::new("")),
-        ],
+        &env.map(|(name, value)| (name, OsStr::new(value))),
     )
 }
 
@@ -145,38 +152,6 @@ fn unheld(repo: &Path, tips: &[&str], start: &str) -> Result<Vec<Commit>, String
     let mut held = vec![start];
     held.extend(ALL_REFS);
     rev_list(repo, tips, &held)
-}
-
-/// What a commit changes, as a digest: two commits with the same one make the same change to
-/// the same lines. `None` for a commit that changes nothing, a merge, and one Git cannot
-/// compare, which proves nothing.
-pub(crate) fn patch(repo: &Path, commit: &str) -> Option<[u8; 32]> {
-    let args = [
-        "diff-tree",
-        "-p",
-        "--root",
-        "--no-commit-id",
-        "--binary",
-        "--full-index",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        commit,
-    ];
-    let shown = success(look(repo, &args).ok()?).ok()?;
-    if shown.is_empty() {
-        return None;
-    }
-    let mut digest = Sha256::new();
-    for line in shown.split_inclusive(|&b| b == b'\n') {
-        // The same change can stand further down in another version of the file.
-        if line.starts_with(b"@@ ") {
-            digest.update(b"@@\n");
-        } else if !line.starts_with(b"index ") {
-            digest.update(line);
-        }
-    }
-    Some(digest.finalize().into())
 }
 
 /// The ref to name for `commit`: one of `known` when it holds the commit, else a branch that
@@ -239,7 +214,6 @@ struct Trail {
     own: Vec<String>,
     /// The other commits that were checked out.
     visited: Vec<String>,
-    amended: BTreeSet<String>,
     /// Where the log ends.
     last: Option<String>,
     /// Why it may not tell of every commit.
@@ -286,10 +260,7 @@ impl Trail {
             }
             // The commit before a missing entry is still a place the folder was at.
             if old != trail.last {
-                trail.visited.extend(old.clone());
-            }
-            if action.starts_with("commit (amend): ") {
-                trail.amended.extend(old);
+                trail.visited.extend(old);
             }
             if only_moves(action) {
                 trail.visited.extend(new.clone());
@@ -300,10 +271,6 @@ impl Trail {
         }
         trail.own.reverse();
         trail.visited.reverse();
-        if trail.gap.is_some() {
-            // The missing entries could be the ones that made a commit it seems to have visited.
-            trail.own.append(&mut trail.visited);
-        }
         trail
     }
 }
@@ -478,9 +445,11 @@ fn find_work(
     let repo = shared.repo.as_path();
     let start = side.base_commit.as_str();
     let (mut branch, mut tip) = (None, None);
-    let trail = if let Some(name) = name {
+    let mut trail = if let Some(name) = name {
         (branch, tip) = checked_out(repo, name)?;
-        let log = shared.kept.join(name).join("logs/HEAD");
+        let data = shared.kept.join(name);
+        tree.problems.extend(set_aside(&data));
+        let log = data.join("logs/HEAD");
         let text = if log.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
             fs::read(&log).map_err(|e| format!("{}: {e}", log.display()))?
         } else {
@@ -493,27 +462,25 @@ fn find_work(
             ..Trail::default()
         }
     };
+    // Another folder can move a branch, but not what this one has checked out on none.
+    if branch.is_none() && tip.is_some() && tip != trail.last {
+        trail.gap.get_or_insert(
+            "the log of what its folder had checked out does not end where the folder is",
+        );
+    }
     if let Some(gap) = trail.gap {
         tree.problems.push(format!(
             "{gap}, so commits it left on another branch or on none may be missing here"
         ));
+        // The missing entries could be the ones that made a commit it seems to have visited.
+        trail.own.append(&mut trail.visited);
     }
-    let places: Vec<&str> = trail
-        .own
-        .iter()
-        .chain(&trail.visited)
-        .chain(&tip)
-        .map(String::as_str)
-        .collect();
-    let mut loose = unheld(repo, &places, start)?;
-    loose.reverse();
-    loose.sort_by_key(|commit| {
-        let place = places.iter().position(|id| *id == commit.id);
-        place.unwrap_or(places.len())
-    });
+    let places = trail.own.iter().chain(&trail.visited).chain(&tip);
+    let places: Vec<&str> = places.map(String::as_str).collect();
+    tree.loose = unheld(repo, &places, start)?;
     // What has its place already: the starting commit, and commits that no ref holds.
-    let mut seen: BTreeSet<String> = loose.iter().map(|commit| commit.id.clone()).collect();
-    let is_loose = tip.clone().filter(|tip| seen.contains(tip));
+    let mut seen: BTreeSet<String> = tree.loose.iter().map(|commit| commit.id.clone()).collect();
+    let on_none = tip.clone().filter(|tip| seen.contains(tip));
     seen.insert(start.to_owned());
     let known = [branch.as_deref().unwrap_or_default(), &side.branch];
     // The newest commit of a line of work brings the ones before it.
@@ -530,12 +497,12 @@ fn find_work(
         }
     }
     tree.heads.reverse();
-    if let Some(tip) = is_loose {
+    if let Some(tip) = on_none {
         tree.heads.push(Head {
             branch: None,
             commits: unheld(repo, &[&tip], start)?,
             tip,
-            kind: HeadKind::Detached,
+            kind: HeadKind::Work,
         });
     }
     // `-saved`, then `-saved-2`, `-saved-3` and on past `-saved-10`.
@@ -571,8 +538,58 @@ fn find_work(
     tree.heads.retain(|head| !head.commits.is_empty());
     tree.visited = trail.visited;
     tree.visited.retain(|id| seen.insert(id.clone()));
-    tree.amended = trail.amended;
-    tree.loose = loose;
+    tree.own = trail.own;
+    Ok(())
+}
+
+/// What to say of uncommitted changes that a rebase or merge took out of the folder and has not
+/// put back. `data` is what Git keeps for the folder.
+fn set_aside(data: &Path) -> Vec<String> {
+    [
+        "rebase-merge/autostash",
+        "rebase-apply/autostash",
+        "MERGE_AUTOSTASH",
+    ]
+    .iter()
+    .map(|file| data.join(file))
+    .filter(|file| present(file))
+    .map(|file| {
+        let id = fs::read_to_string(file).unwrap_or_default();
+        let id = Some(id.trim()).filter(|id| valid_commit(id));
+        let place = id.map_or_else(String::new, |id| format!(" in commit {id}"));
+        format!("a rebase or merge that stopped in its folder set uncommitted changes aside{place}, and this plan does not show them")
+    })
+    .collect()
+}
+
+/// Look for repositories in `start`, a path in an agent's `folder`, and in what is below it. Git
+/// says nothing of one that lies deeper in a new or an ignored folder. Links are not followed.
+/// `left` is how many entries may still be looked at.
+fn repositories(
+    folder: &Path,
+    start: PathBuf,
+    left: &mut usize,
+    found: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut waiting = vec![start];
+    while let Some(inside) = waiting.pop() {
+        let entries = fs::read_dir(folder.join(&inside))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|e| format!("cannot look into {}: {e}", inside.display()))?;
+        if entries.iter().any(|entry| entry.file_name() == ".git") {
+            found.push(format!("{}/", inside.display()));
+            continue;
+        }
+        let rest = left.checked_sub(entries.len());
+        *left = rest.unwrap_or_default();
+        rest.ok_or("its new and ignored folders hold too many files to look for repositories in all of them")?;
+        waiting.extend(
+            entries
+                .iter()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| inside.join(entry.file_name())),
+        );
+    }
     Ok(())
 }
 
@@ -593,13 +610,21 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
             "--ignore-submodules=dirty",
         ],
     )?;
-    let warning = reason(&status);
-    if status.status.success() && !warning.is_empty() {
+    let tracked = look(folder, &["ls-files", "--stage", "-z"])?;
+    // Git can have something to say of its settings in every command. What only `status` says is
+    // about the folder.
+    let always = String::from_utf8_lossy(&tracked.stderr);
+    let said = String::from_utf8_lossy(&status.stderr);
+    let mut new = said
+        .lines()
+        .filter(|line| !always.lines().any(|other| other == *line));
+    if let Some(warning) = new.next().filter(|_| status.status.success()) {
         tree.problems.push(format!(
             "git status could not look at everything in its folder: {warning}"
         ));
     }
     let found = &mut tree.folder;
+    let mut left = SEARCH_LIMIT;
     let shown = |path: &[u8]| manage::os_path(path).to_string_lossy().into_owned();
     for entry in parse_status(&success(status)?) {
         let (path, new) = match entry {
@@ -610,8 +635,12 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
             StatusEntry::Uncommitted { path, new: true } => (path, true),
             StatusEntry::Ignored(path) => (path, false),
         };
-        if present(&folder.join(manage::os_path(&path)).join(".git")) {
-            found.not_examined.push(shown(&path));
+        if let Some(inside) = path.strip_suffix(b"/") {
+            let start = manage::os_path(inside);
+            let result = repositories(folder, start, &mut left, &mut found.not_examined);
+            // The limit is reached in every folder that follows as well.
+            tree.problems
+                .extend(result.err().filter(|error| !tree.problems.contains(error)));
         }
         let judged = classify_ignored(folder, &path);
         let name = judged.path.trim_end_matches('/');
@@ -626,8 +655,7 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
     }
     // `<mode> <id> <stage>`, a tab and the path. The mode is that of a commit in another
     // repository. Without its files the folder is empty, and nothing in it can be missed.
-    let tracked = success(look(folder, &["ls-files", "--stage", "-z"])?)?;
-    for entry in tracked.split(|&b| b == 0) {
+    for entry in success(tracked)?.split(|&b| b == 0) {
         let Some(path) = entry
             .strip_prefix(b"160000 ")
             .and_then(|rest| rest.splitn(2, |&b| b == b'\t').nth(1))
@@ -642,7 +670,9 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
             found.not_examined.push(format!("{name}/"));
         }
     }
-    // A path with a merge conflict is listed once for each side.
+    // A path with a merge conflict is listed once for each side, and an ignored folder in a new
+    // one by itself too.
+    found.not_examined.sort();
     found.not_examined.dedup();
     match found.not_examined.as_slice() {
         [] => {}
@@ -721,7 +751,6 @@ mod tests {
         assert_eq!(trail.gap, None);
         assert_eq!(trail.own, [4, 3, 2, 1, 1].map(id));
         assert_eq!(trail.visited, [7, 7].map(id));
-        assert_eq!(trail.amended, BTreeSet::from([id(2)]));
         assert_eq!(trail.last, Some(id(4)));
     }
 
@@ -736,12 +765,26 @@ mod tests {
         ] {
             let trail = Trail::read(&log(moves), START);
             assert!(trail.gap.is_some_and(|why| why.contains(gap)), "{moves:?}");
-            assert_eq!(trail.own.contains(&id(2)), !moves.is_empty(), "{moves:?}");
-            assert!(trail.visited.is_empty(), "{moves:?}");
+            let named = [trail.own, trail.visited].concat();
+            assert_eq!(named.contains(&id(2)), !moves.is_empty(), "{moves:?}");
         }
         // An id that is none never reaches a git command.
         let trail = Trail::read("--all --output=x who\tcommit: a\n", START);
         assert!(trail.gap.is_some());
         assert!(trail.own.is_empty() && trail.visited.is_empty());
+    }
+
+    #[test]
+    fn a_search_that_stops_early_says_so() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir_all(folder.path().join("new/a/.git")).unwrap();
+        fs::create_dir_all(folder.path().join("new/b/c")).unwrap();
+        for (mut left, complete) in [(3, true), (2, false)] {
+            let mut found = Vec::new();
+            let result = repositories(folder.path(), "new".into(), &mut left, &mut found);
+            assert_eq!(result.is_ok(), complete, "{result:?}");
+            assert!(found.len() <= 1);
+            assert!(!complete || found == ["new/a/"]);
+        }
     }
 }

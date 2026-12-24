@@ -1217,7 +1217,7 @@ fn every_commit_on_no_branch_is_named_once() {
     assert_eq!(plan["commits"]["on_no_branch"], 10);
 
     let text = run.text();
-    let (_, group) = text.split_once("\nOn no branch:\n").unwrap();
+    let (_, group) = text.split_once("\nOn no branch, not joined:\n").unwrap();
     assert!(
         group.contains(&format!("  left:   {}", &dropped[..12])),
         "{text}"

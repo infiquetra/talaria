@@ -10,7 +10,7 @@ use std::{
 mod join;
 mod manage;
 mod save;
-pub(crate) use join::{AgentTree, Head, HeadKind, Survey, holder, patch, rev_list};
+pub(crate) use join::{AgentTree, Head, HeadKind, Survey, holder, rev_list};
 pub use join::{Commit, FolderContents};
 pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
