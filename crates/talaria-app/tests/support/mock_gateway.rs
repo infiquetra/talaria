@@ -1212,33 +1212,27 @@ impl MockGateway {
     /// Write an event with the envelope the recorded frame logs show. `seq` counts up from 1.
     /// Returns the sequence number used.
     pub async fn send_event(&self, type_name: &str, payload: Value) -> u64 {
-        let (session, seq, generation, epoch) = {
+        let (seq, sent) = {
             let mut state = lock(&self.shared);
             let seq = state.next_seq;
-            state.next_seq += 1;
-            (
-                state.session_id.clone(),
-                seq,
-                state.envelope_generation,
-                state.sess.replay_epoch.clone(),
-            )
+            let generation = payload
+                .get("execution_generation")
+                .and_then(Value::as_i64)
+                .unwrap_or(state.envelope_generation);
+            let params = json!({
+                "type": type_name,
+                "session_id": state.session_id,
+                "seq": seq,
+                "replay_epoch": state.sess.replay_epoch,
+                "authority_epoch": 1,
+                "execution_generation": generation,
+                "admission_id": "adm-1",
+                "timestamp": 1_761_177_600.066,
+                "payload": payload,
+            });
+            (seq, queue_event(&mut state, params))
         };
-        let generation = payload
-            .get("execution_generation")
-            .and_then(Value::as_i64)
-            .unwrap_or(generation);
-        let params = json!({
-            "type": type_name,
-            "session_id": session,
-            "seq": seq,
-            "replay_epoch": epoch,
-            "authority_epoch": 1,
-            "execution_generation": generation,
-            "admission_id": "adm-1",
-            "timestamp": 1_761_177_600.066,
-            "payload": payload,
-        });
-        self.send_event_params(params).await;
+        let _ = sent.await;
         seq
     }
 
@@ -1255,16 +1249,15 @@ impl MockGateway {
         generation: i64,
         payload: Value,
     ) {
-        let params = {
+        let sent = {
             let mut state = lock(&self.shared);
             let session = state.session_id.clone();
-            let seq = state.next_seq;
-            state.next_seq += 1;
             state.sess.gens.insert(session.clone(), generation);
-            json!({"type":kind, "session_id":session, "seq":seq, "replay_epoch":state.sess.replay_epoch,
-                "authority_epoch":1, "execution_generation":generation, "admission_id":admission, "payload":payload})
+            let params = json!({"type":kind, "session_id":session, "seq":state.next_seq, "replay_epoch":state.sess.replay_epoch,
+                "authority_epoch":1, "execution_generation":generation, "admission_id":admission, "payload":payload});
+            queue_event(&mut state, params)
         };
-        self.send_event_params(params).await;
+        let _ = sent.await;
     }
 
     /// `connection.update` for an account owner. The payload has no link and no connection id.
@@ -1304,28 +1297,8 @@ impl MockGateway {
 
     /// Write an event whose whole `params` object the test supplies.
     pub async fn send_event_params(&self, params: Value) {
-        if let Some(seq) = params["seq"].as_u64() {
-            let mut s = lock(&self.shared);
-            if s.next_seq <= seq {
-                s.next_seq = seq + 1;
-            }
-        }
-        // Events the mock makes up afterwards belong to the stream just replayed.
-        if let Some(epoch) = params["replay_epoch"].as_str() {
-            lock(&self.shared).sess.replay_epoch = epoch.to_owned();
-        }
-        let event_type = params["type"].as_str().map(str::to_owned);
-        let text = json!({"jsonrpc": "2.0", "method": "event", "params": params});
-        self.write(
-            text.to_string(),
-            Meta {
-                kind: WrittenKind::Event,
-                id: None,
-                method: "event".to_owned(),
-                event_type,
-            },
-        )
-        .await;
+        let sent = queue_event(&mut lock(&self.shared), params);
+        let _ = sent.await;
     }
 
     /// Write text as one frame, unchanged.
@@ -1837,23 +1810,10 @@ async fn handle_frame(
             _ => {}
         }
         kill = std::mem::take(&mut state.kill_after);
-    }
-    shared.changed.notify_waiters();
-    for (delay, text, meta) in outgoing {
-        match delay {
-            None => {
-                if let Some(sender) = own.upgrade() {
-                    let _ = sender.send(Cmd::Send {
-                        text,
-                        meta,
-                        done: None,
-                    });
-                }
-            }
-            Some(delay) => {
-                let own = own.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(delay).await;
+        // Queued before the state is released, for the reason [`queue_event`] gives.
+        for (delay, text, meta) in outgoing {
+            match delay {
+                None => {
                     if let Some(sender) = own.upgrade() {
                         let _ = sender.send(Cmd::Send {
                             text,
@@ -1861,14 +1821,55 @@ async fn handle_frame(
                             done: None,
                         });
                     }
-                });
+                }
+                Some(delay) => {
+                    let own = own.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        if let Some(sender) = own.upgrade() {
+                            let _ = sender.send(Cmd::Send {
+                                text,
+                                meta,
+                                done: None,
+                            });
+                        }
+                    });
+                }
             }
         }
     }
+    shared.changed.notify_waiters();
     if kill && let Some(sender) = own.upgrade() {
         let (done, _) = oneshot::channel();
         let _ = sender.send(Cmd::Kill(done));
     }
+}
+
+/// Put an event on the newest socket's queue. The caller holds the state, so events leave in the
+/// order they were numbered; an event overtaken by a later number is a gap to the client.
+fn queue_event(state: &mut State, params: Value) -> oneshot::Receiver<()> {
+    if let Some(seq) = params["seq"].as_u64() {
+        state.next_seq = state.next_seq.max(seq + 1);
+    }
+    // Events the mock makes up afterwards belong to the stream just replayed.
+    if let Some(epoch) = params["replay_epoch"].as_str() {
+        state.sess.replay_epoch = epoch.to_owned();
+    }
+    let event_type = params["type"].as_str().map(str::to_owned);
+    let text = json!({"jsonrpc": "2.0", "method": "event", "params": params}).to_string();
+    let (done, sent) = oneshot::channel();
+    let queued = state.commands.send(Cmd::Send {
+        text,
+        meta: Meta {
+            kind: WrittenKind::Event,
+            id: None,
+            method: "event".to_owned(),
+            event_type,
+        },
+        done: Some(done),
+    });
+    assert!(queued.is_ok(), "the mock socket task ended");
+    sent
 }
 
 fn event_text(state: &mut State, type_name: &str, payload: Value) -> String {
