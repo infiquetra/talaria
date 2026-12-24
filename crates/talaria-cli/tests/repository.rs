@@ -917,3 +917,10 @@ fn v070_acceptance_evidence_omits_runner_host_suffixes() {
         );
     }
 }
+
+/// Temporary, removed by the next commit: shows on the pull request that one failing test in
+/// one part turns the required checks red.
+#[test]
+fn temporary_failure_to_prove_the_required_check_goes_red() {
+    panic!("this failure is deliberate");
+}
