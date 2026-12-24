@@ -1,7 +1,5 @@
 mod markdown_support;
 
-use std::time::{Duration, Instant};
-
 use markdown_support::{any_colour, options, render, span_colour};
 use ratatui::style::Color;
 use talaria_tui::markdown::highlight::{self, is_loaded};
@@ -27,7 +25,7 @@ fn highlighter_loads_lazily() {
 
     highlight::force_not_ready(false);
     warm_up();
-    wait_until_loaded();
+    markdown_support::syntaxes::wait_until_loaded();
     assert_eq!(highlight::load_starts(), 1);
 
     let coloured = render("```rust\nlet s = \"a\";\n```\n", 80);
@@ -35,14 +33,4 @@ fn highlighter_loads_lazily() {
 
     let flipped = markdown.push("let z = 2;\n");
     assert_eq!(span_colour(&flipped.tail, "\"a\""), Some(Color::Green));
-}
-
-fn wait_until_loaded() {
-    let started = Instant::now();
-    while !is_loaded() {
-        if started.elapsed() >= Duration::from_secs(10) {
-            panic!("highlighter was not ready within 10 seconds");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }

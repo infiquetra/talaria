@@ -221,7 +221,9 @@ fn reasoning_full_in_the_config_reaches_every_view_from_startup() {
                 "the screen's startup form reaches the first view and stays: {forms:?}"
             );
         };
-        let (outcome, ()) = tokio::join!(app::run(launch, setup, &mut screen, inputs), script);
+        // The script goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+        let (outcome, ()) =
+            tokio::join!(biased; app::run(launch, setup, &mut screen, inputs), script);
         assert_eq!(outcome.code, 0, "{}", outcome.stderr);
     });
 }
