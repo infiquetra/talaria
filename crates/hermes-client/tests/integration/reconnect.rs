@@ -974,6 +974,47 @@ async fn epoch_change_forces_resume() {
     assert_eq!(gaps(&rig.log).len(), 2, "no further gap");
 }
 
+/// A gateway can report a gap in the instant after a session is opened, before the link has
+/// taken up the command to track it. The gap must still be raised for that session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_right_after_tracking_is_raised() {
+    let _serial = serial().await;
+    let gw = MockGateway::start().await;
+    let cfg = LinkConfig {
+        event_buffer: 1,
+        ..LinkConfig::scaled_for_tests()
+    };
+    let mut rig = Rig::start(&gw, cfg).await;
+    let filler = watch(&rig).await;
+    // Each round leaves the link with a choice between the command and the frame.
+    for round in 0..16 {
+        let id = gw.add_session();
+        let snapshot = resume(&rig.client(), &id).await;
+        // Nobody reads the events, so the link waits with the second one in hand.
+        emit(&gw, &filler.id, 2);
+        resume(&rig.client(), &filler.id).await;
+        rig.link.track(&id, cursor_of(&snapshot));
+        gw.overflow(&id);
+        // The reply comes after the gap on the same socket, so both are waiting now.
+        resume(&rig.client(), &filler.id).await;
+
+        let handled = |log: &[Logged]| {
+            log.iter().any(|l| match &l.rec {
+                Rec::Gap(gap) => gap.session_id == id,
+                Rec::Event(ev) => ev.session.as_deref() == Some(&id),
+                _ => false,
+            })
+        };
+        rig.until("the gap frame", handled).await;
+        let raised: Vec<_> = gaps(&rig.log)
+            .into_iter()
+            .filter(|gap| gap.session_id == id)
+            .collect();
+        assert_eq!(raised.len(), 1, "round {round}\n{}", dump(&rig.log));
+        assert_eq!(raised[0].reason, GapReason::ServerOverflow);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_overflow_gap_then_resync_resumes_live_delivery() {
     let _serial = serial().await;
