@@ -45,10 +45,27 @@ floor is higher so that it is not a looser check; `tools/prepush.sh` keeps the 8
 and a [test](../../crates/talaria-cli/tests/repository.rs) runs its script with every bad result
 from every job.
 
-**Rejected.** Three macOS parts: GitHub limits how many macOS jobs run at once, so a burst of pull
-requests would wait longer for a runner than a third part saves.
+**Rejected.** Three macOS parts, on the belief that GitHub allows few macOS jobs at once. That was
+wrong; the next entry corrects it.
 
 **Revisit when.** macOS jobs start to queue, or one part takes much longer than the others.
+
+### The suite runs in three parts on macOS
+
+**Decision.** Split the macOS suite in three, like the Linux one.
+
+**Rationale.** macOS decides how long a result takes. The entry above kept it at two parts because of a
+supposed limit of about five macOS jobs at once. Job times on 2026-12-24 show 34 running together, and
+one job of 92 waiting more than 20 seconds for a runner, for 30 seconds. Replaying the test times of
+two runs, the slowest part's test run goes from 10.2 and 11.6 minutes with two parts to 8.6 and 8.0
+with three.
+
+**Rejected.** Four parts: 6.1 and 8.0 minutes in the same replay, because one test alone takes four to
+six minutes. A pull request would then use five macOS jobs instead of four, and eleven pull requests
+ran at once that day.
+
+**Revisit when.** That long test gets shorter, or macOS jobs wait for a runner. Any limit above 34
+jobs is not known.
 
 ## 2026-12-22
 
