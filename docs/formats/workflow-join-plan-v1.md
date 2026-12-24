@@ -32,6 +32,7 @@ commits a finished run's agents left and what their folders hold. See
         }
       ],
       "on_no_branch": [],
+      "maker_unknown": [],
       "folder": {
         "path": "/work/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/worktrees/5f0c…-0",
         "exists": true,
@@ -70,6 +71,7 @@ In an agent's entry:
 | `starting_commit` | The commit its worktree was made from. |
 | `sources` | The branches and checkouts that hold its commits. Empty when it added none. |
 | `on_no_branch` | Its other commits: no branch, tag or remote branch holds them, and no agent's folder has them checked out, other than as the commit it started from. Usually older versions of commits in `sources`, but nothing checks that. |
+| `maker_unknown` | The ids of its commits, in `sources` or `on_no_branch`, that no agent's log shows being made or taken over. The agent had them checked out or on its branch. |
 | `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. `not_examined` names the submodules and other repositories inside it that hold files. All lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
 | `problem` | What could not be read, or `null`. |
 
@@ -79,11 +81,11 @@ In a source:
 | --- | --- |
 | `use` | `join` for the work of an agent that completed, `saved` for work that is kept and not joined. |
 | `saved_because` | `agent_did_not_complete` or `uncommitted_work`; `null` for `join`. |
-| `branch` | A branch that holds the commits, or `null` when only the agent's folder has them checked out. When only a tag or a remote branch does, it is named as `tags/…` or `remotes/…`. |
+| `branch` | A branch that holds the commits, or `null` when only an agent's folder has them checked out. When only a tag or a remote branch does, it is named as `tags/…` or `remotes/…`. |
 | `tip` | The newest commit. |
 | `commits` | Oldest first. Each commit of the run appears once, in one source or one `on_no_branch`. |
 | `in_starting_commits` | Commits of this source that another agent started from and that are not listed again: one object for each such `starting_commit`, with the number of `commits` it holds. |
-| `counted_elsewhere` | How many more commits this source has that are listed under another source. |
+| `counted_elsewhere` | How many more commits this source has that are listed, or counted in a starting commit, under another source. |
 
 Control and formatting characters in names and subjects are written as `\u` escapes, so the
 line is safe to print. A name that is not UTF-8 is shown with replacement characters.

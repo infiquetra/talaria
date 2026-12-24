@@ -18,6 +18,11 @@ file is two changes that look like one. The
 [test for commits on no branch](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
 has these cases.
 
+The third version named every commit, but some under the wrong agent. A completed
+agent that only looked at a failed agent's commit got it as work to join, and the
+failed agent was not mentioned. A random check over thousands of runs had passed:
+it asked whether each commit was there once, never who had made it.
+
 **Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
 repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
 Both can be read there without the folder. The
@@ -29,13 +34,16 @@ facts about that log, which hold in Git 2.31 and 2.43:
 - Each line starts where the one before it ended, and the last one ends at the
   commit a detached `HEAD` is on. Where that is not so, entries are missing. On a
   branch, it can also mean that another folder moved the branch.
-- The action tells a commit made there from one that was only checked out.
+- The action tells a commit made there from one that was only checked out. A reset
+  is either: `reset: moving to HEAD` goes nowhere, and one to an older commit of
+  the same line goes back.
 
 `git gc` removes old entries of unheld commits and joins up their neighbours, so
 that loss alone cannot be seen.
 
 **Generalizable rule.** Do not decide for a person that work is obsolete: name it,
-say what it usually is, and let them look.
+say what it usually is, and let them look. When a check sorts things, make it ask
+where each one went, not only that none is missing.
 
 ## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
 

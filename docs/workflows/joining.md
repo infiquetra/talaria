@@ -60,10 +60,18 @@ folder because of them, and removing the folder takes away the log that names th
 remove any worktree, give each one you want to keep a branch: `git branch <name> <commit>`. That
 goes for work to join marked `on no branch` as well.
 
-Every commit is listed once, under one agent, even when several branches hold it. A commit that
-a completed agent and a failed one share is listed with the completed one. When an agent
-started from a commit that already holds another agent's work, that work is not listed again.
-The text output then says how many commits are in which starting commit.
+Every commit is listed once, under one agent, even when several branches hold it. It goes to the
+agent whose log shows that it made the commit or took it over: merged it, reset to it or built
+on it. When several did, a completed agent comes before one that did not complete. An agent
+takes nothing over by looking at a commit, or by going back to one with a reset. So a failed
+agent's commit stays saved, even when a completed agent had it checked out at the end. An agent
+that built on a commit while on no branch takes it over only when no branch holds it.
+
+When no log shows who made a commit, it goes to an agent that had it checked out or on its
+branch. It is then marked `maker unknown`, and a note says how many there are.
+
+When an agent started from a commit that already holds another agent's work, that work is not
+listed again. The text output then says how many commits are in which starting commit.
 
 **To join** holds the commits of agents that completed. **Saved, not joined** holds the rest,
 each with its reason:
@@ -76,6 +84,9 @@ each with its reason:
 Commits that an agent took over from elsewhere count as its work. If it merged your branch,
 fast-forwarded to it or reset to it, commits of yours that are newer than its starting commit
 are listed under that agent.
+
+While a rebase is stopped in a folder, a rewritten commit and its original may both be listed. A
+note names the agent, and the branch if Git does.
 
 A branch the agent only checked out, and committed nothing to, is not its work. If commits there
 are in nobody's list, a note names the branch and says how many.
@@ -112,7 +123,8 @@ The evidence shows what kind of folder it is, not that a tool wrote every file i
 agent put into `target`, is counted as build output and not named.
 
 Talaria runs no Git command inside a submodule or another repository in an agent's folder. The
-plan names each one that holds any files as not examined and is then incomplete. It looks for
+plan names each one that holds any files, also a bare one, as not examined and is then
+incomplete. It looks for
 them in new and ignored folders at any depth, build output included, without following links. It
 stops after 250,000 entries for one agent, says so, and is then incomplete too.
 
@@ -126,9 +138,9 @@ plan. The reasons are:
   prune` delete the log together with the worktree's data, and after `git worktree move` it
   belongs to the new place. A folder that was only deleted is no obstacle until then. A folder
   that was moved together with the runs folder is read from the folder itself.
-- The log is missing, does not reach back to the start of the worktree, does not end at the
-  commit a folder on no branch has checked out, or has a gap. A gap also appears when another
-  folder moved the branch the agent had checked out.
+- The log is missing, does not reach back to the start of the worktree, does not end where the
+  folder is, or has a gap. The last two also appear when another folder moved the branch the
+  agent had checked out. Commits listed under such an agent may be another agent's.
 - A rebase or merge that stopped in the folder still keeps uncommitted changes aside
   (`--autostash`). The plan names the commit that holds them.
 - An isolated agent has no worktree left, for example after `talaria workflow worktrees remove`.
@@ -138,10 +150,9 @@ plan. The reasons are:
 - An agent's folder holds a submodule or another repository.
 - A folder, a branch or a worktree record cannot be read.
 
-Two losses leave no trace. Git removes old log entries of commits that no branch holds, after 30
-days by default, and joins up the entries around them. And a log that lost its newest entries
-while the folder is on a branch looks like one whose branch another folder moved. Plan a run
-soon after it ends.
+Some losses leave no trace. Git removes old log entries of commits that no branch holds, after 30
+days by default, and joins up the entries around them. Entries that led away from a commit and
+back to it can be missing unseen as well. Plan a run soon after it ends.
 
 ## What it writes
 
