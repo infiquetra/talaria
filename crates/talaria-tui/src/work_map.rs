@@ -9,10 +9,23 @@ use ratatui::{
     text::Line,
     widgets::{Block, Widget},
 };
+use talaria_core::work_map::{Piece, Row, WorkMap};
+use unicode_width::UnicodeWidthStr;
 
 const CARD_HEIGHT: u16 = 3;
 const ROW_PITCH: u16 = CARD_HEIGHT + 1;
 const COLUMN_GAP: u16 = 4;
+const SPLIT_WIDTH: u16 = 78;
+
+/// A map beside its inspector, or nothing when `area` is too narrow for both.
+pub fn split(area: Rect, min_inspector: u16) -> Option<(Rect, Rect)> {
+    (area.width >= SPLIT_WIDTH).then(|| {
+        let width = (area.width / 3).clamp(min_inspector, 47);
+        let map = Rect::new(area.x, area.y, area.width - width - 1, area.height);
+        let inspector = Rect::new(map.right() + 1, area.y, width, area.height);
+        (map, inspector)
+    })
+}
 
 struct Node<'a, K> {
     key: &'a K,
@@ -43,6 +56,33 @@ pub struct Map<'a, K> {
     levels: u16,
     level_count: u16,
     card_width: u16,
+    steps: Option<Steps<'a>>,
+}
+
+/// Names the columns when each one is a step of the work, not only a level of the tree.
+#[derive(Clone, Copy)]
+pub struct Steps<'a> {
+    /// One heading for each column. They take the place of the path to the focused card.
+    pub headings: &'a [String],
+    /// The column of the step the map shows.
+    pub now: usize,
+    /// What a new card says beside its state, longest first. The first that fits is drawn.
+    pub mark: &'a [&'a str],
+}
+
+impl<'a> Map<'a, Row> {
+    pub fn from_work<K>(panel: Rect, work: &'a WorkMap<K>) -> Self {
+        let mut ancestors = Vec::new();
+        let rows = work.rows().iter().enumerate().map(|(index, row)| {
+            ancestors.truncate(row.depth);
+            let parent = ancestors.last().copied();
+            ancestors.push(index);
+            (row, parent)
+        });
+        // Fit two connected cards even in a 32-column split.
+        let min_width = (panel.width.saturating_sub(8) / 2).min(19);
+        Self::from_parents(panel, rows, Some(work.selected()), min_width)
+    }
 }
 
 impl<'a, K> Map<'a, K> {
@@ -124,7 +164,13 @@ impl<'a, K> Map<'a, K> {
             levels,
             level_count,
             card_width,
+            steps: None,
         }
+    }
+
+    pub fn with_steps(mut self, steps: Steps<'a>) -> Self {
+        self.steps = Some(steps);
+        self
     }
 
     fn x(&self, level: u16) -> Option<u16> {
@@ -191,14 +237,46 @@ impl<'a, K> Map<'a, K> {
     }
 }
 
+#[derive(Default)]
 pub struct Card {
     pub label: String,
     pub status: String,
+    /// Drawn into the lower border unless it is empty.
+    pub foot: String,
+    pub is_new: bool,
     pub selected: bool,
     pub collapsed: bool,
     pub base: Style,
     pub border: Style,
     pub detail: Style,
+}
+
+impl Card {
+    /// The card of a piece of work in one style. A reference names the piece and leaves
+    /// the rest to the card it stands for.
+    pub fn of<K>(piece: &Piece<K>, row: &Row, selected: bool, style: Style) -> Self {
+        let card = Self {
+            label: piece.title.clone(),
+            selected,
+            base: style,
+            border: style,
+            detail: style,
+            ..Self::default()
+        };
+        if row.is_reference {
+            return Self {
+                status: "↗ Reference".into(),
+                ..card
+            };
+        }
+        Self {
+            status: piece.state.clone(),
+            foot: piece.foot.clone(),
+            is_new: piece.is_new,
+            collapsed: row.collapsed,
+            ..card
+        }
+    }
 }
 
 impl<K> Map<'_, K> {
@@ -214,29 +292,11 @@ impl<K> Map<'_, K> {
         let block = workflow_block(" Branch map ", theme, styles).border_style(theme.muted);
         let inner = block.inner(self.panel);
         block.render(self.panel, buf);
-        let mut focus = self.selected;
-        let mut path = Vec::new();
-        let mut width = 0;
-        let limit = usize::from(inner.width);
-        while let Some(index) = focus {
-            let label = card(index, self.nodes[index].key).label;
-            width += unicode_width::UnicodeWidthStr::width(label.as_str());
-            if !path.is_empty() && width > limit {
-                // Make room for the omitted ancestors without losing the focused label.
-                if width - unicode_width::UnicodeWidthStr::width(label.as_str()) + 1 > limit
-                    && path.len() > 1
-                {
-                    path.pop();
-                }
-                path.push("…".into());
-                break;
-            }
-            path.push(label);
-            width += 3; // The breadcrumb separator.
-            focus = self.nodes[index].parent;
+        if let Some(steps) = self.steps {
+            self.draw_headings(steps, inner, theme, buf);
+        } else {
+            self.draw_path(&card, inner, theme, buf);
         }
-        path.reverse();
-        put(inner, 0, &path.join(" / "), theme.muted, buf);
         for node in &self.nodes {
             self.draw_edges(node, theme, styles, buf);
         }
@@ -252,11 +312,16 @@ impl<K> Map<'_, K> {
         if self.first_lane + self.lane_count < self.lanes {
             overflow.push("↓ more branches");
         }
+        let (left, right) = if self.steps.is_some() {
+            ("← earlier", "→ later")
+        } else {
+            ("← parent levels", "→ deeper levels")
+        };
         if self.first_level > 0 {
-            overflow.push("← parent levels");
+            overflow.push(left);
         }
         if self.first_level + self.level_count < self.levels {
-            overflow.push("→ deeper levels");
+            overflow.push(right);
         }
         if !overflow.is_empty() {
             put(
@@ -275,6 +340,59 @@ impl<K> Map<'_, K> {
                 buf,
             );
         }
+    }
+
+    fn draw_headings(
+        &self,
+        steps: Steps<'_>,
+        inner: Rect,
+        theme: &WorkflowTheme,
+        buf: &mut Buffer,
+    ) {
+        for (level, heading) in (0..self.levels).zip(steps.headings) {
+            let Some(x) = self.x(level) else {
+                continue;
+            };
+            let style = if usize::from(level) == steps.now {
+                theme.normal.add_modifier(Modifier::BOLD)
+            } else {
+                theme.muted
+            };
+            // In line with the state on the cards below.
+            let width = self.card_width.saturating_sub(2);
+            let area = Rect::new(x + 2, inner.y, width, inner.height);
+            put(area, 0, heading, style, buf);
+        }
+    }
+
+    fn draw_path(
+        &self,
+        card: impl Fn(usize, &K) -> Card,
+        inner: Rect,
+        theme: &WorkflowTheme,
+        buf: &mut Buffer,
+    ) {
+        let mut focus = self.selected;
+        let mut path = Vec::new();
+        let mut width = 0;
+        let limit = usize::from(inner.width);
+        while let Some(index) = focus {
+            let label = card(index, self.nodes[index].key).label;
+            width += label.width();
+            if !path.is_empty() && width > limit {
+                // Make room for the omitted ancestors without losing the focused label.
+                if width - label.width() + 1 > limit && path.len() > 1 {
+                    path.pop();
+                }
+                path.push("…".into());
+                break;
+            }
+            path.push(label);
+            width += 3; // The breadcrumb separator.
+            focus = self.nodes[index].parent;
+        }
+        path.reverse();
+        put(inner, 0, &path.join(" / "), theme.muted, buf);
     }
 
     fn draw_card(
@@ -308,6 +426,18 @@ impl<K> Map<'_, K> {
             .style(body)
             .title(Line::styled(label, card.base.add_modifier(Modifier::BOLD)))
             .border_style(card.border);
+        if !card.foot.is_empty() {
+            let style = if card.selected {
+                card.border
+            } else {
+                theme.muted
+            };
+            let foot = clean(&format!(" {} ", card.foot), area.width.saturating_sub(3));
+            // The empty title keeps the foot in line with the title above it.
+            block = block
+                .title_bottom("")
+                .title_bottom(Line::styled(foot, style));
+        }
         let (left, right) = if heavy {
             block = block.border_set(ratatui::symbols::border::THICK);
             ("┨", "┠")
@@ -317,6 +447,19 @@ impl<K> Map<'_, K> {
         let inner = block.inner(area);
         block.render(area, buf);
         put(inner, 0, &format!(" {}", card.status), card.detail, buf);
+        if let Some(steps) = self.steps.filter(|_| card.is_new) {
+            let used = clean(&card.status, inner.width).width() + 3;
+            let mark = steps
+                .mark
+                .iter()
+                .find(|mark| used + mark.width() <= usize::from(inner.width));
+            if let Some(mark) = mark {
+                let width = mark.width() as u16;
+                let area = Rect::new(inner.right() - 1 - width, inner.y, width, 1);
+                let style = card.detail.add_modifier(Modifier::BOLD);
+                put(area, 0, mark, style, buf);
+            }
+        }
         if node.parent.is_some() && self.x(node.level - 1).is_some() {
             set(buf, area.x, area.y + 1, left, card.border, styles);
         }

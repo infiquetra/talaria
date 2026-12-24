@@ -100,6 +100,7 @@ impl Map<'_, NodeKey> {
                     base: theme.normal,
                     border: tone,
                     detail: tone,
+                    ..Card::default()
                 };
                 if selected {
                     card.base = workflow_focus_title(theme.normal, theme.selected);

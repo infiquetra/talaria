@@ -1,7 +1,7 @@
 use super::{put, status};
 use crate::{
     theme::surfaces::ViewStyles,
-    work_map::{Card, Map},
+    work_map::{Card, Map, split},
     workflow_view::{WorkflowTheme, workflow_block},
 };
 use ratatui::{
@@ -42,13 +42,8 @@ impl Layout {
             area.width,
             footer.y - header.bottom(),
         );
-        let (branches, inspector) = if panels.width >= 78 {
-            let width = (panels.width / 3).clamp(28, 47);
-            let left = Rect::new(panels.x, panels.y, panels.width - width - 1, panels.height);
-            (
-                left,
-                Some(Rect::new(left.right() + 1, panels.y, width, panels.height)),
-            )
+        let (branches, inspector) = if let Some((map, inspector)) = split(panels, 28) {
+            (map, Some(inspector))
         } else if panels.height >= 22 {
             let height = (panels.height / 2).min(16);
             let top = Rect::new(panels.x, panels.y, panels.width, panels.height - height);
@@ -68,16 +63,7 @@ impl Layout {
     }
 
     pub(super) fn map<'a>(&self, graph: &'a PlanGraph) -> Map<'a, Row> {
-        let mut ancestors = Vec::new();
-        let rows = graph.rows().iter().enumerate().map(|(index, row)| {
-            ancestors.truncate(row.depth);
-            let parent = ancestors.last().copied();
-            ancestors.push(index);
-            (row, parent)
-        });
-        // Fit two connected cards even in a 32-column split.
-        let min_width = ((self.branches.width - 8) / 2).min(19);
-        Map::from_parents(self.branches, rows, Some(graph.selected()), min_width)
+        Map::from_work(self.branches, graph)
     }
 }
 
@@ -119,26 +105,24 @@ pub(super) fn draw(
     layout.map(graph).draw_tree(
         |index, row| {
             let piece = graph.piece(row);
-            let (status, accent) = if row.piece == 0 {
-                (piece.state.clone(), theme.normal)
-            } else if row.is_reference {
-                ("↗ Reference".into(), cards.reference)
-            } else if piece.parents.len() > 1 {
-                (format!("⋈ {}", piece.state), cards.join)
-            } else {
-                (piece.state.clone(), cards.assignment)
-            };
+            let joins = piece.parents.len() > 1 && !row.is_reference;
             let selected = index == selected;
-            let accent = if selected { cards.focused } else { accent };
-            Card {
-                label: piece.title.clone(),
-                status,
-                selected,
-                collapsed: row.collapsed,
-                base: accent,
-                border: accent,
-                detail: accent,
+            let style = if selected {
+                cards.focused
+            } else if row.piece == 0 {
+                theme.normal
+            } else if row.is_reference {
+                cards.reference
+            } else if joins {
+                cards.join
+            } else {
+                cards.assignment
+            };
+            let mut card = Card::of(piece, row, selected, style);
+            if joins {
+                card.status.insert_str(0, "⋈ ");
             }
+            card
         },
         None,
         theme,
