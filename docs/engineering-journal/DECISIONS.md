@@ -2,6 +2,32 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-25
+
+### A change of documents runs only the tests that read documents
+
+**Decision.** A pull request that changes only documents runs the 49 tests in
+[`document-tests.txt`](../../tools/ci/document-tests.txt) on both systems, the document scan and the package
+tests. Everything else runs on `main` after the merge and in the nightly run. The owner agreed to this,
+because a mistake that only another test would find can now stay on `main` until its run ends.
+
+**What a document is.** [`change-scope.sh`](../../tools/ci/change-scope.sh) decides, from the base branch's
+copy: a Markdown page in `docs/` or `platform-specs/`, or one of six in the root. Seven pages that Rust
+code embeds are not documents, and neither is `docs/fixtures/`. Any doubt runs everything.
+
+**How the lists stay true.** The full Linux run watches every other test through inotify. It fails when
+one of them opens a document, lists a folder of documents, or opens Git's index. It also fails when the
+build embeds a document. So the pull request that adds such a test or such code is red until the list
+is right. A complete trace of 7,937 tests gave the first list.
+
+**What stays open.** A test that only asks whether a document exists is not seen; the trace found none.
+Neither is one that compiles only on macOS. `tools/prepush.sh` does not watch, so CI is the first to say it.
+
+**Replaces** the older skip for one handoff folder, which ran no Rust test at all and which one of
+the last 42 merged changes of only Markdown files would have used.
+
+**Revisit when.** `main` turns red after a change of documents.
+
 ## 2026-12-24
 
 ### The coverage build reuses main's objects too
