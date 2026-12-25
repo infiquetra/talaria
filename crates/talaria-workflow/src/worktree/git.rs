@@ -2,8 +2,9 @@ use super::provenance::{Sidecar, canonical, legacy_paths, valid_commit, valid_di
 use std::{
     ffi::{OsStr, OsString},
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     sync::{Mutex, MutexGuard},
 };
 
@@ -48,6 +49,12 @@ pub struct WorktreeInfo {
 fn run(repo: &Path, args: &[&OsStr]) -> Result<Output, String> {
     run_with(repo, args, &[])
 }
+
+/// What keeps a command from fetching an object that a partial clone lacks. An agent can write
+/// configuration that names the program to fetch with. Older Git does not know the first setting,
+/// and the second one allows no transport at all. Commands that check files out, compare commits
+/// or apply them go without, because a partial clone has to fetch for those.
+const NO_FETCH: [(&str, &str); 2] = [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
 
 /// Git options that prevent repository configuration from starting another program.
 fn hardened<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
@@ -163,26 +170,48 @@ fn filter_overrides(
     Ok(overrides)
 }
 
+/// A command that only looks, for a caller that runs it itself. It fetches nothing.
 pub(crate) fn safe_command(repo: &Path, args: &[&OsStr]) -> Result<Command, String> {
     let overrides = filter_overrides(repo, &[])?;
     let mut command = base_command(repo, &hardened(args), &[]);
-    command.envs(overrides);
+    command.envs(NO_FETCH).envs(overrides);
     Ok(command)
 }
 
 /// `run` with extra environment variables for this one command.
 fn run_with(repo: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Result<Output, String> {
+    run_on(repo, args, env, &[])
+}
+
+/// [`run_with`] with `input` on the command's standard input, which git has to read before it
+/// answers.
+fn run_on(
+    repo: &Path,
+    args: &[&OsStr],
+    env: &[(&str, &OsStr)],
+    input: &[u8],
+) -> Result<Output, String> {
     let overrides = filter_overrides(repo, env)?;
-    base_command(repo, &hardened(args), env)
+    let mut child = base_command(repo, &hardened(args), env)
         .envs(overrides)
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 format!("worktree isolation needs git on PATH: {e}")
             } else {
                 format!("cannot run git: {e}")
             }
-        })
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A git that stops before it has read everything says why itself.
+        let _ = stdin.write_all(input);
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| format!("cannot run git: {e}"))
 }
 
 fn reason(output: &Output) -> String {
@@ -203,12 +232,17 @@ fn success(output: Output) -> Result<Vec<u8>, String> {
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        let message = reason(&output);
-        Err(if message.is_empty() {
-            format!("git exited with {}", output.status)
-        } else {
-            message
-        })
+        Err(failure(&output))
+    }
+}
+
+/// Why a command that did not succeed says it failed.
+fn failure(output: &Output) -> String {
+    let message = reason(output);
+    if message.is_empty() {
+        format!("git exited with {}", output.status)
+    } else {
+        message
     }
 }
 
@@ -231,6 +265,14 @@ fn path_output(bytes: &[u8]) -> Result<PathBuf, String> {
     #[cfg(not(unix))]
     let path = PathBuf::from(String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?);
     canonical(&path)
+}
+
+/// The path of a `git ls-files --stage` entry (`<mode> <id> <stage>`, a tab and the path) when its
+/// mode is that of a commit in another repository.
+fn submodule_path(entry: &[u8]) -> Option<&[u8]> {
+    entry
+        .strip_prefix(b"160000 ")
+        .and_then(|rest| rest.splitn(2, |&b| b == b'\t').nth(1))
 }
 
 fn present(path: &Path) -> bool {
@@ -351,16 +393,7 @@ impl GitWorktrees {
     }
 
     fn owns_folder(&self, folder: &Path, repo: &Path, branch: &str) -> bool {
-        folder.is_dir()
-            && checked(folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()])
-                .ok()
-                .and_then(|root| path_output(&root).ok())
-                .as_deref()
-                == Some(folder)
-            && Self::common(folder)
-                .ok()
-                .zip(Self::common(repo).ok())
-                .is_some_and(|(a, b)| a == b)
+        Self::is_repo_worktree(folder, repo)
             && text(folder, &["branch".as_ref(), "--show-current".as_ref()]).as_deref()
                 == Ok(branch)
     }

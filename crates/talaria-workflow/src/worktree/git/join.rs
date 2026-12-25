@@ -91,14 +91,11 @@ pub(crate) struct Survey {
     pub forgotten_before: Result<u64, String>,
 }
 
-/// Run git for a plan. A partial clone fetches an object it lacks when a command needs one,
-/// which a plan must not do. Older Git does not know the first setting, and the second one
-/// allows no transport at all. The others keep a trace the user asked for out of the messages.
+/// Run git for a plan, which must fetch nothing. The settings here keep a trace the user asked for
+/// out of the messages.
 pub(super) fn look(repo: &Path, args: &[&str]) -> Result<Output, String> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    let env = [
-        ("GIT_NO_LAZY_FETCH", "1"),
-        ("GIT_ALLOW_PROTOCOL", ""),
+    let quiet = [
         ("GIT_TRACE", "0"),
         ("GIT_TRACE_SETUP", "0"),
         ("GIT_TRACE_PERFORMANCE", "0"),
@@ -106,11 +103,12 @@ pub(super) fn look(repo: &Path, args: &[&str]) -> Result<Output, String> {
         ("GIT_TRACE2_EVENT", "0"),
         ("GIT_TRACE2_PERF", "0"),
     ];
-    run_with(
-        repo,
-        &args,
-        &env.map(|(name, value)| (name, OsStr::new(value))),
-    )
+    let env: Vec<(&str, &OsStr)> = NO_FETCH
+        .into_iter()
+        .chain(quiet)
+        .map(|(name, value)| (name, OsStr::new(value)))
+        .collect();
+    run_with(repo, &args, &env)
 }
 
 /// What a command of [`look`] printed. A name that is not UTF-8 is shown as well as it can be.
@@ -728,13 +726,9 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
             found.ignored.push(judged.path);
         }
     }
-    // `<mode> <id> <stage>`, a tab and the path. The mode is that of a commit in another
-    // repository. Without its files the folder is empty, and nothing in it can be missed.
+    // Without its files the folder is empty, and nothing in it can be missed.
     for entry in success(tracked)?.split(|&b| b == 0) {
-        let Some(path) = entry
-            .strip_prefix(b"160000 ")
-            .and_then(|rest| rest.splitn(2, |&b| b == b'\t').nth(1))
-        else {
+        let Some(path) = submodule_path(entry) else {
             continue;
         };
         let name = shown(path);
