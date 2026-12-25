@@ -71,6 +71,7 @@ impl Drop for Runner {
     fn drop(&mut self) {
         if let Some(pid) = pid(&self.0) {
             let _ = kill_process(pid, Signal::KILL);
+            crate::support::discard_killed_profile(pid.as_raw_nonzero().get().cast_unsigned());
         }
     }
 }
@@ -196,6 +197,9 @@ impl Place {
             .stderr(Stdio::piped())
             .arg("workflow")
             .args(args);
+        if let Some(profile) = crate::support::coverage_profile() {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
         command
     }
     pub(crate) fn workflow(&self, args: &[&str]) -> Command {
