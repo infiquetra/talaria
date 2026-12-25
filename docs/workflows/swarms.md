@@ -168,7 +168,7 @@ as `parked`, and waiting costs nothing and has no time limit. Answer with Alt+A 
 | Answer | Effect |
 | --- | --- |
 | `rerun` | The waiting pieces start, and the count begins again |
-| `fail` | The swarm is stuck, exit 5. You get its plan, its questions and every result so far |
+| `fail` | The swarm is stuck, exit 5. You get its plan, its questions and every result so far. A resume cannot undo it, so the card of Alt+A asks for a second key |
 | `abort` | The run ends, exit 3. That is no answer, so a resume asks again |
 
 With `--on-unknown fail` the swarm ends as with `fail`, without asking. It does not ask either when only a final turn is
