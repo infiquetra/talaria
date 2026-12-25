@@ -88,6 +88,21 @@ failed. Its order was in the journal and looked as good as any other.
 **Generalizable rule.** When later records can replace earlier ones, let them do so only after they got
 at least as far. Test it by going back to the old input after a failed attempt.
 
+## 2026-12-25 — A record written before the work must say that the work is not done
+
+**Evidence.** In CI a run was killed right after it had written the sidecar for an agent's worktree and before Git had
+made it. Each resume then failed with "worktree for call … was lost: folder and branch are both missing". The rule that
+protects an agent's work took a folder that never was for one that somebody had deleted.
+`a_kill_while_git_makes_the_folder_loses_nothing` in
+`crates/talaria-workflow/tests/integration/worktree_isolation.rs` kills a process at five points of the creation and
+failed at the first one before the fix.
+
+**Mechanism.** Talaria writes the sidecar first, so that a folder always has an owner. Its child process does not help
+to finish: Git's first message goes to a pipe that nobody reads any more, which ends Git too.
+
+**Rule.** When a record comes before the work, let it say "in progress", and clear that only when the work is done. Test
+the kill in between with a stand-in for the program that does the work.
+
 ## 2026-12-25 — A new parameter with a default can break every older gateway
 
 **Evidence.** Hermes v1.1.1 added `observe_computer: false` to `prompt.submit` and `picker_usage: false` to

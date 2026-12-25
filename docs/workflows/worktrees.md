@@ -33,7 +33,8 @@ temporary-folder aliases.
 
 Each worktree has an adjacent `<call>.json` sidecar with exactly `call_digest`,
 `occurrence`, `branch`, `base_commit`, `repo_root` and `base_dirty`. A provisional
-sidecar is written before fresh Git creation. Publication uses a create-new temporary
+sidecar is written before fresh Git creation. It also says `"making": true` until Git has
+finished the folder, and no agent starts there before. Publication uses a create-new temporary
 file, file sync, atomic rename and directory sync. An existing temporary file is left
 untouched. Failed creation removes its provisional sidecar only when no folder exists.
 
@@ -57,6 +58,11 @@ fails closed for a newline in the target path because that format is ambiguous. 
 wide: other administrative entries for already-deleted folders can also disappear.
 It does not delete a live folder or branch. If both folder and branch are missing but
 provenance remains, the call is reported lost; no fresh tree conceals the data loss.
+
+If Talaria was killed while Git made the folder, the sidecar still says `making`. No agent has
+worked there, so the next call loses nothing: it makes the folder, or finishes it with
+`git reset --hard`, from the recorded base.
+
 Moving a run's data folder is unsupported because stored launches use absolute paths.
 
 ## Saving work an agent left uncommitted

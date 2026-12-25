@@ -15,6 +15,9 @@ pub(super) struct Sidecar {
     pub base_commit: String,
     pub repo_root: PathBuf,
     pub base_dirty: bool,
+    /// Git is still making the folder, so no agent has worked in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub making: bool,
 }
 
 impl Sidecar {
