@@ -4261,3 +4261,69 @@ fn reasoning_sealed_behind_an_unfinished_read_keeps_its_form_when_the_turn_ends(
         .collect();
     assert_eq!(after, sealed);
 }
+
+fn schedule_card(jobs: Value, description: &str) -> Event {
+    ev(
+        1,
+        "approval.request",
+        json!({
+            "prompt_id": "schedule-1",
+            "execution_generation": 1,
+            "command": "<cronjob_manage> (schedule \"one\")",
+            "description": description,
+            "choices": ["once", "deny"],
+            "kind": "schedule",
+            "jobs": jobs
+        }),
+    )
+}
+
+fn answer(state: &mut SessionState, value: &str) -> Vec<Effect> {
+    let key = prompts(state)[0].key.clone();
+    update(
+        state,
+        Event::AnswerApproval {
+            key,
+            choice: value.to_owned(),
+        },
+    )
+}
+
+/// Hermes 1.1 asks about all jobs of a turn on one card and refuses an allow that names none.
+#[test]
+fn allowing_a_card_with_several_jobs_names_all_of_them() {
+    let two = json!([{"index": 1, "name": "one"}, {"index": 2, "name": "two"}]);
+    for (choice, include) in [("once", Some(vec![1, 2])), ("deny", None)] {
+        let (mut state, _) = run(vec![schedule_card(two.clone(), "Schedule these 2 jobs:")]);
+        let shown = prompts(&state)[0].description.clone().unwrap_or_default();
+        assert!(shown.contains("Allowing keeps all 2 jobs."), "{shown}");
+        let effects = answer(&mut state, choice);
+        assert!(
+            matches!(&effects[0], Effect::RespondApproval { include: got, .. } if *got == include),
+            "{choice}: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn a_card_whose_jobs_do_not_fit_names_none() {
+    let two = json!([{"index": 1, "name": "one"}, {"index": 2, "name": "two"}]);
+    let (mut state, _) = run(vec![schedule_card(two, &"x".repeat(5000))]);
+    let shown = prompts(&state)[0].description.clone().unwrap_or_default();
+    assert!(shown.starts_with("These 2 jobs do not fit"), "{shown}");
+    let effects = answer(&mut state, "once");
+    assert!(matches!(
+        &effects[0],
+        Effect::RespondApproval { include: None, .. }
+    ));
+}
+
+#[test]
+fn a_single_job_card_names_no_job() {
+    let (mut state, _) = run(vec![schedule_card(Value::Null, "Schedule one job")]);
+    let effects = answer(&mut state, "once");
+    assert!(matches!(
+        &effects[0],
+        Effect::RespondApproval { include: None, .. }
+    ));
+}

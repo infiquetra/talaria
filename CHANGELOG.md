@@ -22,6 +22,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - A card that asks for a sudo password, a secret or a vault code no longer disappears while Hermes still waits for the answer, and an answered card no longer comes back. This could happen when two requests were handled at the same moment.
 - A request for a password, a secret or a vault code that comes while you switch to its session is shown when the session opens. Before, it could be missed, and Hermes waited for an answer nobody was asked for.
 - Over a remote connection, a message sent right after another no longer waits for the first to be acknowledged. It arrives one network round trip sooner, for example 80 ms.
+- Approving a card that asks to schedule several jobs works with Hermes 1.1. Before, only "Deny" worked.
 - A message or a permission answer sent at the very moment an outside agent exits is now refused with "Agent process exited." Before, it could in rare cases wait forever, and no other outside agent could be used until Talaria was restarted.
 - With Talaria as the agent of an editor, an approval or a question that comes while a session is being opened or loaded now reaches the editor. Before, it could be lost, and Hermes waited until its own time limit.
 - An outside agent that stops reading what Talaria sends no longer holds up the other outside agents. After a minute its row says that a message is waiting, and you can cancel the turn.

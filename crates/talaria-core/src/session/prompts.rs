@@ -4,6 +4,7 @@ use super::{
     AnswerRefusal, Effect, Event, NoticeKind, PromptCell, PromptKey, PromptKind, PromptState,
     SessionState, Settlement, TurnState,
 };
+use hermes_contract::schemas::ApprovalJob;
 use serde_json::Value;
 
 pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
@@ -111,6 +112,11 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         Effect::RespondApproval {
             key: key.clone(),
             choice: value.clone(),
+            include: state
+                .prompt_jobs
+                .get(key)
+                .filter(|_| value != "deny")
+                .cloned(),
         }
     } else {
         Effect::RespondClarify {
@@ -242,7 +248,11 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
             note_left_open(state, &key);
         }
     } else if !state.prompts.contains_key(&key) {
-        insert(
+        let jobs = serde_json::from_value::<Option<Vec<ApprovalJob>>>(payload["jobs"].clone())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        insert_with_jobs(
             state,
             PromptCell {
                 id: state.next_id(),
@@ -264,7 +274,41 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                 state: PromptState::Open,
                 sealed: false,
             },
+            &jobs,
         );
+    }
+}
+
+/// Insert a schedule card that asks about several jobs at once. The card shows no boxes to tick,
+/// so allowing it keeps every job it lists, and it says so. Hermes refuses an allow that names no
+/// job. Jobs that do not all fit on the card are not named: nobody can allow what was not shown.
+pub(crate) fn insert_with_jobs(
+    state: &mut SessionState,
+    mut cell: PromptCell,
+    jobs: &[ApprovalJob],
+) {
+    let key = cell.key.clone();
+    let mut named = Vec::new();
+    if !jobs.is_empty() && !state.prompts.contains_key(&key) {
+        let listed = cell.description.take().unwrap_or_default();
+        let all = format!(
+            "{listed}\nAllowing keeps all {} jobs. To keep only some, deny and tell Hermes which.",
+            jobs.len()
+        );
+        if all.len() <= MAX_PROMPT_TEXT {
+            named = jobs.iter().map(|job| job.index).collect();
+            cell.description = Some(all);
+        } else {
+            cell.description = Some(format!(
+                "These {} jobs do not fit on this card, so only a denial works here. Ask Hermes to \
+                 propose fewer at a time.\n{listed}",
+                jobs.len()
+            ));
+        }
+    }
+    insert(state, cell);
+    if !named.is_empty() && state.prompts.contains_key(&key) {
+        state.prompt_jobs.insert(key, named);
     }
 }
 
@@ -296,6 +340,7 @@ const PROMPT_TEXT_SUFFIX: &str = "… (truncated)";
 
 fn note_left_open(state: &mut SessionState, key: &PromptKey) {
     state.open_prompt_count = state.open_prompt_count.saturating_sub(1);
+    state.prompt_jobs.remove(key);
     state.settled_order.push_back(key.clone());
     prune_settled(state);
 }

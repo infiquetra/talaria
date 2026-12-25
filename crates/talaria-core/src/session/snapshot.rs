@@ -156,6 +156,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     super::cell::mark_unanswered_reasoning(&mut state.cells[..finished]);
     state.turn_start = state.cells.len();
     for prompt in snapshot.prompts {
+        let jobs = prompt.jobs.unwrap_or_default();
         let cell = PromptCell {
             id: state.next_id(),
             key: PromptKey {
@@ -179,7 +180,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
             state: PromptState::Open,
             sealed: false,
         };
-        super::prompts::insert(&mut state, cell);
+        super::prompts::insert_with_jobs(&mut state, cell, &jobs);
     }
     for request in snapshot.open_requests.unwrap_or_default() {
         if request.method == "clarify"
