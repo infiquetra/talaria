@@ -508,6 +508,9 @@ fn kept_summary(entries: &[CleanupEntry], force: bool) -> Option<String> {
         if hidden.iter().any(|part| said.contains(part)) {
             add("work that git status does not show");
         }
+        if said.contains("the folder is missing, and ") {
+            add("work that only Git's data of a missing folder still has");
+        }
         if row.problem.is_some() || said.contains("cannot compare") {
             add("folders that could not be examined completely");
         }
@@ -1108,6 +1111,20 @@ mod tests {
         assert!(
             text.contains(
                 "commits the source checkout lacks or work that git status does not show;"
+            ),
+            "{text}"
+        );
+        // So is a commit that only Git's data of a deleted folder still names.
+        git(&dirty, &["switch", "--detach"]);
+        git(&dirty, &["commit", "--allow-empty", "-m", "loose"]);
+        fs::remove_dir_all(&dirty).unwrap();
+        let entries = runner::worktrees::clean_up(&run, false, true)
+            .unwrap()
+            .entries;
+        let text = remove_text(RUN, RunStatus::Completed, &entries, false, true);
+        assert!(
+            text.contains(
+                "commits the source checkout lacks or work that only Git's data of a missing folder still has;"
             ),
             "{text}"
         );
