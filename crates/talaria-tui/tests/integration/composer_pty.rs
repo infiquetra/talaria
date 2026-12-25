@@ -35,10 +35,11 @@ fn probe_preserves_input_before_after_and_between_split_replies() {
         (vec![b"\x1b[233u\x1b[?62;22c".to_vec()], "é"),
         (vec![b"\x1b[97;1:3u\x1b[98;1u\x1b[?62;22c".to_vec()], "b"),
     ] {
-        let Some(mut demo) = Demo::open(&[]) else {
+        // However late a busy machine lets this test reply, the reply belongs to the probe.
+        let Some(mut demo) = Demo::open(&["--patient-probe"]) else {
             return;
         };
-        demo.wait_until(Duration::from_secs(2), |output| {
+        demo.wait_until(Duration::from_secs(20), |output| {
             output.windows(4).any(|bytes| bytes == b"\x1b[6n")
         });
         assert!(
@@ -52,13 +53,20 @@ fn probe_preserves_input_before_after_and_between_split_replies() {
         for chunk in chunks {
             assert!(demo.write(&chunk));
         }
-        thread::sleep(Duration::from_millis(200));
+        // An Enter that is read together with the text is part of a paste and adds a line. The
+        // text is on the screen once it was read, and the pause then sets the Enter apart.
+        assert!(
+            demo.wait_for_screen(&format!("> {expected}"), Duration::from_secs(20)),
+            "{expected:?} was not drawn: {}",
+            demo.snapshot()
+        );
+        thread::sleep(Duration::from_millis(250));
         assert!(demo.write(b"\r"));
         let submitted = format!(
             "SUBMITTED lines=1 chars={} text={expected:?}",
             expected.chars().count()
         );
-        demo.wait_until(Duration::from_secs(1), |output| {
+        demo.wait_until(Duration::from_secs(20), |output| {
             String::from_utf8_lossy(output).contains(&submitted)
         });
         let output = demo.snapshot();
@@ -343,6 +351,13 @@ impl Demo {
                 .chars()
                 .any(|ch| !ch.is_whitespace())
         });
+    }
+
+    fn wait_for_screen(&self, text: &str, timeout: Duration) -> bool {
+        self.wait_until(timeout, |_| {
+            let parser = self.parser.lock().expect("parser");
+            parser.screen().contents().contains(text)
+        })
     }
 
     fn wait_until(&self, timeout: Duration, ready: impl Fn(&[u8]) -> bool) -> bool {

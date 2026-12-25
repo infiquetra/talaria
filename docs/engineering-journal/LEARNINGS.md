@@ -2,6 +2,33 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A short time limit in a test measures the machine unless it names its opposite
+
+**Evidence.** Nearly every test with a clock limit of about a second or less ran 40 to 100 times beside 80
+busy loops on four cores. Fifteen failed, some every time, and none of them had found a fault in the product.
+
+**Mechanism.** Under such a load any one step can take a hundred milliseconds longer. The limit then says
+how busy the machine is, not whether the program waits for something it should not.
+
+**Generalizable rule.** Ask what the limit tells apart, and check that. To show that nothing waits for a
+reply, hold the reply back. To tell "at once" from "after the deadline", move the deadline far away. Keep a
+limit that a person would notice, and let a step that is too slow be too slow every time: repeat it, and
+take the best run on the clock, or count CPU time (`crates/talaria-tui/tests/support/stopwatch.rs`).
+
+**Limits that were weighed and stay,** because a person would notice them. When one of these is red, look
+for a slow program first:
+
+- closing and stopping: `fleet_app` (200 ms), `voice_client_transport` and `voice_client_backend` (500 ms),
+  `status_command` (500 ms and 1 s), `outcome` (1 s), `mcp_service` (1.1 s around the product's own 1 s, the
+  tightest of all);
+- drawing: `prompt_bounds` (1 s), `attachments_budget` (4 and 8 ms), `context_usage` (100 ms, best of
+  several);
+- others: a wake in `attention_fleet` (1 s), the panic report in `flight_capture` (250 ms), the end of the
+  wait in `prompts_respond` (3.5 s after a wait of 2 s).
+
+Two fail beside 80 busy loops, where the program really takes longer, and run by themselves in CI:
+`bg_cmd::launch_time_budget` and `review_timing::open_to_first_list_frame_200_files`.
+
 ## 2026-12-25 — A message sent while its receiver is being dropped may be neither read nor dropped
 
 **Evidence.** `journal_crash_points::every_crash_point_is_safe` hung for 13 minutes in one full check. The
