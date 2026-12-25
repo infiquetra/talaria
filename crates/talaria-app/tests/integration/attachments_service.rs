@@ -1313,6 +1313,28 @@ mod remote_mentions {
         state
     }
 
+    /// Without a session a tick has nothing to do, so no deadline may stay in the past.
+    #[test]
+    fn a_clipboard_read_that_outlives_its_session_leaves_no_deadline() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut state = opened(folder.path(), folder.path(), false);
+        let now = Instant::now();
+        update(
+            &mut state,
+            AppMessage::User(UserAction::AttachmentKey {
+                action: Action::AttachClipboardImage,
+                text: String::new(),
+                caret: 0,
+                now,
+            }),
+        );
+        let due = now + Duration::from_millis(150);
+        assert_eq!(state.attachments.next_deadline(), Some(due));
+        state.opened = None;
+        update(&mut state, AppMessage::AttachmentTick(due));
+        assert_eq!(state.attachments.next_deadline(), None);
+    }
+
     fn start_query(state: &mut AppState, query: &str) -> AttachmentEffect {
         let now = Instant::now();
         update(
