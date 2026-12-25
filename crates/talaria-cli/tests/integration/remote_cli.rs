@@ -35,13 +35,7 @@ impl Gateway {
                     .and_then(|p| p.parent())
                     .expect("target dir");
                 let status = crate::nested_cargo::cargo()
-                    .args([
-                        "build",
-                        "-p",
-                        "hermes-client",
-                        "--example",
-                        "mock_gated_gateway",
-                    ])
+                    .args(["build", "--workspace", "--example", "mock_gated_gateway"])
                     .arg("--target-dir")
                     .arg(target_dir)
                     .status()

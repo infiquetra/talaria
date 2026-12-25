@@ -429,8 +429,7 @@ fn demo_binary() -> PathBuf {
             command.args([
                 "build",
                 "--quiet",
-                "-p",
-                "talaria-tui",
+                "--workspace",
                 "--example",
                 "composer_demo",
                 "--target-dir",
