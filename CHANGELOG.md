@@ -33,6 +33,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Changed
 
+- Talaria is now tested against Hermes v1.1.1. The oldest supported release stays v0.23.0. On Hermes 1.1 the notices about unknown events are gone, a Talaria without an open session no longer counts as a person at the computer, and the question before an MCP reload fits the keys the card takes.
 - When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch. The run's output names every other new or changed file, or its folder, that the save does not hold.
 
 ## [0.9.8] - 2026-12-14
