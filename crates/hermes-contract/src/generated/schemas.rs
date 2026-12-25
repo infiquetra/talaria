@@ -1,9 +1,10 @@
-// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
+// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
 #![allow(
     dead_code,
     clippy::derivable_impls,
     clippy::should_implement_trait,
-    clippy::unit_arg
+    clippy::unit_arg,
+    clippy::large_enum_variant
 )]
 #![allow(clippy::redundant_closure_call)]
 #![allow(clippy::needless_lifetimes)]
@@ -25,6 +26,8 @@ pub struct A2aForwardParams {
 pub struct A2aForwardResult {
     pub admission_id: ::std::string::String,
     pub authority_epoch: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cancelled_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub execution_generation: ::std::option::Option<i64>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
@@ -36,6 +39,8 @@ pub struct A2aForwardResult {
     pub sequence: i64,
     pub session_id: ::std::string::String,
     pub status: Status,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub terminal_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "`AccountOwner`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -124,6 +129,8 @@ pub struct ActiveSubagent {
 pub struct AdmissionStatus {
     pub admission_id: ::std::string::String,
     pub authority_epoch: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cancelled_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub execution_generation: ::std::option::Option<i64>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
@@ -132,10 +139,14 @@ pub struct AdmissionStatus {
     pub ref_: CanonicalSessionRef,
     pub sequence: i64,
     pub status: Status,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub terminal_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct AgentPluginRow {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub catalog_default: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub catalog_name: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -423,6 +434,199 @@ impl ::std::convert::TryFrom<::std::string::String> for ApprovalAccessLevel {
         value.parse()
     }
 }
+#[doc = "``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalBoundary {
+    pub availability: Availability,
+    pub host: Host,
+    pub mounts: ApprovalBoundaryMounts,
+    pub network: ApprovalBoundaryNetwork,
+}
+#[doc = "What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``\n(``paths``: container-side targets only) or ``unknown``."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalBoundaryMounts {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub host_access: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub paths: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    pub scope: ApprovalBoundaryMountsScope,
+    pub source: ApprovalBoundaryMountsSource,
+}
+#[doc = "`ApprovalBoundaryMountsScope`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalBoundaryMountsScope {
+    #[serde(rename = "host")]
+    Host,
+    #[serde(rename = "device")]
+    Device,
+    #[serde(rename = "listed")]
+    Listed,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for ApprovalBoundaryMountsScope {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Host => f.write_str("host"),
+            Self::Device => f.write_str("device"),
+            Self::Listed => f.write_str("listed"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalBoundaryMountsScope {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "host" => Ok(Self::Host),
+            "device" => Ok(Self::Device),
+            "listed" => Ok(Self::Listed),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalBoundaryMountsScope {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalBoundaryMountsScope {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`ApprovalBoundaryMountsSource`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalBoundaryMountsSource {
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "configured")]
+    Configured,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for ApprovalBoundaryMountsSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Verified => f.write_str("verified"),
+            Self::Configured => f.write_str("configured"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalBoundaryMountsSource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "verified" => Ok(Self::Verified),
+            "configured" => Ok(Self::Configured),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalBoundaryMountsSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalBoundaryMountsSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`ApprovalBoundaryNetwork`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalBoundaryNetwork {
+    pub policy: Policy,
+    pub source: ApprovalBoundaryNetworkSource,
+}
+#[doc = "`ApprovalBoundaryNetworkSource`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalBoundaryNetworkSource {
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "configured")]
+    Configured,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for ApprovalBoundaryNetworkSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Verified => f.write_str("verified"),
+            Self::Configured => f.write_str("configured"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalBoundaryNetworkSource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "verified" => Ok(Self::Verified),
+            "configured" => Ok(Self::Configured),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalBoundaryNetworkSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalBoundaryNetworkSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "``session_lifecycle._announce_cancelled_gateway_approvals`` (broadcast).\n\nOne frame for every pending approval dropped by an interrupt / reap / teardown (#106678) — the\ndeny-resolve is silent without it, so a reconnecting client's prompt looks lost rather than cancelled.\n``cancelled_count`` is the number of dropped entries; ``request_ids`` omits empty/missing ids, so the\ntwo can disagree when an entry has no request_id."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalCancelledPayload {
@@ -491,6 +695,83 @@ impl ::std::convert::TryFrom<::std::string::String> for ApprovalChoice {
         value.parse()
     }
 }
+#[doc = "What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):\nwho receives it, the signed-in account that acts (null until a call on that connector has\nreported one), whether it can be undone (null when unknown), and what the card did not read."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalEffect {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
+    pub action: ApprovalEffectAction,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub recipients: ::std::vec::Vec<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reversible: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub unreadable: ::std::vec::Vec<::std::string::String>,
+}
+#[doc = "`ApprovalEffectAction`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalEffectAction {
+    #[serde(rename = "send")]
+    Send,
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "delete")]
+    Delete,
+}
+impl ::std::fmt::Display for ApprovalEffectAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Send => f.write_str("send"),
+            Self::Draft => f.write_str("draft"),
+            Self::Delete => f.write_str("delete"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalEffectAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "send" => Ok(Self::Send),
+            "draft" => Ok(Self::Draft),
+            "delete" => Ok(Self::Delete),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalEffectAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalEffectAction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalJob {
+    pub index: i64,
+    #[serde(default)]
+    pub name: ::std::string::String,
+    #[serde(default)]
+    pub summary: ::std::string::String,
+}
 #[doc = "`ApprovalKind`"]
 #[derive(
     :: serde :: Deserialize,
@@ -511,6 +792,10 @@ pub enum ApprovalKind {
     Access,
     #[serde(rename = "network")]
     Network,
+    #[serde(rename = "schedule")]
+    Schedule,
+    #[serde(rename = "schedule_edit")]
+    ScheduleEdit,
 }
 impl ::std::fmt::Display for ApprovalKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -518,6 +803,8 @@ impl ::std::fmt::Display for ApprovalKind {
             Self::Command => f.write_str("command"),
             Self::Access => f.write_str("access"),
             Self::Network => f.write_str("network"),
+            Self::Schedule => f.write_str("schedule"),
+            Self::ScheduleEdit => f.write_str("schedule_edit"),
         }
     }
 }
@@ -528,6 +815,8 @@ impl ::std::str::FromStr for ApprovalKind {
             "command" => Ok(Self::Command),
             "access" => Ok(Self::Access),
             "network" => Ok(Self::Network),
+            "schedule" => Ok(Self::Schedule),
+            "schedule_edit" => Ok(Self::ScheduleEdit),
             _ => Err("invalid value".into()),
         }
     }
@@ -571,7 +860,7 @@ pub struct ApprovalReceivedParams {
 pub struct ApprovalReceivedResult {
     pub acknowledged: bool,
 }
-#[doc = "``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name."]
+#[doc = "``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is\nthe agent creating a scheduled job: ``description`` is the job as the user will see it,\n``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``\nis the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.\nA ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry\n``include`` (the 1-based indices to keep, absent = all).\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalRequestParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -580,6 +869,8 @@ pub struct ApprovalRequestParams {
     pub allow_permanent: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allow_session: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub boundary: ::std::option::Option<ApprovalBoundary>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub choices: ::std::vec::Vec<ApprovalChoice>,
     #[serde(default)]
@@ -587,9 +878,13 @@ pub struct ApprovalRequestParams {
     #[serde(default)]
     pub description: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub effect: ::std::option::Option<ApprovalEffect>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub gateway_session_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub host: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub jobs: ::std::option::Option<::std::vec::Vec<ApprovalJob>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub kind: ::std::option::Option<ApprovalKind>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -599,19 +894,27 @@ pub struct ApprovalRequestParams {
     pub request_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub risk: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub rule_proposal: ::std::option::Option<RuleProposal>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub runs_on: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub smart_denied: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_name: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub why: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is\nwhy the user denied an ``access`` or ``network`` card; command approvals ignore it."]
+#[doc = "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is\nwhy the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include``\nkeeps only those jobs (1-based) of a batched ``schedule`` card; absent = all."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalRespondParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub all: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub choice: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub include: ::std::option::Option<::std::vec::Vec<i64>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -632,7 +935,99 @@ pub struct ApprovalResult {
     pub all: ::std::option::Option<bool>,
     pub choice: ApprovalChoice,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub include: ::std::option::Option<::std::vec::Vec<i64>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reason: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`ApprovalSaveRuleParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalSaveRuleParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub request_id: ::std::string::String,
+    pub session_id: ::std::string::String,
+}
+#[doc = "`ApprovalSaveRuleResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalSaveRuleResult {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub pattern_keys: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    pub status: ApprovalSaveRuleStatus,
+}
+#[doc = "`ApprovalSaveRuleStatus`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalSaveRuleStatus {
+    #[serde(rename = "saved")]
+    Saved,
+    #[serde(rename = "already_covered")]
+    AlreadyCovered,
+    #[serde(rename = "already_saved")]
+    AlreadySaved,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "not_allowed")]
+    NotAllowed,
+    #[serde(rename = "profile_gone")]
+    ProfileGone,
+    #[serde(rename = "not_saved")]
+    NotSaved,
+}
+impl ::std::fmt::Display for ApprovalSaveRuleStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Saved => f.write_str("saved"),
+            Self::AlreadyCovered => f.write_str("already_covered"),
+            Self::AlreadySaved => f.write_str("already_saved"),
+            Self::Pending => f.write_str("pending"),
+            Self::Unknown => f.write_str("unknown"),
+            Self::NotAllowed => f.write_str("not_allowed"),
+            Self::ProfileGone => f.write_str("profile_gone"),
+            Self::NotSaved => f.write_str("not_saved"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalSaveRuleStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "saved" => Ok(Self::Saved),
+            "already_covered" => Ok(Self::AlreadyCovered),
+            "already_saved" => Ok(Self::AlreadySaved),
+            "pending" => Ok(Self::Pending),
+            "unknown" => Ok(Self::Unknown),
+            "not_allowed" => Ok(Self::NotAllowed),
+            "profile_gone" => Ok(Self::ProfileGone),
+            "not_saved" => Ok(Self::NotSaved),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalSaveRuleStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalSaveRuleStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "`Arch`"]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -764,6 +1159,80 @@ pub struct AttachedImageResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub width: ::std::option::Option<i64>,
 }
+#[doc = "``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn\n(``agent/media_input.py`` decides native parts vs a path note at submit)."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct AttachedMediaResult {
+    pub attached: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub bytes: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub count: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<AttachedMediaResultKind>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub message: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub mime: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub path: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub remainder: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub text: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`AttachedMediaResultKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum AttachedMediaResultKind {
+    #[serde(rename = "audio")]
+    Audio,
+    #[serde(rename = "video")]
+    Video,
+}
+impl ::std::fmt::Display for AttachedMediaResultKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Audio => f.write_str("audio"),
+            Self::Video => f.write_str("video"),
+        }
+    }
+}
+impl ::std::str::FromStr for AttachedMediaResultKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "audio" => Ok(Self::Audio),
+            "video" => Ok(Self::Video),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AttachedMediaResultKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AttachedMediaResultKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`Auth`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -843,6 +1312,65 @@ impl ::std::convert::TryFrom<&str> for AutoReloadCardKind {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for AutoReloadCardKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`Availability`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Availability {
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "configured")]
+    Configured,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for Availability {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Verified => f.write_str("verified"),
+            Self::Configured => f.write_str("configured"),
+            Self::Unavailable => f.write_str("unavailable"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for Availability {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "verified" => Ok(Self::Verified),
+            "configured" => Ok(Self::Configured),
+            "unavailable" => Ok(Self::Unavailable),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Availability {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Availability {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -1512,7 +2040,61 @@ impl ::std::convert::TryFrom<::std::string::String> for BotRelayDeliverResultTar
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct BotRelayOutboxDrainParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub desktop: ::std::option::Option<BotRelayOutboxDrainParamsDesktop>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`BotRelayOutboxDrainParamsDesktop`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BotRelayOutboxDrainParamsDesktop(::std::string::String);
+impl ::std::ops::Deref for BotRelayOutboxDrainParamsDesktop {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BotRelayOutboxDrainParamsDesktop> for ::std::string::String {
+    fn from(value: BotRelayOutboxDrainParamsDesktop) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BotRelayOutboxDrainParamsDesktop {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[0-9a-f]{32}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9a-f]{32}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for BotRelayOutboxDrainParamsDesktop {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BotRelayOutboxDrainParamsDesktop {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BotRelayOutboxDrainParamsDesktop {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`BotRelayOutboxDrainResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -1538,7 +2120,61 @@ pub struct BotRelayRosterSyncParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub agents: ::std::option::Option<::std::vec::Vec<RelayAgentRow>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub desktop: ::std::option::Option<BotRelayRosterSyncParamsDesktop>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`BotRelayRosterSyncParamsDesktop`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct BotRelayRosterSyncParamsDesktop(::std::string::String);
+impl ::std::ops::Deref for BotRelayRosterSyncParamsDesktop {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<BotRelayRosterSyncParamsDesktop> for ::std::string::String {
+    fn from(value: BotRelayRosterSyncParamsDesktop) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for BotRelayRosterSyncParamsDesktop {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[0-9a-f]{32}$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[0-9a-f]{32}$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for BotRelayRosterSyncParamsDesktop {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BotRelayRosterSyncParamsDesktop {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for BotRelayRosterSyncParamsDesktop {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`BotRelayRosterSyncResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -1706,6 +2342,8 @@ pub struct CanonicalApprovalParams {
     pub choice: ::std::string::String,
     pub execution_generation: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub include: ::std::option::Option<::std::vec::Vec<i64>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub prompt_id: ::std::string::String,
     pub session_id: ::std::string::String,
@@ -1823,6 +2461,8 @@ pub struct CanonicalBotDeliverParams {
     pub message: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub notification_category: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub presentation: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -2042,6 +2682,8 @@ pub struct CanonicalCorrectionAck {
     pub delivered: ::std::option::Option<bool>,
     pub execution_generation: i64,
     pub status: CanonicalCorrectionAckStatus,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub submission_id: ::std::option::Option<::std::string::String>,
     pub text: ::std::string::String,
 }
 #[doc = "`CanonicalCorrectionAckStatus`"]
@@ -2102,11 +2744,15 @@ impl ::std::convert::TryFrom<::std::string::String> for CanonicalCorrectionAckSt
 #[doc = "`CanonicalCorrectionParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalCorrectionParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachments: ::std::option::Option<::std::vec::Vec<CanonicalAttachment>>,
     pub execution_generation: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
     pub text: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub voice_aside: ::std::option::Option<VoiceAside>,
 }
 #[doc = "``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}``\nwhen the busy-time text was a bare stop phrase that ended the LOCAL voice chat."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -2142,6 +2788,8 @@ pub struct CanonicalCreateParams {
     pub client_env: ::std::option::Option<
         ::std::collections::HashMap<::std::string::String, ::std::string::String>,
     >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cols: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cwd: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -2203,6 +2851,7 @@ impl ::std::default::Default for CanonicalCreateParams {
             checkpoints: Default::default(),
             client: Default::default(),
             client_env: Default::default(),
+            cols: Default::default(),
             cwd: Default::default(),
             cwd_explicit: Default::default(),
             editor: Default::default(),
@@ -2230,6 +2879,13 @@ impl ::std::default::Default for CanonicalCreateParams {
             yolo: Default::default(),
         }
     }
+}
+#[doc = "Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct CanonicalDetachedHold {
+    pub check_deadline_at: f64,
+    pub first_detected_at: f64,
+    pub remaining_s: f64,
 }
 #[doc = "`CanonicalEventsParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -2302,6 +2958,19 @@ pub struct CanonicalInterruptParams {
     pub profile: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
 }
+#[doc = "``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``\nheld queued input but the owner could not store that hold: the turn is stopped and this owner keeps\nthe queue paused, but an owner restart releases it. Absent otherwise."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct CanonicalInterruptResult {
+    pub authority_epoch: i64,
+    pub execution_generation: i64,
+    pub execution_state: ExecutionState,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub hold_stored: ::std::option::Option<bool>,
+    pub instance_id: ::std::string::String,
+    #[serde(rename = "ref")]
+    pub ref_: CanonicalSessionRef,
+    pub revision: i64,
+}
 #[doc = "`CanonicalListParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalListParams {
@@ -2311,7 +2980,7 @@ pub struct CanonicalListParams {
     pub include_hidden: bool,
     #[serde(default = "defaults::default_u64::<i64, 200>")]
     pub limit: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
     pub picker: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
@@ -2364,9 +3033,13 @@ pub struct CanonicalPendingAdmission {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub automation: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cancelled_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub client: ::std::option::Option<CanonicalClientLabel>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub controls: ::std::option::Option<::std::vec::Vec<CanonicalPendingAdmissionControlsItem>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub detached_hold: ::std::option::Option<CanonicalDetachedHold>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display_kind: ::std::option::Option<::std::string::String>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
@@ -2380,6 +3053,8 @@ pub struct CanonicalPendingAdmission {
     pub status: Status,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub steering: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub terminal_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub text: ::std::string::String,
 }
 #[doc = "`CanonicalPendingAdmissionControlsItem`"]
@@ -2436,14 +3111,25 @@ impl ::std::convert::TryFrom<::std::string::String> for CanonicalPendingAdmissio
 #[doc = "`CanonicalPendingPrompt`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalPendingPrompt {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub approval_kind: ::std::option::Option<CanonicalPendingPromptApprovalKind>,
     pub choices: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub command: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub created_at: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub deadline_at: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub description: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub edit: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub effect:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub execution_generation: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub jobs: ::std::option::Option<::std::vec::Vec<ApprovalJob>>,
     pub kind: CanonicalPendingPromptKind,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub multi_select: ::std::option::Option<bool>,
@@ -2451,7 +3137,76 @@ pub struct CanonicalPendingPrompt {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub question: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub remaining_s: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub restored: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub timeout_s: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub why: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`CanonicalPendingPromptApprovalKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CanonicalPendingPromptApprovalKind {
+    #[serde(rename = "command")]
+    Command,
+    #[serde(rename = "access")]
+    Access,
+    #[serde(rename = "network")]
+    Network,
+    #[serde(rename = "schedule")]
+    Schedule,
+    #[serde(rename = "schedule_edit")]
+    ScheduleEdit,
+}
+impl ::std::fmt::Display for CanonicalPendingPromptApprovalKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Command => f.write_str("command"),
+            Self::Access => f.write_str("access"),
+            Self::Network => f.write_str("network"),
+            Self::Schedule => f.write_str("schedule"),
+            Self::ScheduleEdit => f.write_str("schedule_edit"),
+        }
+    }
+}
+impl ::std::str::FromStr for CanonicalPendingPromptApprovalKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "command" => Ok(Self::Command),
+            "access" => Ok(Self::Access),
+            "network" => Ok(Self::Network),
+            "schedule" => Ok(Self::Schedule),
+            "schedule_edit" => Ok(Self::ScheduleEdit),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CanonicalPendingPromptApprovalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CanonicalPendingPromptApprovalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "`CanonicalPendingPromptKind`"]
 #[derive(
@@ -2514,6 +3269,8 @@ pub struct CanonicalProfileRow {
     #[serde(default)]
     pub display_name: ::std::string::String,
     #[serde(default)]
+    pub display_name_from_machine: bool,
+    #[serde(default)]
     pub has_avatar: bool,
     #[serde(default)]
     pub is_default: bool,
@@ -2575,11 +3332,71 @@ pub struct CanonicalReplaceQueuedParams {
     pub display_kind: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reply_to:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub session_id: ::std::string::String,
     pub submission_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub surface: ::std::option::Option<CanonicalReplaceQueuedParamsSurface>,
     pub text: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title_preview: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`CanonicalReplaceQueuedParamsSurface`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CanonicalReplaceQueuedParamsSurface {
+    #[serde(rename = "desktop")]
+    Desktop,
+    #[serde(rename = "tui")]
+    Tui,
+    #[serde(rename = "cli")]
+    Cli,
+}
+impl ::std::fmt::Display for CanonicalReplaceQueuedParamsSurface {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Desktop => f.write_str("desktop"),
+            Self::Tui => f.write_str("tui"),
+            Self::Cli => f.write_str("cli"),
+        }
+    }
+}
+impl ::std::str::FromStr for CanonicalReplaceQueuedParamsSurface {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "desktop" => Ok(Self::Desktop),
+            "tui" => Ok(Self::Tui),
+            "cli" => Ok(Self::Cli),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CanonicalReplaceQueuedParamsSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CanonicalReplaceQueuedParamsSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "`CanonicalReplayEvent`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -2724,6 +3541,8 @@ pub struct CanonicalSessionHandle {
 pub struct CanonicalSessionInfo {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub api_mode: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub approval_mode: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub archived: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -2954,6 +3773,8 @@ pub struct CanonicalSnapshotInfo {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub api_mode: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub approval_mode: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub archived: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub branch: ::std::option::Option<::std::string::String>,
@@ -3011,6 +3832,8 @@ pub struct CanonicalSnapshotInfo {
     pub started_at: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub system_prompt: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub terminal_backend: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -3113,18 +3936,27 @@ pub struct CanonicalSubmitParams {
     pub display_kind: ::std::option::Option<::std::string::String>,
     #[serde(default)]
     pub finite: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub goal_resume: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
     pub hermes_launched: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub input_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub interrupt_admission_id: ::std::option::Option<::std::string::String>,
     #[serde(default)]
     pub interrupted: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub model_override: ::std::option::Option<CanonicalModelOverride>,
+    #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
+    pub observe_computer: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(default)]
     pub queued: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reply_to:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub session_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub submission_id: ::std::option::Option<::std::string::String>,
@@ -3137,6 +3969,8 @@ pub struct CanonicalSubmitParams {
     pub turn_author: ::std::option::Option<CanonicalTurnAuthor>,
     #[serde(default)]
     pub unattended: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub voice_aside: ::std::option::Option<VoiceAside>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub voice_context: ::std::option::Option<::std::string::String>,
     #[serde(default)]
@@ -3698,8 +4532,8 @@ pub struct ClientActivityParams {
     #[serde(default)]
     pub away: bool,
     pub basis: Basis,
-    #[serde(default = "defaults::default_bool::<true>")]
-    pub can_alert: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub can_alert: ::std::option::Option<bool>,
     pub idle_seconds: f64,
     pub sessions: ::std::vec::Vec<SessionsItem>,
 }
@@ -3736,9 +4570,17 @@ pub struct ClientCapabilitiesResult {
     #[serde(default)]
     pub client_activity: bool,
     #[serde(default)]
+    pub client_activity_connection: bool,
+    #[serde(default)]
     pub declines_not_shown: bool,
     #[serde(default)]
     pub device_bridge: bool,
+    #[serde(default)]
+    pub device_bridge_allowlist: bool,
+    #[serde(default)]
+    pub device_bridge_connections: bool,
+    #[serde(default)]
+    pub device_bridge_profiles: bool,
     #[serde(default)]
     pub project_sessions_paging: bool,
     pub server_requests: ::std::vec::Vec<::std::string::String>,
@@ -3862,6 +4704,8 @@ pub struct CommandDispatchParams {
 pub struct CommandDispatchResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub goal_resume: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub message: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4404,6 +5248,8 @@ pub struct ConnectionOperationTarget {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub detail: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub disabled: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub discovery_error: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display: ::std::option::Option<::std::string::String>,
@@ -4426,6 +5272,8 @@ pub struct ConnectionOperationTarget {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub platforms: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub removed: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub repo: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub required_env: ::std::option::Option<::std::vec::Vec<ConnectionTargetEnvField>>,
@@ -4438,6 +5286,8 @@ pub struct ConnectionOperationTarget {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub server_errors: ::std::option::Option<::std::vec::Vec<CatalogServerError>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub server_instructions: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sha: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub skill: ::std::option::Option<::std::string::String>,
@@ -4449,7 +5299,13 @@ pub struct ConnectionOperationTarget {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tier: ::std::option::Option<CatalogTier>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tool_count: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tools_listing: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub update: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub upstream_repo: ::std::option::Option<::std::string::String>,
 }
@@ -4558,21 +5414,27 @@ pub enum ConnectionTargetAction {
     Authorize,
     #[serde(rename = "connect")]
     Connect,
+    #[serde(rename = "disable")]
+    Disable,
     #[serde(rename = "enable")]
     Enable,
     #[serde(rename = "install")]
     Install,
     #[serde(rename = "reconnect")]
     Reconnect,
+    #[serde(rename = "remove")]
+    Remove,
 }
 impl ::std::fmt::Display for ConnectionTargetAction {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Authorize => f.write_str("authorize"),
             Self::Connect => f.write_str("connect"),
+            Self::Disable => f.write_str("disable"),
             Self::Enable => f.write_str("enable"),
             Self::Install => f.write_str("install"),
             Self::Reconnect => f.write_str("reconnect"),
+            Self::Remove => f.write_str("remove"),
         }
     }
 }
@@ -4582,9 +5444,11 @@ impl ::std::str::FromStr for ConnectionTargetAction {
         match value {
             "authorize" => Ok(Self::Authorize),
             "connect" => Ok(Self::Connect),
+            "disable" => Ok(Self::Disable),
             "enable" => Ok(Self::Enable),
             "install" => Ok(Self::Install),
             "reconnect" => Ok(Self::Reconnect),
+            "remove" => Ok(Self::Remove),
             _ => Err("invalid value".into()),
         }
     }
@@ -4680,6 +5544,8 @@ pub struct ConnectionTargetLaunch {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub env: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub kind: ConnectionTargetLaunchKind,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub previous_target: ::std::option::Option<::std::string::String>,
     pub target: ::std::string::String,
 }
 #[doc = "`ConnectionTargetLaunchKind`"]
@@ -6637,6 +7503,8 @@ pub struct CronRunParams {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CronStatusResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub consumes_prepared: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub job: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub job_flags:
@@ -6726,6 +7594,13 @@ impl<'de> ::serde::Deserialize<'de> for Cwd {
             })
     }
 }
+#[doc = "``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct DelegationOutcome {
+    pub delegation_id: ::std::string::String,
+    pub status: ::std::string::String,
+    pub task_index: i64,
+}
 #[doc = "`DelegationPauseParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct DelegationPauseParams {
@@ -6802,6 +7677,8 @@ pub struct DeviceAuthorizeRequestParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub detail: ::std::option::Option<DeviceAuthorizeRequestParamsDetail>,
     pub device_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<DeviceAuthorizeRequestParamsProfile>,
     pub session_id: ::std::string::String,
     pub summary: Summary,
     pub tool: Tool,
@@ -6847,6 +7724,59 @@ impl ::std::convert::TryFrom<::std::string::String> for DeviceAuthorizeRequestPa
     }
 }
 impl<'de> ::serde::Deserialize<'de> for DeviceAuthorizeRequestParamsDetail {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`DeviceAuthorizeRequestParamsProfile`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceAuthorizeRequestParamsProfile(::std::string::String);
+impl ::std::ops::Deref for DeviceAuthorizeRequestParamsProfile {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceAuthorizeRequestParamsProfile> for ::std::string::String {
+    fn from(value: DeviceAuthorizeRequestParamsProfile) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceAuthorizeRequestParamsProfile {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceAuthorizeRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceAuthorizeRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceAuthorizeRequestParamsProfile {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -7078,7 +8008,62 @@ impl ::std::convert::TryFrom<::std::string::String> for DeviceAuthorizeResultSco
 pub struct DeviceCancelRequestParams {
     pub device_id: ::std::string::String,
     pub exec_id: ExecId,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<DeviceCancelRequestParamsProfile>,
     pub session_id: ::std::string::String,
+}
+#[doc = "`DeviceCancelRequestParamsProfile`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceCancelRequestParamsProfile(::std::string::String);
+impl ::std::ops::Deref for DeviceCancelRequestParamsProfile {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceCancelRequestParamsProfile> for ::std::string::String {
+    fn from(value: DeviceCancelRequestParamsProfile) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceCancelRequestParamsProfile {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceCancelRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceCancelRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceCancelRequestParamsProfile {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`DeviceCancelResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -7096,6 +8081,8 @@ pub struct DeviceExecRequestParams {
     pub grant: Grant,
     #[serde(default)]
     pub login: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<DeviceExecRequestParamsProfile>,
     pub session_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub stdin: ::std::option::Option<::std::string::String>,
@@ -7141,6 +8128,59 @@ impl ::std::convert::TryFrom<::std::string::String> for DeviceExecRequestParamsC
     }
 }
 impl<'de> ::serde::Deserialize<'de> for DeviceExecRequestParamsCwd {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`DeviceExecRequestParamsProfile`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceExecRequestParamsProfile(::std::string::String);
+impl ::std::ops::Deref for DeviceExecRequestParamsProfile {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceExecRequestParamsProfile> for ::std::string::String {
+    fn from(value: DeviceExecRequestParamsProfile) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceExecRequestParamsProfile {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceExecRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceExecRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceExecRequestParamsProfile {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -7223,7 +8263,62 @@ impl<'de> ::serde::Deserialize<'de> for DeviceId {
 pub struct DeviceReleaseRequestParams {
     pub device_id: ::std::string::String,
     pub grant: Grant,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<DeviceReleaseRequestParamsProfile>,
     pub session_id: ::std::string::String,
+}
+#[doc = "`DeviceReleaseRequestParamsProfile`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DeviceReleaseRequestParamsProfile(::std::string::String);
+impl ::std::ops::Deref for DeviceReleaseRequestParamsProfile {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DeviceReleaseRequestParamsProfile> for ::std::string::String {
+    fn from(value: DeviceReleaseRequestParamsProfile) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DeviceReleaseRequestParamsProfile {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 200usize {
+            return Err("longer than 200 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DeviceReleaseRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DeviceReleaseRequestParamsProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceReleaseRequestParamsProfile {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`DeviceReleaseResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -8073,6 +9168,149 @@ impl ::std::default::Default for FreeTierClaimNudgeParams {
 pub struct FreeTierClaimNudgeResult {
     pub claimed: bool,
 }
+#[doc = "One backend-authored free-tier announcement (trial heads-up, trial ended, payment\nconfirmed). Desktop drops a malformed entry and any link off the Portal origin."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct FreeTierNotice {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub badge: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub body: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub compact_body: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub compact_title: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cta_label: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cta_url: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub dismissible: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub experiment: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub experiment_variant: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub expires_at: ::std::option::Option<i64>,
+    pub id: ::std::string::String,
+    pub placement: FreeTierNoticePlacement,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub secondary_cta_label: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub secondary_cta_url: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tone: ::std::option::Option<FreeTierNoticeTone>,
+}
+#[doc = "Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the\ncomposer's place on a chat owned by the connection that sent it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum FreeTierNoticePlacement {
+    #[serde(rename = "limit_card")]
+    LimitCard,
+    #[serde(rename = "tray")]
+    Tray,
+}
+impl ::std::fmt::Display for FreeTierNoticePlacement {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::LimitCard => f.write_str("limit_card"),
+            Self::Tray => f.write_str("tray"),
+        }
+    }
+}
+impl ::std::str::FromStr for FreeTierNoticePlacement {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "limit_card" => Ok(Self::LimitCard),
+            "tray" => Ok(Self::Tray),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FreeTierNoticePlacement {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FreeTierNoticePlacement {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`FreeTierNoticeTone`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum FreeTierNoticeTone {
+    #[serde(rename = "neutral")]
+    Neutral,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "danger")]
+    Danger,
+    #[serde(rename = "success")]
+    Success,
+}
+impl ::std::fmt::Display for FreeTierNoticeTone {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Neutral => f.write_str("neutral"),
+            Self::Warning => f.write_str("warning"),
+            Self::Danger => f.write_str("danger"),
+            Self::Success => f.write_str("success"),
+        }
+    }
+}
+impl ::std::str::FromStr for FreeTierNoticeTone {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "neutral" => Ok(Self::Neutral),
+            "warning" => Ok(Self::Warning),
+            "danger" => Ok(Self::Danger),
+            "success" => Ok(Self::Success),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FreeTierNoticeTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FreeTierNoticeTone {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`FreeTierProvisionResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct FreeTierProvisionResult {
@@ -8105,6 +9343,8 @@ pub struct FreeTierStatusResult {
     pub model: ::std::string::String,
     pub notice_pending: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub notices: ::std::option::Option<::std::vec::Vec<FreeTierNotice>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub nudge_due_in: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub retry_after: ::std::option::Option<i64>,
@@ -8124,7 +9364,14 @@ pub struct GatewayReadyPayload {
     pub change_events: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub heartbeat: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub observe_computer: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile_skins:
+        ::std::option::Option<::std::collections::HashMap<::std::string::String, SkinPayload>>,
     pub replay_epoch: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reply_surface: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub resumed_handshake: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -8132,8 +9379,10 @@ pub struct GatewayReadyPayload {
     pub skin: SkinPayload,
     #[serde(default)]
     pub skin_etag: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub skin_profile: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``hermes_cli/goals.py::GoalContract.to_dict``."]
+#[doc = "``hermes_cli/goals/manager.py::GoalContract.to_dict``."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct GoalContractSnapshot {
     #[serde(default)]
@@ -8468,6 +9717,15 @@ pub struct GroupsDiscardResult {
     #[serde(default = "defaults::default_bool::<true>")]
     pub discarded: bool,
     pub task: RoomTaskReceipt,
+}
+#[doc = "`GroupsListAllResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct GroupsListAllResult {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub next_offset: ::std::option::Option<i64>,
+    pub rooms: ::std::vec::Vec<ListedProfileRoom>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub unread_profiles: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "`GroupsListParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
@@ -8841,6 +10099,57 @@ impl<'de> ::serde::Deserialize<'de> for Home {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+#[doc = "`Host`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Host {
+    #[serde(rename = "tool_host")]
+    ToolHost,
+    #[serde(rename = "device")]
+    Device,
+}
+impl ::std::fmt::Display for Host {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ToolHost => f.write_str("tool_host"),
+            Self::Device => f.write_str("device"),
+        }
+    }
+}
+impl ::std::str::FromStr for Host {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "tool_host" => Ok(Self::ToolHost),
+            "device" => Ok(Self::Device),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Host {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Host {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "`Hostname`"]
@@ -9699,6 +11008,33 @@ pub struct LegacyPluginRow {
     pub tools: ::std::option::Option<i64>,
     pub version: ::std::string::String,
 }
+#[doc = "`ListedProfileRoom`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ListedProfileRoom {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub adopted: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub authority_claim: ::std::option::Option<RoomEvent>,
+    pub authority_epoch: i64,
+    pub authority_gateway_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub claim_event: ::std::option::Option<RoomEvent>,
+    pub created_at: f64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub disbanded_at: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub event: ::std::option::Option<RoomEvent>,
+    #[serde(default)]
+    pub idempotent: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub latest_seq: ::std::option::Option<i64>,
+    pub members: ::std::vec::Vec<RoomMember>,
+    pub name: ::std::string::String,
+    pub profile: ::std::string::String,
+    pub revision: i64,
+    pub room_id: ::std::string::String,
+    pub updated_at: f64,
+}
 #[doc = "`LiveSessionStatus`"]
 #[derive(
     :: serde :: Deserialize,
@@ -10421,6 +11757,29 @@ pub struct McpToolAnnotations {
     )]
     pub read_only_hint: ::std::option::Option<bool>,
 }
+#[doc = "``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` /\n``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams)."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct MediaAttachBytesParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub content_base64: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub data: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub ext: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub filename: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub session_id: ::std::string::String,
+}
+#[doc = "`MediaAttachParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct MediaAttachParams {
+    pub path: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub session_id: ::std::string::String,
+}
 #[doc = "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct MessageCompletePayload {
@@ -10454,6 +11813,8 @@ pub struct MessageCompletePayload {
     pub status: ::std::option::Option<TurnStatus>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub text: ::std::option::Option<::serde_json::Value>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub unsaved: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub usage: ::std::option::Option<Usage>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10523,7 +11884,7 @@ pub struct MessageReactionPayload {
     pub role: ::std::string::String,
     pub row_id: i64,
 }
-#[doc = "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would."]
+#[doc = "``message.start``. Automation admissions carry their async-result card\n(``session_automation.admission_display``); visible human admissions carry their public\nprompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an\nopen session render messages sent from another client (e.g. Mobile → Desktop) live."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct MessageStartPayload {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10536,6 +11897,16 @@ pub struct MessageStartPayload {
     pub text: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub turn_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_attachment_refs: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_prompt_batch: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_prompt_deferred: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_submission_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_text: ::std::option::Option<::std::string::String>,
 }
 #[doc = "`MirrorCredentials`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -10649,6 +12020,8 @@ pub struct ModelCapabilities {
     #[serde(default)]
     pub daybreak: bool,
     pub fast: bool,
+    #[serde(default)]
+    pub persistent_reasoning: bool,
     pub reasoning: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reasoning_efforts: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
@@ -10669,7 +12042,7 @@ pub struct ModelDisconnectResult {
     pub name: ::std::string::String,
     pub slug: ::std::string::String,
 }
-#[doc = "One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field\nthe builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."]
+#[doc = "One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field\nthe builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,\n``usage_pending`` a single login whose usage is still being read in the background)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ModelOptionProvider {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10729,6 +12102,8 @@ pub struct ModelOptionProvider {
     pub usage_multipliers:
         ::std::option::Option<::std::collections::HashMap<::std::string::String, f64>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub usage_pending: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub warning: ::std::option::Option<::std::string::String>,
 }
 #[doc = "`ModelOptionsParams`"]
@@ -10738,6 +12113,9 @@ pub struct ModelOptionsParams {
     pub explicit_only: bool,
     #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
     pub include_unconfigured: bool,
+    #[doc = "Only the on-demand providers' usage rows; builds no catalog."]
+    #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
+    pub picker_usage: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
@@ -10978,6 +12356,56 @@ pub struct NousUsageDollars {
     pub topup_remaining_usd: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub total_spendable_usd: ::std::option::Option<f64>,
+}
+#[doc = "`OffProfilesItem`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct OffProfilesItem(::std::string::String);
+impl ::std::ops::Deref for OffProfilesItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<OffProfilesItem> for ::std::string::String {
+    fn from(value: OffProfilesItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for OffProfilesItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 128usize {
+            return Err("longer than 128 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for OffProfilesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OffProfilesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for OffProfilesItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
 }
 #[doc = "`OkResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -11777,11 +13205,17 @@ pub struct PendingApproval {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allow_session: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub boundary: ::std::option::Option<ApprovalBoundary>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub choices: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub command: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub description: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub jobs: ::std::option::Option<::std::vec::Vec<ApprovalJob>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub pattern_key: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -11789,9 +13223,15 @@ pub struct PendingApproval {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub request_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub rule_proposal: ::std::option::Option<RuleProposal>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub runs_on: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub smart_denied: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_name: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub why: ::std::option::Option<::std::string::String>,
 }
 #[doc = "Committed SQLite row addresses for the agent's current-turn suffix. Missing ids are\nunproven, never negative acknowledgements. ``complete`` permits retiring the whole local\nturn only when the original turn boundary, every row and final body are still accounted\nfor; compaction, redirects and partial writes conservatively leave it false. Row ids are\nscoped to the owning profile's store, as in ``SessionMessage.row_id``."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -12343,7 +13783,7 @@ pub struct PlanUsageGauge {
     #[serde(default)]
     pub title: ::std::string::String,
 }
-#[doc = "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn — the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving)."]
+#[doc = "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn — the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PluginActivation {
     #[serde(
@@ -12352,6 +13792,8 @@ pub struct PluginActivation {
     )]
     pub activated_now:
         ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub dashboard_api_failed: ::std::vec::Vec<::std::string::String>,
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
@@ -12368,6 +13810,19 @@ pub struct PluginActivation {
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub missing_in: ::std::vec::Vec<PluginRestartTarget>,
     pub name: ::std::string::String,
+}
+#[doc = "`PluginCapabilityConsent`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PluginCapabilityConsent {
+    pub hash: ::std::string::String,
+    pub sha: ::std::string::String,
+}
+#[doc = "`PluginCapabilityDisclosure`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PluginCapabilityDisclosure {
+    pub declared: ::std::vec::Vec<::std::string::String>,
+    pub descriptions: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    pub hash: ::std::string::String,
 }
 #[doc = "`PluginCardDirectivePayload`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -12493,6 +13948,8 @@ pub struct PluginCheckRow {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct PluginLiveNow {
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub dashboard_apis: ::std::vec::Vec<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub mcp_servers: ::std::vec::Vec<PluginLiveServer>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub skills: ::std::vec::Vec<PluginLiveSkill>,
@@ -12513,6 +13970,24 @@ pub struct PluginLiveSkill {
     #[serde(default)]
     pub description: ::std::string::String,
     pub name: ::std::string::String,
+}
+#[doc = "``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own\ndesktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask\nits own half); ``payload`` is the plugin's own JSON."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PluginRequestParams {
+    pub name: ::std::string::String,
+    #[serde(default = "defaults::plugin_request_params_payload")]
+    pub payload: ::serde_json::Value,
+    pub plugin: ::std::string::String,
+    pub session_id: ::std::string::String,
+}
+#[doc = "``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,\nor the handler threw)."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PluginRequestResult {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub ok: bool,
+    #[serde(default = "defaults::plugin_request_result_value")]
+    pub value: ::serde_json::Value,
 }
 #[doc = "`PluginRestartTarget`"]
 #[derive(
@@ -12968,13 +14443,15 @@ pub struct PluginsListResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub toolsets: ::std::option::Option<::std::vec::Vec<PluginToolsetRow>>,
 }
-#[doc = "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."]
+#[doc = "``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile\nelsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)\n(+ ``force`` to remove a plugin that runs a profile elsewhere);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PluginsManageParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub accept_capabilities: ::std::option::Option<bool>,
     #[serde(default = "defaults::plugins_manage_params_action")]
     pub action: PluginsAction,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub capability_consent: ::std::option::Option<PluginCapabilityConsent>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub catalog_name: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -13006,6 +14483,7 @@ impl ::std::default::Default for PluginsManageParams {
         Self {
             accept_capabilities: Default::default(),
             action: defaults::plugins_manage_params_action(),
+            capability_consent: Default::default(),
             catalog_name: Default::default(),
             enable: Default::default(),
             force: Default::default(),
@@ -13036,6 +14514,8 @@ pub struct PluginsManageResult {
     pub auto_apply: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub bundled_count: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub capabilities: ::std::option::Option<PluginCapabilityDisclosure>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub check_hours: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -13079,6 +14559,8 @@ pub struct PluginsManageResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub path: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub platforms_restarted: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub plugin: ::std::option::Option<AgentPluginRow>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub plugin_name: ::std::option::Option<::std::string::String>,
@@ -13112,6 +14594,65 @@ pub struct PluginsManageResult {
     pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub written: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+}
+#[doc = "`Policy`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Policy {
+    #[serde(rename = "unrestricted")]
+    Unrestricted,
+    #[serde(rename = "on")]
+    On,
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for Policy {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Unrestricted => f.write_str("unrestricted"),
+            Self::On => f.write_str("on"),
+            Self::Off => f.write_str("off"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for Policy {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "unrestricted" => Ok(Self::Unrestricted),
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Policy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Policy {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -13525,6 +15066,8 @@ pub struct ProfileRow {
     #[serde(default)]
     pub display_name: ::std::string::String,
     #[serde(default)]
+    pub display_name_from_machine: bool,
+    #[serde(default)]
     pub has_avatar: bool,
     #[serde(default)]
     pub is_default: bool,
@@ -13892,6 +15435,8 @@ pub struct ProjectIdParams {
 #[doc = "``hermes_cli/projects_db.py::Project.to_dict`` — one stored project with its folders."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ProjectInfo {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub agents: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(default)]
     pub archived: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -13951,6 +15496,8 @@ pub struct ProjectTreeLane {
 pub struct ProjectTreeNode {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub color: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub folders: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(
         rename = "hasMore",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -14122,6 +15669,8 @@ pub struct ProjectsChangedPayload {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ProjectsCreateParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub agents: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub board_slug: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub color: ::std::option::Option<::std::string::String>,
@@ -14239,6 +15788,14 @@ pub struct ProjectsSetActiveParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
 }
+#[doc = "The full set of agents (profiles) the project should be shared with; never empty."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProjectsSetAgentsParams {
+    pub agents: ::std::vec::Vec<::std::string::String>,
+    pub id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+}
 #[doc = "`ProjectsTreeParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct ProjectsTreeParams {
@@ -14279,6 +15836,46 @@ pub struct ProjectsUpdateParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
 }
+#[doc = "``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.\n``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is\n``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported\nwriting on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens``\nHermes' estimate of what they did not read."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptCacheMiss {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub children: ::std::option::Option<PromptCacheMissChildren>,
+    pub expected: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub last: ::std::option::Option<PromptCacheMissReport>,
+    pub observed: ::std::string::String,
+    pub recached_tokens: i64,
+    pub requests: i64,
+    pub scope: ::std::string::String,
+    pub surprises: i64,
+    #[serde(default)]
+    pub writes_unknown: i64,
+    #[serde(default)]
+    pub written_tokens: i64,
+}
+#[doc = "``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptCacheMissChildren {
+    pub expected: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub last: ::std::option::Option<PromptCacheMissReport>,
+    pub surprises: i64,
+    pub written_tokens: i64,
+}
+#[doc = "``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free.\n``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` |\n``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptCacheMissReport {
+    pub at: f64,
+    pub cause: ::std::string::String,
+    pub confidence: ::std::string::String,
+    pub diverged_at: ::std::string::String,
+    pub kind: ::std::string::String,
+    pub prompt_tokens: i64,
+    pub read_tokens: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub write_tokens: ::std::option::Option<i64>,
+}
 #[doc = "``agent.prompt_cache_clock.cache_window``: until when the session's cached prompt prefix is warm.\n``guaranteed_until``: the whole prefix is warm before it (a documented minimum or a proven tier);\n``estimated_until``: certainly gone after it; between the two it may still be warm. ``coverage``\nmaps each cached tier to its deadline. ``confidence`` is ``proven`` | ``declared`` | ``assumed`` |\n``unknown``; times are epoch seconds."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PromptCacheWindow {
@@ -14307,8 +15904,33 @@ pub struct PromptCacheWindow {
 #[doc = "`PromptCancelParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PromptCancelParams {
-    pub admission_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub admission_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub admission_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub input_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub session_id: ::std::string::String,
+}
+#[doc = "`PromptHistoryAddParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptHistoryAddParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub text: ::std::string::String,
+}
+#[doc = "`PromptHistoryAddResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptHistoryAddResult {
+    pub ok: bool,
+    pub remembered: bool,
+}
+#[doc = "Newest first, unique, at most 1000: the owner's typed prompts from every surface."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptHistoryListResult {
+    pub entries: ::std::vec::Vec<::std::string::String>,
 }
 #[doc = "`PromptReceiptParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -14318,11 +15940,13 @@ pub struct PromptReceiptParams {
     pub include_result: ::std::option::Option<bool>,
     pub session_id: ::std::string::String,
 }
-#[doc = "``result`` / ``usage``: the structured turn result committed at settlement, only with\n``include_result`` on a terminal admission that saved one."]
+#[doc = "``result`` / ``usage``: the structured turn result committed at settlement, only with\n``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an\n``interrupted`` queued correction steered into a turn that then ended, what its delivery reached\n(``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none\ncame back; ``unknown``: no evidence). It never re-runs; absent on every other admission."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PromptReceiptResult {
     pub admission_id: ::std::string::String,
     pub authority_epoch: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cancelled_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub execution_generation: ::std::option::Option<i64>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
@@ -14334,7 +15958,126 @@ pub struct PromptReceiptResult {
     pub sequence: i64,
     pub status: Status,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub steer_evidence: ::std::option::Option<PromptReceiptResultSteerEvidence>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub terminal_input_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub usage: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+}
+#[doc = "`PromptReceiptResultSteerEvidence`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum PromptReceiptResultSteerEvidence {
+    #[serde(rename = "consumed")]
+    Consumed,
+    #[serde(rename = "needs_confirmation")]
+    NeedsConfirmation,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for PromptReceiptResultSteerEvidence {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Consumed => f.write_str("consumed"),
+            Self::NeedsConfirmation => f.write_str("needs_confirmation"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for PromptReceiptResultSteerEvidence {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "consumed" => Ok(Self::Consumed),
+            "needs_confirmation" => Ok(Self::NeedsConfirmation),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PromptReceiptResultSteerEvidence {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PromptReceiptResultSteerEvidence {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`PromptRecheckDetachedHoldResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptRecheckDetachedHoldResult {
+    pub status: PromptRecheckDetachedHoldResultStatus,
+}
+#[doc = "`PromptRecheckDetachedHoldResultStatus`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum PromptRecheckDetachedHoldResultStatus {
+    #[serde(rename = "alive")]
+    Alive,
+    #[serde(rename = "dead")]
+    Dead,
+    #[serde(rename = "unverified")]
+    Unverified,
+}
+impl ::std::fmt::Display for PromptRecheckDetachedHoldResultStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Alive => f.write_str("alive"),
+            Self::Dead => f.write_str("dead"),
+            Self::Unverified => f.write_str("unverified"),
+        }
+    }
+}
+impl ::std::str::FromStr for PromptRecheckDetachedHoldResultStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "alive" => Ok(Self::Alive),
+            "dead" => Ok(Self::Dead),
+            "unverified" => Ok(Self::Unverified),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PromptRecheckDetachedHoldResultStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PromptRecheckDetachedHoldResultStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "`PromptResolveUnknownParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -14412,6 +16155,8 @@ pub struct PromptSubmitParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display_kind: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub goal_resume: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub interrupted: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
@@ -14419,6 +16164,9 @@ pub struct PromptSubmitParams {
     pub queued: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub rebind_survivor_row_ids: ::std::option::Option<::std::vec::Vec<i64>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reply_to:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub session_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub surface: ::std::option::Option<::std::string::String>,
@@ -14432,6 +16180,8 @@ pub struct PromptSubmitParams {
     pub truncate_before_row_id: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub truncate_before_user_ordinal: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub voice_aside: ::std::option::Option<VoiceAside>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub voice_context: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14481,6 +16231,8 @@ pub enum PromptSubmitStatus {
     Steered,
     #[serde(rename = "redirected")]
     Redirected,
+    #[serde(rename = "cancelled")]
+    Cancelled,
 }
 impl ::std::fmt::Display for PromptSubmitStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -14489,6 +16241,7 @@ impl ::std::fmt::Display for PromptSubmitStatus {
             Self::Queued => f.write_str("queued"),
             Self::Steered => f.write_str("steered"),
             Self::Redirected => f.write_str("redirected"),
+            Self::Cancelled => f.write_str("cancelled"),
         }
     }
 }
@@ -14500,6 +16253,7 @@ impl ::std::str::FromStr for PromptSubmitStatus {
             "queued" => Ok(Self::Queued),
             "steered" => Ok(Self::Steered),
             "redirected" => Ok(Self::Redirected),
+            "cancelled" => Ok(Self::Cancelled),
             _ => Err("invalid value".into()),
         }
     }
@@ -14517,6 +16271,105 @@ impl ::std::convert::TryFrom<::std::string::String> for PromptSubmitStatus {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+#[doc = "``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the\nturn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptSuggestionPayload {
+    pub text: ::std::string::String,
+    pub turn_id: ::std::string::String,
+}
+#[doc = "``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProviderAuthChangedPayload {
+    pub checked_at: f64,
+    pub cli_command: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub detail: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub provider: ::std::string::String,
+    pub provider_label: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+    pub status: ProviderAuthChangedPayloadStatus,
+}
+#[doc = "`ProviderAuthChangedPayloadStatus`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ProviderAuthChangedPayloadStatus {
+    #[serde(rename = "healthy")]
+    Healthy,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "absent")]
+    Absent,
+}
+impl ::std::fmt::Display for ProviderAuthChangedPayloadStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Healthy => f.write_str("healthy"),
+            Self::Stale => f.write_str("stale"),
+            Self::Absent => f.write_str("absent"),
+        }
+    }
+}
+impl ::std::str::FromStr for ProviderAuthChangedPayloadStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "healthy" => Ok(Self::Healthy),
+            "stale" => Ok(Self::Stale),
+            "absent" => Ok(Self::Absent),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderAuthChangedPayloadStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProviderAuthChangedPayloadStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`ProviderAuthRefreshParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProviderAuthRefreshParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub provider: ::std::string::String,
+}
+#[doc = "`ProviderAuthRefreshResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProviderAuthRefreshResult {
+    pub health: ProviderAuthChangedPayload,
+}
+#[doc = "`ProviderAuthStatusParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
+pub struct ProviderAuthStatusParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`ProviderAuthStatusResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProviderAuthStatusResult {
+    pub providers: ::std::vec::Vec<ProviderAuthChangedPayload>,
 }
 #[doc = "``hermes_cli/inventory.py::_apply_limits`` — ``account``: the whole login is rate-limited until\n``resets_at`` (ISO, absent when unknown); ``models``: only these models are, each until its time."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -14585,6 +16438,26 @@ impl ::std::convert::TryFrom<::std::string::String> for ProviderLimitScope {
 pub struct ProviderUsage {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub accounts: ::std::option::Option<::std::vec::Vec<ProviderUsageAccount>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub danger_used_percent: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub display_mode: ::std::option::Option<ProviderUsageDisplayMode>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_known: ::std::option::Option<ProviderUsageLastKnown>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub model_shares: ::std::option::Option<::std::vec::Vec<ProviderUsageShare>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_demand: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub precision: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub show_unavailable: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub summary_label: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub unavailable: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub warn_used_percent: ::std::option::Option<f64>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub windows: ::std::vec::Vec<ProviderUsageWindow>,
 }
@@ -14599,6 +16472,72 @@ pub struct ProviderUsageAccount {
     pub state: State,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub windows: ::std::vec::Vec<ProviderUsageWindow>,
+}
+#[doc = "`ProviderUsageDisplayMode`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ProviderUsageDisplayMode {
+    #[serde(rename = "low_only")]
+    LowOnly,
+    #[serde(rename = "persistent")]
+    Persistent,
+}
+impl ::std::fmt::Display for ProviderUsageDisplayMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::LowOnly => f.write_str("low_only"),
+            Self::Persistent => f.write_str("persistent"),
+        }
+    }
+}
+impl ::std::str::FromStr for ProviderUsageDisplayMode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "low_only" => Ok(Self::LowOnly),
+            "persistent" => Ok(Self::Persistent),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ProviderUsageDisplayMode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ProviderUsageDisplayMode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last\ngood reading after a refresh that started later failed: a dated reference, never a live gauge.\n``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;\n``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the\nreading reaches its bounded age and must no longer be shown, even if no new catalog arrives."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProviderUsageLastKnown {
+    pub as_of: ::std::string::String,
+    pub expires_at: ::std::string::String,
+    pub reason: Reason,
+    pub retry_at: ::std::string::String,
+    pub windows: ::std::vec::Vec<ProviderUsageWindow>,
+}
+#[doc = "One model's share of the usage so far: a proportion of one allowance, not a per-model cap."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProviderUsageShare {
+    pub model_id: ::std::string::String,
+    pub percent: f64,
 }
 #[doc = "One subscription usage window (``agent/account_usage.py::AccountUsageWindow``): e.g. the 5-hour\nsession or the weekly cap, with how much of it is spent and when it rolls over (ISO).\n\n``scope``: ``account`` — exhausting the window exhausts the whole login (Codex session/weekly,\nso a limited account's resets_at must wait for it); ``model`` — the window caps only one model\nfamily (Anthropic Opus/Sonnet weekly) and can never imply the account itself is out of quota."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -14731,6 +16670,57 @@ pub struct ReadRangeRequestParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub start: ::std::option::Option<i64>,
 }
+#[doc = "`Reason`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Reason {
+    #[serde(rename = "throttled")]
+    Throttled,
+    #[serde(rename = "failed")]
+    Failed,
+}
+impl ::std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Throttled => f.write_str("throttled"),
+            Self::Failed => f.write_str("failed"),
+        }
+    }
+}
+impl ::std::str::FromStr for Reason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "throttled" => Ok(Self::Throttled),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Reason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Reason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`RecordRepoItem`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct RecordRepoItem {
@@ -14749,6 +16739,8 @@ pub struct RelayAgentRow {
     pub description: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub handle: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub install: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub online: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14781,11 +16773,13 @@ pub struct ReloadEnvParams {
 pub struct ReloadEnvResult {
     pub updated: i64,
 }
-#[doc = "Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\n``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing)."]
+#[doc = "Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\na typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after\n``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no\nclient keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct ReloadMcpParams {
     #[serde(default)]
     pub always: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub answer: ::std::option::Option<::std::string::String>,
     #[serde(default)]
     pub confirm: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14793,7 +16787,7 @@ pub struct ReloadMcpParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub session_id: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs."]
+#[doc = "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;\n``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:\nthe config revision the servers now hold, ``\"\"`` when the config changed during every pass so none is\nknown loaded (absent: the revision asked for)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ReloadMcpResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14804,6 +16798,8 @@ pub struct ReloadMcpResult {
     pub loaded_rev: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub message: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub opted_out: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub session: ::std::option::Option<ReloadMcpSession>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14885,6 +16881,8 @@ impl ::std::convert::TryFrom<::std::string::String> for ReloadMcpSession {
 pub enum ReloadMcpStatus {
     #[serde(rename = "confirm_required")]
     ConfirmRequired,
+    #[serde(rename = "cancelled")]
+    Cancelled,
     #[serde(rename = "reloaded")]
     Reloaded,
 }
@@ -14892,6 +16890,7 @@ impl ::std::fmt::Display for ReloadMcpStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::ConfirmRequired => f.write_str("confirm_required"),
+            Self::Cancelled => f.write_str("cancelled"),
             Self::Reloaded => f.write_str("reloaded"),
         }
     }
@@ -14901,6 +16900,7 @@ impl ::std::str::FromStr for ReloadMcpStatus {
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
             "confirm_required" => Ok(Self::ConfirmRequired),
+            "cancelled" => Ok(Self::Cancelled),
             "reloaded" => Ok(Self::Reloaded),
             _ => Err("invalid value".into()),
         }
@@ -15541,6 +17541,13 @@ impl ::std::convert::TryFrom<::std::string::String> for RowKind {
         value.parse()
     }
 }
+#[doc = "The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):\nthis profile's ``command_allowlist`` entries for these detector keys. Present only when saving\none is safe, so a client offers \"save a rule for next time\" on an expired card only then."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct RuleProposal {
+    pub kind: ::std::string::String,
+    pub pattern_keys: ::std::vec::Vec<::std::string::String>,
+    pub scope: ::std::string::String,
+}
 #[doc = "`RuntimeDescribeParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(transparent)]
@@ -15948,6 +17955,8 @@ pub struct SessionBranchWholeResult {
 pub struct SessionCloseParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reset_to_session_id: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
 }
 #[doc = "`SessionCloseResult`"]
@@ -16023,10 +18032,16 @@ pub struct SessionContextBreakdownResult {
     pub model: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub prompt_cache: ::std::option::Option<PromptCacheWindow>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub prompt_cache_miss: ::std::option::Option<PromptCacheMiss>,
 }
-#[doc = "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."]
+#[doc = "Goal edits compare the original title before applying text; subgoal indices are 1-based.\n``expected_created_at`` names the goal round (a goal set again with the same text is another)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct SessionControlArgs {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub expected_created_at: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub expected_title: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub index: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -16076,6 +18091,8 @@ pub struct SessionControlReadResult {
 pub struct SessionControlResult {
     pub control: SessionControlSnapshot,
     pub dispatch: SessionControlDispatch,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub goal_resume: ::std::option::Option<::std::string::String>,
 }
 #[doc = "``_snapshot_control`` — ``revision`` is a hash of the visible state (``\"\"`` when empty);\n``updated_at`` is the newest persisted timestamp (``0`` when none)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -16101,9 +18118,15 @@ pub struct SessionControlUpdatePayload {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SessionCorrectionParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachments: ::std::option::Option<
+        ::std::vec::Vec<::std::collections::HashMap<::std::string::String, ::std::string::String>>,
+    >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
     pub text: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub voice_aside: ::std::option::Option<VoiceAside>,
 }
 #[doc = "`SessionCorrectionResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -16299,6 +18322,8 @@ pub struct SessionDeleteResult {
 pub struct SessionDetachParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub end_reason: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reset_to_session_id: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
     pub subscription_id: ::std::string::String,
 }
@@ -16668,7 +18693,7 @@ pub struct SessionMostRecentResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes)."]
+#[doc = "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no\nmessage) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SessionMutateParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -16943,6 +18968,8 @@ pub struct SessionStats {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub plan_gauge: ::std::option::Option<PlanGauge>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub prompt_cache_miss: ::std::option::Option<PromptCacheMiss>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub prompt_cache_warm_until: ::std::option::Option<f64>,
     pub prompt_tokens: i64,
     pub provider: ::std::string::String,
@@ -16979,6 +19006,8 @@ pub struct SessionTitleParams {
     pub session_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub voice_chat: ::std::option::Option<bool>,
 }
 #[doc = "``prompt_turn._invoke_agent`` ``_on_session_title`` hook."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -17058,6 +19087,8 @@ pub struct SessionUsagePayload {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub plan_gauge: ::std::option::Option<PlanGauge>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub prompt_cache_miss: ::std::option::Option<PromptCacheMiss>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub prompt_cache_warm_until: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub prompt_tokens: ::std::option::Option<i64>,
@@ -17086,6 +19117,8 @@ pub struct SessionUsageResult {
     pub avg_tps: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cache_hit_pct: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cache_miss: ::std::option::Option<PromptCacheMiss>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cache_read: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -17522,7 +19555,7 @@ pub struct SharedMetricsDesktopActionDay {
     pub count: i64,
     pub via: Via,
 }
-#[doc = "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."]
+#[doc = "Saved connection counts and optional layout at report time; no label, host, URL or id."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SharedMetricsDesktopConnectionInventory {
     #[serde(default)]
@@ -17537,6 +19570,8 @@ pub struct SharedMetricsDesktopConnectionInventory {
     pub launch_mode: LaunchMode,
     #[serde(default)]
     pub oauth_auth: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub portal_density: ::std::option::Option<SharedMetricsDesktopConnectionInventoryPortalDensity>,
     #[serde(default = "defaults::shared_metrics_desktop_connection_inventory_primary_kind")]
     pub primary_kind: PrimaryKind,
     #[serde(default)]
@@ -17545,6 +19580,13 @@ pub struct SharedMetricsDesktopConnectionInventory {
     pub saved_remote: i64,
     #[serde(default)]
     pub saved_ssh: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub session_list_density:
+        ::std::option::Option<SharedMetricsDesktopConnectionInventorySessionListDensity>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub shell: ::std::option::Option<SharedMetricsDesktopConnectionInventoryShell>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sidebar_style: ::std::option::Option<SharedMetricsDesktopConnectionInventorySidebarStyle>,
     #[serde(default)]
     pub token_auth: i64,
 }
@@ -17557,12 +19599,236 @@ impl ::std::default::Default for SharedMetricsDesktopConnectionInventory {
             distinct_backends: Default::default(),
             launch_mode: defaults::shared_metrics_desktop_connection_inventory_launch_mode(),
             oauth_auth: Default::default(),
+            portal_density: Default::default(),
             primary_kind: defaults::shared_metrics_desktop_connection_inventory_primary_kind(),
             saved_cloud: Default::default(),
             saved_remote: Default::default(),
             saved_ssh: Default::default(),
+            session_list_density: Default::default(),
+            shell: Default::default(),
+            sidebar_style: Default::default(),
             token_auth: Default::default(),
         }
+    }
+}
+#[doc = "`SharedMetricsDesktopConnectionInventoryPortalDensity`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SharedMetricsDesktopConnectionInventoryPortalDensity {
+    #[serde(rename = "comfortable")]
+    Comfortable,
+    #[serde(rename = "compact")]
+    Compact,
+}
+impl ::std::fmt::Display for SharedMetricsDesktopConnectionInventoryPortalDensity {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Comfortable => f.write_str("comfortable"),
+            Self::Compact => f.write_str("compact"),
+        }
+    }
+}
+impl ::std::str::FromStr for SharedMetricsDesktopConnectionInventoryPortalDensity {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "comfortable" => Ok(Self::Comfortable),
+            "compact" => Ok(Self::Compact),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SharedMetricsDesktopConnectionInventoryPortalDensity {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for SharedMetricsDesktopConnectionInventoryPortalDensity
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`SharedMetricsDesktopConnectionInventorySessionListDensity`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SharedMetricsDesktopConnectionInventorySessionListDensity {
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "comfortable")]
+    Comfortable,
+    #[serde(rename = "detailed")]
+    Detailed,
+}
+impl ::std::fmt::Display for SharedMetricsDesktopConnectionInventorySessionListDensity {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Compact => f.write_str("compact"),
+            Self::Comfortable => f.write_str("comfortable"),
+            Self::Detailed => f.write_str("detailed"),
+        }
+    }
+}
+impl ::std::str::FromStr for SharedMetricsDesktopConnectionInventorySessionListDensity {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "compact" => Ok(Self::Compact),
+            "comfortable" => Ok(Self::Comfortable),
+            "detailed" => Ok(Self::Detailed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SharedMetricsDesktopConnectionInventorySessionListDensity {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for SharedMetricsDesktopConnectionInventorySessionListDensity
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`SharedMetricsDesktopConnectionInventoryShell`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SharedMetricsDesktopConnectionInventoryShell {
+    #[serde(rename = "redesign")]
+    Redesign,
+    #[serde(rename = "classic")]
+    Classic,
+}
+impl ::std::fmt::Display for SharedMetricsDesktopConnectionInventoryShell {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Redesign => f.write_str("redesign"),
+            Self::Classic => f.write_str("classic"),
+        }
+    }
+}
+impl ::std::str::FromStr for SharedMetricsDesktopConnectionInventoryShell {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "redesign" => Ok(Self::Redesign),
+            "classic" => Ok(Self::Classic),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SharedMetricsDesktopConnectionInventoryShell {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for SharedMetricsDesktopConnectionInventoryShell
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`SharedMetricsDesktopConnectionInventorySidebarStyle`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SharedMetricsDesktopConnectionInventorySidebarStyle {
+    #[serde(rename = "cards")]
+    Cards,
+    #[serde(rename = "slim")]
+    Slim,
+    #[serde(rename = "rows")]
+    Rows,
+}
+impl ::std::fmt::Display for SharedMetricsDesktopConnectionInventorySidebarStyle {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Cards => f.write_str("cards"),
+            Self::Slim => f.write_str("slim"),
+            Self::Rows => f.write_str("rows"),
+        }
+    }
+}
+impl ::std::str::FromStr for SharedMetricsDesktopConnectionInventorySidebarStyle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "cards" => Ok(Self::Cards),
+            "slim" => Ok(Self::Slim),
+            "rows" => Ok(Self::Rows),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SharedMetricsDesktopConnectionInventorySidebarStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for SharedMetricsDesktopConnectionInventorySidebarStyle
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "`SharedMetricsDesktopConnectionSwitch`"]
@@ -17766,12 +20032,71 @@ pub struct SharedMetricsDesktopLongFrameCount {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SharedMetricsDesktopLongFramesParams {
     pub day: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub desktop_os: ::std::option::Option<SharedMetricsDesktopLongFramesParamsDesktopOs>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub frames: ::std::vec::Vec<SharedMetricsDesktopLongFrameCount>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(default = "defaults::shared_metrics_desktop_long_frames_params_visible_ms")]
     pub visible_ms: f64,
+}
+#[doc = "`SharedMetricsDesktopLongFramesParamsDesktopOs`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum SharedMetricsDesktopLongFramesParamsDesktopOs {
+    #[serde(rename = "linux")]
+    Linux,
+    #[serde(rename = "macos")]
+    Macos,
+    #[serde(rename = "windows")]
+    Windows,
+}
+impl ::std::fmt::Display for SharedMetricsDesktopLongFramesParamsDesktopOs {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Linux => f.write_str("linux"),
+            Self::Macos => f.write_str("macos"),
+            Self::Windows => f.write_str("windows"),
+        }
+    }
+}
+impl ::std::str::FromStr for SharedMetricsDesktopLongFramesParamsDesktopOs {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "linux" => Ok(Self::Linux),
+            "macos" => Ok(Self::Macos),
+            "windows" => Ok(Self::Windows),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SharedMetricsDesktopLongFramesParamsDesktopOs {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+    for SharedMetricsDesktopLongFramesParamsDesktopOs
+{
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "`SharedMetricsDesktopModeDay`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -17789,6 +20114,13 @@ pub struct SharedMetricsDesktopOnboardingParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub step: ::std::string::String,
+}
+#[doc = "`SharedMetricsDesktopOnboardingResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct SharedMetricsDesktopOnboardingResult {
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub ok: bool,
+    pub recorded: bool,
 }
 #[doc = "``send`` is ignored unless ``enabled``; ``first_run`` marks the Desktop first-run answer."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -17882,7 +20214,7 @@ impl ::std::convert::TryFrom<::std::string::String> for SharedMetricsStartupLate
 pub struct SharedMetricsStartupLatencyResult {
     pub ok: bool,
 }
-#[doc = "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."]
+#[doc = "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SharedMetricsUpdateRunParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -17974,13 +20306,21 @@ pub struct SideAgentCompletePayload {
     pub task_id: ::std::string::String,
     pub text: ::std::string::String,
 }
-#[doc = "`SideAgentParams`"]
+#[doc = "``attachments`` names exactly the files this side agent sees (never the staged queue\nimplicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather\nthan dropping the files."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SideAgentParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachments: ::std::option::Option<::std::vec::Vec<SideAttachment>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
     pub text: ::std::string::String,
+}
+#[doc = "One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image\n(png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as\n``@file:`` refs."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct SideAttachment {
+    pub mime: ::std::string::String,
+    pub path: ::std::string::String,
 }
 #[doc = "``hermes_cli.skills_hub.browse_skills`` row."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
@@ -18214,6 +20554,8 @@ pub struct SkinPayload {
     pub light_colors: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
     #[serde(default)]
     pub name: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
     #[serde(default)]
     pub tool_prefix: ::std::string::String,
 }
@@ -18222,6 +20564,8 @@ pub struct SkinPayload {
 pub struct SlashExecParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ask_owner: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachments: ::std::option::Option<::std::vec::Vec<SideAttachment>>,
     pub command: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
@@ -18231,7 +20575,11 @@ pub struct SlashExecParams {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct SlashExecResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachments_used: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub goal_resume: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub message: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -18832,11 +21180,13 @@ pub struct SubagentInterruptResult {
     pub found: bool,
     pub subagent_id: ::std::string::String,
 }
-#[doc = "``delegations``: recently failed async delegation tasks for the session (durable store), newest first."]
+#[doc = "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.\n``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card\nsettles after a process reload; absent from older backends."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct SubagentListResult {
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub delegations: ::std::vec::Vec<FailedDelegation>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub outcomes: ::std::vec::Vec<DelegationOutcome>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub subagents: ::std::vec::Vec<SubagentSnapshot>,
 }
@@ -18868,7 +21218,8 @@ pub struct SubagentRosterResult {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SubagentRosterTask {
     pub goal: ::std::string::String,
-    pub started_at: f64,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub started_at: ::std::option::Option<f64>,
     pub status: SubagentStatus,
     pub subagent_id: ::std::string::String,
 }
@@ -18896,6 +21247,8 @@ pub struct SubagentSnapshot {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub status: ::std::option::Option<SubagentStatus>,
     pub subagent_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub task_index: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_count: ::std::option::Option<i64>,
 }
@@ -20422,6 +22775,8 @@ pub struct Usage {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cache_hit_pct: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cache_miss: ::std::option::Option<PromptCacheMiss>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cache_read: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cache_warm_until: ::std::option::Option<f64>,
@@ -20650,11 +23005,17 @@ pub struct UserDeviceDescriptor {
     pub arch: Arch,
     #[serde(default)]
     pub computer_use: bool,
+    #[serde(default = "defaults::user_device_descriptor_connection_id")]
+    pub connection_id: ConnectionId,
     pub cwd: Cwd,
     pub device_id: DeviceId,
     pub home: Home,
     pub hostname: Hostname,
     pub mode: UserDeviceDescriptorMode,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub off_profiles: ::std::vec::Vec<OffProfilesItem>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_profiles: ::std::option::Option<::std::vec::Vec<UserDeviceDescriptorOnProfilesItem>>,
     pub os: Os,
     pub os_version: OsVersion,
     pub shell: Shell,
@@ -20713,9 +23074,61 @@ impl ::std::convert::TryFrom<::std::string::String> for UserDeviceDescriptorMode
         value.parse()
     }
 }
-#[doc = "The Desktop's \"Execution on this computer\" setting is Off: only the install id, never the machine's\nfacts (hostname, user, home, OS), so a backend learns \"turned off\" and nothing about the computer. It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before."]
+#[doc = "`UserDeviceDescriptorOnProfilesItem`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct UserDeviceDescriptorOnProfilesItem(::std::string::String);
+impl ::std::ops::Deref for UserDeviceDescriptorOnProfilesItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<UserDeviceDescriptorOnProfilesItem> for ::std::string::String {
+    fn from(value: UserDeviceDescriptorOnProfilesItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for UserDeviceDescriptorOnProfilesItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 128usize {
+            return Err("longer than 128 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for UserDeviceDescriptorOnProfilesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for UserDeviceDescriptorOnProfilesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for UserDeviceDescriptorOnProfilesItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "The Desktop's \"Execution on this computer\" setting is Off: only the install and optional connection\nids, never the machine's facts (hostname, user, home, OS). It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct UserDeviceOff {
+    #[serde(default = "defaults::user_device_off_connection_id")]
+    pub connection_id: ConnectionId,
     pub device_id: DeviceId,
     pub mode: ::std::string::String,
 }
@@ -20840,6 +23253,8 @@ pub struct VaultItem {
     pub label: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub origin: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revision: ::std::option::Option<i64>,
 }
 #[doc = "`VaultKind`"]
 #[derive(
@@ -21020,9 +23435,11 @@ pub struct VaultUnlockResult {
     #[serde(default = "defaults::default_bool::<true>")]
     pub unlocked: bool,
 }
-#[doc = "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id."]
+#[doc = "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to\nreject outdated edits (5195)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct VaultUpdateParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub expected_revision: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -21154,6 +23571,64 @@ impl ::std::convert::TryFrom<&str> for Via {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for Via {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /\n``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live\nvoice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice\nChat, where Hermes still owes the spoken answer."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct VoiceAside {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub mode: ::std::option::Option<VoiceAsideMode>,
+    pub spoken: bool,
+}
+#[doc = "`VoiceAsideMode`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum VoiceAsideMode {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "chained")]
+    Chained,
+}
+impl ::std::fmt::Display for VoiceAsideMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Live => f.write_str("live"),
+            Self::Chained => f.write_str("chained"),
+        }
+    }
+}
+impl ::std::str::FromStr for VoiceAsideMode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "live" => Ok(Self::Live),
+            "chained" => Ok(Self::Chained),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for VoiceAsideMode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for VoiceAsideMode {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -21407,11 +23882,14 @@ pub struct VoiceTranscriptPayload {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub typed: ::std::option::Option<bool>,
 }
-#[doc = "`VoiceTtsParams`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[doc = "``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off)."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct VoiceTtsParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
+    pub stop: bool,
+    #[serde(default)]
     pub text: ::std::string::String,
 }
 #[doc = "`VoiceTtsResult`"]
@@ -21570,13 +24048,15 @@ pub struct WakeStartParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub persist: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub persist_if: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub session_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub surface: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."]
+#[doc = "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct WakeStartResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -21590,6 +24070,10 @@ pub struct WakeStartResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner_surface: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub persist_error: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub persist_if: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub phrase: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider: ::std::option::Option<::std::string::String>,
@@ -21598,6 +24082,8 @@ pub struct WakeStartResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sample_rate: ::std::option::Option<i64>,
     pub started: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub unheard: ::std::option::Option<::std::vec::Vec<WakeUnheardPhrase>>,
 }
 #[doc = "`WakeStatusParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
@@ -21609,7 +24095,7 @@ pub struct WakeStatusParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub surface: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``)."]
+#[doc = "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct WakeStatusResult {
     pub audio_silent: bool,
@@ -21617,6 +24103,8 @@ pub struct WakeStatusResult {
     pub capture: ::std::string::String,
     pub configured_surface: ::std::string::String,
     pub enabled: bool,
+    #[serde(default)]
+    pub engine_error: ::std::string::String,
     pub frame_length: i64,
     pub hint: ::std::string::String,
     pub input_device: WakeInputDevice,
@@ -21628,6 +24116,8 @@ pub struct WakeStatusResult {
     pub phrase: ::std::string::String,
     pub provider: ::std::string::String,
     pub sample_rate: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub unheard: ::std::option::Option<::std::vec::Vec<WakeUnheardPhrase>>,
 }
 #[doc = "`WakeStopParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
@@ -21644,6 +24134,31 @@ pub struct WakeStopResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reason: ::std::option::Option<::std::string::String>,
     pub stopped: bool,
+}
+#[doc = "``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will\nnot answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or\n``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword)."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct WakeUnheardPhrase {
+    pub phrase: ::std::string::String,
+    pub profile: ::std::string::String,
+    pub reason: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub taken_by: ::std::option::Option<::std::string::String>,
+}
+#[doc = "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript. An owner predating any of them omits it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct WorkerAdoption {
+    #[serde(default)]
+    pub compaction_prompt: bool,
+    pub dispatch_receipts: bool,
+    pub execution_id: ::std::string::String,
+    pub generation: i64,
+    pub kind: ::std::string::String,
+    pub last_sequence: i64,
+    pub owner_epoch: i64,
+    #[serde(default)]
+    pub publish_excluded_tail_ids: bool,
+    pub session_id: ::std::string::String,
+    pub status: ::std::string::String,
 }
 #[doc = "A ``worker_executions`` row without its adoption digest."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -21885,6 +24400,12 @@ pub mod defaults {
     pub(super) fn plugin_catalog_lookup_entry_tier() -> ::std::string::String {
         "community".to_string()
     }
+    pub(super) fn plugin_request_params_payload() -> ::serde_json::Value {
+        ::serde_json::from_str::<::serde_json::Value>("null").unwrap()
+    }
+    pub(super) fn plugin_request_result_value() -> ::serde_json::Value {
+        ::serde_json::from_str::<::serde_json::Value>("null").unwrap()
+    }
     pub(super) fn plugins_manage_params_action() -> super::PluginsAction {
         super::PluginsAction::List
     }
@@ -22020,6 +24541,12 @@ pub mod defaults {
     }
     pub(super) fn user_device_descriptor_app_version() -> super::AppVersion {
         super::AppVersion("".to_string())
+    }
+    pub(super) fn user_device_descriptor_connection_id() -> super::ConnectionId {
+        super::ConnectionId("".to_string())
+    }
+    pub(super) fn user_device_off_connection_id() -> super::ConnectionId {
+        super::ConnectionId("".to_string())
     }
     pub(super) fn voice_record_params_action() -> super::VoiceRecordAction {
         super::VoiceRecordAction::Start

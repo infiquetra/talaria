@@ -56,8 +56,9 @@ const MASKED_KINDS: [(&str, MaskedKind); 4] = [
     ("vault.unlock_prompt", MaskedKind::VaultUnlockPrompt),
 ];
 
-/// The sixteen kinds that are refused at once, written out by hand.
-const REFUSED_KINDS: [&str; 16] = [
+/// The seventeen kinds that are refused at once, written out by hand.
+const REFUSED_KINDS: [&str; 17] = [
+    "plugin.request",
     "vault.save_login",
     "terminal.read",
     "setup_beat",
@@ -324,7 +325,7 @@ fn open_target(service: &PromptService, id: &str) -> talaria_app::prompts::LiveM
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn twenty_kinds_match_pinned_contract() {
+async fn twenty_one_kinds_match_pinned_contract() {
     let mut expected: Vec<String> = MASKED_KINDS
         .iter()
         .map(|(kind, _)| (*kind).to_owned())
@@ -333,13 +334,13 @@ async fn twenty_kinds_match_pinned_contract() {
     expected.sort();
     let mut unique = expected.clone();
     unique.dedup();
-    assert_eq!(unique.len(), 20, "the hand-written lists overlap");
+    assert_eq!(unique.len(), 21, "the hand-written lists overlap");
 
     let mut from_contract = contract_server_request_kinds();
     from_contract.sort();
     assert_eq!(
         from_contract, expected,
-        "the vendored contract lists a kind that is not in the masked four and refused sixteen, or \
+        "the vendored contract lists a kind that is not in the masked four and refused seventeen, or \
          the other way round"
     );
 
@@ -438,9 +439,9 @@ async fn offer_every_kind() -> Vec<(&'static str, Duration)> {
         rig.mock
             .no_new_frames_within(Duration::from_millis(100))
             .await,
-        "the client wrote something more than the sixteen refusals"
+        "the client wrote something more than the seventeen refusals"
     );
-    assert_eq!(rig.mock.answers().len(), 16, "one answer per refused kind");
+    assert_eq!(rig.mock.answers().len(), 17, "one answer per refused kind");
     for id in &masked {
         assert!(
             rig.mock.answers_for(id).is_empty(),

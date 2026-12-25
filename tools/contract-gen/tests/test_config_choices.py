@@ -83,6 +83,21 @@ class ConfigChoicesTest(unittest.TestCase):
         self.assertEqual(self.entry({"key": "a.b", "kind": "desktop"})["values"], ["one", "two"])
         self.assertEqual(self.entry({"key": "a.c", "kind": "desktop"})["values"], ["x"])
 
+    def test_desktop_list_behind_a_name(self):
+        self.write(contract_gen.DESKTOP_CHOICES,
+                   "const VOICES = [\n  'one',\n  'two'\n]\nx = {\n  'a.b': VOICES,\n  'a.c': GONE,\n}\n")
+        self.assertEqual(self.entry({"key": "a.b", "kind": "desktop"})["values"], ["one", "two"])
+        with self.assertRaises(contract_gen.ContractError):
+            self.entry({"key": "a.c", "kind": "desktop"})
+
+    def test_class_literals(self):
+        self.write("s.py", 'class Section:\n    FIELDS = (F("mode", choices=frozenset({"wal", "delete"})),)\n')
+        recipe = {"key": "k", "kind": "class", "file": "s.py", "class": "Section", "values": ["wal", "delete"]}
+        entry = self.entry(recipe)
+        self.assertEqual((entry["class"], entry["values"]), ("Section", ["wal", "delete"]))
+        with self.assertRaises(contract_gen.ContractError):
+            self.entry({**recipe, "values": ["memory"]})
+
     def test_schema_select_extraction(self):
         self.write(contract_gen.SCHEMA_SOURCE, '_SCHEMA_OVERRIDES = {\n'
                    '    "d": _select("desc", "x", "y"),\n'

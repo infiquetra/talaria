@@ -49,6 +49,11 @@ SCHEMA_REMOVALS = (
     ("SharedMetricsDesktopConnectionSwitch", "kind", "title", "distinct inline Kind enums must not collapse"),
     ("SharedMetricsDesktopConnectionSwitch", "outcome", "title", "distinct inline Outcome enums must not collapse"),
     ("UserDeviceDescriptor", "mode", "title", "distinct inline Mode enums must not collapse"),
+    ("ApprovalBoundaryMounts", "source", "title", "distinct inline Source enums must not collapse"),
+    ("ApprovalBoundaryNetwork", "source", "title", "distinct inline Source enums must not collapse"),
+    ("ApprovalBoundaryMounts", "scope", "title", "distinct inline Scope enums must not collapse"),
+    ("PromptRecheckDetachedHoldResult", "status", "title", "distinct inline Status enums must not collapse"),
+    ("ProviderAuthChangedPayload", "status", "title", "distinct inline Status enums must not collapse"),
 )
 KNOWN_DISCRIMINATORS = {
     "ConnectorPolicyLayer.body": "mode",
@@ -431,8 +436,9 @@ owner_methods_from_checkout = extract_owner_methods
 # does not carry. Each recipe below says where the pinned Hermes source states that set:
 #   constant  a module-level literal (select: "keys", "names" or one dict item)
 #   function  string literals inside one function
+#   class     string literals inside one class, such as a config section schema
 #   comment   the comment block at a DEFAULT_CONFIG key, or at an anchor text
-#   desktop   the desktop app's per-key suggestion list
+#   desktop   the desktop app's per-key suggestion list, in place or behind a constant's name
 # Every _select in the schema overrides is recorded too, so a test can tell when Hermes fixes a
 # list that Talaria replaces. A missing constant, function, anchor or value fails generation.
 CONFIG_CHOICE_SOURCES = [
@@ -464,7 +470,7 @@ CONFIG_CHOICE_SOURCES = [
     {"key": "computer_use.permission_mode", "kind": "comment", "values": ["standard", "bounded"]},
     {"key": "context.engine", "kind": "comment", "anchor": "\"compressor\" =", "values": ["compressor"]},
     {"key": "dashboard.theme", "kind": "constant", "file": "hermes_cli/web_server_dashboard.py", "name": "_BUILTIN_DASHBOARD_THEMES", "select": "names"},
-    {"key": "database.journal_mode", "kind": "function", "file": "sqlite_support.py", "function": "resolve_journal_mode", "values": ["wal", "delete"]},
+    {"key": "database.journal_mode", "kind": "class", "file": "hermes_cli/config_schema.py", "class": "DatabaseSection", "values": ["wal", "delete"]},
     {"key": "delegation.gateway_mode", "kind": "comment", "values": ["inline", "background", "auto"]},
     {"key": "desktop.disable_gpu", "kind": "comment", "values": ["auto", "true", "false"]},
     {"key": "desktop.ozone_platform_hint", "kind": "comment", "values": ["auto", "x11", "wayland"]},
@@ -633,17 +639,18 @@ def config_choice_entry(root, recipe):
         entry.update(file=recipe["file"], name=recipe["name"])
         if select:
             entry["select"] = select
-    elif kind == "function":
+    elif kind in ("function", "class"):
         tree = ast.parse(_module(root, recipe["file"]))
-        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == recipe["function"]]
+        nodes = (ast.ClassDef,) if kind == "class" else (ast.FunctionDef, ast.AsyncFunctionDef)
+        functions = [n for n in ast.walk(tree) if isinstance(n, nodes) and n.name == recipe[kind]]
         if not functions:
-            raise ContractError("config choices: {} has no function {}".format(recipe["file"], recipe["function"]))
+            raise ContractError("config choices: {} has no {} {}".format(recipe["file"], kind, recipe[kind]))
         literals = {n.value for n in ast.walk(functions[0]) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
         missing = [v for v in recipe["values"] if v not in literals]
         if missing:
-            raise ContractError("config choices: {} does not name {} for {}".format(recipe["function"], missing, key))
+            raise ContractError("config choices: {} does not name {} for {}".format(recipe[kind], missing, key))
         values = list(recipe["values"])
-        entry.update(file=recipe["file"], function=recipe["function"])
+        entry.update({"file": recipe["file"], kind: recipe[kind]})
     elif kind == "comment":
         path = recipe.get("file", CONFIG_DEFAULTS)
         text = _module(root, path)
@@ -667,6 +674,9 @@ def config_choice_entry(root, recipe):
     elif kind == "desktop":
         text = _module(root, DESKTOP_CHOICES)
         match = re.search(r"'" + re.escape(key) + r"'\s*:\s*\[(.*?)\]", text, re.S)
+        named = re.search(r"'" + re.escape(key) + r"'\s*:\s*([A-Z][A-Z0-9_]*)\b", text)
+        if not match and named:
+            match = re.search(r"\bconst " + named.group(1) + r"\b[^=]*=\s*\[(.*?)\]", text, re.S)
         if not match:
             raise ContractError("config choices: the desktop list for {} is missing".format(key))
         values = re.findall(r"'([^']*)'", match.group(1))
@@ -850,6 +860,10 @@ DEFAULT_KEY_OMISSIONS = (
     ),
     ("McpServersTestParams", "refresh", "default", "bool", "::std::ops::Not::not"),
     ("CanonicalSubmitParams", "hermes_launched", "default", "bool", "::std::ops::Not::not"),
+    ("CanonicalSubmitParams", "observe_computer", "default", "bool", "::std::ops::Not::not"),
+    ("CanonicalListParams", "picker", "default", "bool", "::std::ops::Not::not"),
+    ("ModelOptionsParams", "picker_usage", "default", "bool", "::std::ops::Not::not"),
+    ("VoiceTtsParams", "stop", "default", "bool", "::std::ops::Not::not"),
 )
 
 
@@ -931,8 +945,8 @@ def generate(contract_path=CONTRACT, out=OUT, hermes_checkout=None, pin=None, ow
         for name, contents in files.items():
             allowances = ""
             if name == "schemas.rs":
-                allowances = "#![allow(dead_code, clippy::derivable_impls, clippy::should_implement_trait, clippy::unit_arg)]\n"
-            elif name == "events.rs":
+                allowances = "#![allow(dead_code, clippy::derivable_impls, clippy::should_implement_trait, clippy::unit_arg, clippy::large_enum_variant)]\n"
+            elif name in ("events.rs", "server_requests.rs"):
                 allowances = "#![allow(clippy::large_enum_variant)]\n"
             (temp / name).write_text(header + allowances + contents)
         run(["rustfmt", "--edition", "2024"] + [temp / n for n in sorted(files)])

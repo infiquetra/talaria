@@ -94,6 +94,7 @@ impl ProviderService {
                 self.client
                     .call_with::<model_options::Marker>(
                         ModelOptionsParams {
+                            picker_usage: false,
                             include_unconfigured: true,
                             explicit_only: false,
                             refresh: false,

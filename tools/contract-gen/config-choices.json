@@ -1,7 +1,7 @@
 {
  "hermes": {
-  "tag": "v1.0.0",
-  "commit": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
+  "tag": "v1.1.1",
+  "commit": "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
  },
  "choices": [
   {
@@ -287,9 +287,9 @@
   },
   {
    "key": "database.journal_mode",
-   "kind": "function",
-   "file": "sqlite_support.py",
-   "function": "resolve_journal_mode",
+   "kind": "class",
+   "file": "hermes_cli/config_schema.py",
+   "class": "DatabaseSection",
    "values": [
     "wal",
     "delete"
@@ -1258,7 +1258,8 @@
     "gemini",
     "neutts",
     "kittentts",
-    "piper"
+    "piper",
+    "deepinfra"
    ],
    "dynamic": false
   },
@@ -1271,7 +1272,8 @@
     "mistral",
     "xai",
     "elevenlabs",
-    "deepinfra"
+    "deepinfra",
+    "gemini"
    ],
    "dynamic": false
   },
@@ -1314,6 +1316,48 @@
    "key": "stt.elevenlabs.model_id",
    "options": [],
    "dynamic": true
+  },
+  {
+   "key": "voice.voice_chat_mode",
+   "options": [],
+   "dynamic": true
+  },
+  {
+   "key": "voice.gpt_live.auth",
+   "options": [],
+   "dynamic": true
+  },
+  {
+   "key": "voice.grok_live.auth",
+   "options": [],
+   "dynamic": true
+  },
+  {
+   "key": "voice.elevenlabs_live.model",
+   "options": [],
+   "dynamic": true
+  },
+  {
+   "key": "voice.gemini_live.turn_detection",
+   "options": [
+    "patient",
+    "balanced",
+    "snappy"
+   ],
+   "dynamic": false
+  },
+  {
+   "key": "stt.gemini.model",
+   "options": [],
+   "dynamic": true
+  },
+  {
+   "key": "stt.gemini.mode",
+   "options": [
+    "verbatim",
+    "smart"
+   ],
+   "dynamic": false
   },
   {
    "key": "display.skin",
@@ -1367,8 +1411,7 @@
   {
    "key": "context.engine",
    "options": [
-    "default",
-    "custom"
+    "compressor"
    ],
    "dynamic": false
   },

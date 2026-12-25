@@ -347,7 +347,7 @@ enum Card {
 #[derive(Debug)]
 enum ApplyStage {
     Asking,
-    Confirm(String),
+    Confirm,
     Applying,
 }
 #[derive(Clone, Debug)]
@@ -573,7 +573,7 @@ fn close(state: &mut McpState) -> Vec<McpEffect> {
     if matches!(
         &state.card,
         Some(Card::Apply {
-            stage: ApplyStage::Confirm(_),
+            stage: ApplyStage::Confirm,
             ..
         })
     ) {
@@ -1075,12 +1075,7 @@ fn reloaded(state: &mut McpState, result: Result<ReloadMcpResult, Failure>) -> V
     match result {
         Ok(reply) if reply.status == hermes_contract::schemas::ReloadMcpStatus::ConfirmRequired => {
             if let Some(Card::Apply { stage, .. }) = &mut state.card {
-                *stage = ApplyStage::Confirm(short(
-                    reply
-                        .message
-                        .as_deref()
-                        .unwrap_or("Reloading MCP refreshes every chat of this profile."),
-                ));
+                *stage = ApplyStage::Confirm;
             } else {
                 state.write = None;
             }
@@ -1328,7 +1323,7 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                 }
             },
             Card::Apply { session, stage } => match (&stage, &key) {
-                (ApplyStage::Confirm(_), McpKey::Char('y')) if state.connected => {
+                (ApplyStage::Confirm, McpKey::Char('y')) if state.connected => {
                     state.card = Some(Card::Apply {
                         session: session.clone(),
                         stage: ApplyStage::Applying,
@@ -1338,7 +1333,7 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                         confirm: true,
                     }];
                 }
-                (ApplyStage::Confirm(_), McpKey::Char('n') | McpKey::Esc) => {
+                (ApplyStage::Confirm, McpKey::Char('n') | McpKey::Esc) => {
                     state.write = None;
                     return vec![];
                 }

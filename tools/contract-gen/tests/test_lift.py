@@ -30,6 +30,11 @@ REJECTED_ROWS = (
     ("SharedMetricsDesktopConnectionSwitch", "kind", "title"),
     ("SharedMetricsDesktopConnectionSwitch", "outcome", "title"),
     ("UserDeviceDescriptor", "mode", "title"),
+    ("ApprovalBoundaryMounts", "source", "title"),
+    ("ApprovalBoundaryNetwork", "source", "title"),
+    ("ApprovalBoundaryMounts", "scope", "title"),
+    ("PromptRecheckDetachedHoldResult", "status", "title"),
+    ("ProviderAuthChangedPayload", "status", "title"),
 )
 
 # The 13 const discriminator properties at the known union sites. preprocess_schemas
@@ -186,7 +191,7 @@ class LiftTests(unittest.TestCase):
             self.assertEqual(rewritten.get("type"), original.get("type"), schema)
 
         # Everything else keeps its const, including WaitBarrierTarget.type (an enum
-        # already) and the 17 non discriminator const properties.
+        # already) and the 19 non discriminator const properties.
         rewritten_sites = set(DISCRIMINATOR_CONSTS)
         untouched = 0
         for schema, definition in schemas.items():
@@ -200,7 +205,7 @@ class LiftTests(unittest.TestCase):
                 ):
                     untouched += 1
                     self.assertEqual(_property(lifted, schema, prop), node, schema + "." + prop)
-        self.assertEqual(untouched, 17)
+        self.assertEqual(untouched, 19)
         self.assertEqual(
             _property(lifted, "WaitBarrierTarget", "type"),
             schemas["WaitBarrierTarget"]["properties"]["type"],
@@ -244,6 +249,8 @@ pub struct McpServersTestParams {
 pub struct CanonicalSubmitParams {
     #[serde(default)]
     pub hermes_launched: bool,
+    #[serde(default)]
+    pub observe_computer: bool,
 }
 """
         rewritten = contract_gen.postprocess_schemas_rs(sample)
@@ -254,7 +261,7 @@ pub struct CanonicalSubmitParams {
         )
         self.assertEqual(
             rewritten.count('#[serde(default, skip_serializing_if = "::std::ops::Not::not")]'),
-            2,
+            3,
         )
         with self.assertRaises(contract_gen.ContractError):
             contract_gen.postprocess_schemas_rs(

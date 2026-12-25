@@ -76,6 +76,7 @@ impl SideService {
                 question,
             } => {
                 let params = SideAgentParams {
+                    attachments: None,
                     session_id: session_id.as_str().to_string(),
                     text: question,
                     profile: None,

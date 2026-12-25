@@ -1,4 +1,4 @@
-// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
+// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
 #![allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum Notification {
@@ -34,6 +34,7 @@ pub enum Notification {
     MoaPhase(crate::schemas::MoaPhasePayload),
     MoaProgress(crate::schemas::MoaProgressPayload),
     MoaReference(crate::schemas::MoaReferencePayload),
+    ModelCatalogChanged(crate::schemas::ChangeSignalPayload),
     Notice(crate::schemas::NoticePayload),
     NotificationClear(crate::schemas::NotificationClearPayload),
     NotificationShow(crate::schemas::NotificationShowPayload),
@@ -50,6 +51,8 @@ pub enum Notification {
     PreviewRestartComplete(crate::schemas::SideAgentCompletePayload),
     PreviewRestartProgress(crate::schemas::PreviewRestartProgressPayload),
     ProjectsChanged(crate::schemas::ProjectsChangedPayload),
+    PromptSuggestion(crate::schemas::PromptSuggestionPayload),
+    ProviderAuthChanged(crate::schemas::ProviderAuthChangedPayload),
     Reaction(crate::schemas::ReactionPayload),
     ReasoningAvailable(crate::schemas::StreamDeltaPayload),
     ReasoningDelta(crate::schemas::StreamDeltaPayload),
@@ -155,6 +158,7 @@ pub const REQUIRED_FIELDS: &[(&str, &[&str])] = &[
     ("moa.phase", &["phase"]),
     ("moa.progress", &["label", "refs_done", "refs_total"]),
     ("moa.reference", &["label", "text"]),
+    ("model_catalog.changed", &[]),
     ("notice", &["message"]),
     ("notification.clear", &["key"]),
     ("notification.show", &["kind", "level", "text"]),
@@ -174,6 +178,17 @@ pub const REQUIRED_FIELDS: &[(&str, &[&str])] = &[
     ("preview.restart.complete", &["task_id", "text"]),
     ("preview.restart.progress", &["task_id", "text"]),
     ("projects.changed", &[]),
+    ("prompt.suggestion", &["text", "turn_id"]),
+    (
+        "provider.auth.changed",
+        &[
+            "checked_at",
+            "cli_command",
+            "provider",
+            "provider_label",
+            "status",
+        ],
+    ),
     ("reaction", &["kind"]),
     ("reasoning.available", &["text"]),
     ("reasoning.delta", &["text"]),

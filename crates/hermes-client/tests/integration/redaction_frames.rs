@@ -57,8 +57,15 @@ const DENY_SET: &[(&str, &[&str])] = &[
         "pdf.attach",
         &["content_base64", "data", "filename", "path"],
     ),
-    ("prompt.submit", &["path"]),
-    ("prompt.replace_queued", &["path"]),
+    ("media.attach", &["path"]),
+    (
+        "media.attach_bytes",
+        &["content_base64", "data", "filename", "ext"],
+    ),
+    ("prompt.submit", &["path", "reply_to"]),
+    ("prompt.replace_queued", &["path", "reply_to"]),
+    ("session.steer", &["attachments"]),
+    ("session.redirect", &["attachments"]),
     ("request.answer", &["result"]),
 ];
 

@@ -114,6 +114,7 @@ async fn attach(env: &support::LiveEnv) -> (Client, InboundStream) {
 
 fn fresh_session() -> CanonicalCreateParams {
     CanonicalCreateParams {
+        cols: None,
         model: Some("minimax-m3.1-flash".to_owned()),
         provider: Some("ollama-cloud".to_owned()),
         max_turns: hermes_contract::schemas::MaxTurns::from(30),
@@ -123,6 +124,7 @@ fn fresh_session() -> CanonicalCreateParams {
 
 async fn detach(client: &Client, snapshot: &CanonicalSnapshot) {
     let params = SessionDetachParams {
+        reset_to_session_id: None,
         session_id: snapshot.session_id.clone(),
         subscription_id: snapshot.subscription_id.clone(),
         end_reason: None,

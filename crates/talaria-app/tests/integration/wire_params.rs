@@ -95,6 +95,7 @@ fn resume_detach_submit_params_exact_keys() {
         "the key is absent, not null"
     );
     let typed = hermes_contract::schemas::SessionDetachParams {
+        reset_to_session_id: None,
         end_reason: None,
         session_id: "local-session-1".to_string(),
         subscription_id: "sub-1".to_string(),

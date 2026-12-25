@@ -37,6 +37,7 @@ groups.create
 groups.disband
 groups.discard
 groups.list
+groups.list_all
 groups.log
 groups.members.update
 groups.peer.invite
@@ -50,6 +51,7 @@ groups.stop
 image.attach_bytes
 kanban.run
 llm.oneshot
+media.attach_bytes
 message.react
 model.options
 ping
@@ -63,6 +65,7 @@ prompt.background
 prompt.btw
 prompt.cancel
 prompt.receipt
+prompt.recheck_detached_hold
 prompt.replace_queued
 prompt.resolve_unknown
 prompt.resume_queue

@@ -1,4 +1,4 @@
-// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
+// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
 pub mod legacy {
     pub mod agents_list {
         pub const NAME: &str = "agents.list";
@@ -37,6 +37,17 @@ pub mod legacy {
         pub const NAME: &str = "approval.respond";
         pub type Params = crate::schemas::ApprovalRespondParams;
         pub type Result = crate::schemas::ApprovalRespondResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod approval_save_rule {
+        pub const NAME: &str = "approval.save_rule";
+        pub type Params = crate::schemas::ApprovalSaveRuleParams;
+        pub type Result = crate::schemas::ApprovalSaveRuleResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -792,6 +803,17 @@ pub mod legacy {
             type Result = Result;
         }
     }
+    pub mod groups_list_all {
+        pub const NAME: &str = "groups.list_all";
+        pub type Params = crate::schemas::GroupsListParams;
+        pub type Result = crate::schemas::GroupsListAllResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod groups_log {
         pub const NAME: &str = "groups.log";
         pub type Params = crate::schemas::GroupsLogParams;
@@ -1247,6 +1269,28 @@ pub mod legacy {
         pub const NAME: &str = "mcp.servers.test";
         pub type Params = crate::schemas::McpServersTestParams;
         pub type Result = crate::schemas::McpServersTestResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod media_attach {
+        pub const NAME: &str = "media.attach";
+        pub type Params = crate::schemas::MediaAttachParams;
+        pub type Result = crate::schemas::AttachedMediaResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod media_attach_bytes {
+        pub const NAME: &str = "media.attach_bytes";
+        pub type Params = crate::schemas::MediaAttachBytesParams;
+        pub type Result = crate::schemas::AttachedMediaResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -1826,6 +1870,17 @@ pub mod legacy {
             type Result = Result;
         }
     }
+    pub mod projects_set_agents {
+        pub const NAME: &str = "projects.set_agents";
+        pub type Params = crate::schemas::ProjectsSetAgentsParams;
+        pub type Result = crate::schemas::ProjectResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod projects_set_primary {
         pub const NAME: &str = "projects.set_primary";
         pub type Params = crate::schemas::ProjectFolderParams;
@@ -1885,6 +1940,28 @@ pub mod legacy {
         pub const NAME: &str = "prompt.submit";
         pub type Params = crate::schemas::PromptSubmitParams;
         pub type Result = crate::schemas::PromptSubmitResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod provider_auth_refresh {
+        pub const NAME: &str = "provider.auth.refresh";
+        pub type Params = crate::schemas::ProviderAuthRefreshParams;
+        pub type Result = crate::schemas::ProviderAuthRefreshResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod provider_auth_status {
+        pub const NAME: &str = "provider.auth.status";
+        pub type Params = crate::schemas::ProviderAuthStatusParams;
+        pub type Result = crate::schemas::ProviderAuthStatusResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -2412,7 +2489,7 @@ pub mod legacy {
     pub mod shared_metrics_desktop_onboarding {
         pub const NAME: &str = "shared_metrics.desktop_onboarding";
         pub type Params = crate::schemas::SharedMetricsDesktopOnboardingParams;
-        pub type Result = crate::schemas::OkResult;
+        pub type Result = crate::schemas::SharedMetricsDesktopOnboardingResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -3170,6 +3247,17 @@ pub mod canonical {
             type Result = Result;
         }
     }
+    pub mod groups_list_all {
+        pub const NAME: &str = "groups.list_all";
+        pub type Params = crate::schemas::GroupsListParams;
+        pub type Result = crate::schemas::GroupsListAllResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod groups_peer_invite {
         pub const NAME: &str = "groups.peer.invite";
         pub type Params = crate::schemas::CanonicalGroupsPeerInviteParams;
@@ -3280,10 +3368,43 @@ pub mod canonical {
             type Result = Result;
         }
     }
+    pub mod prompt_history_add {
+        pub const NAME: &str = "prompt.history.add";
+        pub type Params = crate::schemas::PromptHistoryAddParams;
+        pub type Result = crate::schemas::PromptHistoryAddResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod prompt_history_list {
+        pub const NAME: &str = "prompt.history.list";
+        pub type Params = crate::schemas::ProfileParams;
+        pub type Result = crate::schemas::PromptHistoryListResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod prompt_receipt {
         pub const NAME: &str = "prompt.receipt";
         pub type Params = crate::schemas::PromptReceiptParams;
         pub type Result = crate::schemas::PromptReceiptResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod prompt_recheck_detached_hold {
+        pub const NAME: &str = "prompt.recheck_detached_hold";
+        pub type Params = crate::schemas::PromptResolveUnknownParams;
+        pub type Result = crate::schemas::PromptRecheckDetachedHoldResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -3448,7 +3569,7 @@ pub mod canonical {
     pub mod session_interrupt {
         pub const NAME: &str = "session.interrupt";
         pub type Params = crate::schemas::CanonicalInterruptParams;
-        pub type Result = crate::schemas::CanonicalSessionHandle;
+        pub type Result = crate::schemas::CanonicalInterruptResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -3569,7 +3690,7 @@ pub mod canonical {
     pub mod worker_adopt {
         pub const NAME: &str = "worker.adopt";
         pub type Params = crate::schemas::WorkerScopeParams;
-        pub type Result = crate::schemas::WorkerExecution;
+        pub type Result = crate::schemas::WorkerAdoption;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;

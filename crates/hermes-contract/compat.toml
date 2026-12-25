@@ -67,3 +67,10 @@ floor = "v0.23.0"
 pinned_tag = "v1.0.0"
 pinned_commit = "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
 newest_tested = "v1.0.0"
+
+[[release]]
+talaria = "0.9.9"
+floor = "v0.23.0"
+pinned_tag = "v1.1.1"
+pinned_commit = "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
+newest_tested = "v1.1.1"

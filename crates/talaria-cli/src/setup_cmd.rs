@@ -1131,6 +1131,7 @@ async fn check_remote_provider_readiness(
     let response = client
         .call_with::<model_options::Marker>(
             ModelOptionsParams {
+                picker_usage: false,
                 include_unconfigured: false,
                 explicit_only: false,
                 refresh: false,
@@ -1203,6 +1204,7 @@ async fn check_provider_readiness(
     let response = client
         .call_with::<model_options::Marker>(
             ModelOptionsParams {
+                picker_usage: false,
                 include_unconfigured: false,
                 explicit_only: false,
                 refresh: false,

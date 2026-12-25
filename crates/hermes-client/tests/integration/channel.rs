@@ -442,6 +442,7 @@ async fn approval_respond_uses_300_second_timeout() {
     })
     .await;
     let approval = CanonicalApprovalParams {
+        include: None,
         choice: "deny".to_string(),
         execution_generation: 1,
         profile: None,

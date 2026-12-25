@@ -2,6 +2,28 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A new parameter with a default can break every older gateway
+
+**Evidence.** Hermes v1.1.1 added `observe_computer: false` to `prompt.submit` and `picker_usage: false` to
+`model.options`. The generated structs wrote both on every call. A real v1.0.0 gateway answered both with
+`invalid_params`, so no prompt would have run on any gateway older than 1.1.
+`parameters_newer_than_the_oldest_gateway_stay_off_the_wire_until_set` fails without the omission.
+
+**Mechanism.** The generator leaves out an unset optional field, but not a boolean with a default. The compiler
+only asks for the new field in our literals. It says nothing about the wire.
+
+**Generalizable rule.** When the contract moves, list the new parameters whose default is not null and add each
+to `DEFAULT_KEY_OMISSIONS`. Then send a prompt to the oldest supported gateway.
+
+## 2026-12-25 — A key a gateway refuses today may be a command tomorrow
+
+**Evidence.** `live_reload_gate_has_no_side_effects` sent `reload.mcp {"always": true}` to show that an unknown
+key is refused. Hermes 1.1 accepts it and stores in the profile that reloads need no confirmation any more.
+
+**Mechanism.** The test used a plausible key that an older handler of Hermes knew.
+
+**Generalizable rule.** To test the refusal of an unknown key, send a name that no gateway will ever use.
+
 ## 2026-12-25 — A live check that waits for a heading must also wait for what is under it
 
 **Evidence.** In the Hermes lab `new_ask_quit_resume_roundtrip` failed in 2 of 5 runs against Hermes v1.0.0

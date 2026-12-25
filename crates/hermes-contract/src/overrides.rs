@@ -65,6 +65,8 @@ pub fn is_device_null(device: &crate::schemas::Device) -> bool {
 /// `hermes_launched` stays false and is omitted on the wire: in Hermes v1.0.0
 /// `approval/context.py:253` it marks a Hermes-initiated turn and alters approval
 /// evaluation, and older gateways reject unknown parameter keys.
+/// `observe_computer` stays false and is omitted too: in Hermes v1.1.1
+/// `gateway/session_cli_turn.py` it lets the turn start with a computer-use step.
 pub fn prompt_submit_params(
     session_id: impl Into<String>,
     text: impl Into<String>,
@@ -91,6 +93,11 @@ pub fn prompt_submit_params(
         api_text: None,
         model_override: None,
         clarify_batch: false,
+        interrupt_admission_id: None,
+        voice_aside: None,
+        reply_to: None,
+        goal_resume: None,
+        observe_computer: false,
     }
 }
 

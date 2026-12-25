@@ -245,6 +245,7 @@ impl CommandRunner {
     pub async fn workflow_raw(&self, session_id: &str, typed: &str) -> Result<Value, ErrorView> {
         let params = slash_exec::Params {
             ask_owner: None,
+            attachments: None,
             command: typed.trim_start_matches('/').to_owned(),
             profile: None,
             session_id: session_id.to_owned(),
@@ -264,6 +265,7 @@ impl CommandRunner {
     ) -> CommandOutcome {
         let params = slash_exec::Params {
             ask_owner: None,
+            attachments: None,
             command: typed.trim_start_matches('/').to_owned(),
             profile: None,
             session_id: session_id.to_owned(),
