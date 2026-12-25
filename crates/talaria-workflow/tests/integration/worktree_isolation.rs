@@ -474,6 +474,104 @@ fn lost_worktree_fails_without_recreating() {
     );
     assert_eq!(fs::read(f.side(&r)).unwrap(), side);
 }
+/// Git, until it is to make a worktree. Then it does what `$DOES` says and kills Talaria, which
+/// waits for it.
+#[cfg(unix)]
+const KILLING_GIT: &str = r#"#!/bin/sh
+case " $* " in
+*" worktree add "*)
+  eval "$DOES"
+  kill -9 "$PPID"
+  exit 1
+  ;;
+esac
+exec "$GIT" "$@"
+"#;
+
+/// Talaria is killed while Git makes a folder. No agent has worked there, so the next run makes
+/// it again or finishes it, from the commit that the first one had chosen.
+#[cfg(unix)]
+#[test]
+fn a_kill_while_git_makes_the_folder_loses_nothing() {
+    use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+    let run = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    if let (Some(repo), Some(run)) = (run("KILLED_REPO"), run("KILLED_RUN")) {
+        let provider = GitWorktrees::new(run, repo, "run1".into());
+        let made = provider.worktree_for(&request(&"a".repeat(64), 0));
+        panic!("Git did not kill this process: {made:?}");
+    }
+    let found = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(found.stdout).unwrap();
+    for (what, does) in [
+        ("nothing is there", ""),
+        (
+            "only the branch is there",
+            r#""$GIT" -C "$KILLED_REPO" branch "$BRANCH""#,
+        ),
+        (
+            "the folder is gone and Git still holds its place",
+            r#""$GIT" "$@" && "$GIT" -C "$KILLED_REPO" worktree lock "$FOLDER" && rm -r "$FOLDER""#,
+        ),
+        (
+            "a file is missing in the folder",
+            r#""$GIT" "$@" && "$GIT" -C "$KILLED_REPO" worktree lock "$FOLDER" && rm "$FOLDER/tracked""#,
+        ),
+        ("the folder is whole", r#""$GIT" "$@""#),
+    ] {
+        let f = Fixture::new();
+        let r = f.req();
+        let base = good(&f.repo, &["rev-parse", "HEAD"]);
+        let bin = f._tmp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::write(bin.join("git"), KILLING_GIT).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path = bin.into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        let killed = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("worktree_isolation::a_kill_while_git_makes_the_folder_loses_nothing")
+            .env("KILLED_REPO", &f.repo)
+            .env("KILLED_RUN", &f.run)
+            .env("BRANCH", Fixture::branch(&r))
+            .env("FOLDER", f.path(&r))
+            .env("GIT", real.trim())
+            .env("DOES", does)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(killed.status.signal(), Some(9), "{what}: {killed:?}");
+
+        fs::write(f.repo.join("tracked"), "later").unwrap();
+        commit(&f.repo, "later");
+        let p = f.provider();
+        let folder = p.worktree_for(&r).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(folder, f.path(&r), "{what}");
+        assert_eq!(good(&folder, &["rev-parse", "HEAD"]), base, "{what}");
+        assert_eq!(good(&folder, &["status", "--porcelain"]), "", "{what}");
+        assert_eq!(
+            fs::read_to_string(folder.join("tracked")).unwrap(),
+            "initial",
+            "{what}"
+        );
+        assert_eq!(p.list()[0].base_commit, base, "{what}");
+
+        // From here on an agent may have worked there, so nothing is put back any more.
+        fs::remove_file(folder.join("tracked")).unwrap();
+        assert_eq!(p.worktree_for(&r).unwrap(), folder, "{what}");
+        assert_eq!(
+            good(&folder, &["status", "--porcelain"]),
+            "D tracked",
+            "{what}"
+        );
+        good(&folder, &["restore", "tracked"]);
+        p.remove(&folder, false)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
 #[test]
 fn poisoned_lock_does_not_fail_later_calls() {
     let f = Fixture::new();
