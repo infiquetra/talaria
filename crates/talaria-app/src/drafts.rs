@@ -1,8 +1,10 @@
-//! What the editors of drafts share: a text field, the model list, the effort of a model and
-//! the checklist of tools. What a draft says, and which rows it has, stays with its editor.
+//! What the editors of drafts share: a text field, the model list, the effort of a model, the
+//! checklist of tools, and the folder that keeps every saved revision. What a draft says, and
+//! which rows it has, stays with its editor.
 
 pub(crate) mod checklist;
 pub(crate) mod effort;
+pub(crate) mod folder;
 pub(crate) mod route_picker;
 pub(crate) mod routes;
 pub(crate) mod text;
