@@ -940,6 +940,11 @@ impl PromptStack {
             })
     }
 
+    /// Whether the first card asks for a password or another secret.
+    pub fn secret_waiting(&self) -> bool {
+        self.cards.first().is_some_and(Card::masked)
+    }
+
     /// Digits enter text on these cards, even when a previous card used them as choices.
     pub fn taking_text(&self) -> bool {
         self.cards

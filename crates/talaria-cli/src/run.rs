@@ -552,6 +552,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     terminal: InlineTerminal<W>,
     composer: Composer,
     prompts: PromptStack,
+    /// The text in the message box was begun while the answer to an approval was being sent.
+    typed_ahead: bool,
     question_rows: Option<talaria_tui::prompts::QuestionRows>,
     configure_prompts: PromptStack,
     status: Option<StatusCommandService>,
@@ -5163,6 +5165,16 @@ impl<W: io::Write> TuiScreen<W> {
                 if self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::ToggleTasks) {
                     return vec![UserAction::ToggleTasks];
                 }
+                // Text begun while an approval was being sent may be the password for the card
+                // that followed it. It stays in the message box until the person clears it.
+                if self.typed_ahead
+                    && (self.prompts.approval_on_its_way() || self.prompts.secret_waiting())
+                    && self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::Submit)
+                {
+                    let mut actions = Vec::new();
+                    Self::close_palette(&mut actions);
+                    return actions;
+                }
                 if let Some(mut actions) = Self::handle_prompt_stack_key(
                     &mut self.prompts,
                     card_keys,
@@ -6858,6 +6870,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let _ = self.take_flight_input_seq();
         self.sync_agents(view);
         self.sync_prompts(view, now);
+        if self.composer.is_empty() && !self.composer.is_collecting_burst() {
+            self.typed_ahead = self.prompts.approval_on_its_way();
+        }
         self.sync_configure_prompts(view, now);
         self.sync_confirmation_focus(view, now);
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
@@ -9538,6 +9553,7 @@ fn session(
             prompts
         },
         question_rows: None,
+        typed_ahead: false,
         configure_prompts: PromptStack::new(),
         status,
         external: ExternalDisplay::default(),
@@ -12832,12 +12848,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn nothing_typed_at_a_secret_card_reaches_the_message_box_while_it_is_being_sent() {
-        use talaria_app::app::Screen;
-        let home = tempfile::tempdir().expect("home");
-        let mut state = opened_fixture(|_| {});
-        state.masked = vec![talaria_app::prompts::MaskedRequestInfo {
+    /// The masked request of a command that needs a password, as it follows an approval.
+    fn sudo_request() -> talaria_app::prompts::MaskedRequestInfo {
+        talaria_app::prompts::MaskedRequestInfo {
             id: "srq-1".into(),
             token: "masked-1".into(),
             generation: 1,
@@ -12846,7 +12859,65 @@ mod tests {
             session_id: Some("local-session-1".into()),
             kind: talaria_app::prompts::MaskedKind::Sudo,
             fields: vec![("command", "true".into())],
-        }];
+        }
+    }
+
+    #[test]
+    fn a_password_typed_before_its_card_is_not_sent_as_a_message() {
+        let submits = |actions: &[UserAction]| {
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Submit(_)))
+        };
+        let apart = Duration::from_millis(100);
+        let home = tempfile::tempdir().expect("home");
+        let (mut screen, state, mut now) = screen_while_answering(&home);
+        type_text(&mut screen, &state, "hun", apart, &mut now);
+
+        // Hermes has the answer, and the command asks for the password in the middle of it.
+        let mut asking = opened_fixture(|_| {});
+        asking.masked = vec![sudo_request()];
+        type_text(&mut screen, &asking, "ter2", apart, &mut now);
+        let actions = key_sheet_press(&mut screen, &asking, plain_key(KeyCode::Enter), now);
+        assert!(!submits(&actions), "the password was sent as a message");
+        assert_eq!(screen.composer.text(), "hunter2", "nothing typed is lost");
+
+        // Once the box is cleared the card takes the password.
+        for _ in 0.."hunter2".len() {
+            let _ = key_sheet_press(&mut screen, &asking, plain_key(KeyCode::Backspace), now);
+        }
+        now += Duration::from_secs(1);
+        type_text(&mut screen, &asking, "hunter2", apart, &mut now);
+        assert!(screen.composer.is_empty());
+        let actions = key_sheet_press(&mut screen, &asking, plain_key(KeyCode::Enter), now);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Masked { .. }))
+        );
+
+        // Without a card that asks for a secret, the same text can be sent.
+        let home = tempfile::tempdir().expect("home");
+        let (mut screen, state, mut now) = screen_while_answering(&home);
+        type_text(&mut screen, &state, "go on", apart, &mut now);
+        let idle = opened_fixture(|_| {});
+        let actions = key_sheet_press(&mut screen, &idle, plain_key(KeyCode::Enter), now);
+        assert!(submits(&actions), "an ordinary message is sent");
+
+        // A message begun before the card came is not held back either.
+        let home = tempfile::tempdir().expect("home");
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        type_text(&mut screen, &idle, "go on", apart, &mut now);
+        let actions = key_sheet_press(&mut screen, &asking, plain_key(KeyCode::Enter), now);
+        assert!(submits(&actions), "a message begun earlier is sent");
+    }
+
+    #[test]
+    fn nothing_typed_at_a_secret_card_reaches_the_message_box_while_it_is_being_sent() {
+        use talaria_app::app::Screen;
+        let home = tempfile::tempdir().expect("home");
+        let mut state = opened_fixture(|_| {});
+        state.masked = vec![sudo_request()];
         let start = Instant::now();
         let mut now = start + Duration::from_millis(300);
         let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
@@ -14929,6 +15000,7 @@ mod tests {
             composer: Composer::new(keymap.clone()),
             prompts: talaria_tui::prompts::PromptStack::new(),
             question_rows: None,
+            typed_ahead: false,
             configure_prompts: talaria_tui::prompts::PromptStack::new(),
             status: None,
             external: super::ExternalDisplay::default(),
@@ -16199,6 +16271,7 @@ mod tests {
             composer: Composer::new(keymap.clone()),
             prompts: talaria_tui::prompts::PromptStack::new(),
             question_rows: None,
+            typed_ahead: false,
             configure_prompts: talaria_tui::prompts::PromptStack::new(),
             status: None,
             external: super::ExternalDisplay::default(),
