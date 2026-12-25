@@ -80,6 +80,8 @@ def script(messages: List[dict]) -> Reply:
     # Hermes's own request for a session title quotes the first prompt, so it must be told apart.
     if "You name chat sessions" in system:
         return Reply("title", [TITLE])
+    if "Review the conversation above and update the skill library" in ask:
+        return Reply("skill-review", ["Nothing to save."])
     if "Diff to describe:" in ask:
         return Reply("commit-message", ["chore: describe the change in the lab"])
 

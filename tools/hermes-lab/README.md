@@ -7,8 +7,8 @@ and runs the checks that need a live gateway:
 python3 tools/hermes-lab/lab.py run --tag v1.1.1
 ```
 
-`--tag latest` takes the newest stable release. Without `--only` it runs `smoke-phase1` and
-`live-tests`, by the commands in [the gate list](../release/gates.tsv). The tests go on after a failure, so
+`--tag latest` takes the newest stable release. Without `--only` it runs `smoke-phase1`,
+`smoke-phase2a` and `live-tests`, by the commands in [the gate list](../release/gates.tsv). The tests go on after a failure, so
 one run shows everything that broke.
 
 | Command | What it does |
@@ -26,7 +26,7 @@ check: the model is a script, and nobody looked at the screen.
 ## What it needs
 
 Python 3.9 or newer, `git`, [`uv`](https://docs.astral.sh/uv/) and the pinned Rust toolchain. The
-smoke check also needs [Herdr](https://herdr.dev) on `PATH`. Build the binary first with
+smoke checks also need [Herdr](https://herdr.dev) on `PATH`, and `smoke-phase2a` needs `tmux`. Build the binary first with
 `cargo build --release -p talaria-cli`: the smoke check drives `target/release/talaria`.
 
 ## What it keeps
@@ -59,4 +59,5 @@ and a test. Every request is in `logs/model.jsonl`.
   screen with texts of one named provider and model. A script under that name would prove nothing
   about them, so the lab refuses them.
 - `live-remote` and `live-exact` need gateways an operator provides.
-- The smoke suites run in the public Herdr, not in the `hc` terminal the release gate names.
+- The smoke suites run in the public Herdr, not in the `hc` terminal the release gate names. That Herdr
+  shows no agent state for Talaria, so `smoke-phase2a` skips `pane-state`, and the lab names the skip.
