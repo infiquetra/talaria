@@ -247,7 +247,7 @@ fn follows_interval(name: &str, polls: &[mock_gateway::Seen], interval: Duration
     );
     let average = waits.iter().sum::<Duration>() / u32::try_from(waits.len()).expect("few polls");
     assert!(
-        average >= interval / 2,
+        average >= interval * 3 / 4,
         "{name} polls come too often: {waits:?}"
     );
 }
