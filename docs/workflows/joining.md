@@ -152,9 +152,12 @@ Set aside:
   rule it out: a check that fails every tenth time for no reason can still fail twice in a row. When the same
   files gave different answers anywhere, the report says so and the exit code is not 0.
 - **When it says nothing about the work.** If the check fails on the commit the branch starts from too, the
-  search ends. If the check cannot find or run a command (exit code 127 or 126), is ended by a signal or
-  wants to ask something, the search stops, and the same command goes on with that check. In all of these
-  nobody's work is set aside for it, no branch is made, and the exit code is 1.
+  search ends. If the check cannot find or run a command (exit code 127 or 126), is ended from outside by a
+  signal or wants to ask something, the search stops, and the same command goes on with that check. In all
+  of these nobody's work is set aside for it, no branch is made, and the exit code is 1.
+- **A crash is a failure.** That is a check that ends itself with `SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGILL`,
+  `SIGFPE`, `SIGTRAP` or `SIGSYS`. When one command of a longer check ends by any signal, the shell makes an
+  exit code of that, and it counts as a failure too.
 
 An interrupted search goes on like any join, and repeats at most the check that was running.
 

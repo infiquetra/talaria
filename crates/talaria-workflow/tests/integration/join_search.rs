@@ -315,6 +315,38 @@ async fn a_check_that_does_not_come_to_an_answer_is_run_again_and_blames_nobody(
 }
 
 #[tokio::test]
+async fn a_crash_is_a_failure_and_any_other_signal_is_no_answer() {
+    let crashes = "SEGV ABRT BUS ILL FPE TRAP SYS".split(' ');
+    let others = "KILL TERM INT HUP QUIT PIPE ALRM USR1 XCPU".split(' ');
+    for (signal, answered) in crashes
+        .map(|signal| (signal, true))
+        .chain(others.map(|signal| (signal, false)))
+    {
+        let f = Fixture::new();
+        let one = pieces(&f, &[("one", None, "one.txt", "good")]);
+        let request = f.request(one, Some(&format!("ulimit -c 0; kill -{signal} $$")));
+        let check = f.join(&request).await.unwrap().check.unwrap();
+        let said = (check.passed, check.exit, check.asked, check.answered);
+        assert_eq!(said, (false, None, false, answered), "{signal}");
+    }
+
+    // Work that makes the check crash is found like work that makes it fail.
+    let f = Fixture::new();
+    let all = [
+        ("one", None, "one.txt", "good"),
+        ("two", None, "two.txt", "bad"),
+    ];
+    let request = searching(
+        &f,
+        pieces(&f, &all),
+        &format!("{NONE_BAD} || kill -SEGV $$"),
+    );
+    let joined = f.join(&request).await.unwrap();
+    assert_eq!(joined.pieces, [Place::Landed, failing(&f, 1, 4, &[])]);
+    assert!(joined.branch.is_some());
+}
+
+#[tokio::test]
 async fn a_piece_built_on_a_bad_one_is_judged_for_itself() {
     let f = Fixture::new();
     let all = [

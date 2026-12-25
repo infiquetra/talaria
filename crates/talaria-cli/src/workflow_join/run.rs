@@ -496,6 +496,7 @@ fn no_branch(check: &CheckResult, search: Option<SearchEnd>, start: &str) -> Str
         _ if check.asked => {
             "wanted to ask something on the terminal, where it cannot get an answer".to_owned()
         }
+        None if check.answered => "crashed".to_owned(),
         None => "was ended by a signal".to_owned(),
         Some(code) if check.answered => format!("failed with exit code {code}"),
         Some(code) => format!("could not run a command (exit code {code})"),

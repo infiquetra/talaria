@@ -139,10 +139,11 @@ check the start, halve between the longest beginning that passes and the next on
 failing and the passing tree until one answer leads by two, set the piece aside, merge the later ones again,
 check the whole. A record whose check failed goes on with the search when a request asks for it.
 
-**What is no answer.** Exit codes 126 and 127, the end by a signal, and a check that wants the terminal. The
-line is in the record, the search stops there, and the same request repeats that check. Ctrl+C leaves no
-line. If the first check ends like that, there is no search. A crash of the program under test looks the same
-when the shell hands its place over to it, so such a check has to end in an exit code of its own.
+**What is no answer.** Exit codes 126 and 127, the end by a signal that is no crash, and a check that wants the
+terminal. The line is in the record, the search stops there, and the same request repeats that check. Ctrl+C
+leaves no line. If the first check ends like that, there is no search. `SIGSEGV`, `SIGABRT`, `SIGBUS`,
+`SIGILL`, `SIGFPE`, `SIGTRAP` and `SIGSYS` are what a program does to itself, so they count as a failure. A
+machine that is short of memory sends `SIGKILL`, and that says nothing about the files.
 
 **What happens to dependent work.** A piece built on one that was set aside is merged and judged like any
 other. Most of its trees are known by then, so that costs few checks, and a piece that mends what it is built

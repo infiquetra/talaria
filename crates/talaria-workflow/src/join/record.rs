@@ -62,6 +62,8 @@ pub(super) struct CheckEnd {
     pub tree: String,
     pub passed: bool,
     pub exit: Option<i32>,
+    /// Whether that signal was a crash.
+    pub crashed: bool,
     /// Whether it was ended because it wanted to ask something on the terminal.
     pub asked: bool,
     /// How long it took, in milliseconds.
@@ -69,9 +71,9 @@ pub(super) struct CheckEnd {
 }
 impl CheckEnd {
     /// Whether it says anything about the files. It does not when it could not be run or find a
-    /// command, was ended by a signal, or wanted to ask something.
+    /// command, was ended by a signal that is no crash, or wanted to ask something.
     pub fn answered(&self) -> bool {
-        !self.asked && !matches!(self.exit, None | Some(126 | 127))
+        self.crashed || (!self.asked && !matches!(self.exit, None | Some(126 | 127)))
     }
 }
 
@@ -461,6 +463,7 @@ mod tests {
                             tree: state.tree_with(at).to_owned(),
                             passed,
                             exit: Some(i32::from(!passed)),
+                            crashed: false,
                             asked: false,
                             ms: 1,
                         })

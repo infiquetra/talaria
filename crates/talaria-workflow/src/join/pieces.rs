@@ -128,7 +128,7 @@ pub struct CheckResult {
     pub log: PathBuf,
     pub took: Duration,
     /// Whether it says anything about the files it ran on. It does not when it could not be run or
-    /// find a command, was ended by a signal, or wanted to ask something.
+    /// find a command, was ended by a signal that is no crash, or wanted to ask something.
     pub answered: bool,
 }
 
@@ -386,6 +386,7 @@ fn run(
                     tree,
                     passed: status.is_some_and(|status| status.success()),
                     exit: status.and_then(|status| status.code()),
+                    crashed: status.is_some_and(check::crashed),
                     asked: status.is_none(),
                     ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 };

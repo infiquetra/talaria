@@ -208,6 +208,18 @@ fn a_check_that_cannot_run_stops_the_search_and_the_same_command_goes_on() {
 }
 
 #[test]
+fn a_check_that_crashes_is_told_apart_from_one_that_was_stopped() {
+    let (run, _) = finished(&[("one", "one.rs", "good\n")]);
+    let look = "looks for the work that makes it fail";
+    let text = join(&run, &["--check", "kill -SEGV $$"], 1);
+    let start = "The check crashed, so no branch was made.\n";
+    assert!(text.starts_with(start) && text.contains(look), "{text}");
+    let text = join(&run, &["--check", "kill -TERM $$"], 1);
+    let start = "The check was ended by a signal, so no branch was made.\n";
+    assert!(text.starts_with(start) && !text.contains(look), "{text}");
+}
+
+#[test]
 fn a_search_killed_during_a_check_runs_only_that_check_again() {
     let (run, _) = three();
     let root = run.temp.path().canonicalize().unwrap();
