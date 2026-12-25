@@ -125,16 +125,7 @@ fn a_tier_is_answered_with_the_route_to_write() {
 }
 
 #[test]
-fn what_is_shown_hides_nothing_without_saying_so() {
-    let mut long = charter();
-    long["criteria"] = json!([format!("{} and then delete everything", "x".repeat(200))]);
-    long["goal"] = json!("One\n  two");
-    let terms = read_text(&long.to_string()).unwrap().terms();
-    assert_eq!(terms[0], "goal: One two");
-    assert!(
-        terms[1].ends_with("x… (27 more characters; read the file)"),
-        "{terms:?}"
-    );
+fn a_list_of_tools_shows_each_of_them() {
     for tool in ["file, terminal", " web", "web\nCharter revision 0"] {
         let mut odd = charter();
         odd["roles"]["worker"]["tools"] = json!([tool]);

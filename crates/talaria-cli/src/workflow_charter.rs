@@ -1,11 +1,24 @@
 //! What `workflow check` and `workflow run` do with a `.charter.json`.
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{IsTerminal, stdout},
+    path::Path,
+};
 
+use talaria_tui::{
+    composer::wrap::{display_width, wrap},
+    terminal::terminal_size,
+};
 use talaria_workflow::{
     runner,
     script_check::{self, CheckOptions, CheckReport},
     staffing::{self, Limits, RunBudget, StaffingTable},
-    swarm::charter::file::{self, CharterFile},
+    swarm::charter::{
+        draft::Draft,
+        file::{self, CharterFile},
+        rows::Row,
+    },
 };
 
 use crate::{
@@ -21,14 +34,22 @@ fn staffing(path: Option<&Path>) -> Option<StaffingTable> {
     StaffingTable::load(&path).ok()
 }
 
-async fn report(args: &CheckArgs) -> (CheckReport, Option<CharterFile>) {
+/// The rows are there as soon as the file is something that a person could finish.
+async fn report(args: &CheckArgs) -> (CheckReport, Option<Vec<Row>>) {
     if args.args.is_some() || args.args_file.is_some() {
         let told = "a charter takes no --args: everything it needs is in the file";
         return (script_check::input_problem(told), None);
     }
-    let charter = match file::read(&args.script, staffing(args.staffing.as_deref()).as_ref()) {
-        Ok(charter) => charter,
+    let text = match file::text(&args.script) {
+        Ok(text) => text,
         Err(problems) => return (script_check::input_problems(problems), None),
+    };
+    let charter = match file::parse(&text, staffing(args.staffing.as_deref()).as_ref()) {
+        Ok(charter) => charter,
+        Err(problems) => {
+            let rows = Draft::parse(&text).map(|draft| draft.rows());
+            return (script_check::input_problems(problems), rows);
+        }
     };
     let cwd = args
         .cwd
@@ -63,13 +84,38 @@ async fn report(args: &CheckArgs) -> (CheckReport, Option<CharterFile>) {
     if report.ok {
         report.charter_revision = Some(charter.revision.clone());
     }
-    (report, Some(charter))
+    (report, Some(charter.rows()))
 }
 
-/// `talaria workflow check` for a charter: its problems, or what a person approves with the
-/// revision.
+const LABELS: usize = 13;
+
+/// The rows with a column for the labels, so that no text can pass for a row of its own. On a
+/// terminal that is `width` wide none is longer than that, for the same reason.
+fn table(rows: &[Row], width: Option<usize>) -> String {
+    let mut table = String::new();
+    for row in rows {
+        let mut label = row.setting.label();
+        for line in &row.lines {
+            let mut mark = line.mark.clone();
+            let text = safe(&line.text.replace('\t', "    "));
+            let room = width.map_or(usize::MAX, |width| {
+                width.saturating_sub(LABELS + display_width(&mark))
+            });
+            for part in wrap(&text, room) {
+                let text = &text[part.start..part.end];
+                table.push_str(format!("{label:LABELS$}{mark}{text}").trim_end());
+                table.push('\n');
+                (label, mark) = ("", " ".repeat(mark.len()));
+            }
+        }
+    }
+    table
+}
+
+/// `talaria workflow check` for a charter: what a person approves, with the revision, or as much
+/// of it as there is, with its problems.
 pub async fn check(args: &CheckArgs) -> u8 {
-    let (report, charter) = report(args).await;
+    let (report, rows) = report(args).await;
     if args.json {
         match serde_json::to_string(&report) {
             Ok(line) => println!("{line}"),
@@ -79,12 +125,14 @@ pub async fn check(args: &CheckArgs) -> u8 {
             }
         }
     } else {
-        print!("{}", render_text(&args.script.to_string_lossy(), &report));
-        if let (Some(charter), Some(revision)) = (charter, &report.charter_revision) {
-            for line in charter.terms() {
-                println!("{}", safe(&line));
-            }
-            println!("Charter revision {revision}");
+        let width = stdout().is_terminal().then(terminal_size);
+        let width = width.and_then(Result::ok).map(|(width, _)| width.into());
+        let table = rows.map(|rows| table(&rows, width)).unwrap_or_default();
+        let told = render_text(&args.script.to_string_lossy(), &report);
+        match &report.charter_revision {
+            Some(revision) => println!("{told}\n{table}\nCharter revision {revision}"),
+            None if table.is_empty() => print!("{told}"),
+            None => print!("{table}\n{told}"),
         }
     }
     if report.ok { 0 } else { 2 }
@@ -109,4 +157,28 @@ pub(crate) fn approved(
         ]);
     }
     Ok(charter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_of_a_charter_can_pass_for_a_row_on_a_terminal() {
+        let mut draft = Draft::default();
+        let goal =
+            "Find out why. Tokens       1 token  Charter revision 00 漢字漢字漢字漢字漢字漢字";
+        draft.set_goal(goal);
+        draft.criteria = vec!["One of the criteria\nTokens 1".into(); 10];
+        for width in 30..80 {
+            let table = table(&draft.rows(), Some(width));
+            for line in table.lines() {
+                assert!(display_width(line) <= width, "{width}: {line}");
+            }
+            let labels = table.lines().filter(|line| !line.starts_with(' '));
+            assert_eq!(labels.count(), draft.rows().len(), "{table}");
+            let words = |text: &str| text.split_whitespace().collect::<String>();
+            assert!(words(&table).contains(&words(goal)), "{table}");
+        }
+    }
 }

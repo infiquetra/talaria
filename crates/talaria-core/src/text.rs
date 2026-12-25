@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::fmt::Display;
 
 /// Inclusive ranges of characters [`sanitize`] replaces. Sorted and non-overlapping.
 ///
@@ -169,4 +170,17 @@ pub fn sanitize_with_options<'a>(
         }
     }
     Cow::Owned(clean)
+}
+
+/// A whole number with a comma between thousands.
+pub fn grouped(number: impl Display) -> String {
+    let digits = number.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
