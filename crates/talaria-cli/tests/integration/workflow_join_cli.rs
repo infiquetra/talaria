@@ -1808,7 +1808,14 @@ fn a_run_git_may_have_forgotten_commits_of_is_incomplete() {
     let plan = run.incomplete();
     assert_eq!(loose(of(&plan, "worker")), [fix.as_str()]);
     assert_eq!(plan["notes"], json!([why]));
-    git(&run.repo, &["gc", "-q", "--prune=now"]);
+    // The limits Git documents as its own. Some versions take one for the other, and then the
+    // entries about the branch go as well.
+    let limits = [
+        "gc.reflogExpire=90.days",
+        "gc.reflogExpireUnreachable=30.days",
+    ];
+    let gc = ["-c", limits[0], "-c", limits[1], "gc", "-q", "--prune=now"];
+    git(&run.repo, &gc);
     let plan = run.incomplete();
     let agent = of(&plan, "worker");
     assert_eq!(commits(agent, "join"), [notes]);
