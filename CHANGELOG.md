@@ -14,6 +14,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 - A card that asks for a sudo password, a secret or a vault code no longer disappears while Hermes still waits for the answer, and an answered card no longer comes back. This could happen when two requests were handled at the same moment.
 - Over a remote connection, a message sent right after another no longer waits for the first to be acknowledged. It arrives one network round trip sooner, for example 80 ms.
+- The workflow view no longer freezes the terminal when subagents name each other as parents and a fold or a filter hides the selected one. The selection moves to their agent, or to the nearest row above it that is still shown.
 
 ## [0.9.8] - 2026-12-14
 
