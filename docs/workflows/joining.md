@@ -97,7 +97,8 @@ A commit is marked `maker unknown`, and a note says how many there are, when no 
 that it was made in that agent's folder. That goes for commits of yours that an agent took over,
 and for work of an agent that its log does not tell of as made: `git subtree add`, a reset to a
 commit from `git commit-tree`, or another tool that moved the branch. Such a commit is listed under
-the agent that had it, unless the log of another agent shows that it was made there.
+the agent that had it, unless the log of another agent shows that it was made there. When the log
+of an agent that did not complete is damaged or gone, its branch can still name it as the maker.
 
 When an agent started from a commit that already holds another agent's work, that work is not
 listed again. The text output then says how many commits are in which starting commit.

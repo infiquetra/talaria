@@ -2061,6 +2061,8 @@ fn work_built_on_an_agent_that_did_not_complete_says_so() {
             not_completed(agent),
             json!([{"commit": base, "agent": maker, "call": call, "ending": ending}])
         );
+        // One that is named is not called unknown, too.
+        assert_eq!(agent["maker_unknown"], json!([]), "{label}");
     }
     assert_eq!(not_completed(of(&plan, "copier")), json!([]));
     let text = run.printed(&[], 1);
@@ -2072,6 +2074,10 @@ fn work_built_on_an_agent_that_did_not_complete_says_so() {
         format!(
             "  1 commit to join with the work of agent builder was made by agent worker, which did not complete (failed): {}\n",
             &half[..12]
+        ),
+        format!(
+            "  heir (made by gone, failed):      {} who made this\n",
+            &from_gone[..12]
         ),
         format!(
             "  loner (made by cut, cut short):   {} partial\n",

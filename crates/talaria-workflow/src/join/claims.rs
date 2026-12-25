@@ -392,8 +392,8 @@ impl<'a> Claims<'a> {
         Ok(taken)
     }
 
-    /// Say of each share which commits no log shows being made, however the agent came to them,
-    /// and which an agent made that did not complete although one that did gets them.
+    /// Say of each share which commits an agent made that did not complete although one that did
+    /// gets them, and which no log shows being made, however the agent came to them.
     fn name_makers(&self, order: &[usize], works: &[Work], shares: &mut [Share]) {
         // What a log comes to without saying how.
         let steps = self.agents.iter().flat_map(|agent| &agent.tree.steps);
@@ -417,8 +417,6 @@ impl<'a> Claims<'a> {
             }
         }
         for (agent, share) in self.agents.iter().zip(shares) {
-            let unknown = share.made().filter(|id| !self.made.contains(id));
-            share.maker_unknown = unknown.map(str::to_owned).collect();
             let from = share.made().filter_map(|id| Some((id, makers.get(id)?)));
             let from = from.filter(|(_, maker)| agent.completed() && !maker.completed());
             let from = from.map(|(id, maker)| FromIncompleteAgent {
@@ -427,7 +425,12 @@ impl<'a> Claims<'a> {
                 call: maker.tree.call.clone(),
                 ending: maker.ending,
             });
-            share.from_incomplete_agents = from.collect();
+            let from: Vec<_> = from.collect();
+            let named = |id: &str| from.iter().any(|from| from.commit == id);
+            let unknown = share.made();
+            let unknown = unknown.filter(|id| !self.made.contains(id) && !named(id));
+            share.maker_unknown = unknown.map(str::to_owned).collect();
+            share.from_incomplete_agents = from;
         }
     }
 
