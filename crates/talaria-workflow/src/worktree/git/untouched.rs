@@ -6,7 +6,8 @@
 //! knows who else went on in the folder.
 
 use super::{
-    manage::{CleanupAction, IgnoredEntry, Moment, Rule, WorktreeReport, aside},
+    aside::BEGUN,
+    manage::{CleanupAction, IgnoredEntry, Moment, Rule, WorktreeReport},
     unseen::overlooked,
     *,
 };
@@ -15,24 +16,6 @@ use crate::{engine::CallId, runner::leftover::changed_files};
 /// The ending of the mark beside a worktree that was removed because nobody had changed anything
 /// in it. It stays when the folder, the branch and the record are gone.
 pub(crate) const UNTOUCHED: &str = "untouched";
-/// The ending of the mark beside a worktree that Git is about to delete. It holds what the
-/// folder's `.git` file does, and it becomes the other mark once everything is gone.
-pub(super) const BEGUN: &str = "deleting";
-
-/// Write a file that is not there yet. A link in its place is not followed.
-fn write_new(file: &Path, text: &[u8]) -> Result<(), String> {
-    fs::File::create_new(file)
-        .and_then(|mut file| file.write_all(text))
-        .map_err(|e| format!("cannot write {}: {e}", file.display()))
-}
-
-/// Note that Git is about to delete this folder, which was set aside at `held`.
-pub(super) fn begin(folder: &Path, held: &Path) -> Result<(), String> {
-    let link = fs::read(held.join(".git")).map_err(|e| e.to_string())?;
-    let mark = folder.with_extension(BEGUN);
-    let _ = fs::remove_file(&mark);
-    write_new(&mark, &link)
-}
 
 impl GitWorktrees {
     fn folder_of(&self, call: &CallId) -> PathBuf {
@@ -71,11 +54,12 @@ impl GitWorktrees {
             return kept.or_else(|| Some("unchanged, but not removed when its turn ended".into()));
         }
         let mut state = self.lock();
-        let restored = self.repo(&mut state).and_then(|repo| {
-            let side = self.record_of(&repo, call)?;
-            self.restore(&repo, &self.folder_of(call), &side.branch)
-        });
-        restored.err()
+        self.repo(&mut state)
+            .and_then(|repo| {
+                let side = self.record_of(&repo, call)?;
+                Ok(self.put_back(&repo, &self.folder_of(call), &side.branch, false))
+            })
+            .unwrap_or_else(Some)
     }
 
     /// The record of this call's worktree.
@@ -104,34 +88,6 @@ impl GitWorktrees {
             CleanupAction::Removed | CleanupAction::WouldRemove => Ok(()),
             _ => Err(entry.reasons.join("; ")),
         }
-    }
-
-    /// Put a folder back that a removal set aside before the runner was killed.
-    fn restore(&self, repo: &Path, folder: &Path, branch: &str) -> Result<(), String> {
-        let held = aside(folder);
-        let is_folder = held.symlink_metadata().is_ok_and(|held| held.is_dir());
-        if let Some(link) = fs::read(folder.with_extension(BEGUN))
-            .ok()
-            .filter(|_| is_folder)
-        {
-            // Git may have deleted a part of it. The index still names that part.
-            let git = held.join(".git");
-            if !present(&git) {
-                write_new(&git, &link)?;
-            }
-            if self.owns_folder(&held, repo, branch) {
-                // This writes over no file, and fails when one is there that was changed.
-                let args = ["checkout-index", "--all"].map(OsStr::new);
-                checked(&held, &args).map_err(|e| {
-                    format!(
-                        "a removal that did not finish left its folder at {}, and Git cannot restore what is missing there: {e}",
-                        held.display()
-                    )
-                })?;
-            }
-        }
-        self.put_back(repo, folder, branch, false)
-            .map_or(Ok(()), Err)
     }
 }
 
@@ -196,7 +152,7 @@ fn in_git(folder: &Path, branch: &str, base: &str) -> Result<Option<String>, Str
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::aside::aside, *};
     use crate::hermes::WorktreeProvider;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -690,6 +646,24 @@ mod tests {
         });
         assert!(kept.unwrap_err().contains("a stash"));
         f.is_kept();
+    }
+
+    /// Ctrl+C in a terminal can stop the Git that deletes, while the runner goes on.
+    #[test]
+    fn a_folder_that_git_deleted_in_part_is_put_back_whole() {
+        for files in [&["first.txt", "Cargo.toml"] as &[_], &[".git", "first.txt"]] {
+            let f = fixture();
+            let why = f.remove_and(&mut |moment, held| {
+                if moment == Moment::SetAside {
+                    for file in files {
+                        fs::remove_file(held.join(file)).unwrap();
+                    }
+                }
+            });
+            assert!(why.unwrap_err().contains("cannot remove the folder"));
+            f.is_kept();
+            assert_eq!(git(&f.tree, &["status", "--porcelain"]), "");
+        }
     }
 
     /// The runner is killed, and somebody may have gone on in the folder since.

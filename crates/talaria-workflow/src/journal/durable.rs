@@ -318,8 +318,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         finished
     }
     /// What removes the worktree of a swarm's turn that is over, if nobody changed anything in
-    /// it. There is none when somebody else may have gone on in the turn's session. That is
-    /// asked before the port forgets the session, and so it is the only time.
+    /// it. There is none when somebody else may have gone on in the turn's session, or when the
+    /// port cannot tell because it has not seen all of that session. A runner that was started
+    /// again never has. That is asked before the port forgets the session, and so it is the only
+    /// time.
     async fn removal(&self, key: &str) -> Option<impl FnOnce() + Send + 'static> {
         let worktrees = self.resolver.worktrees()?;
         let history = self.journal.history(key).ok()?;
@@ -329,7 +331,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         }
         let others = self.others_seen(&history).await;
         others
-            .is_ok_and(|others| others.is_empty())
+            .is_ok_and(|others| others.complete && others.admissions.is_empty())
             .then_some(move || drop(worktrees.remove_untouched(&call)))
     }
     /// When a call that ran in its own worktree ends badly (cut short, failed or stopped) and
@@ -1737,7 +1739,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             return Vec::new();
         };
         match self.others_seen(h).await {
-            Ok(others) => others,
+            Ok(others) => others.admissions,
             Err(why) => {
                 self.note(format!(
                     "runner: agent {label}: {why}; a use-reply answer may take a reply that came before the stop"
@@ -1749,9 +1751,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     }
     /// The admissions of other clients the port has seen on a call's session, or why that
     /// cannot be told.
-    async fn others_seen(&self, h: &CallHistory) -> Result<Vec<String>, String> {
+    async fn others_seen(&self, h: &CallHistory) -> Result<SeenAdmissions, String> {
         let (Some(session), Some((_, launch, _, _))) = (h.session(), h.intent()) else {
-            return Ok(Vec::new());
+            return Ok(SeenAdmissions::default());
         };
         let own = h.known_admissions();
         let seen = tokio::time::timeout(
@@ -1760,7 +1762,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 .seen_admissions(launch.profile.clone(), session.clone()),
         );
         match seen.await {
-            Ok(Ok(seen)) => Ok(seen.into_iter().filter(|id| !own.contains(id)).collect()),
+            Ok(Ok(mut seen)) => {
+                seen.admissions.retain(|id| !own.contains(id));
+                Ok(seen)
+            }
             Ok(Err(e)) => Err(format!(
                 "could not read which turns already ran on session {session} ({e})"
             )),

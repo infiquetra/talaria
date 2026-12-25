@@ -8,6 +8,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+mod aside;
 mod expiry;
 mod join;
 mod manage;
@@ -253,6 +254,12 @@ fn run_on(
     child
         .wait_with_output()
         .map_err(|e| format!("cannot run git: {e}"))
+}
+
+/// Let this command finish what it began. Ctrl+C goes to the whole process group in the terminal.
+fn finishes(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
 }
 
 fn reason(output: &Output) -> String {

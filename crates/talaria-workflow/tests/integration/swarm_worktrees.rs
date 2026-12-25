@@ -264,8 +264,9 @@ async fn a_turn_that_runs_again_keeps_its_folder() {
     }
 }
 
-/// The runner is killed between the end of a turn and the removal of its folder. Somebody may
-/// have gone on in the session since, and nothing asks that a second time.
+/// The runner is killed at any point between the start of a turn and the removal of its folder.
+/// Somebody may have gone on in the session since. The next runner did not follow that session
+/// from its start, so it cannot tell.
 #[tokio::test(start_paused = true)]
 async fn a_folder_that_a_killed_run_did_not_remove_stays() {
     let whole = new_run(|_, _| {}, false);
@@ -277,13 +278,21 @@ async fn a_folder_that_a_killed_run_did_not_remove_stays() {
     });
     let turns = ["coordinator #1", "@layout layout", "coordinator #2"];
     for (turn, end) in turns.into_iter().zip(ends) {
-        let run = new_run(|_, _| {}, false);
-        let harness = &run.harness;
-        // The first line is written before an execution counts its lines.
-        assert!(drive(harness, &run.script, end - 1).await.is_none());
-        assert_eq!(run.left(), [turn]);
-        run.end().await;
-        assert_eq!(run.left(), [turn, "alone"]);
-        assert_eq!(harness.gateway.stats().admissions, 4, "{turn}");
+        let before = (&records[end - 3].record, &records[end - 2].record);
+        assert!(matches!(
+            before,
+            (Record::TurnAdmitted { .. }, Record::TurnSettled { .. })
+        ));
+        for end in [end - 2, end - 1, end] {
+            let run = new_run(|_, _| {}, false);
+            let harness = &run.harness;
+            // The first line is written before an execution counts its lines.
+            assert!(drive(harness, &run.script, end - 1).await.is_none());
+            assert_eq!(run.left(), [turn]);
+            harness.gateway.new_client();
+            run.end().await;
+            assert_eq!(run.left(), [turn, "alone"], "after record {end}");
+            assert_eq!(harness.gateway.stats().admissions, 4, "{turn}");
+        }
     }
 }

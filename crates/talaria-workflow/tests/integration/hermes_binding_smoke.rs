@@ -651,10 +651,37 @@ async fn next_reply_follows_a_turn_another_client_started_on_the_session() {
     assert_eq!(reply.status, AdmissionState::Terminal);
     assert_eq!(reply.result.unwrap()["final_response"], "picked up");
     // What the port saw on the session is what a parked call records as already answered.
-    assert_eq!(
-        p.seen_admissions("fixture".into(), "session".into())
-            .await
-            .unwrap(),
-        ["admission", "other"]
-    );
+    let known = p.seen_admissions("fixture".into(), "session".into());
+    assert_eq!(known.await.unwrap().admissions, ["admission", "other"]);
+}
+
+#[tokio::test]
+async fn a_port_says_when_others_may_have_had_turns_that_it_did_not_see() {
+    let session_id = || "session".to_owned();
+    let gone = WireEvent::Gone {
+        session_id: session_id(),
+    };
+    let gap = WireEvent::Gap {
+        session_id: session_id(),
+        reason: "too_old".into(),
+    };
+    for event in [gone, gap] {
+        let steps = vec![
+            step("runtime.describe", describe()),
+            step("session.create", snapshot("session")),
+        ];
+        let (p, _feed, wire) = port(steps).await;
+        let complete = |session: String| {
+            let seen = p.seen_admissions("fixture".into(), session);
+            async { seen.await.unwrap().complete }
+        };
+        assert!(!complete(session_id()).await);
+        create(&p).await;
+        assert!(complete(session_id()).await);
+        assert!(!complete("another".into()).await);
+        wire.emit("fixture", event);
+        let noticed = async { while complete(session_id()).await {} };
+        let noticed = tokio::time::timeout(Duration::from_secs(5), noticed);
+        noticed.await.unwrap();
+    }
 }

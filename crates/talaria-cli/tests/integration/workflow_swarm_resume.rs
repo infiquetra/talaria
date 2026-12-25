@@ -188,7 +188,10 @@ impl Place {
         let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
         command
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
             .env("HOME", self.temp.path())
             .env("HERMES_HOME", self.path("gateway"))
             .env("TALARIA_CONFIG_DIR", self.path("config"))
@@ -377,7 +380,10 @@ fn detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically() 
     let resumed = resumed.wait_with_output().unwrap();
     assert!(resumed.status.success(), "{}", transcript(&resumed));
     let again = killed.ended(&folder, 1);
-    assert_eq!(killed.copies(&folder), (0, vec![]));
+    // Nobody can tell who was in the worker's session between the two runners.
+    let stays = "runner: working folders that stay: @resize resize (unchanged, but not removed \
+                 when its turn ended)";
+    assert_eq!(killed.copies(&folder), (1, vec![stays.to_owned()]));
 
     assert_eq!(again.delivered, whole.delivered);
     assert!(whole.delivered.starts_with(&before), "{before:?}");
@@ -412,7 +418,7 @@ fn with_a_worker(place: &Place) -> (Runner, PathBuf) {
         let asked = asked.find(|r| r["label"] == "@layout layout")?;
         Some(PathBuf::from(asked["launch"]["cwd"].as_str().unwrap()))
     };
-    wait_for("the worker", || worker().is_some());
+    wait_for("the worker", || place.prompts("You are @layout") == 1);
     let worker = worker().unwrap();
     (runner, worker)
 }
@@ -437,6 +443,76 @@ fn a_folder_that_stayed_after_its_turn_is_there_after_the_run() {
     let why = "unchanged, but not removed when its turn ended";
     let line = format!("runner: working folders that stay: @layout layout ({why})");
     assert_eq!(place.copies(folder), (1, vec![line]));
+}
+
+/// The Git that deletes a worker's folder is stopped after it deleted a file, and the run goes on.
+/// Ctrl+C in the terminal does not stop it: it is in a group of its own. With `lives`, something
+/// that it started is still at work, and nobody may put the folder back under its hands.
+fn git_is_stopped_while_it_deletes(lives: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new();
+    let repo = place.path("repo");
+    fs::write(repo.join("code.txt"), "1").unwrap();
+    place.git(&repo, &["add", "."]);
+    place.git(&repo, &["commit", "-q", "-m", "code"]);
+    let (runner, worker) = with_a_worker(&place);
+    let folder = &runner.0;
+    let [bin, group, go, gone] = ["bin", "group", "go", "gone"].map(|name| place.path(name));
+    fs::create_dir(&bin).unwrap();
+    if !lives {
+        fs::write(&go, "").unwrap();
+    }
+    let script = r#"#!/bin/sh
+case " $* " in
+*" worktree remove "*".removing ") ;;
+*) exec /usr/bin/git "$@" ;;
+esac
+cd "HERE"
+kill -s 0 -- "-$$" && echo own >> group
+for last; do :; done
+rm "$last/code.txt"
+exec 3<&0
+(until [ -e go ]; do sleep 0.02; done; exec 3<&-; echo >> gone) > /dev/null 2>&1 &
+[ ! -e go ] || wait
+exit 130
+"#;
+    let script = script.replace("HERE", place.temp.path().to_str().unwrap());
+    fs::write(bin.join("git"), script).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the next turn", || place.prompts("Coordinator turn 2") == 1);
+    assert_eq!(fs::read_to_string(&group).unwrap(), "own\n");
+    if lives {
+        let name = worker.file_name().unwrap().to_str().unwrap();
+        let held = worker.with_file_name(format!(".{name}.removing"));
+        assert!(held.join(".git").exists() && !worker.exists());
+        assert!(!held.join("code.txt").exists());
+        fs::write(&go, "").unwrap();
+    }
+    wait_for("the end of Git", || gone.exists());
+    let named = plan(&[], true, "A resize draws it again.");
+    place.gateway.end_turn("Coordinator turn", Ok(&named));
+    wait_for("the end", || place.status() == "completed");
+    assert!(worker.join("code.txt").exists());
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let mut join = String::new();
+    // The runner holds its lock a little longer.
+    wait_for("the end of the runner", || {
+        join = transcript(&place.workflow(&["join", id]).output().unwrap());
+        !join.contains("is still running")
+    });
+    assert!(join.contains("nothing to join"), "{join}");
+    let saved = place.git(&repo, &["branch", "--list", "*-saved*"]);
+    assert_eq!(saved, "");
+}
+#[test]
+fn a_file_that_git_deleted_before_it_was_stopped_is_not_the_workers_deletion() {
+    git_is_stopped_while_it_deletes(false);
+}
+#[test]
+fn a_folder_that_git_is_still_deleting_goes_back_at_the_end_of_the_run() {
+    git_is_stopped_while_it_deletes(true);
 }
 
 /// A worker commits, and then the gateway takes no new session.

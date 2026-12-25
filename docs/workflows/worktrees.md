@@ -215,9 +215,10 @@ A worktree stays when anything in it could be work:
 Folders without a file in them and named pipes do not keep a worktree, because Git does not know them.
 
 It also stays when its turn can run again on a resume, because it was stopped or no agent got its
-prompt, and when somebody else sent a message into its session before it was over. A message sent
-later is refused by Hermes, which says that the chat's working folder no longer exists. The
-transcript can still be read.
+prompt, and when somebody else sent a message into its session before it was over. When Talaria has
+missed something of that session, for example after a longer break in the connection, it cannot tell,
+and the worktree stays too. A message sent later is refused by Hermes, which says that the chat's
+working folder no longer exists. The transcript can still be read.
 
 Talaria removes a worktree at this one moment only, when its turn has just ended. What stays then is
 not removed later in the run or by a resume, even when it is unchanged by now, because somebody may be
@@ -228,7 +229,8 @@ and `remove` take those that hold no work.
 The removal follows the rules of `workflow worktrees prune` and works the same way: the folder is
 first moved to `.<call>.removing` and looked at again there, and then `git worktree remove` without
 `--force` has the last word. No link is followed. A removal that fails changes nothing for the turn
-or the run.
+or the run. The folder goes back to its place, and files that Git had deleted by then are restored
+first. This is not possible when Git [may not delete a folder in it](#a-removal-that-did-not-finish).
 
 Between that last look and the end of the removal there is a short moment in which something is still
 lost if a process goes on writing in the folder after its turn is over: an ignored file, a commit on
@@ -237,16 +239,17 @@ no branch, or a change to a file while Git is deleting.
 After a kill nothing is deleted any more. A kill can cost you a worktree that could have gone, but no
 work:
 
-- When a folder was set aside, the end of the resumed run puts it back in its place. If Git had
-  begun to delete it, the files that are missing come back from Git's index first.
-- When that is not safe, because a file in it was changed, or because it no longer has the branch the
-  run made for it checked out, it stays where it is, and the run names the place.
+- A turn that was at work or had just ended when the runner was killed keeps its worktree, even when
+  nobody changed anything. The resumed run cannot tell who was in its session in the meantime.
+- When a folder was set aside, the end of the resumed run puts it back in its place, or names the place
+  where it [stays](#a-removal-that-did-not-finish).
 - When the folder is gone, the run says so. Its branch, its sidecar and what Git knows of it stay.
 
 Two small files next to the worktrees note what happened. `<call>.deleting` is there while Git deletes a
-worktree. `<call>.untouched` is written when the folder, the branch and the sidecar are gone, and stays.
-Only this one makes `workflow join` count the agent as one without commits. If a kill comes just before
-it is written, the join says that the agent has no worktree left, because nobody can tell any more.
+folder that was set aside, by a run or by `prune`, and Git holds a lock on it until it ends.
+`<call>.untouched` is written when the folder, the branch and the sidecar are gone, and stays. Only
+this one makes `workflow join` count the agent as one without commits. If a kill comes just before it
+is written, the join says that the agent has no worktree left, because nobody can tell any more.
 
 ## Listing, diffing and explicit removal
 
@@ -574,9 +577,7 @@ folder to `.<name>.removing` beside it, which takes it away from anything that s
 path, examines it once more there, and removes it only if it is still clean. A folder that
 gained a file in the meantime is moved back and kept, with the reason. One gap is left: a
 program that already has the folder open, for instance as its working directory, can still
-create a file in it between that last look and the removal. If a prune is interrupted while a
-folder is set aside, the next `--apply` moves it back before judging it, and a preview names
-where it is. A folder that no longer has the run's branch checked out is not moved back, and is named.
+create a file in it between that last look and the removal.
 
 `--json` prints `apply`, `older_than_seconds`, `complete`, `warnings` and `entries`; an entry
 is a `remove` entry (`action`, `reasons`, `discarded`, `deleted_branches`) with the run's
@@ -585,6 +586,29 @@ readable `launch.json`, is named in `warnings` and left alone. A runs directory 
 exist has no runs, which is a complete answer. One that exists and cannot be read was not
 pruned: `complete` is false, the text says so in place of "No workflow worktrees found", and
 the exit code is 1. The exit code is also 1 when a removal failed, and 0 otherwise.
+
+### A removal that did not finish
+
+A removal can be interrupted while a folder is set aside at `.<name>.removing`. The next `prune
+--apply` or `remove` moves the folder back before judging it, and a preview names where it is. If Git
+had begun to delete it, the files that are missing are restored from its index first, so they never
+look like files that the agent deleted. Ctrl+C does not stop the Git that deletes: it goes on to its
+end, and the next removal waits up to a second for it.
+
+The folder stays set aside, and is named, when it cannot be put back safely:
+
+- Git is still at work in it. Ask again later.
+- A file in it was changed, or it no longer has the run's branch checked out. Save what you need.
+- Git could not delete all of it, for example because a folder in the build output is read-only. Git
+  has then deleted other files and does not know the worktree any more. What is left holds no work,
+  because it was looked at before.
+
+`--force` leaves such a folder alone too. When you have deleted it yourself, the next removal takes
+the branch and the record.
+
+`remove` does not set a folder aside. If its Git is killed, or the power fails, the folder can stay in
+its place with files missing. `git restore .` in it brings them back, as long as its `.git` file is
+there.
 
 ## Offline demonstration
 

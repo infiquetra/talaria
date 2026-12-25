@@ -1,6 +1,7 @@
 //! What a removal of a worktree deletes and `git status` does not show.
 
 use super::{
+    aside::aside,
     join::{registered_folders, repositories, set_aside},
     manage::{os_path, unfinished_operation},
     save::{filled_submodules, listed},
@@ -131,15 +132,16 @@ fn in_data(data: &Path, args: &[&str]) -> Result<String, String> {
 /// still keeps for it can bring back.
 pub(super) fn left_behind(repo: &Path, folder: &Path) -> Vec<String> {
     let find = || {
-        let (kept, folder) = (
-            GitWorktrees::common(repo)?.join("worktrees"),
-            canonical(folder)?,
-        );
+        let kept = GitWorktrees::common(repo)?.join("worktrees");
+        // It can also have gone while a removal had set it aside.
+        let places = [canonical(folder)?, canonical(&aside(folder))?];
         let mut found = Vec::new();
         for (at, name) in registered_folders(&kept)? {
             let data = kept.join(name);
             // Without these two Git had begun to delete the data, after the folder was judged.
-            if at != folder || !(present(&data.join("HEAD")) && present(&data.join("commondir"))) {
+            if !places.contains(&at)
+                || !(present(&data.join("HEAD")) && present(&data.join("commondir")))
+            {
                 continue;
             }
             let own = [

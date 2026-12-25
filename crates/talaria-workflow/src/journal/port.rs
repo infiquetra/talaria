@@ -170,16 +170,25 @@ pub trait GatewayPort: Send + Sync + 'static {
             })
         })
     }
-    /// Every admission this port has seen on the session so far, the run's own and other
-    /// clients'. A parked call records them, so that its next reply is a turn that came after
-    /// the stop. A port that follows no other clients' turns has seen none.
+    /// What this port has seen on the session so far. A parked call records the admissions, so
+    /// that its next reply is a turn that came after the stop. A port that follows no other
+    /// clients' turns has seen none.
     fn seen_admissions(
         &self,
         _profile: String,
         _session_id: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
-        Box::pin(async { Ok(Vec::new()) })
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
+        Box::pin(async { Ok(SeenAdmissions::default()) })
     }
+}
+/// The admissions a port has seen on a session, the run's own and other clients'.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeenAdmissions {
+    pub admissions: Vec<String>,
+    /// Whether these are all there were: the port created the session and has followed it since
+    /// without a break. Otherwise others may have had turns there that it knows nothing of, and
+    /// an empty list does not mean that nobody did.
+    pub complete: bool,
 }
 /// What `GatewayPort::sweep_route` found on a call's route after the call ended.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -427,7 +436,7 @@ impl<P: GatewayPort> GatewayPort for Arc<P> {
         &self,
         p: String,
         s: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         (**self).seen_admissions(p, s)
     }
 }

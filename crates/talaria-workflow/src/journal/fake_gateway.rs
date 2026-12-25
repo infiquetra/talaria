@@ -69,6 +69,9 @@ struct State {
     stats: FakeStats,
     #[serde(skip)]
     subscriptions: BTreeSet<String>,
+    /// The sessions this client created and has been subscribed to since.
+    #[serde(skip)]
+    unbroken: BTreeSet<String>,
     /// The admissions this client has seen on each session, as Hermes shows them: those made
     /// while it was subscribed, and those still queued or running when it subscribed. A turn
     /// that started and settled while it was not subscribed is never shown to it.
@@ -128,6 +131,7 @@ impl FakeGateway {
                 rules: Vec::new(),
                 stats: FakeStats::default(),
                 subscriptions: BTreeSet::new(),
+                unbroken: BTreeSet::new(),
                 seen: BTreeMap::new(),
                 closed: Vec::new(),
                 released: BTreeSet::new(),
@@ -198,6 +202,7 @@ impl FakeGateway {
         if let Ok(mut s) = self.state.lock() {
             refresh(&mut s);
             s.subscriptions.clear();
+            s.unbroken.clear();
             s.seen.clear();
             let _ = save(&mut s);
         }
@@ -206,6 +211,7 @@ impl FakeGateway {
         if let Ok(mut s) = self.state.lock() {
             refresh(&mut s);
             s.subscriptions.clear();
+            s.unbroken.clear();
             let _ = save(&mut s);
         }
     }
@@ -213,6 +219,7 @@ impl FakeGateway {
         if let Ok(mut s) = self.state.lock() {
             s.epoch += 1;
             s.subscriptions.clear();
+            s.unbroken.clear();
             for session in s.sessions.values_mut() {
                 for a in &mut session.admissions {
                     if a.status == AdmissionState::Started {
@@ -488,6 +495,7 @@ impl GatewayPort for FakeGateway {
                     },
                 );
                 s.stats.sessions += 1;
+                s.unbroken.insert(id.clone());
             }
             subscribe(&mut s, &id);
             save(&mut s)?;
@@ -707,7 +715,7 @@ impl GatewayPort for FakeGateway {
         &self,
         _profile: String,
         session: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         let this = self.clone();
         // Not routed through `access`: reading what the client saw is not a gateway call.
         Box::pin(async move {
@@ -715,7 +723,10 @@ impl GatewayPort for FakeGateway {
                 .state
                 .lock()
                 .map_err(|e| PortError::Transport(e.to_string()))?;
-            Ok(s.seen.get(&session).cloned().unwrap_or_default())
+            Ok(SeenAdmissions {
+                admissions: s.seen.get(&session).cloned().unwrap_or_default(),
+                complete: s.unbroken.contains(&session),
+            })
         })
     }
     fn close_session(
