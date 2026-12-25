@@ -16,7 +16,7 @@ use talaria_core::fleet::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::client::{Initialization, Transport, decode_update, safe_text};
+use super::client::{Initialization, Input, Transport, UNREAD_NOTE, decode_update, safe_text};
 use super::powers::{PowerEvent, PowerManager};
 use super::{AcpAgentEntry, AcpConfig};
 use crate::fleet::{FleetHandle, FleetReporter, FleetSnapshot};
@@ -24,6 +24,8 @@ use crate::fleet::{FleetHandle, FleetReporter, FleetSnapshot};
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// An agent that ends closes its input first, and its exit says more than the failed write.
+const EXIT_AFTER_INPUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionResponder {
@@ -405,10 +407,14 @@ impl Worker {
     async fn run(mut self) {
         let mut ticks = tokio::time::interval(Duration::from_millis(100));
         let mut stderr = self.transport.stderr.clone();
+        let mut input = self.transport.input.clone();
+        let mut input_open = true;
+        let mut give_up_at: Option<Instant> = None;
         enum Event {
             Command(Option<WorkerCommand>),
             Frame(Result<Option<Value>, AcpError>),
             Diagnostic(bool),
+            Input,
             Power(Option<PowerEvent>),
             Tick,
         }
@@ -417,6 +423,10 @@ impl Worker {
                 command = self.commands.recv() => Event::Command(command),
                 frame = self.transport.read() => Event::Frame(frame),
                 changed = stderr.changed(), if self.stderr_open => Event::Diagnostic(changed.is_ok()),
+                changed = input.changed(), if input_open => {
+                    input_open = changed.is_ok();
+                    Event::Input
+                }
                 power = self.power_rx.recv() => Event::Power(power),
                 _ = ticks.tick() => Event::Tick,
             };
@@ -462,6 +472,16 @@ impl Worker {
                     }
                 }
                 Event::Diagnostic(false) => self.stderr_open = false,
+                Event::Input => {
+                    let state = *input.borrow_and_update();
+                    match state {
+                        Input::Read => {}
+                        Input::Unread => self.note_unread(),
+                        Input::Broken => {
+                            give_up_at.get_or_insert(Instant::now() + EXIT_AFTER_INPUT);
+                        }
+                    }
+                }
                 Event::Power(Some(power)) => {
                     if let Some(cell) = power.cell {
                         if let Some(session) = self.sessions.get_mut(&power.session_id) {
@@ -476,8 +496,7 @@ impl Worker {
                         Ok(result) => {
                             let _ = self
                                 .transport
-                                .send(&json!({"jsonrpc":"2.0","id":power.id,"result":result}))
-                                .await;
+                                .send(&json!({"jsonrpc":"2.0","id":power.id,"result":result}));
                         }
                         Err(error) => {
                             self.fleet.diagnostic(&error.message);
@@ -487,6 +506,14 @@ impl Worker {
                 }
                 Event::Power(None) => {}
                 Event::Tick => {
+                    if give_up_at.is_some_and(|at| Instant::now() >= at) {
+                        self.fail(&format!(
+                            "{} no longer takes any input",
+                            self.entry.display_name
+                        ));
+                        self.transport.terminate().await;
+                        return;
+                    }
                     if self.sessions.values().any(|session| {
                         session
                             .cancel_deadline
@@ -530,7 +557,7 @@ impl Worker {
                 };
                 let id = self.next();
                 self.pending.insert(id, Pending::Create(creation));
-                if let Err(error) = self.request(id, "session/new", params).await {
+                if let Err(error) = self.request(id, "session/new", params) {
                     self.reject_pending(id, error);
                 }
             }
@@ -566,10 +593,9 @@ impl Worker {
         self.next_id
     }
 
-    async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<(), AcpError> {
+    fn request(&mut self, id: u64, method: &str, params: Value) -> Result<(), AcpError> {
         self.transport
             .send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await
     }
 
     async fn begin_prompt(&mut self, session_id: &str, text: &str) -> Result<(), AcpError> {
@@ -586,13 +612,11 @@ impl Worker {
         self.publish(session_id);
         let id = self.next();
         self.pending.insert(id, Pending::Prompt(session_id.into()));
-        let result = self
-            .request(
-                id,
-                "session/prompt",
-                json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
-            )
-            .await;
+        let result = self.request(
+            id,
+            "session/prompt",
+            json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
+        );
         if result.is_err() {
             self.pending.remove(&id);
             self.fail_session(session_id, "Agent prompt could not be sent.");
@@ -617,7 +641,7 @@ impl Worker {
         session.cancel_deadline = Some(Instant::now() + CANCEL_TIMEOUT);
         session.cancel_reply = Some(reply);
         self.cancel_permissions(session_id).await;
-        if self.transport.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session_id}})).await.is_err() {
+        if self.transport.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session_id}})).is_err() {
             self.fail_session(session_id, "Could not cancel agent turn.");
         }
     }
@@ -634,12 +658,9 @@ impl Worker {
             Vec::new()
         };
         for id in ids {
-            let _ = self
-                .transport
-                .send(
-                    &json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
-                )
-                .await;
+            let _ = self.transport.send(
+                &json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
+            );
         }
         self.publish(session_id);
     }
@@ -683,7 +704,7 @@ impl Worker {
                 RowState::Done
             };
         }
-        let result = self.transport.send(&json!({"jsonrpc":"2.0","id":permission.id,"result":{"outcome":{"outcome":"selected","optionId":option_id}}})).await;
+        let result = self.transport.send(&json!({"jsonrpc":"2.0","id":permission.id,"result":{"outcome":{"outcome":"selected","optionId":option_id}}}));
         self.publish(&responder.key.session_id);
         result
     }
@@ -732,7 +753,7 @@ impl Worker {
                     let params = creation.params.clone();
                     let id = self.next();
                     self.pending.insert(id, Pending::Create(creation));
-                    if let Err(error) = self.request(id, "session/new", params).await {
+                    if let Err(error) = self.request(id, "session/new", params) {
                         self.reject_pending(id, error);
                     }
                 }
@@ -818,10 +839,7 @@ impl Worker {
                 creation.retried = true;
                 let id = self.next();
                 self.pending.insert(id, Pending::Authenticate(creation));
-                if let Err(error) = self
-                    .request(id, "authenticate", json!({"methodId":method}))
-                    .await
-                {
+                if let Err(error) = self.request(id, "authenticate", json!({"methodId":method})) {
                     self.reject_pending(id, error);
                 }
                 return;
@@ -855,9 +873,7 @@ impl Worker {
         }
         if creation.reply.is_closed() {
             let id = self.next();
-            let _ = self
-                .request(id, "session/close", json!({"sessionId":session_id}))
-                .await;
+            let _ = self.request(id, "session/close", json!({"sessionId":session_id}));
             self.close_when_empty = true;
             return;
         }
@@ -909,12 +925,9 @@ impl Worker {
             return;
         };
         if session.cancelling {
-            let _ = self
-                .transport
-                .send(
-                    &json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
-                )
-                .await;
+            let _ = self.transport.send(
+                &json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),
+            );
             return;
         }
         let Some(request_id) = request_id(&id) else {
@@ -1004,8 +1017,7 @@ impl Worker {
     async fn error(&mut self, id: Value, code: i64, message: &str) {
         let _ = self
             .transport
-            .send(&json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
-            .await;
+            .send(&json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}));
     }
 
     fn reject_pending(&mut self, id: u64, error: AcpError) {
@@ -1079,6 +1091,29 @@ impl Worker {
         (self.observer)(session.key.clone(), session.mapping.clone());
     }
 
+    /// Say on every working row that the agent has not read what was sent to it. It may only be
+    /// busy, so nothing is ended: the person can cancel the turn.
+    fn note_unread(&mut self) {
+        let note = format!(
+            "{} has read nothing for {} seconds; a message to it is waiting",
+            self.entry.display_name,
+            UNREAD_NOTE.as_secs()
+        );
+        self.fleet.diagnostic(&note);
+        let working = self
+            .sessions
+            .iter_mut()
+            .filter(|(_, session)| session.prompting)
+            .map(|(id, session)| {
+                session.mapping.activity = Some(safe_text(&note));
+                id.clone()
+            })
+            .collect::<Vec<_>>();
+        for id in working {
+            self.publish(&id);
+        }
+    }
+
     fn fail_session(&mut self, session_id: &str, reason: &str) {
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.mapping.state = RowState::Failed;
@@ -1135,7 +1170,6 @@ impl Worker {
                 let id = self.next();
                 if self
                     .request(id, "session/close", json!({"sessionId":session_id}))
-                    .await
                     .is_ok()
                 {
                     pending.insert(id);
@@ -1253,5 +1287,89 @@ mod tests {
         reply.send(Ok(())).expect("the reply is waited for");
         drop(commands);
         assert!(answered(&sender, receive).await.is_ok());
+    }
+
+    /// An agent that answers the start and one session, then does what `after` says.
+    fn agent(id: &str, after: &str) -> AcpAgentEntry {
+        let script = format!(
+            r#"read -r _
+echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}'
+read -r line
+id=${{line#*\"id\":}}
+echo "{{\"jsonrpc\":\"2.0\",\"id\":${{id%%[!0-9]*}},\"result\":{{\"sessionId\":\"session\"}}}}"
+{after}"#
+        );
+        AcpAgentEntry {
+            id: id.into(),
+            display_name: id.into(),
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            allow_fs: false,
+            allow_terminal: false,
+            auth_method: None,
+        }
+    }
+
+    fn service_with(agents: Vec<AcpAgentEntry>) -> (AcpService, crate::fleet::FleetHandle) {
+        let fleet = crate::fleet::FleetService::start(
+            std::env::temp_dir().join("talaria-no-such-home"),
+            "default".into(),
+            crate::fleet::FleetConfig::default(),
+            |_| {},
+        );
+        let service =
+            AcpService::attach(AcpConfig { agents }, fleet.reporter(), Arc::new(|_, _| {}));
+        (service, fleet)
+    }
+
+    /// More than the operating system keeps for a program that does not read.
+    fn long_message() -> String {
+        "x".repeat(1024 * 1024)
+    }
+
+    const FAR: Duration = Duration::from_secs(25);
+
+    #[tokio::test]
+    async fn an_agent_that_stops_reading_holds_up_nobody() {
+        let (mut service, _fleet) = service_with(vec![
+            agent("stuck", "exec sleep 600"),
+            agent("other", "exec sleep 600"),
+        ]);
+        let cwd = std::env::temp_dir();
+        let stuck = service.new_session("stuck", &cwd, "").await.unwrap();
+        tokio::time::timeout(FAR, service.prompt(&stuck, &long_message()))
+            .await
+            .expect("a message waits for an agent that does not read")
+            .unwrap();
+        tokio::time::timeout(FAR, service.new_session("other", &cwd, ""))
+            .await
+            .expect("another agent cannot be used")
+            .unwrap();
+        tokio::time::timeout(FAR, service.close())
+            .await
+            .expect("the stuck agent cannot be closed");
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_closes_its_input_fails_its_turn() {
+        let (mut service, fleet) = service_with(vec![agent("deaf", "exec 0<&-; exec sleep 600")]);
+        let deaf = service
+            .new_session("deaf", &std::env::temp_dir(), "")
+            .await
+            .unwrap();
+        let _ = service.prompt(&deaf, &long_message()).await;
+        let failed = async {
+            loop {
+                let row = fleet.snapshot().rows.first().cloned();
+                if row.is_some_and(|row| row.state == RowState::Failed) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(FAR, failed)
+            .await
+            .expect("the turn still counts as working");
+        service.close().await;
     }
 }

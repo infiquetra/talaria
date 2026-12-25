@@ -8,20 +8,36 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use talaria_core::fleet::acp::{AcpMapping, AcpSessionKey, AcpUpdate};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::watch;
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::{mpsc, watch};
 
 use super::{AcpAgentEntry, AcpError};
 use crate::child_flight::{ProcessCapture, Stream};
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// An agent may be busy and read again later, so this only leads to a note.
+pub(crate) const UNREAD_NOTE: Duration = Duration::from_secs(60);
 const STDERR_LIMIT: usize = 64 * 1024;
+
+/// Whether the agent takes what is written to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Input {
+    Read,
+    /// It has taken nothing for [`UNREAD_NOTE`], and more is waiting.
+    Unread,
+    /// It cannot be written to any more.
+    Broken,
+}
 
 pub(crate) struct Transport {
     child: Child,
-    pub input: Option<ChildStdin>,
+    /// Messages for the task that writes them, so an agent that does not read holds up nothing.
+    outbox: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    pub input: watch::Receiver<Input>,
     output: BufReader<ChildStdout>,
     read_buffer: Vec<u8>,
     pub stderr: watch::Receiver<String>,
@@ -70,9 +86,13 @@ impl Transport {
         let (sender, receiver) = watch::channel(String::new());
         let stderr_bytes = Arc::new(AtomicUsize::new(0));
         tokio::spawn(capture_stderr(stderr, sender, stderr_bytes.clone()));
+        let (outbox, messages) = mpsc::unbounded_channel();
+        let (input_sender, input_state) = watch::channel(Input::Read);
+        tokio::spawn(write_input(input, messages, input_sender));
         let mut transport = Self {
             child,
-            input: Some(input),
+            outbox: Some(outbox),
+            input: input_state,
             output: BufReader::new(output),
             read_buffer: Vec::new(),
             stderr: receiver,
@@ -85,7 +105,7 @@ impl Transport {
                 "protocolVersion":1,
                 "clientInfo":{"name":"talaria","version":env!("CARGO_PKG_VERSION")},
                 "clientCapabilities":{"fs":{"readTextFile":powers && entry.allow_fs,"writeTextFile":powers && entry.allow_fs},"terminal":powers && entry.allow_terminal}
-            }})).await?;
+            }}))?;
             loop {
                 let response = transport
                     .read()
@@ -155,21 +175,17 @@ impl Transport {
         }
     }
 
-    pub async fn send(&mut self, value: &Value) -> Result<(), AcpError> {
-        let input = self
-            .input
-            .as_mut()
+    /// Hand a message to the task that writes to the agent, without waiting for the agent.
+    pub fn send(&mut self, value: &Value) -> Result<(), AcpError> {
+        let outbox = self
+            .outbox
+            .as_ref()
             .ok_or_else(|| AcpError("Agent input is closed.".into()))?;
         let mut bytes = serde_json::to_vec(value)
             .map_err(|_| AcpError("Could not encode agent message.".into()))?;
         bytes.push(b'\n');
-        input
-            .write_all(&bytes)
-            .await
-            .map_err(|_| AcpError("Could not write to agent.".into()))?;
-        input
-            .flush()
-            .await
+        outbox
+            .send(bytes)
             .map_err(|_| AcpError("Could not write to agent.".into()))?;
         if let Some(flight) = &self.flight {
             record_exchange(flight, "wire.acp.outbound", value);
@@ -198,7 +214,7 @@ impl Transport {
     }
 
     pub async fn terminate(&mut self) {
-        self.input.take();
+        self.outbox.take();
         if tokio::time::timeout(EXIT_GRACE, self.wait()).await.is_err() {
             if let Some(flight) = &self.flight {
                 flight.stop("SIGKILL", "shutdown");
@@ -292,6 +308,41 @@ fn record_exchange(flight: &ProcessCapture, direction: &'static str, value: &Val
         message["error"]["code"] = code.into();
     }
     flight.acp_message(direction, request_id, message);
+}
+
+/// Write the messages in order, until there are no more or the agent cannot be written to. Its
+/// input is closed at the end.
+async fn write_input<W: AsyncWrite + Unpin>(
+    mut input: W,
+    mut messages: mpsc::UnboundedReceiver<Vec<u8>>,
+    state: watch::Sender<Input>,
+) {
+    while let Some(message) = messages.recv().await {
+        let mut rest = message.as_slice();
+        while !rest.is_empty() {
+            let write = input.write(rest);
+            tokio::pin!(write);
+            let written = match tokio::time::timeout(UNREAD_NOTE, &mut write).await {
+                Ok(written) => written,
+                Err(_) => {
+                    state.send_replace(Input::Unread);
+                    write.await
+                }
+            };
+            match written {
+                Ok(count) if count > 0 => rest = &rest[count..],
+                _ => {
+                    state.send_replace(Input::Broken);
+                    return;
+                }
+            }
+            state.send_if_modified(|state| std::mem::replace(state, Input::Read) != Input::Read);
+        }
+        if input.flush().await.is_err() {
+            state.send_replace(Input::Broken);
+            return;
+        }
+    }
 }
 
 async fn read_output<R: AsyncBufRead + Unpin>(
@@ -643,5 +694,55 @@ mod transport_tests {
             safe_text("diagnostic line, not protocol"),
             "diagnostic line, not protocol"
         );
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_input_that_is_not_read_at_all_is_noted() {
+        // The agent's input holds four bytes until it reads them.
+        let (writer, mut agent) = tokio::io::duplex(4);
+        let (outbox, messages) = mpsc::unbounded_channel();
+        let (sender, state) = watch::channel(Input::Read);
+        let task = tokio::spawn(write_input(writer, messages, sender));
+        outbox.send(b"0123456789ab".to_vec()).unwrap();
+        let mut four = [0; 4];
+
+        // Slow, but it reads.
+        tokio::time::sleep(UNREAD_NOTE - Duration::from_secs(1)).await;
+        agent.read_exact(&mut four).await.unwrap();
+        tokio::time::sleep(UNREAD_NOTE - Duration::from_secs(1)).await;
+        assert_eq!(*state.borrow(), Input::Read);
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(*state.borrow(), Input::Unread);
+
+        // It goes on where it stopped, and nothing is lost.
+        let mut rest = [0; 8];
+        agent.read_exact(&mut rest).await.unwrap();
+        assert_eq!((&four, &rest), (b"0123", b"456789ab"));
+        drop(outbox);
+        task.await.unwrap();
+        assert_eq!(*state.borrow(), Input::Read);
+        assert_eq!(
+            agent.read(&mut four).await.unwrap(),
+            0,
+            "the input is closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_input_that_is_closed_is_reported() {
+        let (writer, agent) = tokio::io::duplex(4);
+        let (outbox, messages) = mpsc::unbounded_channel();
+        let (sender, state) = watch::channel(Input::Read);
+        drop(agent);
+        outbox.send(b"0123".to_vec()).unwrap();
+        write_input(writer, messages, sender).await;
+        assert_eq!(*state.borrow(), Input::Broken);
+        assert!(outbox.send(Vec::new()).is_err());
     }
 }
