@@ -87,6 +87,9 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         (format!("{{{}}}", role("{tools: ['file'], ladder: ['a']}")), "`roles.coordinator.ladder` must be an array of steps"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [['a'], ['b']]}")), "more than one step in `roles.coordinator.ladder` is not supported yet"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [['a', 'b']]}")), "a fallback in `roles.coordinator.ladder` is not supported yet"),
+        (format!("{{{}}}", role("{tools: ['file'], ladder: [[{model: 'm', provider: 'p'}]]}")), "`roles.coordinator.ladder.effort` must be one of"),
+        (format!("{{{}}}", role("{tools: ['file'], ladder: [[{model: 'm', effort: 'low'}]]}")), "`roles.coordinator.ladder.provider` must be a name"),
+        (format!("{{{}}}", role("{tools: ['file'], ladder: [[{model: 'm', provider: 'p', effort: 'low', tier: 't'}]]}")), "unknown option `roles.coordinator.ladder.tier`"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [['a']], model: 'm'}")), "unknown option `roles.coordinator.model`"),
         (
             "{charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: {tools: ['file'], ladder: [['a']]}, worker: {tools: ['file'], ladder: [['a']]}, verifier: {tools: ['file'], ladder: [['a']]}}}".into(),
@@ -121,6 +124,32 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         );
         assert!(backend.requests().is_empty(), "{options} started a session");
     }
+}
+
+#[tokio::test]
+async fn a_script_can_write_a_route_in_full() {
+    let turn = [("coordinator #1", done("It is known."), 0)];
+    let written = |effort: &str| {
+        swarm("").replace(
+            "[['strong']]",
+            &format!("[[{{model: 'm-1', provider: 'p', effort: '{effort}'}}]]"),
+        )
+    };
+    let mut calls = Vec::new();
+    for script in [written("high"), written("low"), written("high"), swarm("")] {
+        let backend = answers(&turn);
+        let (outcome, _) = run(&format!("return await {script};"), backend.clone()).await;
+        assert_eq!(result(outcome)["status"], "done");
+        calls.push(backend.requests().remove(0));
+    }
+    assert_eq!(calls[0].tier, None);
+    assert_eq!(calls[0].model.as_deref(), Some("m-1"));
+    assert_eq!(calls[0].provider.as_deref(), Some("p"));
+    assert_eq!(json!(calls[0].effort), "high");
+    // A turn on another route is another turn, and the same route is found again.
+    assert_ne!(calls[0].call_id, calls[1].call_id);
+    assert_eq!(calls[0].call_id, calls[2].call_id);
+    assert_eq!(calls[3].tier.as_deref(), Some("strong"));
 }
 
 #[tokio::test(start_paused = true)]

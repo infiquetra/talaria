@@ -3,8 +3,8 @@
 use crate::{
     swarm_story::{self as story, Story, shutdown},
     swarm_view::{
-        Seat, TAB, answered, budget_gone, notice, one_piece, pretty_eq, resolved, stuck, text,
-        themed,
+        Seat, TAB, answered, budget_gone, notice, one_piece, pretty_eq, resolved, show, stuck,
+        text, themed,
     },
 };
 use crossterm::event::KeyCode::{Char, Down, End, Enter, Esc, F, Home, Left, PageDown, Right, Up};
@@ -54,7 +54,7 @@ fn bird(n: usize) -> String {
 
 /// A swarm with a member for each of its pieces, at work: a third is done, two were cut short or
 /// failed, and one needs a person.
-fn crowd(members: usize) -> Story {
+pub fn crowd(members: usize) -> Story {
     let charter = story::charter(
         "Check every part of the parser against its specification.",
         &["Every part has a verdict."],
@@ -170,20 +170,24 @@ fn a_run_opens_on_the_comb_and_tab_goes_round() {
     let mut seat = see(&told, "@dunlin timer lost", 120, 40);
     seat.focus("wait");
     let mut shown = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         let rows = seat.text();
         shown.push((seat.state.swarm.tab().unwrap(), rows.contains("[Swarm]")));
         seat.press(TAB);
         assert_eq!(seat.focused(), "wait");
     }
     let tabs: Vec<_> = shown.iter().map(|(tab, _)| *tab).collect();
-    assert_eq!(tabs, [Tab::Swarm, Tab::Map, Tab::Agents, Tab::Swarm]);
+    assert_eq!(
+        tabs,
+        [Tab::Swarm, Tab::Map, Tab::Team, Tab::Board, Tab::Swarm]
+    );
     assert!(shown[0].1 && !shown[1].1, "{shown:?}");
 
     // Someone who selects another agent in the list finds its piece here.
     let mut seat = see(&told, "@dunlin timer lost", 120, 40);
     seat.focus("wait");
-    seat.keys(&[TAB, TAB, Down, TAB]);
+    show(&mut seat, Tab::Agents);
+    seat.keys(&[Down, TAB]);
     assert_eq!(seat.state.swarm.tab(), Some(Tab::Swarm));
     assert_ne!(seat.focused(), "wait");
     // A page belongs to the tab it was opened on.
@@ -198,8 +202,8 @@ fn a_run_opens_on_the_comb_and_tab_goes_round() {
 fn the_map_opens_the_fold_that_hides_the_piece_in_focus() {
     let mut seat = Seat::open(&shutdown(), "finished", 120, 40);
     seat.focus("hang");
-    seat.keys(&[Char(' '), TAB, TAB]);
-    assert_eq!(seat.state.swarm.tab(), Some(Tab::Swarm));
+    seat.press(Char(' '));
+    show(&mut seat, Tab::Swarm);
     // A fold hides nothing here.
     seat.focus("proof");
     seat.press(TAB);
@@ -308,7 +312,11 @@ fn a_click_selects_a_cell_and_a_second_one_opens_it() {
     let at = seat.find("answered");
     seat.click(at);
     assert_eq!(seat.focused(), "goal");
-    for (name, tab) in [("Map", Tab::Map), ("Agents", Tab::Agents)] {
+    for (name, tab) in [
+        ("Map", Tab::Map),
+        ("Team", Tab::Team),
+        ("Board", Tab::Board),
+    ] {
         let mut seat = see(&told, "finished", 120, 40);
         let at = seat.find(name);
         seat.click(at);
@@ -668,7 +676,7 @@ fn a_low_terminal_shows_the_comb_and_who_needs_a_person() {
 #[test]
 fn a_refused_key_and_a_question_leave_the_line_of_who_needs_a_person() {
     for (who, told) in those_who_need_a_person() {
-        for (key, said) in [(Char('x'), "this key works"), (Char('X'), "stop run?")] {
+        for (key, said) in [(Char('f'), "The filter works"), (Char('X'), "stop run?")] {
             for (height, width) in (7..=22).flat_map(|h| [20, 68, 120].map(|w| (h, w))) {
                 let mut seat = see(&told, "now", width, height);
                 let before = seat.text();
@@ -1122,13 +1130,12 @@ fn who_needs_a_person_is_named_during_a_replay_and_a_leads_there() {
 fn r_means_what_it_is_bound_to_outside_the_comb() {
     let told = shutdown();
     let mut seat = see(&told, "coordinator #7", 120, 40);
-    seat.keys(&[TAB, Char('r')]);
-    assert!(
-        notice(&seat).contains("works in the list of agents"),
-        "{}",
-        notice(&seat)
-    );
-    seat.keys(&[TAB, Char('r')]);
+    for _ in [Tab::Map, Tab::Team, Tab::Board] {
+        seat.keys(&[TAB, Char('r')]);
+        assert_eq!(notice(&seat), "A turn of a swarm cannot be restarted.");
+    }
+    show(&mut seat, Tab::Agents);
+    seat.press(Char('r'));
     assert!(!seat.state.swarm.replays());
     // Someone who bound it to something else has that here too.
     let mine = BTreeMap::from([("workflow_pause".to_owned(), vec!["r".to_owned()])]);
@@ -1146,7 +1153,7 @@ fn r_means_what_it_is_bound_to_outside_the_comb() {
 }
 
 /// Poll the run once: everything that was written up to `what`.
-fn poll(seat: &mut Seat, told: &Story, what: &str) {
+pub fn poll(seat: &mut Seat, told: &Story, what: &str) {
     let (lines, records, now_ms) = told.at(what);
     let known = seat.state.progress.last_seq;
     let fresh = records.iter().filter(|line| line.seq > known).cloned();

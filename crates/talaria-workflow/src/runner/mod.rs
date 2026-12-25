@@ -5,6 +5,7 @@ pub mod control;
 pub mod evidence;
 pub mod execute;
 pub(crate) mod files;
+mod joined_work;
 pub(crate) mod leftover;
 #[cfg(feature = "mock")]
 pub mod mock_support;
@@ -23,11 +24,12 @@ pub use execute::{
 };
 #[cfg(feature = "mock")]
 pub use execute::{run_new_with_services, run_resume_with_services};
+pub use joined_work::{JoinedWork, NotInIt, WorkCheck};
 pub use leftover::CallEnding;
 pub use resolver::FilesystemResolver;
 pub use runs::{
     FindError, RunAttention, RunStatus, RunSummary, discover_runs, discover_runs_since, find_run,
-    run_attention, runs_dir, workflows_dir,
+    run_attention, runs_dir, runs_dir_flag, workflows_dir,
 };
 pub use services::{ConfigSource, RestConfigSource, RunnerServices};
 

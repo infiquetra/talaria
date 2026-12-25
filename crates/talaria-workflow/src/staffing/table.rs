@@ -139,6 +139,10 @@ max_in_flight = 5               # 1..=64; default 5
 # tokens = 2000000                # > 0
 "#;
     pub fn parse(source: &str) -> Result<Self, StaffingError> {
+        Self::parse_part(source, true)
+    }
+    /// Without `tiers`, neither the tiers nor the default tier are read or judged.
+    fn parse_part(source: &str, tiers: bool) -> Result<Self, StaffingError> {
         let value: toml::Value = toml::from_str(source).map_err(|e: toml::de::Error| {
             let pos = e.span().map_or(0, |s| s.start).min(source.len());
             let before = &source[..pos];
@@ -184,7 +188,7 @@ max_in_flight = 5               # 1..=64; default 5
                 money_usd: None,
             },
         };
-        if let Some(v) = root.get("tiers") {
+        if let Some(v) = root.get("tiers").filter(|_| tiers) {
             let tiers = v
                 .as_table()
                 .ok_or_else(|| invalid("tiers", "must be a table"))?;
@@ -230,7 +234,7 @@ max_in_flight = 5               # 1..=64; default 5
                 );
             }
         }
-        if let Some(v) = root.get("defaults") {
+        if let Some(v) = root.get("defaults").filter(|_| tiers) {
             let map = object(v, "defaults", &["tier"])?;
             table.default_tier = optional_string(map, "tier", "defaults")?;
             if let Some(t) = &table.default_tier
@@ -297,15 +301,20 @@ max_in_flight = 5               # 1..=64; default 5
         Ok(table)
     }
     pub fn load(path: &Path) -> Result<Self, StaffingError> {
-        Self::read(path, false)
+        Self::read(path, false, true)
+    }
+    /// The limits and budgets alone, for a run that names every route itself. A tier that is
+    /// edited or broken must not stop it.
+    pub(crate) fn load_limits(path: &Path, required: bool) -> Result<Self, StaffingError> {
+        Self::read(path, required, false)
     }
     /// An explicit --staffing path must still exist when the detached child starts.
     pub(crate) fn load_override(path: &Path) -> Result<Self, StaffingError> {
-        Self::read(path, true)
+        Self::read(path, true, true)
     }
-    fn read(path: &Path, required: bool) -> Result<Self, StaffingError> {
+    fn read(path: &Path, required: bool, tiers: bool) -> Result<Self, StaffingError> {
         match std::fs::read_to_string(path) {
-            Ok(s) => Self::parse(&s).map_err(|e| match e {
+            Ok(s) => Self::parse_part(&s, tiers).map_err(|e| match e {
                 StaffingError::Toml {
                     line,
                     column,

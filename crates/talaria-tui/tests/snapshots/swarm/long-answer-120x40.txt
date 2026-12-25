@@ -2,7 +2,7 @@
 │ approvals-twice                 │ Pieces  3/3 done                        │ Tokens  344.8k of 2.0M                   │
 │ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━────────────────────────────────   │
 │ Took 4m40s                      │ nothing left to do                      │ $0.54 of $5.00 · 3 unpriced              │
-│[Swarm] Map  Agents                                                                        Round ◂ Start 1 2 3 [End] ▸│
+│[Swarm] Map  Team  Board                                                                   Round ◂ Start 1 2 3 [End] ▸│
 │Coordinator  All three pieces are in and agree; I verified the cited lines myself. No rival path survives, so I synth…│
 │┌─ Goal ─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐│
 ││ ✓ answered                                                                                                         ││

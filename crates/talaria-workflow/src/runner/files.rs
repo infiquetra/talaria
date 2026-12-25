@@ -74,7 +74,7 @@ pub(crate) struct FailureView {
     pub name: String,
     pub message: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct OutcomeFile {
     pub v: u32,
     pub outcome: String,
@@ -104,6 +104,10 @@ pub(crate) struct OutcomeFile {
     /// journal notes it: the session, its working folder and what was done about it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untracked_work: Vec<String>,
+    /// What became of the work of an approved Hyper run's assignments. `None` when there was
+    /// nothing to join and nothing to say about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_work: Option<super::joined_work::JoinedWork>,
 }
 /// An agent that needs a reader's attention, and why.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,15 +194,8 @@ mod tests {
         let result = OutcomeFile {
             v: 1,
             outcome: "completed".into(),
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
             result: Some(Value::Null),
-            error: None,
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         };
         let bytes = serde_json::to_vec(&result).unwrap();
         let loaded: OutcomeFile = serde_json::from_slice(&bytes).unwrap();

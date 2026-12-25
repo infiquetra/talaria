@@ -237,8 +237,12 @@ fn identity(request: &AgentRequest) -> String {
 /// turns had ended when it started. The words of its brief are left out: a version of Talaria
 /// that words briefs differently must still find every turn that an earlier one paid for.
 pub(crate) fn turn_id(request: &AgentRequest, ended: u32) -> CallId {
-    let turn = json!({"v":1,"workflow_path":request.workflow_path,"swarm":request.swarm,"ended":ended,
+    let mut turn = json!({"v":1,"workflow_path":request.workflow_path,"swarm":request.swarm,"ended":ended,
         "tier":request.tier,"toolsets":request.toolsets,"isolation":request.isolation});
+    // Only a route that is written out adds to it, so a turn on a tier keeps its identity.
+    if let Some(model) = &request.model {
+        turn["route"] = json!([model, request.provider, request.effort]);
+    }
     CallId {
         digest: hex::encode(Sha256::digest(canonical(&turn).as_bytes())),
         occurrence: 0,

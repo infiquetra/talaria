@@ -14,7 +14,7 @@ use talaria_workflow::{
 };
 
 /// The view of a run that is opened at a moment of the story.
-fn opened(told: &Story, what: &str) -> ProgressState {
+pub fn opened(told: &Story, what: &str) -> ProgressState {
     let (lines, records, at_ms) = told.at(what);
     let mut state = ProgressState::new(RunProgress::from_records(&told.manifest, records));
     state.now_ms = at_ms;
@@ -30,13 +30,13 @@ fn on_map(told: &Story, what: &str) -> ProgressState {
     state
 }
 
-fn board(state: &mut ProgressState, lines: &[talaria_workflow::swarm::board::Line]) {
+pub fn board(state: &mut ProgressState, lines: &[talaria_workflow::swarm::board::Line]) {
     let end = state.swarm.offset + lines.len() as u64;
     update(state, ProgressInput::Board(Ok((lines.to_vec(), end))));
 }
 
 /// What a poll reads between two moments of the story.
-fn follow(state: &mut ProgressState, told: &Story, from: &str, to: &str) {
+pub fn follow(state: &mut ProgressState, told: &Story, from: &str, to: &str) {
     let (from, to) = (told.moment(from), told.moment(to));
     let records = told.journal[from.journal..to.journal].to_vec();
     update(state, ProgressInput::Journal(records));
@@ -44,19 +44,33 @@ fn follow(state: &mut ProgressState, told: &Story, from: &str, to: &str) {
     update(state, ProgressInput::Clock { now_ms: to.at_ms });
 }
 
-fn press(state: &mut ProgressState, key: SwarmKey) -> Vec<ProgressEffect> {
+/// The gateway tells that the agent of a session does something.
+pub fn works(state: &mut ProgressState, session_id: String) {
+    let event = Notification::ToolStart(ToolStartPayload {
+        tool_id: "tool-1".into(),
+        name: "read".into(),
+        preview: None,
+        args: None,
+        args_text: None,
+        context: None,
+        labels: None,
+    });
+    update(state, ProgressInput::Gateway { session_id, event });
+}
+
+pub fn press(state: &mut ProgressState, key: SwarmKey) -> Vec<ProgressEffect> {
     update(state, ProgressInput::Key(ProgressKey::Swarm(key)))
 }
 
-fn focus(state: &mut ProgressState, id: &str) {
+pub fn focus(state: &mut ProgressState, id: &str) {
     press(state, SwarmKey::Focus(piece(id)));
 }
 
-fn piece(id: &str) -> Focus {
+pub fn piece(id: &str) -> Focus {
     Focus::Piece(id.into())
 }
 
-fn session(effects: &[ProgressEffect]) -> Option<&str> {
+pub fn session(effects: &[ProgressEffect]) -> Option<&str> {
     match effects {
         [ProgressEffect::OpenSession { session_id }] => Some(session_id),
         _ => None,
@@ -637,8 +651,7 @@ fn every_tab_selects_the_same_agent() {
     let told = shutdown();
     let mut state = on_map(&told, "coordinator #7");
     focus(&mut state, "force");
-    press(&mut state, SwarmKey::Tab);
-    assert_eq!(state.swarm.tab(), Some(Tab::Agents));
+    press(&mut state, SwarmKey::Show(Tab::Agents));
     let label = |state: &ProgressState| {
         let key = state.selected_agent_key().unwrap();
         state.progress.agent(key).unwrap().label.clone()
@@ -673,8 +686,8 @@ fn going_to_the_list_and_back_moves_nothing() {
     let mut state = opened(&told, "coordinator #9");
     for card in [piece("proof"), Focus::Goal] {
         press(&mut state, SwarmKey::Focus(card.clone()));
-        for _ in Tab::ALL {
-            press(&mut state, SwarmKey::Tab);
+        for tab in [Tab::Map, Tab::Team, Tab::Board, Tab::Agents, Tab::Swarm] {
+            press(&mut state, SwarmKey::Show(tab));
             assert_eq!(state.swarm.focus, card);
         }
         // Going where one is changes nothing either.
@@ -684,33 +697,19 @@ fn going_to_the_list_and_back_moves_nothing() {
 }
 
 #[test]
-fn the_list_of_agents_keeps_its_keys() {
+fn the_run_is_paused_and_stopped_from_every_tab() {
     let told = shutdown();
     let mut state = opened(&told, "coordinator #7");
     focus(&mut state, "force");
-    for key in [
-        ProgressKey::Steer,
-        ProgressKey::StopAgent,
-        ProgressKey::RestartAgent,
-        ProgressKey::CycleFilter,
-    ] {
-        state.footer = None;
-        assert_eq!(update(&mut state, ProgressInput::Key(key.clone())), []);
-        assert_eq!(
-            state.footer.as_deref(),
-            Some("this key works in the list of agents"),
-            "{key:?}"
-        );
-        assert!(state.steer_input.is_none() && state.confirmation_text().is_none());
+    for tab in [Tab::Swarm, Tab::Map, Tab::Team, Tab::Board, Tab::Agents] {
+        press(&mut state, SwarmKey::Show(tab));
+        update(&mut state, ProgressInput::Key(ProgressKey::StopRun));
+        assert!(state.confirmation_text().unwrap().starts_with("stop run?"));
+        let stopped = update(&mut state, ProgressInput::Key(ProgressKey::Confirm));
+        assert!(matches!(stopped[..], [ProgressEffect::WriteControl(..)]));
+        let paused = update(&mut state, ProgressInput::Key(ProgressKey::PauseRun));
+        assert!(matches!(paused[..], [ProgressEffect::WriteControl(..)]));
     }
-    // The run's own keys work in both.
-    update(&mut state, ProgressInput::Key(ProgressKey::StopRun));
-    assert!(state.confirmation_text().unwrap().starts_with("stop run?"));
-    let stopped = update(&mut state, ProgressInput::Key(ProgressKey::Confirm));
-    assert!(matches!(stopped[..], [ProgressEffect::WriteControl(..)]));
-    let paused = update(&mut state, ProgressInput::Key(ProgressKey::PauseRun));
-    assert!(matches!(paused[..], [ProgressEffect::WriteControl(..)]));
-    press(&mut state, SwarmKey::Show(Tab::Agents));
     update(&mut state, ProgressInput::Key(ProgressKey::StopAgent));
     let asks = state.confirmation_text().unwrap();
     assert!(asks.starts_with("stop agent @plover force?"), "{asks}");
@@ -755,7 +754,7 @@ fn a_reopened_view_shows_the_newest_round() {
 }
 
 /// A swarm that ended without an answer, and one after it.
-fn two_swarms() -> Story {
+pub fn two_swarms() -> Story {
     let mut told = Teller::open("two", charter("First.", &["It is known."], 2));
     let one = |id: &str| {
         json!([{"piece": id, "worker": "@heron", "title": "Look", "from": "goal", "needs": [],
@@ -850,17 +849,7 @@ fn someone_who_writes_to_an_agent_is_not_interrupted() {
     let working = agents.find(|agent| agent.label == "@heron hang").unwrap();
     let session_id = working.session_id.clone().unwrap();
     state.selection = NodeKey::Agent(working.key.clone());
-    let event = ToolStartPayload {
-        tool_id: "tool-1".into(),
-        name: "read".into(),
-        preview: None,
-        args: None,
-        args_text: None,
-        context: None,
-        labels: None,
-    };
-    let event = Notification::ToolStart(event);
-    update(&mut state, ProgressInput::Gateway { session_id, event });
+    works(&mut state, session_id);
     update(&mut state, ProgressInput::Key(ProgressKey::Steer));
     assert!(state.steer_input.is_some(), "{:?}", state.footer);
     board(&mut state, lines);

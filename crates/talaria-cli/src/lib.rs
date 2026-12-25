@@ -29,6 +29,7 @@ pub mod startup_config;
 pub mod update_cmd;
 pub mod usage_cmd;
 pub mod workflow;
+pub mod workflow_charter;
 pub mod workflow_check;
 pub mod workflow_join;
 pub mod workflow_lessons;

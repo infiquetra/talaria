@@ -10,6 +10,7 @@ use std::{
 use clap::{Args, ColorChoice, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
+use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
     runner::{
@@ -17,6 +18,7 @@ use talaria_workflow::{
         control::{GateChange, GateError, request_pause, request_unpause},
         execute,
         runs::GateState,
+        runs_dir_flag,
     },
     schedule::BudgetKind,
     tokens::tokens_text,
@@ -253,6 +255,9 @@ pub struct RunArgs {
     /// SHA-256 of the reviewed .plan.json file, required when launching a Hyper plan.
     #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file"])]
     pub plan_revision: Option<String>,
+    /// SHA-256 of the reviewed .charter.json file, required when starting a swarm from one.
+    #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file", "budget_tokens", "from_node", "plan_revision"])]
+    pub charter_revision: Option<String>,
     /// Run this Hyper assignment and all assignments that depend on it.
     #[arg(long, value_name = "ID", value_parser = required_text, requires = "prior_run", conflicts_with = "foreground_child")]
     pub from_node: Option<String>,
@@ -260,7 +265,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "RUN-ID", value_parser = required_text, requires = "from_node", conflicts_with = "foreground_child")]
     pub prior_run: Option<String>,
     /// A script file, the name of a workflow in the workflows folder, or a reviewed
-    /// .plan.json file.
+    /// .plan.json or .charter.json file.
     #[arg(value_name="SCRIPT",value_parser=required_path,required_unless_present="foreground_child",conflicts_with="foreground_child")]
     pub script: Option<PathBuf>,
     /// Start the run in the background and return once it has started.
@@ -840,7 +845,7 @@ impl Renderer {
                 choices,
                 saved_branch,
             } => {
-                let runs_dir = custom_runs_dir_flag(self.dir.as_deref().and_then(Path::parent));
+                let runs_dir = runs_dir_flag(self.dir.as_deref().and_then(Path::parent));
                 let answer = format!(
                     "talaria workflow resolve {}{runs_dir} --key {} --attempt {attempt} --episode {episode} --resolution",
                     safe(run_id),
@@ -939,10 +944,14 @@ impl Renderer {
             guardrail_halts: &'a [runner::runs::GuardrailHalt],
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             recovered_reports: &'a [runner::runs::ReportLink],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            joined_work: Option<&'a runner::JoinedWork>,
         }
+        let joined_work = self.dir.as_deref().and_then(runner::JoinedWork::of_run);
         let evidence = Evidence {
             guardrail_halts: &run_attention.guardrail_halts,
             recovered_reports: &run_attention.recovered_reports,
+            joined_work: joined_work.as_ref(),
         };
         let saved = self
             .dir
@@ -956,9 +965,14 @@ impl Renderer {
         let untracked_work = &saved["untracked_work"];
         let leftover_edits = &saved["leftover_edits"];
         let attention = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             agent_attention_text(failed_agents, cut_short_agents),
             leftovers_text(untracked_work, leftover_edits),
+            joined_work
+                .iter()
+                .flat_map(|work| work.lines())
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
             evidence
                 .recovered_reports
                 .iter()
@@ -1337,7 +1351,7 @@ fn closing_line(
         money,
         script_sentence(attention),
         attention_sentence(attention),
-        custom_runs_dir_flag(runs_dir),
+        runs_dir_flag(runs_dir),
         safe(run_id)
     )
 }
@@ -1364,7 +1378,7 @@ fn how_to_go_on(
     }
     let mut text = format!(
         "To go on: talaria workflow resume{} {} {options}. N is for the whole run, and finished agents are not paid for again.\n",
-        custom_runs_dir_flag(dir.and_then(|dir| dir.parent())),
+        runs_dir_flag(dir.and_then(|dir| dir.parent())),
         safe(run_id)
     );
     let board = dir.map(|dir| dir.join(talaria_workflow::swarm::board::FILE));
@@ -1504,27 +1518,6 @@ fn build_stamp() -> talaria_workflow::journal::BuildStamp {
     talaria_workflow::journal::BuildStamp {
         talaria_commit: env!("TALARIA_BUILD_COMMIT").into(),
         talaria_tree: env!("TALARIA_BUILD_TREE").into(),
-    }
-}
-/// ` --runs-dir <path>` when `runs_dir` is not the default runs folder, else nothing.
-fn custom_runs_dir_flag(runs_dir: Option<&std::path::Path>) -> String {
-    let Some(used) = runs_dir.and_then(|dir| absolute(dir.to_path_buf()).ok()) else {
-        return String::new();
-    };
-    // The run's folder is reported in its resolved form, so compare resolved forms.
-    let resolved = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
-    let default = absolute(runner::runs_dir(None)).map(resolved);
-    if default.is_ok_and(|default| default == resolved(used.clone())) {
-        return String::new();
-    }
-    let text = safe(&used.to_string_lossy());
-    if text
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%".contains(c))
-    {
-        format!(" --runs-dir {text}")
-    } else {
-        format!(" --runs-dir '{}'", text.replace('\'', "'\\''"))
     }
 }
 
@@ -1717,7 +1710,7 @@ fn gate_text(change: &GateChange, flag: &str) -> String {
 /// comes from where the run's folder is, which is not the configured runs directory when the
 /// run was named by a path.
 fn runs_flag_of(change: &GateChange) -> String {
-    custom_runs_dir_flag(change.run_dir.parent())
+    runs_dir_flag(change.run_dir.parent())
 }
 fn gate_json(change: &GateChange) -> Value {
     json!({
@@ -1756,7 +1749,7 @@ fn restart_command(args: RestartArgs) -> u8 {
         Ok(report) => report,
         Err(e) => return agent_error(e),
     };
-    let flag = custom_runs_dir_flag(absolute(runs).ok().as_deref());
+    let flag = runs_dir_flag(absolute(runs).ok().as_deref());
     let next = format!("talaria workflow resume{flag} {}", safe(&report.run_id));
     if args.json {
         let line = json!({
@@ -1879,6 +1872,7 @@ pub async fn launch_second_opinion(
         let req = RunRequest {
             script: "review-branch.js".into(),
             approved_plan: None,
+            approved_charter: None,
             args: json!({"base": base, "head": head}),
             profile,
             session_model: None,
@@ -1966,6 +1960,27 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
         Ok(path) => path,
         Err((message, code)) => return fail(message, code),
     };
+    let charter = if is_charter_path(&script) {
+        let revision = args.charter_revision.as_deref();
+        match crate::workflow_charter::approved(&script, revision, args.staffing.as_deref()) {
+            Ok(charter) => Some(Box::new(charter)),
+            Err(problems) => {
+                for problem in problems {
+                    fail(problem, 2);
+                }
+                return 2;
+            }
+        }
+    } else if args.charter_revision.is_some() {
+        return fail("--charter-revision requires a .charter.json file", 2);
+    } else {
+        None
+    };
+    // A charter holds the run's token budget.
+    let budget_tokens = charter
+        .as_ref()
+        .map(|charter| charter.tokens)
+        .or(args.budget_tokens);
     let mut extra = Vec::new();
     // The detached child starts a fresh CLI and reads the same default remote.
     if local {
@@ -1981,7 +1996,7 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
             extra.push(value.to_string_lossy().into_owned());
         }
     }
-    if let Some(tokens) = args.budget_tokens {
+    if let Some(tokens) = budget_tokens {
         extra.extend(["--budget-tokens".into(), tokens.to_string()]);
     }
     if let Some(usd) = args.budget_usd {
@@ -2022,13 +2037,14 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
         } else {
             None
         },
+        approved_charter: charter,
         script,
         args: input,
         profile: args.profile,
         session_model: args.session_model.zip(args.session_provider),
         staffing: args.staffing,
         cwd,
-        budget_tokens: args.budget_tokens,
+        budget_tokens,
         budget_usd: args.budget_usd,
         on_unknown: if args.on_unknown == "fail" {
             OnUnknown::Fail

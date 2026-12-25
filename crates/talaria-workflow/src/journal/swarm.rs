@@ -681,6 +681,7 @@ mod tests {
         let resumed = |script: &str| Record::RunResumed {
             script_sha256: script.into(),
             resume_count: 1,
+            budget_tokens: None,
         };
         let failed = Record::RunFinished {
             outcome: RunOutcomeKind::Failed,

@@ -44,6 +44,24 @@ others would run into the line of another piece, or do not all fit, the map show
 
 **Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
 
+### A charter file is a script with one swarm, and names every route
+
+**Decision.** A `.charter.json` becomes a script with one `swarm()` call that holds the whole charter. The run stores
+and hashes it as any script. The file takes no tier: the check prints the route to write instead. A run from a
+charter reads the limits and the money budget of `staffing.toml` and none of its tiers.
+
+**Rationale.** The engine, the journal and the board need nothing new, and what was approved cannot differ from what
+runs. Filling a tier in at the start would run something that nobody saw. A tier that is edited or names a wrong
+route must not stop a run that uses none.
+
+**A larger token budget on a resume is allowed.** The number that a person types is the approval. The resume shows it
+beside the approved one, `run_resumed` records it, and the charter's revision stays. Refusing it would make paid work
+a dead end.
+
+**Rejected.** Reading the file again on a resume: a run that goes on for days would depend on a file that people edit.
+
+**Revisit when.** A charter can be raised while its swarm runs, step 8 of [Swarms](../explorations/blackboard-swarms.md).
+
 ### Live checks can run against stock Hermes with a scripted model
 
 **Decision.** [`tools/hermes-lab`](../../tools/hermes-lab/README.md) starts stock Hermes at a release tag in
@@ -59,6 +77,52 @@ a live test that would have turned a confirmation off in the operator's profile.
 that name proves nothing about them. A patched or mocked gateway: the point is what Hermes really does.
 
 **Revisit when.** The live checks need an answer that a rule cannot work out from the conversation.
+
+### An approved Hyper run joins its own work
+
+**Decision.** When the last assignment of an approved plan is done, the runner joins the assignments' commits
+with the code of `workflow join` and runs the plan's `check` on the result. The command is part of the plan and
+goes into the script's `meta.check`, so the approved revision and the hash of the stored script cover it. A run
+that had completed becomes `completed_with_failures`, exit code 5, when the check fails or work is missing from
+the branch. A run that failed or ran out of budget joins too and keeps its outcome. A run that was stopped does
+not. Reused answers of an older run are not joined: their work is named with its branch.
+
+**Rationale.** A plan with five assignments left five branches and a second command to know. Nobody is there to
+ask when a detached run ends, so the command is approved with the plan, and the approval says so in the same
+words everywhere. Enter does not approve a command that the window cannot show whole.
+
+**Rejected.** Reading the command from `manifest.args`: the stored script has a hash that is checked, the
+arguments have none. An outcome of its own for a failed check: scripts and older versions know the present
+names, and exit code 5 already means "look at it". Marking the assignments as failed: they did their work, and
+a restart would pay for it again. A time limit for the check: Talaria cannot know how long tests take, and a
+stop ends it.
+
+**Costs.** Older versions refuse a plan with a `check`, and cannot read a journal with the new `work_join` event.
+
+**Revisit when.** A failed check should find the work that breaks it. The place is marked in
+`runner/joined_work.rs`.
+
+### The team of a swarm takes the place of the list of agents
+
+**Decision.** A run with a swarm has the tabs Swarm, Map, Team and Board. The list of agents, which every other run
+shows, is a fifth tab only when it has something the others do not: an agent outside the swarm, an agent with subagents,
+or a board that cannot be read. Steer, stop and open work on the agent of what is selected, on every tab. The filter of
+the board takes its value from the selected line: its member, its piece, its kind, and then none. The rows are pure and
+live in [`swarm_view/team.rs`](../../crates/talaria-workflow/src/progress/swarm_view/team.rs) and
+[`swarm_view/lines.rs`](../../crates/talaria-workflow/src/progress/swarm_view/lines.rs).
+
+**Rationale.** The list has a row for each turn, so a coordinator with twelve turns fills it and no row says what a
+member used in all. Each name in the row of tabs also takes room from the rounds beside it. A filter that starts from a
+line needs one key that was there already, no field to type in and no names to remember.
+
+**Consequence.** In a run that is only a swarm, an earlier turn of the coordinator is reached by looking back with `[`,
+and the filter by state is gone. A turn of a swarm could never be restarted. What a member had, used and gave to others
+is in the inspector beside the team, and beside the honeycomb only one line for a member with several pieces.
+
+**Rejected.** Five tabs always. A key for each kind of filter. A chat of all sessions in one list: each member has a
+session of its own, and the board says who said what to whom.
+
+**Revisit when.** A swarm runs checks and hands over routes, which need tabs or columns of their own.
 
 ### The Hermes contract is generated without builders
 

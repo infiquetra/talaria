@@ -18,6 +18,9 @@ pub use shared_files::SharedFile;
 pub struct HivecodePlan {
     pub name: String,
     pub description: String,
+    /// The shell command that runs on the joined work after the last assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
     pub nodes: Vec<PlanNode>,
 }
 
@@ -62,14 +65,76 @@ pub fn read(path: &Path) -> Result<(HivecodePlan, String), String> {
     Ok((document.plan, revision(text.as_bytes())))
 }
 
-fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && !s.starts_with('.')
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+/// Whether `check` is one line that can be shown as it is.
+fn one_command(check: &str) -> bool {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    !check.is_empty() && check.trim() == check && !check.contains(breaks)
+}
+
+/// `command` for a person to read. Everything beside plain ASCII stands as its code, so no
+/// invisible character, change of direction or look-alike letter can make it seem another one.
+pub fn shown_command(command: &str) -> String {
+    let show = |c: char| match c {
+        ' '..='~' => c.to_string(),
+        _ => format!("‹U+{:04X}›", u32::from(c)),
+    };
+    command.chars().map(show).collect()
+}
+
+/// What a person who approves a plan has to know of its check.
+pub struct CheckNotice {
+    pub before: &'static str,
+    /// As [`shown_command`] writes it.
+    pub command: Option<String>,
+    pub after: &'static str,
+}
+impl CheckNotice {
+    pub fn lines(&self) -> Vec<String> {
+        let command = self.command.iter().map(|command| format!("  {command}"));
+        let after = (!self.after.is_empty()).then(|| self.after.to_owned());
+        [self.before.to_owned()]
+            .into_iter()
+            .chain(command)
+            .chain(after)
+            .collect()
+    }
+}
+
+impl PlanNode {
+    /// Whether its agent works in a worktree of its own, and so can leave commits.
+    pub(crate) fn has_worktree(&self) -> bool {
+        self.toolsets.iter().any(|s| s == "terminal" || s == "file")
+    }
+}
+
 impl HivecodePlan {
+    /// The words about the check, the same wherever a plan is approved. The `brief` ones are for a
+    /// screen with little room.
+    pub fn check_notice(&self, brief: bool) -> CheckNotice {
+        let command = self.check.as_deref().map(shown_command);
+        let (before, after) = match (&command, brief) {
+            (Some(_), false) => (
+                "After the last assignment, this command runs on the joined work, at the top of the repository, as you, on this computer:",
+                "It runs code the agents wrote, and nobody asks again.",
+            ),
+            (Some(_), true) => ("Then this runs, as you, on the agents' code:", ""),
+            (None, false) => ("No check: the work is joined, and nothing tests it.", ""),
+            (None, true) => ("No check: nothing tests the joined work.", ""),
+        };
+        CheckNotice {
+            before,
+            command,
+            after,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.execution_order().map(|_| ())
     }
@@ -77,6 +142,16 @@ impl HivecodePlan {
     fn execution_order(&self) -> Result<Vec<usize>, String> {
         if !identifier(&self.name) || self.description.trim().is_empty() {
             return Err("give the workflow a script name and a description".into());
+        }
+        if self
+            .check
+            .as_deref()
+            .is_some_and(|check| !one_command(check))
+        {
+            return Err(
+                "the check must be one line without control characters or spaces around it; leave it out when there is none"
+                    .into(),
+            );
         }
         if self.nodes.is_empty() || self.nodes.len() > 1000 {
             return Err("a plan must contain 1 to 1000 assignments".into());
@@ -190,7 +265,10 @@ impl HivecodePlan {
             .iter()
             .map(|n| json!({"title":n.title, "model":n.model}))
             .collect();
-        let meta = json!({"name": self.name, "description":self.description, "phases": phases});
+        let mut meta = json!({"name": self.name, "description":self.description, "phases": phases});
+        if let Some(check) = &self.check {
+            meta["check"] = json!(check);
+        }
         let mut script = format!("export const meta = {meta};\n");
         // Keep the approved inputs inside the same hashed source as the runner calls. The
         // manifest's copy is for display and cannot change the inputs on detach or resume.
@@ -209,7 +287,7 @@ impl HivecodePlan {
                 continue;
             }
             let mut options = json!({"label":node.title,"phase":node.title,"model":node.model,"provider":node.provider,"effort":node.effort,"toolsets":node.toolsets});
-            if node.toolsets.iter().any(|s| s == "terminal" || s == "file") {
+            if node.has_worktree() {
                 options["isolation"] = json!("worktree");
             }
             // Rust emits only literal data and indices. The existing roster preflight

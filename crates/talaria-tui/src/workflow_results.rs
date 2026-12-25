@@ -261,7 +261,7 @@ fn card_fit(inner: Rect, results: &WorkflowResults) -> CardFit {
 /// `None` when the value cannot be shown that way: it holds something the screen does not
 /// draw as it is (a control character, a character with no width, or anything the
 /// sanitizer changes), it starts or ends with a space, or it does not fit.
-fn exact_rows(value: &str, width: usize) -> Option<Vec<String>> {
+pub(crate) fn exact_rows(value: &str, width: usize) -> Option<Vec<String>> {
     let blank = |piece: &str| piece.chars().all(char::is_whitespace);
     let pieces: Vec<&str> = value.graphemes(true).collect();
     let (first, last) = (pieces.first()?, pieces.last()?);
@@ -869,6 +869,21 @@ impl ResultsView {
         if area.height == 0 {
             return;
         }
+        // The list keeps half of the rows.
+        let wide = usize::from(area.width);
+        let mut joined: Vec<String> = results.joined.iter().flat_map(|l| wrap(l, wide)).collect();
+        let most = usize::from(area.height / 2);
+        if joined.len() > most {
+            let left = joined.len() - most.saturating_sub(1);
+            joined.truncate(most.saturating_sub(1));
+            let more = format!("\u{2026} {left} more rows; outcome.json of the run has all of it");
+            joined.extend((most > 0).then_some(more));
+        }
+        for (y, row) in joined.iter().enumerate() {
+            put(area, y as u16, row, theme.normal, buf);
+        }
+        let above = joined.len() as u16;
+        let area = Rect::new(area.x, area.y + above, area.width, area.height - above);
         if results.rows.is_empty() {
             let text = if results.loaded {
                 "This run has no agent worktrees."

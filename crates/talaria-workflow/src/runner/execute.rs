@@ -32,7 +32,10 @@ use crate::{
         check_script_routes, check_tiers, estimate_run_cost, script_routes, staffing_drift,
         uses_name,
     },
-    swarm::SwarmOutcome,
+    swarm::{
+        SwarmOutcome,
+        charter::{self, file::CharterFile},
+    },
     tokens::Reading,
     worktree::GitWorktrees,
 };
@@ -41,6 +44,7 @@ pub use super::services::RunnerServices;
 use super::{
     control::{self, PausingGate},
     files::{self, AgentNote, FailureView, LaunchFile, OutcomeFile, RunnerFile},
+    joined_work::{self, JoinedWork, KEPT_FROM},
     resolver::FilesystemResolver,
     runs::{self, Fold, LockProbe},
     services,
@@ -55,6 +59,8 @@ pub struct RunRequest {
     pub script: PathBuf,
     /// The in-memory draft whose exact bytes the operator approved before launch.
     pub approved_plan: Option<Box<crate::hivecode_plan::HivecodePlan>>,
+    /// The swarm charter whose exact bytes the operator approved before launch.
+    pub approved_charter: Option<Box<CharterFile>>,
     pub args: Value,
     pub profile: String,
     /// The model and provider the calling session runs on, as `(model, provider)`; it stands in
@@ -220,6 +226,8 @@ pub struct PreparedRun {
     services: RunnerServices,
     preflight: Preflight,
     restart_keys: Vec<String>,
+    /// The token budget of a resume, when a charter had approved another number.
+    other_budget: Option<u64>,
     /// Held from the moment a new run's folder exists until its journal is open, so the run
     /// lists as starting in between. A resumed run has none.
     start_lock: Option<StartLock>,
@@ -230,12 +238,22 @@ struct Preflight {
     roster: Arc<Roster>,
     snapshot: Value,
 }
-fn staffing(path: Option<&Path>, output: &mut Output<'_>) -> Result<StaffingTable, i32> {
-    match path {
-        Some(path) => StaffingTable::load_override(path),
-        None => StaffingTable::load(&StaffingTable::default_path(
+/// The staffing table. A run from a charter gets its limits and no tier.
+fn staffing(
+    path: Option<&Path>,
+    charter: bool,
+    output: &mut Output<'_>,
+) -> Result<StaffingTable, i32> {
+    let default = || {
+        StaffingTable::default_path(
             &crate::staffing::talaria_home().unwrap_or_else(runs::configuration_dir),
-        )),
+        )
+    };
+    match (path, charter) {
+        (Some(path), true) => StaffingTable::load_limits(path, true),
+        (None, true) => StaffingTable::load_limits(&default(), false),
+        (Some(path), false) => StaffingTable::load_override(path),
+        (None, false) => StaffingTable::load(&default()),
     }
     .map_err(|e| {
         output.diagnostic(e.to_string());
@@ -244,11 +262,11 @@ fn staffing(path: Option<&Path>, output: &mut Output<'_>) -> Result<StaffingTabl
 }
 async fn preflight(
     table: StaffingTable,
-    tokens: Option<u64>,
-    usd: Option<f64>,
+    (tokens, usd): (Option<u64>, Option<f64>),
     profile: &str,
     session_model: Option<&(String, String)>,
     services: &RunnerServices,
+    roles: Option<&[AgentRequest]>,
     output: &mut Output<'_>,
 ) -> Result<Preflight, i32> {
     let budget = RunBudget::resolve(tokens, usd, &table);
@@ -260,9 +278,23 @@ async fn preflight(
         1
     })?;
     let roster = session_roster(roster, session_model);
-    let check = check_tiers(&table, &roster, &budget, services.clock.now());
+    // What a charter's roles run on takes the place of the tiers. A route that cannot be used is
+    // reported for the swarm later, by the name of the role.
+    let priced = roles.map(|roles| charter::priced(roles, &table));
+    let mut check = check_tiers(
+        priced.as_ref().unwrap_or(&table),
+        &roster,
+        &budget,
+        services.clock.now(),
+    );
+    if roles.is_some() {
+        check.problems.clear();
+    }
     for warning in check.warnings {
-        output.diagnostic(warning);
+        output.diagnostic(match roles {
+            Some(_) => warning.replacen("tier ", "role ", 1),
+            None => warning,
+        });
     }
     let refused = !check.problems.is_empty();
     for problem in check.problems {
@@ -271,9 +303,14 @@ async fn preflight(
     if refused {
         return Err(2);
     }
+    let estimate =
+        estimate_run_cost(priced.as_ref().unwrap_or(&table), &roster, budget.tokens).to_string();
     output.diagnostic(format!(
         "Estimated cost: {}",
-        estimate_run_cost(&table, &roster, budget.tokens)
+        match roles {
+            Some(_) => estimate.replace("unpriced tiers", "unpriced roles"),
+            None => estimate,
+        }
     ));
     warn_harmful_settings(services, profile, output).await;
     let snapshot = roster.snapshot_with(&table, &budget);
@@ -362,6 +399,15 @@ fn request_script(
     args: &mut Option<Value>,
     output: &mut Output<'_>,
 ) -> Result<(String, ParsedScript), i32> {
+    if let Some(charter) = &req.approved_charter {
+        *args = None;
+        let source = charter.script();
+        let parsed = engine::parse_script(&source).map_err(|e| {
+            output.diagnostic(e.to_string());
+            2
+        })?;
+        return Ok((source, parsed));
+    }
     let Some(plan) = &req.approved_plan else {
         if from.is_some() {
             output.diagnostic("--from-node requires an approved Hyper plan");
@@ -384,13 +430,30 @@ fn request_script(
     let mut inputs = plan.arguments();
     if !reused.is_empty() {
         inputs["hivecode_reused"] = json!(reused);
+        inputs[KEPT_FROM] = json!(made_in(req, from, reused.keys()));
     }
     *args = Some(inputs);
-    let parsed = engine::parse_script(&source).map_err(|e| {
+    let parsed = engine::parse_plan_script(&source).map_err(|e| {
         output.diagnostic(e.to_string());
         2
     })?;
     Ok((source, parsed))
+}
+
+/// The run that made the work of each kept assignment. The prior run can have kept some itself.
+fn made_in<'a>(
+    req: &RunRequest,
+    from: Option<FromNode<'_>>,
+    kept: impl Iterator<Item = &'a String>,
+) -> BTreeMap<String, Value> {
+    let prior_run = from.map_or("", |from| from.prior_run);
+    let prior = req.runs_dir.join(prior_run).join("manifest.json");
+    let prior = files::read_json::<Value>(&prior).unwrap_or_default();
+    let origin = |id: &String| match &prior["args"][KEPT_FROM][id.as_str()] {
+        Value::String(run) => json!(run),
+        _ => json!(prior_run),
+    };
+    kept.map(|id| (id.clone(), origin(id))).collect()
 }
 
 fn stored_script(
@@ -406,7 +469,7 @@ fn stored_script(
         ));
         return Err(2);
     }
-    let result = read_script(&path, output)?;
+    let mut result = read_script(&path, output)?;
     if is_second_opinion(dir)
         && (crate::builtins::get("review-branch").is_none_or(|b| b.source != result.0)
             || crate::journal::sha(result.0.as_bytes()) != hash)
@@ -414,14 +477,32 @@ fn stored_script(
         output.diagnostic("the stored /second-opinion script changed after approval");
         return Err(2);
     }
-    if dir.manifest().approval_policy["hivecode_plan"] == true
-        && crate::hivecode_plan::revision(result.0.as_bytes())
+    if dir.manifest().approval_policy["hivecode_plan"] == true {
+        if crate::hivecode_plan::revision(result.0.as_bytes())
             != dir.manifest().workflow.script_sha256
+        {
+            output.diagnostic("the stored Hyper plan script changed after approval");
+            return Err(2);
+        }
+        // Only here is the check known to be the approved one.
+        result.1 = engine::parse_plan_script(&result.0).map_err(|e| {
+            output.diagnostic(e.to_string());
+            2
+        })?;
+    }
+    // Compared with the approved hash and not with `hash`, which the latest resume named.
+    if approved_tokens(dir).is_some()
+        && crate::journal::sha(result.0.as_bytes()) != dir.manifest().workflow.script_sha256
     {
-        output.diagnostic("the stored Hyper plan script changed after approval");
+        output.diagnostic("the stored charter script changed after approval");
         return Err(2);
     }
     Ok(result)
+}
+
+/// The token budget that was approved with a charter, if the run was started from one.
+fn approved_tokens(dir: &RunDir) -> Option<u64> {
+    dir.manifest().approval_policy["charter"]["tokens"].as_u64()
 }
 
 fn is_second_opinion(dir: &RunDir) -> bool {
@@ -505,12 +586,9 @@ async fn prepare(
         (source.to_owned(), parsed, table, Some(text))
     } else {
         let (source, parsed) = request_script(req, from, &mut args, output)?;
-        (
-            source,
-            parsed,
-            staffing(req.staffing.as_deref(), output)?,
-            None,
-        )
+        let charter = req.approved_charter.is_some();
+        let table = staffing(req.staffing.as_deref(), charter, output)?;
+        (source, parsed, table, None)
     };
     let services = match services {
         Some(services) => services,
@@ -519,13 +597,19 @@ async fn prepare(
             1
         })?,
     };
+    let roles = (req.approved_charter.as_ref()).map(|approved| approved.charter.routes());
     let preflight = preflight(
         table,
-        req.budget_tokens,
-        req.budget_usd,
+        (
+            (req.approved_charter.as_ref())
+                .map(|charter| charter.tokens)
+                .or(req.budget_tokens),
+            req.budget_usd,
+        ),
         &req.profile,
         req.session_model.as_ref(),
         &services,
+        roles.as_deref(),
         output,
     )
     .await?;
@@ -584,6 +668,10 @@ async fn prepare(
     if req.approved_plan.is_some() {
         approval_policy["hivecode_plan"] = true.into();
     }
+    if let Some(charter) = &req.approved_charter {
+        approval_policy["charter"] =
+            json!({"revision": charter.revision, "tokens": charter.tokens});
+    }
     if let Some(text) = &review_text {
         approval_policy["second_opinion"] =
             review_approval(&launch.cwd, &args, &req.profile, req.budget_tokens, text).map_err(
@@ -637,6 +725,7 @@ async fn prepare(
         services,
         preflight,
         restart_keys: Vec::new(),
+        other_budget: None,
         start_lock,
     })
 }
@@ -681,6 +770,29 @@ fn swarm_budget(preflight: &Preflight) -> engine::BudgetSnapshot {
         money_total: preflight.budget.money_usd,
         ..engine::BudgetSnapshot::default()
     }
+}
+
+/// Whether the run has started agents and none of them took a tier, so that an edited tier says
+/// nothing about them. One that named neither a tier nor a model may have had the default tier, or
+/// may get one now.
+fn calls_without_a_tier(
+    dir: &RunDir,
+    records: &[crate::journal::RecordLine],
+    table: &StaffingTable,
+) -> bool {
+    let tiers = dir.manifest().roster["tiers"].as_object();
+    let default = tiers.is_some_and(|tiers| !tiers.is_empty()) || table.default_tier.is_some();
+    let mut calls = 0;
+    for line in records {
+        let event = crate::journal::stored_engine_event(dir.path(), &line.record, line.seq);
+        if let Ok(Some(EngineEvent::AgentStarted { request, .. })) = event {
+            if request.model.is_none() && (request.tier.is_some() || default) {
+                return false;
+            }
+            calls += 1;
+        }
+    }
+    calls > 0
 }
 
 /// Why a swarm with these roles could not go on.
@@ -891,6 +1003,11 @@ async fn resume(
             output.diagnostic("resume the approved Hyper plan without a replacement script");
             return Err(2);
         }
+        let approved = approved_tokens(&dir);
+        if req.script.is_some() && approved.is_some() {
+            output.diagnostic("resume the approved charter without a replacement script");
+            return Err(2);
+        }
         let mut probe = runs::probe_lock(&path).map_err(|e| {
             output.diagnostic(format!("lock probe failed: {e}"));
             1
@@ -1034,7 +1151,7 @@ async fn resume(
             output.diagnostic(e.to_string());
             2
         })?;
-        let table = staffing(req.staffing.as_deref(), &mut output)?;
+        let table = staffing(req.staffing.as_deref(), approved.is_some(), &mut output)?;
         let services = match injected {
             Some(services) => services,
             None => services::production(req.record.as_deref(), &dir.manifest().profile).map_err(
@@ -1044,18 +1161,51 @@ async fn resume(
                 },
             )?,
         };
+        let resolver =
+            FilesystemResolver::new(launch.workflows_dir.clone(), launch.script_dir.clone())
+                .with_cwd(launch.cwd.clone());
+        // What a charter's run costs is said again, also when it was stopped before its swarm.
+        let roles = match approved {
+            None => None,
+            Some(_) => match crate::journal::last_swarm(dir.path(), &records) {
+                Ok(Some((charter, _))) => Some(charter.routes()),
+                // One that cannot be read is reported below.
+                _ => {
+                    let budget = engine::BudgetSnapshot::default();
+                    let resolver = resolver.clone();
+                    let trial = crate::script_check::try_swarms(parsed.clone(), None, budget, resolver);
+                    Some(trial.await.roles)
+                }
+            },
+        };
         let (stored_tokens, stored_usd) = stored_budget(&dir.manifest().roster);
         let preflight = preflight(
             table,
-            req.budget_tokens.or(stored_tokens),
-            req.budget_usd.or(stored_usd),
+            (
+                req.budget_tokens.or(stored_tokens),
+                req.budget_usd.or(stored_usd),
+            ),
             &dir.manifest().profile,
             Roster::session_model_in(&dir.manifest().roster).as_ref(),
             &services,
+            roles.as_deref(),
             &mut output,
         )
         .await?;
-        for drift in staffing_drift(&dir.manifest().roster, &preflight.table) {
+        // The number that a person types here is an approval of its own.
+        let other_budget = req.budget_tokens.filter(|now| approved != Some(*now));
+        let other_budget = approved.and(other_budget);
+        if let (Some(approved), Some(now)) = (approved, other_budget) {
+            output.diagnostic(format!(
+                "token budget approved with the charter: {approved}; now: {now}"
+            ));
+        }
+        let drifted = if calls_without_a_tier(&dir, &records, &preflight.table) {
+            Vec::new()
+        } else {
+            staffing_drift(&dir.manifest().roster, &preflight.table)
+        };
+        for drift in drifted {
             output.diagnostic(format!(
                 "{}: {} -> {}",
                 drift.tier, drift.before, drift.after
@@ -1066,11 +1216,6 @@ async fn resume(
         // that comes after another is checked when it opens.
         let problems = match crate::journal::last_swarm(dir.path(), &records) {
             Ok(None) => {
-                let resolver = FilesystemResolver::new(
-                    launch.workflows_dir.clone(),
-                    launch.script_dir.clone(),
-                )
-                .with_cwd(launch.cwd.clone());
                 swarm_problems(&parsed, &dir.manifest().args, &preflight, resolver).await
             }
             Ok(Some((_, true))) => Vec::new(),
@@ -1100,6 +1245,7 @@ async fn resume(
             services,
             preflight,
             restart_keys: pending_restarts.into_iter().collect(),
+            other_budget,
             start_lock: None,
         }))
     }
@@ -1317,7 +1463,8 @@ pub async fn run_child_with_options(
                 2
             })?
         } else {
-            staffing(options.staffing.as_deref(), &mut output)?
+            let charter = approved_tokens(&dir).is_some();
+            staffing(options.staffing.as_deref(), charter, &mut output)?
         };
         let services = services::production_recording(
             options.record.as_deref(),
@@ -1352,6 +1499,7 @@ pub async fn run_child_with_options(
                 snapshot,
             },
             restart_keys: Vec::new(),
+            other_budget: None,
             start_lock,
         })
     }
@@ -1520,9 +1668,10 @@ async fn execute_inner(
         services,
         preflight,
         restart_keys,
+        other_budget,
         start_lock,
     } = prepared;
-    let (journal, _, warnings) = RunJournal::open(dir, &source)
+    let (journal, _, warnings) = RunJournal::open_with_budget(dir, &source, other_budget)
         .await
         .map_err(|e| e.to_string())?;
     // The journal's writer lock is held from here on, so the run lists as running.
@@ -1608,6 +1757,7 @@ async fn execute_inner(
     let (durable_tx, durable_rx) = mpsc::unbounded_channel();
     let forward = journal.forward_events(durable_rx);
     let mut notices = journal.notices();
+    let check = parsed.meta.check.clone();
     let mut engine = engine::spawn(
         parsed,
         config,
@@ -1816,14 +1966,8 @@ async fn execute_inner(
             v: 1,
             outcome: "budget_exhausted".into(),
             result: Some(result),
-            error: None,
             reason: gate.budget_stop().or(budget_reason),
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         // The script caught the error of a swarm that a turn could not be started for. A resume
         // only shows the result of a run that completed, so this one has failed.
@@ -1835,13 +1979,7 @@ async fn execute_inner(
                 name: engine::NOT_STARTED.into(),
                 message,
             }),
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         // The script returned normally, but at least one agent failed or a swarm got stuck.
         RunOutcome::Completed { result } if stuck.is_some() || !failed_agents.is_empty() => {
@@ -1849,68 +1987,42 @@ async fn execute_inner(
                 v: 1,
                 outcome: "completed_with_failures".into(),
                 result: Some(result),
-                error: None,
                 reason: stuck.or_else(|| {
                     Some(match failed_agents.len() {
                         1 => "1 agent failed".to_owned(),
                         n => format!("{n} agents failed"),
                     })
                 }),
-                finished_at_ms: 0,
-                summary: Value::Null,
-                failed_agents: Vec::new(),
-                cut_short_agents: Vec::new(),
-                leftover_edits: Vec::new(),
-                untracked_work: Vec::new(),
+                ..OutcomeFile::default()
             }
         }
         RunOutcome::Completed { result } => OutcomeFile {
             v: 1,
             outcome: "completed".into(),
             result: Some(result),
-            error: None,
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         // The script let the budget error end it: the run ended on its budget, with no result.
         RunOutcome::Failed { error } if exhausted && error.name == "BudgetExhaustedError" => {
             OutcomeFile {
                 v: 1,
                 outcome: "budget_exhausted".into(),
-                result: None,
                 error: Some(FailureView {
                     name: error.name,
                     message: error.message,
                 }),
                 reason: gate.budget_stop().or(budget_reason),
-                finished_at_ms: 0,
-                summary: Value::Null,
-                failed_agents: Vec::new(),
-                cut_short_agents: Vec::new(),
-                leftover_edits: Vec::new(),
-                untracked_work: Vec::new(),
+                ..OutcomeFile::default()
             }
         }
         RunOutcome::Failed { error } => OutcomeFile {
             v: 1,
             outcome: "failed".into(),
-            result: None,
             error: Some(FailureView {
                 name: error.name,
                 message: error.message,
             }),
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         RunOutcome::Aborted { reason } => {
             let reason = if let Some(unsettled) = stopped {
@@ -1933,15 +2045,8 @@ async fn execute_inner(
             OutcomeFile {
                 v: 1,
                 outcome: "aborted".into(),
-                result: None,
-                error: None,
                 reason: Some(reason),
-                finished_at_ms: 0,
-                summary: Value::Null,
-                failed_agents: Vec::new(),
-                cut_short_agents: Vec::new(),
-                leftover_edits: Vec::new(),
-                untracked_work: Vec::new(),
+                ..OutcomeFile::default()
             }
         }
     };
@@ -1971,6 +2076,51 @@ async fn execute_inner(
             .await
             .map_err(|e| e.to_string())?;
         (output.out)(&RunnerEvent::Log { message });
+    }
+    if dir.manifest().approval_policy["hivecode_plan"] == true && file.outcome != "aborted" {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (say, mut said) = mpsc::unbounded_channel();
+        let run_dir = dir.path().to_owned();
+        let mut work = Box::pin(joined_work::join_work(run_dir, check, stop.clone(), say));
+        let mut ended = None;
+        while ended.is_none() || !said.is_empty() {
+            tokio::select! {
+                biased;
+                Some(said) = said.recv() => {
+                    journal.record_engine_event(&said.event).await.map_err(|e| e.to_string())?;
+                    drop(said.written);
+                    (output.out)(&RunnerEvent::Log { message: said.text });
+                }
+                result = &mut work, if ended.is_none() => ended = Some(result),
+                Some(input) = rx.recv() => {
+                    let asked = || RunControl::pending(&dir).stop.is_some();
+                    if matches!(input, Input::Signal) || matches!(input, Input::Poll) && asked() {
+                        stop.cancel();
+                    }
+                }
+            }
+        }
+        match ended.unwrap_or(Ok(None)) {
+            Ok(work) => {
+                let failure = work.as_ref().and_then(JoinedWork::failure);
+                if let Some(why) = failure
+                    && matches!(
+                        file.outcome.as_str(),
+                        "completed" | "completed_with_failures"
+                    )
+                {
+                    file.outcome = "completed_with_failures".into();
+                    let reason = file.reason.take().map(|reason| format!("{reason}; {why}"));
+                    file.reason = reason.or(Some(why));
+                }
+                file.joined_work = work;
+            }
+            Err(joined_work::Stopped) => {
+                file.outcome = "aborted".into();
+                file.reason = Some("stopped".into());
+                (file.result, file.error) = (None, None);
+            }
+        }
     }
     let kind = match file.outcome.as_str() {
         "completed" => RunOutcomeKind::Completed,
@@ -2303,7 +2453,7 @@ mod second_opinion_tests {
             problems: Vec::new(),
             run_id: None,
         };
-        assert_eq!(staffing(Some(&path), &mut output).unwrap_err(), 2);
+        assert_eq!(staffing(Some(&path), false, &mut output).unwrap_err(), 2);
         assert!(output.problems[0].contains(path.to_str().unwrap()));
     }
 
