@@ -31,6 +31,8 @@ mod git_fixture;
 
 #[path = "../../talaria-workflow/tests/support/lines.rs"]
 mod lines;
+#[path = "../../talaria-tui/tests/support/stopwatch.rs"]
+mod stopwatch;
 
 #[path = "support/lockfile_guard.rs"]
 mod lockfile_guard;

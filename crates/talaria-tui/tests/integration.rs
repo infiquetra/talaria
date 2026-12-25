@@ -14,6 +14,8 @@ mod pager_support;
 #[cfg(unix)]
 #[path = "status_support/mod.rs"]
 mod status_support;
+#[path = "support/stopwatch.rs"]
+mod stopwatch;
 mod support;
 #[path = "integration/theme_readability.rs"]
 mod theme_readability;

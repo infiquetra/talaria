@@ -307,13 +307,16 @@ fn opens_without_waiting_and_idles() {
 
     let area = Rect::new(0, 0, 160, 48);
     let mut buf = Buffer::empty(area);
-    let mut worst = Duration::ZERO;
+    let mut draws = crate::stopwatch::Samples::default();
     for _ in 0..20 {
-        let start = Instant::now();
-        talaria_tui::providers::draw_providers(&shown, 0, area, &mut buf);
-        worst = worst.max(start.elapsed());
+        draws.time(|| talaria_tui::providers::draw_providers(&shown, 0, area, &mut buf));
     }
+    let (worst, fastest) = (draws.most_work(), draws.fastest());
     assert!(worst < Duration::from_millis(50), "a draw took {worst:?}");
+    assert!(
+        fastest < Duration::from_millis(50),
+        "every draw waits: {fastest:?}"
+    );
     assert_eq!(
         next_deadline(&state),
         None,
