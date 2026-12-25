@@ -130,27 +130,86 @@ fn a_person_sees_the_routes_and_limits_with_the_revision() {
     let checked = draft.check(&[]);
     assert!(checked.status.success(), "{}", transcript(&checked));
     let told = String::from_utf8(checked.stdout).unwrap();
-    for line in [
-        "ok: footer is acceptable",
-        "goal: Find out why the footer is drawn twice.",
-        "done when: The cause is named.",
-        "coordinator: scripted-model on scripted, effort high · tools file",
-        "worker: scripted-model on scripted, effort low · tools file, terminal",
-        "limits: 100000 tokens (the last 15000 for the final answer), 60 turns, 2 agents at the same time",
-    ] {
-        assert!(told.lines().any(|seen| seen == line), "{line}\n{told}");
-    }
+    assert!(told.starts_with("ok: footer is acceptable\n"), "{told}");
     let revision = draft.revision();
-    assert!(
-        told.ends_with(&format!("Charter revision {revision}\n")),
-        "{told}"
+    let shown = format!(
+        "
+Goal         Find out why the footer is drawn twice.
+Done means   1 The cause is named.
+Coordinator  scripted-model on scripted, effort high
+             tools file
+Workers      scripted-model on scripted, effort low
+             tools file, terminal
+At once      2 agents at the same time
+Tokens       100,000 tokens
+Turns        60 turns
+Kept back    the last 15,000 tokens for the final answer (15%)
+Name         footer
+Description  the same as the goal
+
+Charter revision {revision}
+"
     );
+    assert!(told.ends_with(&shown), "{told}");
+}
+
+/// Who approves has seen everything, however long it is.
+#[test]
+fn nothing_of_a_charter_is_left_out() {
+    let mut long = charter();
+    long["goal"] = json!(format!("{}end\n\tof it", "word ".repeat(300)));
+    long["criteria"] = json!((1..=50).map(|n| format!("Number {n}.")).collect::<Vec<_>>());
+    let told = String::from_utf8(Draft::new(&long).check(&[]).stdout).unwrap();
+    let goal = format!(
+        "Goal         {}end\n                 of it\n",
+        "word ".repeat(300)
+    );
+    assert!(told.contains(&goal), "{told}");
+    assert!(told.contains("Done means    1 Number 1.\n              2 Number 2.\n"));
+    assert!(told.contains("\n             50 Number 50.\nCoordinator  "));
+}
+
+#[test]
+fn an_incomplete_charter_is_shown_with_what_is_missing() {
+    let mut half = charter();
+    half["criteria"] = json!([]);
+    half["budget"] = json!({"at_once": 2});
+    half["roles"]["worker"] = json!({"tools": ["file"]});
+    let draft = Draft::new(&half);
+    let checked = draft.check(&[]);
+    assert_eq!(checked.status.code(), Some(2), "{}", transcript(&checked));
+    let told = String::from_utf8(checked.stdout).unwrap();
+    let shown = "\
+Goal         Find out why the footer is drawn twice.
+Done means   not set
+Coordinator  scripted-model on scripted, effort high
+             tools file
+Workers      model not set, effort not set
+             tools file
+At once      2 agents at the same time
+Tokens       not set
+Turns        60 turns
+Kept back    the last 15% of the tokens for the final answer
+Name         footer
+Description  the same as the goal
+
+error (input): `criteria` must be";
+    assert!(told.starts_with(shown), "{told}");
+    assert!(told.contains("\nnot acceptable: 3 errors in "), "{told}");
+    assert!(!told.contains("Charter revision"), "{told}");
+
+    // What is no charter has only its problems.
+    half["criteria"] = json!("one");
+    draft.write(&half);
+    let told = String::from_utf8(draft.check(&[]).stdout).unwrap();
+    assert!(told.starts_with("error (input): "), "{told}");
 }
 
 #[test]
 fn text_from_a_charter_cannot_draw_on_the_terminal() {
     let mut odd = charter();
-    odd["goal"] = json!("Look.\u{1b}[2J\u{202e}\nCharter revision 0000");
+    odd["goal"] = json!("Look.\u{1b}[2J\u{202e}\nCharter revision 0000\rTokens 1");
+    odd["criteria"] = json!(["Done.\nCharter revision 1111"]);
     let draft = Draft::new(&odd);
     let told = String::from_utf8(draft.check(&[]).stdout).unwrap();
     assert!(!told.contains(['\u{1b}', '\u{202e}']), "{told:?}");
@@ -218,8 +277,8 @@ fn a_charter_that_runs_out_of_turns_shows_its_answer_so_far() {
     charter["budget"]["held_back"] = json!(0);
     let draft = Draft::new(&charter);
     let told = transcript(&draft.check(&[]));
-    let limits = "limits: 100000 tokens, 2 turns, 2 agents at the same time";
-    assert!(told.lines().any(|line| line == limits), "{told}");
+    let limits = "\nTokens       100,000 tokens\nTurns        2 turns\nKept back    nothing\n";
+    assert!(told.contains(limits), "{told}");
     let revision = draft.revision();
     let gateway = &draft.place.gateway;
     gateway.end_turn("Coordinator turn 1", Err("the model stopped answering"));

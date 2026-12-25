@@ -1,7 +1,10 @@
 //! What is fixed before a swarm starts: the goal, what done means, the roles and the limits.
-//! [`file`] reads the same from a `.charter.json`, which a person approves by its hash.
+//! [`file`] reads the same from a `.charter.json`, which a person approves by its hash, [`draft`]
+//! is such a file while somebody writes it, and [`rows`] shows both.
 
+pub mod draft;
 pub mod file;
+pub mod rows;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

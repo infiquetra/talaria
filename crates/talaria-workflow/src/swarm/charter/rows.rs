@@ -1,0 +1,216 @@
+//! A charter as a person reads it. The draft, the approval and `workflow check` all show these
+//! rows, whole, so nobody approves a setting that they were not shown.
+
+use serde_json::json;
+use talaria_core::text::grouped;
+
+use super::draft::{Draft, DraftBudget, DraftRole, DraftRoles, DraftRoute};
+
+const NOT_SET: &str = "not set";
+
+/// In the order of the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Goal,
+    DoneMeans,
+    Coordinator,
+    Workers,
+    AtOnce,
+    Tokens,
+    Turns,
+    KeptBack,
+    Name,
+    Description,
+}
+
+impl Setting {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Goal => "Goal",
+            Self::DoneMeans => "Done means",
+            Self::Coordinator => "Coordinator",
+            Self::Workers => "Workers",
+            Self::AtOnce => "At once",
+            Self::Tokens => "Tokens",
+            Self::Turns => "Turns",
+            Self::KeptBack => "Kept back",
+            Self::Name => "Name",
+            Self::Description => "Description",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub setting: Setting,
+    /// At least one. Whoever draws them breaks a long one and makes it safe for a terminal.
+    pub lines: Vec<Line>,
+    /// The charter cannot start without it.
+    pub is_missing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// The number of a criterion, or as many spaces before its further lines.
+    pub mark: String,
+    pub text: String,
+}
+
+/// Every field by its name, so that a new setting does not compile until it has its row.
+pub(super) fn of(draft: &Draft) -> Vec<Row> {
+    let Draft {
+        name,
+        description,
+        // It decides nothing.
+        session_id: _,
+        goal,
+        criteria,
+        roles: DraftRoles {
+            coordinator,
+            worker,
+        },
+        budget:
+            DraftBudget {
+                tokens,
+                at_once,
+                turns,
+                held_back,
+            },
+    } = draft;
+    let agents = match at_once {
+        1 => "1 agent at a time".to_owned(),
+        many => format!("{many} agents at the same time"),
+    };
+    let budget = tokens.map(|tokens| format!("{} tokens", grouped(tokens)));
+    let same = !goal.trim().is_empty() && description == goal;
+    let about = if same {
+        "the same as the goal"
+    } else {
+        description
+    };
+    vec![
+        written(Setting::Goal, goal),
+        done_means(criteria),
+        role(Setting::Coordinator, coordinator),
+        role(Setting::Workers, worker),
+        written(Setting::AtOnce, &agents),
+        written(Setting::Tokens, &budget.unwrap_or_default()),
+        written(Setting::Turns, &format!("{turns} turns")),
+        written(Setting::KeptBack, &kept_back(*held_back, *tokens)),
+        written(Setting::Name, name),
+        written(Setting::Description, about),
+    ]
+}
+
+/// The lines of a text, or that there is none.
+fn lines(text: &str) -> Vec<Line> {
+    let is_blank = text.trim().is_empty();
+    let line = |text: &str| Line {
+        mark: String::new(),
+        text: text.into(),
+    };
+    let text = if is_blank { NOT_SET } else { text };
+    text.lines().map(line).collect()
+}
+
+fn written(setting: Setting, text: &str) -> Row {
+    Row {
+        setting,
+        lines: lines(text),
+        is_missing: text.trim().is_empty(),
+    }
+}
+
+fn done_means(criteria: &[String]) -> Row {
+    let width = criteria.len().to_string().len();
+    let numbered = criteria.iter().enumerate().flat_map(|(at, criterion)| {
+        let mut lines = lines(criterion);
+        for (row, line) in lines.iter_mut().enumerate() {
+            line.mark = match row {
+                0 => format!("{:>width$} ", at + 1),
+                _ => " ".repeat(width + 1),
+            };
+        }
+        lines
+    });
+    Row {
+        setting: Setting::DoneMeans,
+        lines: if criteria.is_empty() {
+            lines("")
+        } else {
+            numbered.collect()
+        },
+        is_missing: criteria.is_empty() || criteria.iter().any(|text| text.trim().is_empty()),
+    }
+}
+
+/// The route, and the tools below it.
+fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole) -> Row {
+    let mut is_missing = tools.is_empty() || ladder.iter().all(Vec::is_empty);
+    let mut text = Vec::new();
+    // More than one route is refused, and shown like this until it is put right.
+    for (step, routes) in ladder.iter().enumerate() {
+        for (at, route) in routes.iter().enumerate() {
+            is_missing |= !is_whole(route);
+            let before = match (step, at) {
+                (0, 0) => "",
+                (_, 0) => "then ",
+                _ => "or ",
+            };
+            text.push(format!("{before}{}", route_text(route)));
+        }
+    }
+    if text.is_empty() {
+        text.push(route_text(&DraftRoute::default()));
+    }
+    text.push(if tools.is_empty() {
+        format!("tools {NOT_SET}")
+    } else {
+        format!("tools {}", tools.join(", "))
+    });
+    Row {
+        setting,
+        lines: text.iter().flat_map(|text| lines(text)).collect(),
+        is_missing,
+    }
+}
+
+fn is_whole(route: &DraftRoute) -> bool {
+    let is_set = |text: &str| !text.trim().is_empty();
+    is_set(&route.model) && is_set(&route.provider) && route.effort.is_some()
+}
+
+fn route_text(route: &DraftRoute) -> String {
+    let DraftRoute {
+        model,
+        provider,
+        effort,
+        // It is never looked up, and could say anything.
+        tier: _,
+    } = route;
+    let on = match (model.trim(), provider.trim()) {
+        ("", "") => format!("model {NOT_SET}"),
+        ("", _) => format!("model {NOT_SET} on {provider}"),
+        (_, "") => format!("{model}, provider {NOT_SET}"),
+        _ => format!("{model} on {provider}"),
+    };
+    let effort = effort.map(|effort| json!(effort));
+    let effort = effort.as_ref().and_then(|effort| effort.as_str());
+    format!("{on}, effort {}", effort.unwrap_or(NOT_SET))
+}
+
+/// What only the coordinator's final turn may use.
+fn kept_back(share: f64, tokens: Option<u64>) -> String {
+    if share == 0.0 {
+        return "nothing".into();
+    }
+    // 0.07 times 100 has a tail that nobody wrote.
+    let percent = (share * 1e8).round() / 1e6;
+    match tokens {
+        None => format!("the last {percent}% of the tokens for the final answer"),
+        Some(tokens) => format!(
+            "the last {} tokens for the final answer ({percent}%)",
+            grouped((tokens as f64 * share).round() as u64)
+        ),
+    }
+}

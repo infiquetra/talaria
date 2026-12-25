@@ -83,11 +83,30 @@ talaria workflow check footer.charter.json
 talaria workflow run footer.charter.json --charter-revision <revision>
 ```
 
-The check names every problem at once. Without one it prints the goal, the criteria, the route and tools of both roles,
-the limits and the revision, which is the SHA-256 of the file. Of a long text it shows the first 200 characters and how
-many are left. It does not ask the gateway, so a model that nobody offers is found when the run starts, before
-any session. With `--json` the revision is in `charter_revision`. If the file changes, the run is refused until you
-check it and approve its new revision.
+The check prints everything that you approve, in full, and then the revision, which is the SHA-256 of the file:
+
+```text
+Goal         Find out why the footer is drawn twice.
+Done means   1 The cause is named.
+             2 The code that causes it is quoted.
+Coordinator  <model> on <provider>, effort high
+             tools file
+Workers      <model> on <provider>, effort low
+             tools file, terminal
+At once      4 agents at the same time
+Tokens       2,000,000 tokens
+Turns        60 turns
+Kept back    the last 300,000 tokens for the final answer (15%)
+Name         footer
+Description  the same as the goal
+```
+
+A limit that the file leaves out is shown with its default. A charter that is not finished is shown too, with "not set"
+where something is missing. Below it the check names every problem at once, and there is no revision to approve.
+
+The check does not ask the gateway, so a model that nobody offers is found when the run starts, before any session. With
+`--json` the revision is in `charter_revision`. If the file changes, the run is refused until you check it and approve
+its new revision.
 
 The settings and their limits are those of `swarm()`, with these differences:
 

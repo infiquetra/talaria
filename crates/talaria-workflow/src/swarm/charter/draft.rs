@@ -1,0 +1,282 @@
+//! A charter while somebody writes it: the form of a `.charter.json` in which things may be
+//! missing. What it lacks is said by [`file::parse`], so the draft has no rules of its own.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    AT_ONCE, Charter, HELD_BACK, Role, Roles, Route,
+    file::{self, CharterFile, Strict},
+    rows::{self, Row},
+};
+use crate::{
+    engine::Effort,
+    staffing::StaffingTable,
+    swarm::{TURNS, shorten},
+};
+
+/// When an investigation is done, for somebody who has only said what to find out.
+const CRITERIA: [&str; 3] = [
+    "The goal has an answer, step by step.",
+    "Every claim names the file and line, or the command and its output, that shows it.",
+    "What stayed unsure or was not looked at is said.",
+];
+const TOKENS: u64 = 500_000;
+const DESCRIPTION: usize = 200;
+const NAME: usize = 40;
+const NAME_WORDS: usize = 5;
+
+/// A blank text, an empty list and `None` are not set yet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub goal: String,
+    pub criteria: Vec<String>,
+    pub roles: DraftRoles,
+    pub budget: DraftBudget,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraftRoles {
+    pub coordinator: DraftRole,
+    pub worker: DraftRole,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraftRole {
+    pub tools: Vec<String>,
+    pub ladder: Vec<Vec<DraftRoute>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraftRoute {
+    pub model: String,
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    /// The tier that this was copied from. It is for the reader and decides nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraftBudget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    pub at_once: u32,
+    pub turns: u32,
+    pub held_back: f64,
+}
+
+impl Default for DraftBudget {
+    fn default() -> Self {
+        Self {
+            tokens: None,
+            at_once: AT_ONCE,
+            turns: TURNS,
+            held_back: HELD_BACK,
+        }
+    }
+}
+
+impl Draft {
+    /// All that one sentence needs. `session` is the model that the person talks to; the workers
+    /// get the default tier, written out.
+    pub fn new(goal: &str, session: &DraftRoute, staffing: Option<&StaffingTable>) -> Self {
+        let tier =
+            staffing.and_then(|table| table.tiers.get_key_value(table.default_tier.as_ref()?));
+        let worker = match tier {
+            None => session.clone(),
+            Some((name, tier)) => DraftRoute {
+                model: tier.model.clone(),
+                provider: tier.provider.clone(),
+                effort: tier.effort.or(session.effort),
+                tier: Some(name.clone()),
+            },
+        };
+        let role = |tools: &[&str], route| DraftRole {
+            tools: tools.iter().map(|&tool| tool.into()).collect(),
+            ladder: vec![vec![route]],
+        };
+        let most = staffing.map_or(AT_ONCE, |table| table.limits.max_in_flight);
+        let mut draft = Self {
+            criteria: CRITERIA.map(str::to_owned).into(),
+            roles: DraftRoles {
+                coordinator: role(&["file"], session.clone()),
+                worker: role(&["file", "terminal"], worker),
+            },
+            budget: DraftBudget {
+                tokens: staffing
+                    .and_then(|table| table.budget.tokens)
+                    .or(Some(TOKENS)),
+                at_once: AT_ONCE.min(most),
+                ..DraftBudget::default()
+            },
+            ..Self::default()
+        };
+        draft.set_goal(goal);
+        draft
+    }
+
+    /// The name and the description follow the goal until somebody writes others.
+    pub fn set_goal(&mut self, goal: &str) {
+        let goal = goal.trim();
+        for (text, made) in [
+            (&mut self.name, name as fn(&str) -> String),
+            (&mut self.description, description),
+        ] {
+            if text.trim().is_empty() || *text == made(&self.goal) {
+                *text = made(goal);
+            }
+        }
+        self.goal = goal.into();
+    }
+
+    /// `None` for a text with anything in it that the draft would not keep: whoever then saved the
+    /// draft would lose it.
+    pub fn parse(text: &str) -> Option<Self> {
+        let Strict(read) = serde_json::from_str(text).ok()?;
+        let draft = Self::deserialize(&read).ok()?;
+        let kept = serde_json::to_value(&draft).ok()?;
+        holds(&kept, &read).then_some(draft)
+    }
+
+    /// The file.
+    pub fn text(&self) -> String {
+        // Every key is a text, so there is nothing that JSON cannot say.
+        let text = serde_json::to_string_pretty(self).expect("a draft is JSON");
+        text + "\n"
+    }
+
+    /// The charter, or everything that keeps it from being one.
+    pub fn check(&self) -> Result<CharterFile, Vec<String>> {
+        file::parse(&self.text(), None)
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        rows::of(self)
+    }
+}
+
+/// Whether everything in `read` is also in `kept`.
+fn holds(kept: &Value, read: &Value) -> bool {
+    match (kept, read) {
+        (Value::Object(kept), Value::Object(read)) => read
+            .iter()
+            .all(|(key, read)| kept.get(key).is_some_and(|kept| holds(kept, read))),
+        (Value::Array(kept), Value::Array(read)) => {
+            kept.len() == read.len() && kept.iter().zip(read).all(|(kept, read)| holds(kept, read))
+        }
+        // `0` is kept as `0.0`.
+        (Value::Number(kept), Value::Number(read)) => kept.as_f64() == read.as_f64(),
+        _ => kept == read,
+    }
+}
+
+/// The first words of the goal, as a name that a charter can have.
+fn name(goal: &str) -> String {
+    let goal = goal.to_lowercase().replace(['\'', '’'], "");
+    let words = goal
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty() && word.is_ascii());
+    let mut name = String::new();
+    for word in words.take(NAME_WORDS) {
+        if name.is_empty() {
+            name.extend(word.chars().take(NAME));
+        } else if name.len() + 1 + word.len() <= NAME {
+            name = format!("{name}-{word}");
+        } else {
+            break;
+        }
+    }
+    if name.is_empty() {
+        "swarm".into()
+    } else {
+        name
+    }
+}
+
+fn description(goal: &str) -> String {
+    shorten(goal.lines().next().unwrap_or_default().trim(), DESCRIPTION)
+}
+
+/// Every field by its name, so that a new setting does not compile until it is here.
+impl From<&CharterFile> for Draft {
+    fn from(file: &CharterFile) -> Self {
+        let CharterFile {
+            name,
+            description,
+            charter,
+            tokens,
+            revision: _,
+        } = file;
+        let Charter {
+            goal,
+            criteria,
+            roles: Roles {
+                coordinator,
+                worker,
+            },
+            at_once,
+            turns: _,
+            held_back,
+        } = charter;
+        Self {
+            name: name.clone(),
+            description: description.clone(),
+            session_id: None,
+            goal: goal.clone(),
+            criteria: criteria.clone(),
+            roles: DraftRoles {
+                coordinator: coordinator.into(),
+                worker: worker.into(),
+            },
+            budget: DraftBudget {
+                tokens: Some(*tokens),
+                at_once: *at_once,
+                turns: charter.most_turns(),
+                held_back: held_back.unwrap_or_default(),
+            },
+        }
+    }
+}
+
+impl From<&Role> for DraftRole {
+    fn from(Role { tools, ladder }: &Role) -> Self {
+        let routes = |step: &Vec<Route>| step.iter().map(DraftRoute::from).collect();
+        Self {
+            tools: tools.clone(),
+            ladder: ladder.iter().map(routes).collect(),
+        }
+    }
+}
+
+impl From<&Route> for DraftRoute {
+    fn from(route: &Route) -> Self {
+        match route {
+            // Only a script names one; a file is refused for it.
+            Route::Tier(tier) => Self {
+                tier: Some(tier.clone()),
+                ..Self::default()
+            },
+            Route::Full {
+                model,
+                provider,
+                effort,
+            } => Self {
+                model: model.clone(),
+                provider: provider.clone(),
+                effort: Some(*effort),
+                tier: None,
+            },
+        }
+    }
+}

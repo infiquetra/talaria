@@ -82,6 +82,24 @@ a dead end.
 
 **Revisit when.** A charter can be raised while its swarm runs, step 8 of [Swarms](../explorations/blackboard-swarms.md).
 
+### One list of rows shows a charter everywhere
+
+**Decision.** [`rows`](../../crates/talaria-workflow/src/swarm/charter/rows.rs) turns a charter into rows, and every
+place that shows one draws those: `talaria workflow check` now, and later the screen for writing one and the one for
+approving it. Nothing is cut. A charter that is still being written is a
+[`Draft`](../../crates/talaria-workflow/src/swarm/charter/draft.rs) with the same JSON, in which things may be missing.
+It has no rules of its own: the reader of the finished file says what is wrong. A file with anything in it that the
+draft would not keep is no draft, so saving one never drops a setting.
+
+**Rationale.** People approve what they see. With a list for each place, a new setting would sooner or later be missing
+in one of them. Both types are taken apart field by field, so a new setting does not compile until it has its row, and
+`every_setting_has_a_row` changes each value of a file and expects other rows.
+
+**Rejected.** The first 200 characters of a long text with a note about the rest, as the check had it: the rest was
+approved as well. Showing the `tier` label of a route: Talaria never looks it up, so it could say anything.
+
+**Revisit when.** A setting is too long to read as rows, such as a list of files.
+
 ### Live checks can run against stock Hermes with a scripted model
 
 **Decision.** [`tools/hermes-lab`](../../tools/hermes-lab/README.md) starts stock Hermes at a release tag in
