@@ -695,7 +695,10 @@ fn what_a_finished_agent_left_uncommitted_is_saved_and_not_joined() {
     // Complete, and without a note about work of unknown origin.
     let plan = run.plan();
     assert_eq!(plan["notes"], json!([]));
-    assert_eq!(plan["commits"], json!({"to_join": 1, "saved": 2}));
+    assert_eq!(
+        plan["commits"],
+        json!({"to_join": 1, "saved": 2, "on_no_branch": 0})
+    );
     assert_eq!(commits(of(&plan, "coder"), "join"), [landed]);
     assert_eq!(commits(of(&plan, "writer"), "join"), Vec::<String>::new());
     for (label, agent, saved) in [("coder", &coder, &rest), ("writer", &writer, &only)] {
