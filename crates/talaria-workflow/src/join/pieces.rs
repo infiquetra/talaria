@@ -298,6 +298,15 @@ impl Drop for Lock {
     }
 }
 
+/// What still works on the join in `records`, if anything does: another join, or the check of one
+/// that was killed.
+pub(crate) fn busy(records: &Path) -> Option<String> {
+    match records.is_dir().then(|| Lock::take(records)) {
+        Some(Err(NotJoined::Refused(why))) => Some(why),
+        _ => None,
+    }
+}
+
 fn run(
     request: &JoinRequest,
     records: &Path,

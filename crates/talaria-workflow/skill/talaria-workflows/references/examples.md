@@ -21,6 +21,22 @@ one line that names what it changes, by path from the repository root, a folder 
 `workflow check` compares these lines and warns with kind `files`. Fix the plan before you present
 it, or tell the operator why the overlap is intended.
 
+When the last assignment is done, Talaria joins the commits of all assignments into one new branch.
+Only commits are joined, so tell every worker that changes files to commit. A plan may have a
+`check`: one shell command on one line that runs once on the joined work, as the operator, in a new
+checkout of the committed files. Nothing that Git ignores is there: no `target/`, `node_modules` or
+`.env`, so the command must work without them or install what it needs. Use the project's own test
+command when it has one. Leave `check` out when the repository has none; no check is a fair answer,
+and Talaria tells the operator that nothing tests the result. The operator approves the command with
+the plan: show it in your summary, or say that there is none. It stands beside `nodes`, for example
+`"check":"cargo test --workspace"`. Do not add an assignment that only merges the others' branches.
+
+The run's `joined_work` says what became of it: `branch` and `commit`, the `check` (`command`,
+`passed`, `exit`, `log`), `set_aside` and `left_out` for work that is not in the branch and why,
+`notes` on what else may be missing, and `problem` with `join_later` when nothing could be joined.
+Tell the operator the branch, whether the check passed, failed or did not run, or that nothing
+tested it, and everything that is not in it. Never merge the branch without their yes.
+
 Write a complete JSON draft to the file named by Talaria. Each id stays stable across revisions.
 Use a unique phase title per node. The name is a short filename-safe workflow name.
 For example:

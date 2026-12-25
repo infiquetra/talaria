@@ -568,9 +568,9 @@ impl WorkflowView {
         }
     }
 
-    /// A swarm, its map or the page of a piece is on the screen, and nothing covers it.
+    /// One of the swarm's own tabs or the page of a piece is on the screen, and nothing covers it.
     fn shows_swarm(state: &ProgressState) -> bool {
-        let is_open = matches!(state.swarm.tab(), Some(Tab::Swarm | Tab::Map));
+        let is_open = state.swarm.tab().is_some_and(|tab| tab != Tab::Agents);
         is_open && state.error.is_none() && state.evidence.is_none()
     }
 
@@ -850,12 +850,7 @@ fn run_header(state: &ProgressState, width: u16) -> Vec<(String, HeaderRole)> {
     } else {
         let run = &state.progress.run;
         let counts = &run.counts;
-        let mut summary = format!(
-            "{} · {}/{} agents",
-            run.state.as_str(),
-            counts.done,
-            counts.total
-        );
+        let mut summary = format!("{} · {}/{} agents", run.at(), counts.done, counts.total);
         if counts.needs_you > 0 {
             summary.push_str(&attention_suffix(counts.needs_you));
         }
@@ -1589,14 +1584,19 @@ fn fixed_key(key: crate::keys::Key, state: &ProgressState) -> Option<SwarmKey> {
     if tab == Tab::Agents {
         return None;
     }
+    let is_on_a_page = state.swarm.page.is_some();
     Some(match key.code {
         KeyCode::Char('r') if tab == Tab::Swarm => SwarmKey::Replay,
-        KeyCode::Char(' ') if tab == Tab::Swarm => SwarmKey::NextPiece,
+        KeyCode::Char(' ') => match tab {
+            Tab::Swarm => SwarmKey::NextPiece,
+            Tab::Team if is_on_a_page => SwarmKey::NextPiece,
+            Tab::Board => return None,
+            _ => SwarmKey::Fold,
+        },
         KeyCode::Char('[') => SwarmKey::Back,
         KeyCode::Char(']') => SwarmKey::Forward,
         KeyCode::Char('o') => SwarmKey::Session,
         KeyCode::Char('i') => SwarmKey::Inspector,
-        KeyCode::Char(' ') => SwarmKey::Fold,
         KeyCode::PageUp => SwarmKey::PageUp,
         KeyCode::PageDown => SwarmKey::PageDown,
         KeyCode::Home => SwarmKey::Home,

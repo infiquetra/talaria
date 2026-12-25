@@ -19,6 +19,7 @@ pub mod connectors;
 pub mod context;
 pub mod cron;
 pub mod directory;
+mod drafts;
 pub mod failure;
 pub mod fleet;
 pub mod fleet_actions;

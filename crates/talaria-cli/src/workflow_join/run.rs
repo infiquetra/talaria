@@ -3,19 +3,18 @@ use std::{
     fmt::Write as _,
     io::{self, IsTerminal, Write},
     path::Path,
-    time::Duration,
 };
 
 use talaria_workflow::join::{
-    Answers, CheckResult, Choice, Clash, Failing, Found, HeldRun, JoinPlan, JoinRequest, Joined,
-    Ledger, NotJoined, Piece, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts,
-    checks_to_find_one, join_pieces, slot,
+    Answers, CheckResult, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger, NotJoined,
+    Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed, join_pieces,
+    more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    JoinArgs, agent_names, fail, headline, names, plural, problems, refusal, refusal_code,
-    saved_note, short, tell,
+    JoinArgs, agent_names, fail, headline, names, plural, problems, refusal, refusal_code, short,
+    tell,
 };
 use crate::workflow::safe;
 
@@ -109,35 +108,6 @@ async fn work(request: &JoinRequest, records: &Path) -> Result<(Joined, Option<u
     }
 }
 
-/// How many more checks it takes to find the work that makes the check of `joined` fail, when
-/// there is any to look for.
-fn search_takes(joined: &Joined) -> Option<String> {
-    let check = joined.check.as_ref()?;
-    if check.passed || !check.answered || joined.search.is_some() {
-        return None;
-    }
-    let landed = joined
-        .pieces
-        .iter()
-        .filter(|&place| *place == Place::Landed);
-    let more = format!("more checks of {} each", about(check.took));
-    Some(up_to(landed.count(), &more))
-}
-fn up_to(pieces: usize, more: &str) -> String {
-    let checks = checks_to_find_one(pieces);
-    format!("up to {checks} {more}, and more if the work of several agents fails")
-}
-
-/// `time` as a person would say it.
-fn about(time: Duration) -> String {
-    match time.as_secs() {
-        0 => "less than a second".into(),
-        seconds @ 1..90 => format!("about {}", plural(seconds as usize, "second")),
-        seconds @ 90..5400 => format!("about {} minutes", (seconds + 30) / 60),
-        seconds => format!("about {} hours", (seconds + 1800) / 3600),
-    }
-}
-
 fn not_joined(error: NotJoined) -> Refusal {
     match error {
         NotJoined::Refused(why) => (why, 2),
@@ -217,7 +187,7 @@ fn question(args: &JoinArgs, plan: &JoinPlan, ready: &Ready<'_>) -> String {
         );
     }
     if request.find_failing {
-        let checks = up_to(request.pieces.len(), "more checks");
+        let checks = more_checks(request.pieces.len(), None);
         let _ = writeln!(
             text,
             "When it fails, Talaria looks for the work that makes it fail, in {checks}."
@@ -387,23 +357,24 @@ fn report(
         if let Place::SetAside(why) = place {
             let here = |found: &&&Found<'_>| found.place == Whereabouts::SetAside(number);
             let here: Vec<&Found<'_>> = aside.iter().filter(here).copied().collect();
-            let own = match why {
-                SetAside::FailsCheck(_) => format!(" ({})", plural(count(&here), "commit")),
-                _ => String::new(),
+            let (own, log) = match why {
+                SetAside::FailsCheck(why) => (
+                    format!(" ({})", plural(count(&here), "commit")),
+                    format!("    Log: {}\n", safe(&why.log.display().to_string())),
+                ),
+                SetAside::Conflict(_) | SetAside::NoSharedHistory => Default::default(),
             };
             let _ = writeln!(
                 text,
                 "{title}  {}{own}: {}",
                 safe(&piece.name),
-                why_aside(piece, why)
+                safe(&why_aside(&piece.name, why))
             );
             title = "";
             for found in here.iter().filter(|f| !f.commits.is_empty()) {
                 let _ = writeln!(text, "    {}", commits(found));
             }
-            if let SetAside::FailsCheck(why) = why {
-                let _ = writeln!(text, "    Log: {}", safe(&why.log.display().to_string()));
-            }
+            text.push_str(&log);
         }
     }
     for (title, list) in [
@@ -492,15 +463,7 @@ fn report(
 
 /// Why no branch was made, when the check decided that. `start` is where it would have begun.
 fn no_branch(check: &CheckResult, search: Option<SearchEnd>, start: &str) -> String {
-    let how = match check.exit {
-        _ if check.asked => {
-            "wanted to ask something on the terminal, where it cannot get an answer".to_owned()
-        }
-        None if check.answered => "crashed".to_owned(),
-        None => "was ended by a signal".to_owned(),
-        Some(code) if check.answered => format!("failed with exit code {code}"),
-        Some(code) => format!("could not run a command (exit code {code})"),
-    };
+    let how = check_failed(check.exit, check.asked, check.answered);
     let nobody = "So it cannot tell whose work fails, and no branch was made.";
     match search {
         Some(SearchEnd::StartFails) => {
@@ -515,61 +478,6 @@ fn no_branch(check: &CheckResult, search: Option<SearchEnd>, start: &str) -> Str
         ),
         Some(SearchEnd::Found) | None => format!("The check {how}, so no branch was made."),
     }
-}
-
-fn why_aside(piece: &Piece, why: &SetAside) -> String {
-    let clashes = match why {
-        SetAside::Conflict(clashes) => clashes,
-        SetAside::NoSharedHistory => {
-            return "has no commit in common with where the branch starts".into();
-        }
-        SetAside::FailsCheck(why) => return why_failing(why),
-    };
-    let clash = |clash: &Clash| {
-        let by = clash.also_changed_by.iter();
-        let mut by: Vec<String> = by
-            .map(|name| match *name == piece.name {
-                true => "another of its own branches".into(),
-                false => safe(name),
-            })
-            .collect();
-        if clash.changed_at_start {
-            by.push("where the branch starts".into());
-        }
-        let file = safe(&clash.file);
-        if by.is_empty() {
-            format!("{file} (Talaria could not find what else changed it)")
-        } else {
-            format!("{file} (also changed by {})", by.join(", "))
-        }
-    };
-    let clashes: Vec<String> = clashes.iter().map(clash).collect();
-    format!("conflicts in {}", clashes.join(", "))
-}
-
-fn why_failing(why: &Failing) -> String {
-    let (passed, failed) = (why.without.passed, why.with.failed);
-    let of = |answers: Answers| answers.passed + answers.failed;
-    let mut text = if (passed, of(why.without)) == (failed, of(why.with)) {
-        format!(
-            "the check passed without it and failed with it ({passed} of {} each)",
-            of(why.with)
-        )
-    } else {
-        format!(
-            "the check passed without it ({passed} of {} times) and failed with it ({failed} of {} times)",
-            of(why.without),
-            of(why.with)
-        )
-    };
-    if why.after > 0 {
-        let _ = write!(text, ", after {}", plural(why.after, "other"));
-    }
-    if !why.built_on.is_empty() {
-        let on = names(why.built_on.iter().map(String::as_str));
-        let _ = write!(text, "; it is built on {on}");
-    }
-    text
 }
 
 /// All commits of `found`, and where they are.
@@ -589,89 +497,5 @@ fn commits(found: &Found<'_>) -> String {
 
 /// `path` as a POSIX shell takes it.
 fn quoted(path: &Path) -> String {
-    let path = path.display().to_string();
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@".contains(c);
-    if path.chars().all(plain) {
-        path
-    } else {
-        format!("'{}'", safe(&path).replace('\'', r"'\''"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_conflict_names_what_is_known_of_the_other_side() {
-        let piece = Piece {
-            name: "docs".into(),
-            tips: Vec::new(),
-        };
-        let clash = |also: &[&str], changed_at_start| Clash {
-            file: "a.md".into(),
-            also_changed_by: also.iter().map(|&name| name.into()).collect(),
-            changed_at_start,
-        };
-        for (clash, words) in [
-            (
-                clash(&[], false),
-                "Talaria could not find what else changed it",
-            ),
-            (clash(&[], true), "also changed by where the branch starts"),
-            (
-                clash(&["intro"], true),
-                "also changed by intro, where the branch starts",
-            ),
-            (
-                clash(&["docs"], false),
-                "also changed by another of its own branches",
-            ),
-        ] {
-            assert_eq!(
-                why_aside(&piece, &SetAside::Conflict(vec![clash])),
-                format!("conflicts in a.md ({words})")
-            );
-        }
-    }
-
-    #[test]
-    fn a_time_is_said_as_a_person_would() {
-        for (seconds, words) in [
-            (0, "less than a second"),
-            (1, "about 1 second"),
-            (89, "about 89 seconds"),
-            (90, "about 2 minutes"),
-            (370, "about 6 minutes"),
-            (5399, "about 90 minutes"),
-            (5400, "about 2 hours"),
-        ] {
-            assert_eq!(about(Duration::from_secs(seconds)), words);
-        }
-    }
-
-    #[test]
-    fn work_that_fails_is_named_with_every_answer() {
-        let answers = |passed, failed| Answers { passed, failed };
-        let mut why = Failing {
-            without: answers(3, 1),
-            with: answers(0, 2),
-            after: 2,
-            built_on: vec!["parser".into(), "tests".into()],
-            log: "check-4.log".into(),
-        };
-        assert_eq!(
-            why_failing(&why),
-            "the check passed without it (3 of 4 times) and failed with it (2 of 2 times), after 2 others; it is built on parser, tests"
-        );
-        why = Failing {
-            without: answers(3, 1),
-            with: answers(1, 3),
-            after: 0,
-            built_on: Vec::new(),
-            ..why
-        };
-        let same = "the check passed without it and failed with it (3 of 4 each)";
-        assert_eq!(why_failing(&why), same);
-    }
+    safe(&shell_quoted(&path.display().to_string()))
 }

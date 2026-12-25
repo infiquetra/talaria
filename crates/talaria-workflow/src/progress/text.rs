@@ -43,14 +43,14 @@ pub fn agent_line(a: &AgentNode, now_ms: i64) -> String {
 pub fn run_line(s: &ProgressState) -> String {
     let r = &s.progress.run;
     let c = &r.counts;
-    let mut line = format!("{} · {}", r.name, r.state.as_str());
+    let mut line = format!("{} · {}", r.name, r.at());
     if let Some(suffix) = &s.run_suffix {
         line.push_str(&format!(" · {suffix}"));
     }
     if s.no_live_runner {
         line.push_str(&format!(
-            " · runner not running — talaria workflow resume {} continues it",
-            r.run_id
+            " · runner not running — {} continues it",
+            s.resume_command()
         ));
     }
     if s.filter != super::Filter::All {

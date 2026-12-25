@@ -29,7 +29,7 @@ const TURNS: [(&str, &str); 9] = [
     ("Coordinator turn 4", "coordinator #4"),
 ];
 
-fn plan(pieces: &[Value], done: bool, answer: &str) -> String {
+pub(crate) fn plan(pieces: &[Value], done: bool, answer: &str) -> String {
     json!({"plan": "Look at who draws it.", "questions": [], "pieces": pieces, "done": done, "answer": answer})
         .to_string()
 }
@@ -56,9 +56,9 @@ fn answer(label: &str) -> Result<String, String> {
     })
 }
 
-struct Place {
+pub(crate) struct Place {
     temp: tempfile::TempDir,
-    gateway: StandaloneGateway,
+    pub(crate) gateway: StandaloneGateway,
 }
 struct Ended {
     board: Vec<u8>,
@@ -71,6 +71,7 @@ impl Drop for Runner {
     fn drop(&mut self) {
         if let Some(pid) = pid(&self.0) {
             let _ = kill_process(pid, Signal::KILL);
+            crate::support::discard_killed_profile(pid.as_raw_nonzero().get().cast_unsigned());
         }
     }
 }
@@ -121,7 +122,7 @@ fn finished(records: &[Value], label: &str) -> bool {
 }
 
 impl Place {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("gateway");
         fs::create_dir(&home).unwrap();
@@ -179,10 +180,11 @@ impl Place {
         }
         place
     }
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.temp.path().join(name)
     }
-    fn workflow(&self, args: &[&str]) -> Command {
+    /// A workflow command in this place, for one that takes no runs folder.
+    pub(crate) fn bare(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
         command
             .env_clear()
@@ -194,10 +196,19 @@ impl Place {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .arg("workflow")
-            .args(args)
-            .arg("--runs-dir")
-            .arg(self.path("runs"));
+            .args(args);
+        if let Some(profile) = crate::support::coverage_profile() {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
         command
+    }
+    pub(crate) fn workflow(&self, args: &[&str]) -> Command {
+        let mut command = self.bare(args);
+        command.arg("--runs-dir").arg(self.path("runs"));
+        command
+    }
+    pub(crate) fn wait_for_outcome(&self, folder: &Path) {
+        wait_for("the outcome", || folder.join("outcome.json").exists());
     }
     fn start(&self) -> PathBuf {
         self.start_script(
@@ -274,7 +285,7 @@ impl Place {
         rows[0]["status"].clone()
     }
     fn ended(&self, folder: &Path, execution: usize) -> Ended {
-        wait_for("the outcome", || folder.join("outcome.json").exists());
+        self.wait_for_outcome(folder);
         let outcome: Value =
             serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
         assert_eq!(outcome["outcome"], "completed", "{outcome}");
@@ -289,7 +300,7 @@ impl Place {
         }
     }
 }
-fn transcript(output: &Output) -> String {
+pub(crate) fn transcript(output: &Output) -> String {
     format!(
         "{}\n{}\n{}",
         output.status,

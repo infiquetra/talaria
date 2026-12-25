@@ -84,7 +84,8 @@ pub(crate) struct Survey {
     pub unrecorded_folders: Vec<PathBuf>,
     /// Branches named like those of this run that no record names, and the commit each is on.
     pub unrecorded_branches: Vec<(String, String)>,
-    pub has_stash: bool,
+    /// The newest stash entry.
+    pub stash: Option<String>,
     /// The time of the oldest entry in the agents' logs, in seconds since 1970.
     pub oldest_entry: Option<u64>,
     /// Git may have removed entries that are older than this, on its own.
@@ -442,7 +443,9 @@ impl GitWorktrees {
             unusable_records,
             unrecorded_folders,
             unrecorded_branches,
-            has_stash: refs().any(|(_, name)| name == "stash"),
+            stash: refs()
+                .find(|(_, name)| *name == "stash")
+                .map(|(entry, _)| entry.to_owned()),
             repo: shared.repo,
         })
     }

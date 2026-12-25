@@ -5,20 +5,23 @@ use clap::Args;
 use serde_json::Value;
 use talaria_workflow::{
     builtins::{ScriptArg, get, resolve_script_arg},
-    hivecode_plan::HivecodePlan,
+    hivecode_plan::{HivecodePlan, shown_command},
     runner,
     script_check::{self, CheckOptions, CheckReport, Finding},
     staffing::{self, StaffingTable},
+    swarm::charter::file::is_charter_path,
 };
 
 use crate::{args::required_path, workflow::safe};
 
 #[derive(Clone, Debug, Args)]
 pub struct CheckArgs {
-    /// The script to check: a file path, or the name of an installed or built-in workflow.
+    /// The script to check: a file path, or the name of an installed or built-in workflow. Also a
+    /// .plan.json or a .charter.json file.
     #[arg(value_name = "SCRIPT", value_parser = required_path)]
     pub script: PathBuf,
-    /// Print one JSON object (`version`, `ok`, `errors`, `warnings`, `probe`) instead of text.
+    /// Print one JSON object (`version`, `ok`, `errors`, `warnings`, `probe`; for a Hyper plan also
+    /// `plan_revision` and `plan_check`) instead of text.
     #[arg(long)]
     pub json: bool,
     /// The JSON the script would receive as `args`, as `run --args` takes it.
@@ -108,28 +111,43 @@ fn read_input(
     }
 }
 
-/// What only a Hyper plan has: the revision to approve, and files its assignments may both change.
+/// What only a Hyper plan has: the revision to approve, the check of the joined work, and files its
+/// assignments may both change.
 #[derive(Default)]
 struct PlanFacts {
     revision: Option<String>,
+    check: Option<String>,
+    /// The words about the check that every approval has.
+    notice: Vec<String>,
     warnings: Vec<Finding>,
 }
 
 fn plan_facts(plan: &HivecodePlan, revision: &str) -> PlanFacts {
+    let warning = |kind, message| Finding {
+        kind,
+        message,
+        line: None,
+        column: None,
+    };
+    let files = plan.shared_files();
+    let files = files.iter().map(|shared| {
+        let message =
+            format!("{shared}. Let one depend on the other, or give the file to one of them");
+        warning("files", message)
+    });
+    let coded = plan
+        .check
+        .as_ref()
+        .filter(|check| shown_command(check) != **check);
+    let coded = coded.map(|_| {
+        let message = "the check has characters that are easy to misread; they are shown as codes";
+        warning("check", message.into())
+    });
     PlanFacts {
         revision: Some(revision.to_owned()),
-        warnings: plan
-            .shared_files()
-            .iter()
-            .map(|shared| Finding {
-                kind: "files",
-                message: format!(
-                    "{shared}. Let one depend on the other, or give the file to one of them"
-                ),
-                line: None,
-                column: None,
-            })
-            .collect(),
+        check: plan.check.clone(),
+        notice: plan.check_notice(false).lines(),
+        warnings: files.chain(coded).collect(),
     }
 }
 
@@ -141,7 +159,12 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, PlanFacts), String
         None
     };
     let (source, path) = match &plan {
-        Some((p, _)) => (p.script()?, args.script.clone()),
+        // The check is not for the trial run: it runs only after a plan was approved.
+        Some((p, _)) => {
+            let mut trial = p.clone();
+            trial.check = None;
+            (trial.script()?, args.script.clone())
+        }
         None => read_input(args, &workflows_dir)?,
     };
     let input = match (&args.args, &args.args_file) {
@@ -192,11 +215,17 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, PlanFacts), String
 }
 
 pub async fn execute(args: CheckArgs) -> u8 {
+    if is_charter_path(&args.script) {
+        return crate::workflow_charter::check(&args).await;
+    }
+    let mut notice = Vec::new();
     let report = match prepare(&args) {
         Ok((source, options, facts)) => {
             let mut report = script_check::check_script(&source, &options).await;
             if report.ok {
                 report.plan_revision = facts.revision;
+                report.plan_check = facts.check;
+                notice = facts.notice;
             }
             report.warnings.extend(facts.warnings);
             report
@@ -214,6 +243,7 @@ pub async fn execute(args: CheckArgs) -> u8 {
     } else {
         print!("{}", render_text(&args.script.to_string_lossy(), &report));
         if let Some(revision) = &report.plan_revision {
+            notice.iter().for_each(|line| println!("{line}"));
             println!("Plan revision {revision}");
         }
     }

@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ crowd                           │ Pieces  6/18 done                       │ Tokens  7.0k of 2.0M                     │
+│ ◐ Round 1                       │ ━━━━━━━━━───────────────────            │ ──────────────────────────────────────   │
+│ Elapsed 21m00s                  │ 1 needs you · 11 working                │ $0.00 of $5.00 · 6 unpriced              │
+│ Swarm  Map [Team] Board                                                                           Round ◂ Start [1] ▸│
+│Coordinator  Everyone takes one part.                                                                                 │
+│┌ Team ──────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││  Member       State        Piece                            Turns   Tokens │ │ @crane                              ││
+││  Coordinator  ◐ planning   Plans round 2                        2     1.0k │ │ ● needs you · 1 piece               ││
+││  @heron       ✓ done       Check part 1 of the parser           1     1.0k │ │                                     ││
+││  @plover      ✓ done       Check part 2 of the parser           1     1.0k │ │ On        Check part 8 of the       ││
+││  @kestrel     ✓ done       Check part 3 of the parser           1     1.0k │ │           parser                    ││
+││  @curlew      ✓ done       Check part 4 of the parser           1     1.0k │ │ Model     minimax-m3.1-flash        ││
+││  @dunlin      ✓ done       Check part 5 of the parser           1     1.0k │ │ Provider  ollama-cloud              ││
+││  @avocet      ✓ done       Check part 6 of the parser           1     1.0k │ │ Effort    medium                    ││
+││  @bittern     ◐ working    Check part 7 of the parser           1        – │ │ Turns     1                         ││
+││> @crane       ● needs you  Check part 8 of the parser           1        – │ │ Spend     not reported              ││
+││  @dipper      ◐ working    Check part 9 of the parser           1        – │ │                                     ││
+││  @egret       ◐ working    Check part 10 of the parser          1        – │ │ Needs you                           ││
+││  @finch       ◐ working    Check part 11 of the parser          1        – │ │ Its turn was lost, and the runner   ││
+││  @godwit      ◐ working    Check part 12 of the parser          1        – │ │ cannot tell how it ended.           ││
+││  @ibis        ◐ working    Check part 13 of the parser          1        – │ │ The run waits for an answer         ││
+││  @jackdaw     ◐ working    Check part 14 of the parser          1        – │ │ (talaria workflow resolve).         ││
+││  @knot        ◐ working    Check part 15 of the parser          1        – │ │                                     ││
+││  @lapwing     ◐ working    Check part 16 of the parser          1        – │ │ Its pieces                          ││
+││  @heron-2     ◐ working    Check part 17 of the parser          1        – │ │ ● Check part 8 of the parser        ││
+││  @plover-2    ◐ working    Check part 18 of the parser          1        – │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│● @crane needs you on “Check part 8 of the parser” · o opens its session                                              │
+│↑↓ Move · Enter Open · [ Back a round · o Session                                                                     │
+│p Pause · X Stop · i Hide inspector · Tab Board · Esc Close                                                           │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

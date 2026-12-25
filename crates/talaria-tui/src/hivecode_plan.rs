@@ -13,16 +13,18 @@ use talaria_app::hivecode_plan::{
     BatchScope, Checklist, Confirmation, Editor, Field, Mode, PlanGraph, Surface, View,
 };
 use talaria_core::text::sanitize;
-use talaria_workflow::hivecode_plan::{HivecodePlan, SharedFile};
+use talaria_workflow::hivecode_plan::{HivecodePlan, SharedFile, shown_command};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     checklist::cut_to_width,
     chrome,
     composer::wrap::{display_cluster, display_width, wrap},
+    history::word_wrapped,
     live::LiveSection,
     picker_frame::{self, FrameLabels},
     theme::surfaces::{ViewStyles, tokens},
+    workflow_results::exact_rows,
     workflow_view::WorkflowTheme,
 };
 
@@ -137,6 +139,11 @@ impl LiveSection for Chooser<'_> {
             }
         }
     }
+}
+
+/// What the frame of the planner leaves.
+fn inner(area: Rect) -> Rect {
+    body(Block::bordered().inner(area))
 }
 
 fn body(area: Rect) -> Rect {
@@ -295,8 +302,8 @@ fn draw_planner(
             format!(" {title} "),
             styles.inline(tokens::DIALOG_TITLE, Style::new()).bold(),
         ));
-    let inner = body(frame.inner(area));
     frame.render(area, buf);
+    let inner = inner(area);
 
     if let Some(confirmation) = editor.confirmation() {
         draw_confirmation(view, confirmation, inner, buf, theme, styles);
@@ -377,24 +384,41 @@ fn draw_confirmation(
 ) {
     let hint = match confirmation {
         Confirmation::Approve => {
-            put(
-                area,
-                1,
-                "Approve this saved revision for one run?",
-                theme.normal,
-                buf,
-            );
-            put(area, 2, "SHA-256 revision", theme.muted, buf);
-            let revision = view.revision.as_bytes().chunks(usize::from(area.width));
-            let after_revision = 3 + revision.len() as u16;
-            for (row, part) in revision.enumerate() {
-                if let Ok(part) = std::str::from_utf8(part)
-                    && row + 4 < usize::from(area.height)
-                {
-                    put(area, row as u16 + 3, part, theme.normal, buf);
+            let shared = view.editor.shared_files();
+            let rows = usize::from(area.height - 1);
+            let Some(check) = check_rows(view.editor, area) else {
+                let text = "The check does not fit here. Enlarge the window, or go back to the chat to read it.";
+                for (row, line) in word_wrapped(text, area.width).iter().enumerate() {
+                    put(area, 1 + row as u16, line, theme.warning, buf);
                 }
+                draw_shared_files(shared, area, area.height - 1, buf, theme);
+                put_hints(area, area.height - 1, "Esc Back", theme, styles, buf);
+                return;
+            };
+            // The first row is free as long as there is room, and for a warning that has none.
+            let first = usize::from(!shared.is_empty() || check.len() + 2 < rows);
+            let question = [
+                "Approve this saved revision for one run?",
+                "Approve this saved revision?",
+            ];
+            let mut lines = vec![fit(&question, area.width).to_owned()];
+            lines.extend(check);
+            let left = rows - first - lines.len();
+            let hash = view.revision.as_bytes().chunks(usize::from(area.width));
+            let hash = hash.map(|part| String::from_utf8_lossy(part).into_owned());
+            if hash.len() < left {
+                lines.push("SHA-256 revision".into());
+                lines.extend(hash);
+            } else if left > 0 {
+                lines.push(format!("SHA-256 revision {}", view.revision));
             }
-            draw_shared_files(view.editor.shared_files(), area, after_revision, buf, theme);
+            for (row, text) in lines.iter().enumerate() {
+                let title = text.starts_with("SHA-256");
+                let style = if title { theme.muted } else { theme.normal };
+                put(area, (first + row) as u16, text, style, buf);
+            }
+            let row = (first + lines.len()) as u16;
+            draw_shared_files(shared, area, row, buf, theme);
             "Enter Approve · Esc Back"
         }
         Confirmation::RemoveAssignment => {
@@ -410,6 +434,39 @@ fn draw_confirmation(
         }
     };
     put_hints(area, area.height - 1, hint, theme, styles, buf);
+}
+
+/// The rows about the plan's check, or `None` when `area` has no room for the whole command. They
+/// have it before the revision and the warnings, which are shortened first.
+fn check_rows(editor: &Editor, area: Rect) -> Option<Vec<String>> {
+    // Without the question and the keys, and a row to name a shared file.
+    let rows = usize::from(area.height).saturating_sub(2);
+    let wrapped = |brief| {
+        let notice = editor.plan().check_notice(brief);
+        let mut lines = word_wrapped(notice.before, area.width);
+        if let Some(command) = &notice.command {
+            let command = exact_rows(command, usize::from(area.width - 2))?;
+            lines.extend(command.iter().map(|part| format!("  {part}")));
+        }
+        if !notice.after.is_empty() {
+            lines.extend(word_wrapped(notice.after, area.width));
+        }
+        Some(lines)
+    };
+    let fits = |lines: &Vec<String>, spare| lines.len() + usize::from(spare) <= rows;
+    let shared = !editor.shared_files().is_empty();
+    let full = wrapped(false).filter(|lines| fits(lines, true));
+    full.or_else(|| wrapped(true).filter(|lines| fits(lines, shared)))
+}
+
+/// Whether the approval is open and has no room for the whole command of the check. Then Enter
+/// must not approve.
+pub fn check_is_cut(surface: &Surface<'_>, area: Rect) -> bool {
+    let Surface::Edit(view) = surface else {
+        return false;
+    };
+    view.editor.confirmation() == Some(Confirmation::Approve)
+        && (!fits(area) || check_rows(view.editor, inner(area)).is_none())
 }
 
 /// Files that assignments may both change at the same time, below the revision. It is a warning:
@@ -902,7 +959,10 @@ fn draw_detail(
             let selected = index == editor.selected();
             let start = lines.len();
             let value = match field {
-                Field::Dependencies if editor.value(*field).is_empty() => "none".to_owned(),
+                Field::Dependencies | Field::Check if editor.value(*field).is_empty() => {
+                    "none".to_owned()
+                }
+                Field::Check => shown_command(&editor.value(*field)),
                 Field::Toolsets => {
                     format!("{} · {}", editor.value(*field), editor.isolation_mode(page))
                 }
@@ -1227,6 +1287,7 @@ mod tests {
         let plan = HivecodePlan {
             name: "parser".into(),
             description: "Parser diagnostics".into(),
+            check: None,
             nodes: Vec::new(),
         };
         draw(
@@ -1290,6 +1351,7 @@ mod tests {
         let plan = HivecodePlan {
             name: "parser".into(),
             description: "Parser diagnostics".into(),
+            check: None,
             nodes: vec![
                 first,
                 node("fix", "Fix parser", ("m2", "p"), &["test"]),
@@ -1474,6 +1536,7 @@ mod tests {
         let plan = HivecodePlan {
             name: "parser".into(),
             description: "Parser diagnostics".into(),
+            check: None,
             nodes: vec![
                 node("read", "Read inputs", ("m", "p"), &[]),
                 node("test", "Write tests", ("m", "p"), &["read"]),
@@ -1773,6 +1836,10 @@ mod tests {
 
     /// Assignments that all add to the same files with nothing to order them.
     fn approval(files: &[&str]) -> Editor {
+        approval_with(None, files)
+    }
+
+    fn approval_with(check: Option<&str>, files: &[&str]) -> Editor {
         let nodes = ["login", "logout"]
             .into_iter()
             .map(|id| PlanNode {
@@ -1783,6 +1850,7 @@ mod tests {
         let mut editor = Editor::new(HivecodePlan {
             name: "routes".into(),
             description: "Add routes".into(),
+            check: check.map(str::to_owned),
             nodes,
         });
         editor.key(InputKey {
@@ -1822,9 +1890,10 @@ mod tests {
     fn the_approval_names_files_that_parallel_assignments_may_both_change() {
         let shown = approval_rows(&approval(&["src/routes.rs"]), 80, 24);
         assert_eq!(
-            shown[2..9],
+            shown[2..10],
             [
                 "Approve this saved revision for one run?",
+                "No check: the work is joined, and nothing tests it.",
                 "SHA-256 revision",
                 &"0123456789abcdef".repeat(4),
                 "",
@@ -1872,6 +1941,103 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_approval_shows_the_command_that_will_run() {
+        let editor = approval_with(Some("cargo test --workspace"), &["none"]);
+        assert_eq!(
+            approval_rows(&editor, 80, 24)[2..10],
+            [
+                "Approve this saved revision for one run?",
+                "After the last assignment, this command runs on the joined work, at the top",
+                "of the repository, as you, on this computer:",
+                "cargo test --workspace",
+                "It runs code the agents wrote, and nobody asks again.",
+                "SHA-256 revision",
+                &"0123456789abcdef".repeat(4),
+                "",
+            ]
+        );
+        assert_eq!(
+            approval_rows(&editor, 32, 8)[1..7],
+            [
+                "Approve this saved revision?",
+                "Then this runs, as you, on",
+                "the agents' code:",
+                "cargo test --workspace",
+                "SHA-256 revision 0123456789…",
+                "Enter Approve · Esc Back",
+            ]
+        );
+        // What cannot be seen, or seems to be something else, stands there as its code.
+        let editor = approval_with(Some("make \u{202e}tset\u{200b} # \u{441}heck"), &["none"]);
+        let shown = approval_rows(&editor, 80, 24);
+        assert!(
+            shown.contains(&"make ‹U+202E›tset‹U+200B› # ‹U+0441›heck".to_owned()),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn a_command_that_does_not_fit_cannot_be_approved() {
+        let area = |width, height| Rect::new(0, 0, width, height);
+        let cut = |editor: &Editor, width, height| {
+            let view = View {
+                editor,
+                revision: "",
+                busy: false,
+            };
+            check_is_cut(&Surface::Edit(view), area(width, height))
+        };
+        let mut seen = [0, 0];
+        for length in [1, 26, 27, 52, 53, 78, 200, 400] {
+            // No two parts of it are the same, so nothing can stand for something else.
+            let command: String = (0..length)
+                .map(|n| char::from(33 + (n * 7 % 90) as u8))
+                .collect();
+            for files in [&["none"][..], &["src/routes.rs"]] {
+                let editor = approval_with(Some(&command), files);
+                for width in [32, 33, 40, 60, 80, 120] {
+                    for height in 8..=30 {
+                        let rows = approval_rows(&editor, width, height);
+                        let all = rows.join("\n");
+                        let is_cut = cut(&editor, width, height);
+                        seen[usize::from(is_cut)] += 1;
+                        let whole = rows.concat().contains(&command);
+                        assert_eq!(whole, !is_cut, "{width}x{height}\n{all}");
+                        assert_eq!(
+                            all.contains("Enter Approve"),
+                            !is_cut,
+                            "{width}x{height}\n{all}"
+                        );
+                        assert_eq!(
+                            all.contains("does not fit"),
+                            is_cut,
+                            "{width}x{height}\n{all}"
+                        );
+                        assert_eq!(all.contains("Warning: "), files != ["none"], "{all}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|times| *times > 50), "{seen:?}");
+        // The largest that fits the smallest window, with and without a shared file.
+        for (length, files) in [(52, &["none"][..]), (26, &["src/routes.rs"])] {
+            let fits = approval_with(Some(&"x".repeat(length)), files);
+            assert!(!cut(&fits, 32, 8), "{length}");
+            let cut_there = approval_with(Some(&"x".repeat(length + 1)), files);
+            assert!(
+                cut(&cut_there, 32, 8) && !cut(&cut_there, 80, 24),
+                "{length}"
+            );
+            assert_eq!(approval_rows(&cut_there, 32, 8)[6], "Esc Back");
+        }
+        // Spaces that nobody could see at the end of a row are not shown as if they were none.
+        let spaces = approval_with(Some(&format!("a{}b", " ".repeat(200))), &["none"]);
+        assert!(cut(&spaces, 80, 24));
+        // It is about the approval only: Enter still edits and opens rows.
+        assert!(!cut(&structured_editor(), 32, 8));
     }
 
     #[test]

@@ -36,7 +36,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | --- | --- |
 | `charter.goal` | What to find out. At most 20,000 characters |
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
-| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step with one tier from [`staffing.toml`](staffing.md) |
+| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step with one route: a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 
 Any other setting is refused by name. So are a second step and a fallback in a ladder.
@@ -51,6 +51,59 @@ opens either once the budget has refused or stopped any agent in that execution.
 the goal may need its answer.
 
 A run works on one swarm at a time. Ordinary agents can work beside it.
+
+## Start one from a charter
+
+A `.charter.json` file is one swarm that you approve before it starts, as you approve a [Hyper plan](hyper.md):
+
+```json
+{
+  "name": "footer",
+  "description": "Find out why the footer is drawn twice.",
+  "goal": "Find out why the footer is drawn twice.",
+  "criteria": ["The cause is named.", "The code that causes it is quoted."],
+  "roles": {
+    "coordinator": {
+      "tools": ["file"],
+      "ladder": [[{ "model": "<model>", "provider": "<provider>", "effort": "high" }]]
+    },
+    "worker": {
+      "tools": ["file", "terminal"],
+      "ladder": [[{ "model": "<model>", "provider": "<provider>", "effort": "low" }]]
+    }
+  },
+  "budget": { "tokens": 2000000, "at_once": 4 }
+}
+```
+
+```sh
+talaria workflow check footer.charter.json
+talaria workflow run footer.charter.json --charter-revision <revision>
+```
+
+The check names every problem at once. Without one it prints the goal, the criteria, the route and tools of both roles,
+the limits and the revision, which is the SHA-256 of the file. Of a long text it shows the first 200 characters and how
+many are left. It does not ask the gateway, so a model that nobody offers is found when the run starts, before
+any session. With `--json` the revision is in `charter_revision`. If the file changes, the run is refused until you
+check it and approve its new revision.
+
+The settings and their limits are those of `swarm()`, with these differences:
+
+- **Routes are written out.** A tier is refused, because someone could edit it after the approval. The check says what to
+  write instead. A route may have a `tier` for the reader; Talaria never looks it up.
+- **`budget.tokens` is required.** It is the run's token budget, so `--budget-tokens` is refused beside a charter.
+- **A toolset is one word**, without a comma or a space, so that the list you approve cannot mislead.
+- `name` and `description` are required, and `session_id` is allowed and ignored.
+
+A setting that Talaria cannot keep to yet, such as `budget.usd` or `files`, is refused by name.
+
+The run keeps its own copy. You can edit or delete the file and edit every tier; the run and its resumes use the approved
+routes. The other settings of `staffing.toml` still apply: its limits on how many agents work at once, and its money
+budget. So the file must be valid TOML and those parts must make sense; what a tier says does not matter.
+
+`talaria workflow resume` takes no `--script` for such a run. It does take `--budget-tokens`: the number you type is your
+approval of it. The resume shows it beside the approved one, and the journal records it. A later resume starts from the
+approved number again, unless you give it another.
 
 ## What happens
 
@@ -124,8 +177,9 @@ In the journal the turns are ordinary agents, named `coordinator #2` or `@parser
 ## Watch it
 
 `/workflows <run-folder>` opens a run with a swarm on the **Swarm** tab: a honeycomb with the coordinator and the goal
-in the middle and a cell for each member around it. Tab goes on to the **Map** of the pieces and to the list of
-**Agents**. The inspector beside the first two tells about what is selected. It needs 80 columns.
+in the middle and a cell for each member around it. Tab goes on to the **Map** of the pieces, the **Team** and the
+**Board**. The inspector beside them tells about what is selected. It needs 80 columns, and 102 beside the team and the
+board.
 
 - **The middle** says how the run stands, or how many pieces are done. Its border fills with them.
 - **A cell** shows the piece its member works on or did last, and a mark for every piece it has had. A member keeps its
@@ -146,8 +200,9 @@ member is shown as `stopped`, and the inspector and its page say why. A resume g
 
 The page of the goal has the whole command that lets a stopped run go on, in every round and also when the swarm has its
 answer. After a used-up budget the command names the budget that ran out, and its `N` is for the whole run, so it has to
-be more than what was spent. If the journal does not say which budget it was, the page has a command for each. The line
-above the keys has the command too, or says that it is on that page when the window is too narrow.
+be more than what was spent. If the journal does not say which budget it was, the page has a command for each. For a run
+that is not in the usual runs folder the command names that folder with `--runs-dir`. The line above the keys has the
+command too, or says that it is on that page when the window is too narrow.
 
 A dot travels from the middle to a cell when the coordinator gives out new work, and back when a result arrives. With
 [reduced motion](../configuration.md) nothing moves.
@@ -162,27 +217,49 @@ questions and its earlier rounds. For a piece it is the result once there is one
 assignment, why the coordinator added it, what it starts from, and its model, effort and spend follow. The coordinator
 and the members call a piece by its id, so the inspector and the page name that too.
 
+The **Team** has a row for each member, the coordinator first. It says how the member stands, which piece it is on, how
+many pieces and turns it had, its model, provider and effort now, and its tokens and cost. With many members each has
+one row, with as many of these as fit, and the inspector has the rest. `●` and `needs you` mark who waits for you, and
+the border counts those who are out of view. Enter on a member that had several pieces shows them below it, each with
+its round, and Enter on one of them opens its page. For a member with one piece Enter opens that page at once.
+
+The **Board** has every line of [`board.jsonl`](#the-board) in the order it was written: when, who, what happened and
+for which piece. A rule marks where each round begins. The inspector has the whole line, and Enter opens the page of the
+piece, the coordinator or the goal that it is about. `f` narrows the list to what you have selected: first to the lines about
+the same member, then about the same piece, then of the same kind, and then it shows all again. The border says which
+lines you see, and the foot what `f` does next. Esc shows all lines again, too. On the newest line the selection goes
+along with the run. A line that only a later version of Talaria knows is shown as `unknown`.
+
+Every tab shows the run as it was at the round you look at. What you select on one tab stays selected on the others.
+
+A fifth tab, **Agents**, is the list that every other run shows. It is there only when it has something that the others
+do not: an agent that the script started outside the swarm, an agent with subagents, or a run whose board cannot be
+read.
+
 When the swarm ends and you have not moved the selection since the view opened, it goes from the coordinator to the goal,
 which is the same cell on the honeycomb, and the inspector shows the answer. A selection you moved stays, and the line
 below the honeycomb says that the goal has the answer.
 
 `Spend not reported` means that a turn has begun and the gateway has not said yet what it used.
 
-| Key | On the honeycomb and the map | On a page |
-| --- | --- | --- |
-| Arrow keys | Go to the nearest cell or card. On the map, Right goes to what follows and Left to what the piece came from | Up and Down scroll, Left and Right go to the next card |
-| `[` and `]` | Look at the round before or after. The run goes on meanwhile | The same |
-| Home and End | The start, and the pieces that were added last | The top and the end of the page |
-| Space | On the honeycomb: the next piece this member has had. On the map: fold what came only from this card, or show it again. The card says how many pieces it hides | On the honeycomb: the same |
-| `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | The same |
-| `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same |
-| `o` | Open the agent's session | The same |
-| `i` | Hide or show the inspector | |
-| Tab | Swarm, Map, Agents, and again from the start. Agents is the list that every other run shows. There you can steer and stop one | The same |
+| Key | On the honeycomb and the map | On the team and the board | On a page |
+| --- | --- | --- | --- |
+| Arrow keys | Go to the nearest cell or card. On the map, Right goes to what follows and Left to what the piece came from | Up and Down go from row to row. On the team, Right shows the pieces of a member and Left hides them | Up and Down scroll, Left and Right go to the next card |
+| `[` and `]` | Look at the round before or after. The run goes on meanwhile | The same | The same |
+| Home and End | The start, and the pieces that were added last | On the team: the same. On the board: the first line and the newest | The top and the end of the page |
+| Page Up and Page Down | | Ten rows | Ten rows |
+| Space | On the honeycomb: the next piece this member has had. On the map: fold what came only from this card, or show it again. The card says how many pieces it hides | On the team: show or hide the pieces of a member | From the honeycomb and the team: the next piece this member has had |
+| `f` | | On the board: only the lines about the same member, piece or kind, then all again | |
+| `s` and `x` | Steer or stop the selected agent while it works | The same | The same |
+| `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | | From the honeycomb: the same |
+| `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same | The same |
+| `o` | Open the agent's session | The same | The same |
+| `i` | Hide or show the inspector | The same | |
+| Tab | Swarm, Map, Team, Board, and again from the start | The same | The same |
 
-With the mouse, a click selects a cell or a card, and a second click on a cell opens its page. The side between two
-cells belongs to the one whose colour it has. The mouse is off until you set `mouse = true` under `[ui]` in the
-[configuration](../configuration.md), or use `/layout mouse` for one session.
+With the mouse, a click selects a cell, a card or a row, and a second click on a cell or a row does what Enter does.
+The side between two cells belongs to the one whose colour it has. The mouse is off until you set `mouse = true` under
+`[ui]` in the [configuration](../configuration.md), or use `/layout mouse` for one session.
 
 New pieces do not move the selection, and folds stay as they are. Only a second swarm of the same run takes over the
 screen and the selection when it opens, unless a page is open or an earlier round is on the screen. Closing the view and

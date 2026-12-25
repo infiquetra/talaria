@@ -46,6 +46,8 @@ mod fleet_external_format;
 mod herdr_cmd;
 #[path = "integration/hivecode_launch.rs"]
 mod hivecode_launch;
+#[path = "integration/hyper_joined_work.rs"]
+mod hyper_joined_work;
 #[path = "integration/idle_after_close.rs"]
 mod idle_after_close;
 #[path = "integration/live_acp.rs"]
@@ -114,6 +116,8 @@ mod voice_vim;
 mod workflow_authoring;
 #[path = "integration/workflow_builtins_live.rs"]
 mod workflow_builtins_live;
+#[path = "integration/workflow_charter.rs"]
+mod workflow_charter;
 #[path = "integration/workflow_check_cli.rs"]
 mod workflow_check_cli;
 #[path = "integration/workflow_cli.rs"]

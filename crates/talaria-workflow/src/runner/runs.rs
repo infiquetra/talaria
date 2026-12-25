@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
+    engine::WorkJoin,
     journal::{JournalError, JournalReader, Manifest, RecordLine, START_LOCK, start_lock_held},
     tokens::{CacheTracker, recover_stored_cache},
 };
@@ -36,6 +37,31 @@ pub fn runs_dir(explicit: Option<&Path>) -> PathBuf {
                 .map(PathBuf::from)
         })
         .unwrap_or_else(|| configuration_dir().join("runs"))
+}
+/// ` --runs-dir <path>` for a command, when `runs_dir` is not the default runs folder, else nothing.
+pub fn runs_dir_flag(runs_dir: Option<&Path>) -> String {
+    let Some(used) = runs_dir.and_then(|dir| std::path::absolute(dir).ok()) else {
+        return String::new();
+    };
+    // The run's folder is reported in its resolved form, so compare resolved forms.
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let default = std::path::absolute(self::runs_dir(None));
+    if default.is_ok_and(|default| resolved(&default) == resolved(&used)) {
+        return String::new();
+    }
+    let text = used.to_string_lossy().replace('\n', "\\n");
+    let text = talaria_core::text::sanitize_with_options(
+        &text.replace('\r', "\\r"),
+        talaria_core::text::SanitizeOptions::CLI,
+        talaria_core::text::Replacement::Char('?'),
+    )
+    .into_owned();
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@%".contains(c);
+    if text.chars().all(is_plain) {
+        format!(" --runs-dir {text}")
+    } else {
+        format!(" --runs-dir '{}'", text.replace('\'', "'\\''"))
+    }
 }
 pub fn workflows_dir(explicit: Option<&Path>) -> PathBuf {
     explicit
@@ -131,9 +157,21 @@ pub struct RunSummary {
     pub money_spent_usd: Option<f64>,
     pub run_dir: String,
     pub warning: Option<String>,
+    /// What a running run does with the work of its agents, after the last one.
+    #[serde(skip)]
+    pub work_join: Option<WorkJoin>,
     /// What a finished run left for its reader to look at.
     #[serde(flatten)]
     pub attention: RunAttention,
+}
+impl RunSummary {
+    /// What the run is at, in the words of a view.
+    pub fn at(&self) -> String {
+        match &self.work_join {
+            Some(step) => step.describe(),
+            None => self.status.as_str().into(),
+        }
+    }
 }
 
 /// What the gateway reported a run's calls cost, with actual and estimated amounts kept apart.
@@ -408,6 +446,7 @@ pub(crate) fn probe_lock(dir: &Path) -> io::Result<LockProbe> {
 pub(crate) struct Fold {
     pub terminal: Option<String>,
     pub latest_script: Option<String>,
+    pub work_join: Option<WorkJoin>,
     pub summary: Option<Value>,
     pub finished: u32,
     pub total: u32,
@@ -459,11 +498,15 @@ impl Fold {
                 "run_started" | "run_resumed" => {
                     folded.terminal = None;
                     folded.summary = None;
+                    folded.work_join = None;
                     folded.latest_script = record["script_sha256"].as_str().map(str::to_owned);
                 }
                 "run_finished" => {
                     folded.terminal = record["outcome"].as_str().map(str::to_owned);
                     folded.summary = Some(record["summary"].clone());
+                }
+                "engine" if record["event"]["event"] == "work_join" => {
+                    folded.work_join = serde_json::from_value(record["event"]["step"].clone()).ok();
                 }
                 "call_attention" => {
                     parked.insert(key.to_owned());
@@ -598,6 +641,7 @@ fn unreadable(path: &Path, id: &str, warning: String) -> RunSummary {
         money_spent_usd: None,
         run_dir: path.to_string_lossy().into_owned(),
         warning: Some(warning),
+        work_join: None,
         attention: RunAttention::default(),
     }
 }
@@ -715,6 +759,7 @@ fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunC
         money_spent_usd: fold.money,
         run_dir: path.to_string_lossy().into_owned(),
         warning: None,
+        work_join: fold.work_join.filter(|_| status == RunStatus::Running),
         attention: if status.is_finished() {
             RunAttention::read(path, &records, fold.latest_script.as_deref())
         } else {

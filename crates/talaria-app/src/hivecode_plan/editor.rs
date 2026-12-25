@@ -1,8 +1,5 @@
 use std::{collections::HashSet, sync::Arc};
-use talaria_core::models::{
-    BrowseCounts, BrowseView, Catalog, CatalogKind, DisplayZone, Effort, ListScope, PickerRow,
-    PickerView, RowKey as RouteKey, browse_rows,
-};
+use talaria_core::models::{Catalog, DisplayZone, Effort, PickerView};
 use talaria_workflow::{
     hivecode_plan::{HivecodePlan, PlanNode, SharedFile},
     staffing::{Price, PriceBook, PriceValue, StaffingTable},
@@ -10,12 +7,22 @@ use talaria_workflow::{
 
 use super::graph::{PlanGraph, plan_graph};
 use crate::app::{InputCode, InputKey};
+use crate::drafts::{
+    Answer, MAX_BYTES,
+    checklist::{Checklist, ChecklistRow, toggle_toolset},
+    effort::{EffortSelector, step_effort},
+    route_picker::{Chosen, RoutePicker, Scope},
+    routes::{KnownRoutes, effort_on_route, route_text},
+    text::{TextEdit, clean_text},
+};
 use crate::profiles_editor::RawEdit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
     Description,
+    /// The command that runs on the joined work; empty when there is none.
+    Check,
     Id,
     Title,
     Prompt,
@@ -28,7 +35,7 @@ pub enum Field {
 }
 
 impl Field {
-    const PLAN: &[Self] = &[Self::Name, Self::Description];
+    const PLAN: &[Self] = &[Self::Name, Self::Description, Self::Check];
     const NODE: &[Self] = &[
         Self::Id,
         Self::Title,
@@ -44,6 +51,7 @@ impl Field {
         match self {
             Self::Name => "Name",
             Self::Description => "Description",
+            Self::Check => "Check",
             Self::Id => "Assignment ID",
             Self::Title => "Title",
             Self::Prompt => "Prompt",
@@ -95,46 +103,6 @@ impl BatchScope {
             Self::AllAssignments => "All assignments",
         }
     }
-
-    fn step(self, backwards: bool) -> Self {
-        let index = Self::ALL
-            .iter()
-            .position(|scope| *scope == self)
-            .unwrap_or(0);
-        Self::ALL[(index + if backwards { 2 } else { 1 }) % Self::ALL.len()]
-    }
-}
-
-/// The toolsets a plan may name, in the order the checklist lists them.
-pub const TOOLSETS: [&str; 4] = ["file", "terminal", "web", "todo"];
-
-/// The keys of the Route picker, for its footer.
-const ROUTE_HINTS: &str =
-    "↑↓ Move · Enter Apply · Tab Scope · Type to filter\nCtrl+U Clear · Ctrl+B Scope · Esc Close";
-
-/// The longest filter or typed route the picker keeps, in bytes.
-const ROUTE_TEXT_MAX: usize = 256;
-
-/// The bounded effort selector. `levels` holds only what the route offers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EffortSelector {
-    pub levels: Vec<Effort>,
-    pub selected: usize,
-}
-
-/// A checklist of toolsets or of the assignments this one can wait for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Checklist {
-    pub rows: Vec<ChecklistRow>,
-    pub selected: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChecklistRow {
-    pub label: String,
-    pub checked: bool,
-    /// Checking this row would make the plan's dependencies circular.
-    pub blocked: bool,
 }
 
 /// Text handed to the external editor, with what it was taken from.
@@ -177,51 +145,17 @@ pub struct Editor {
     graph: Option<PlanGraph>,
     from_graph: bool,
     prices: Option<(String, Arc<PriceBook>)>,
-    /// The catalogue of the profile this draft belongs to. `None` while it is unavailable.
-    catalog: Option<Catalog>,
-    /// Every `(provider, model)` the catalogue lists under a signed-in provider.
-    listed: HashSet<(String, String)>,
-    tiers: Vec<Tier>,
-    zone: DisplayZone,
+    routes: KnownRoutes,
     // Page zero holds the rollup. The remaining pages follow the plan's node order.
     estimates: Vec<String>,
 }
 
-/// One `[tiers.<name>]` preset of the staffing table.
-struct Tier {
-    name: String,
-    model: String,
-    provider: String,
-    effort: Option<Effort>,
-}
-
 enum Overlay {
-    Route(RoutePicker),
+    Route(Box<RoutePicker>),
     Effort(EffortSelector),
     Toolsets(Checklist),
     /// The checklist, with the assignment ID each row stands for.
     Dependencies(Checklist, Vec<String>),
-}
-
-struct RoutePicker {
-    rows: Vec<PickerRow>,
-    /// What Enter does on the row at the same index. `None` rows cannot be selected.
-    choices: Vec<Option<RouteChoice>>,
-    selected: Option<usize>,
-    /// The filter while a catalogue is loaded, or the route typed by hand without one.
-    text: String,
-    scope: BatchScope,
-    banner: Option<String>,
-    details: Vec<String>,
-    current: String,
-    note: String,
-    counts: BrowseCounts,
-}
-
-#[derive(Clone)]
-enum RouteChoice {
-    Route { model: String, provider: String },
-    Tier(usize),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -328,10 +262,7 @@ impl Editor {
             graph: None,
             from_graph: false,
             prices: None,
-            catalog: None,
-            listed: HashSet::new(),
-            tiers: Vec::new(),
-            zone: DisplayZone { minutes_east: 0 },
+            routes: KnownRoutes::new(),
             estimates: Vec::new(),
         };
         editor.update_estimates();
@@ -352,38 +283,18 @@ impl Editor {
         prices: Option<Arc<PriceBook>>,
         staffing: Option<StaffingTable>,
     ) {
-        self.listed = catalog
-            .iter()
-            .flat_map(|catalog| catalog.rows(&[], self.zone))
-            .filter(|row| row.kind == CatalogKind::Model)
-            .map(|row| (row.provider_slug, row.model))
-            .collect();
-        self.catalog = catalog.filter(|_| !self.listed.is_empty());
-        self.tiers = staffing
-            .into_iter()
-            .flat_map(|table| table.tiers)
-            .map(|(name, tier)| Tier {
-                name,
-                model: tier.model,
-                provider: tier.provider,
-                effort: tier.effort.and_then(|effort| {
-                    serde_json::to_value(effort)
-                        .ok()
-                        .and_then(|wire| wire.as_str().and_then(Effort::parse))
-                }),
-            })
-            .collect();
+        self.routes.learn(catalog, staffing);
         self.overlay = None;
         self.set_prices(profile, prices);
     }
 
     /// The zone rate-limit clocks in the Route picker are printed in.
     pub(super) fn set_zone(&mut self, zone: DisplayZone) {
-        self.zone = zone;
+        self.routes.zone = zone;
     }
 
     pub(super) fn has_catalog(&self) -> bool {
-        self.catalog.is_some()
+        self.routes.catalog.is_some()
     }
 
     fn update_estimates(&mut self) {
@@ -511,6 +422,7 @@ impl Editor {
             return match field {
                 Field::Name => self.plan.name.clone(),
                 Field::Description => self.plan.description.clone(),
+                Field::Check => self.plan.check.clone().unwrap_or_default(),
                 _ => String::new(),
             };
         }
@@ -521,11 +433,9 @@ impl Editor {
             Field::Prompt => node.prompt.clone(),
             Field::ExpectedResult => node.expected_result.clone(),
             Field::Route => self.route_label(self.page),
-            Field::Effort => match self.effort_levels(&node.provider, &node.model) {
-                Some(_) => node.effort.clone(),
-                None if node.effort.is_empty() => EFFORT_NOT_OFFERED.to_owned(),
-                None => format!("{} · {EFFORT_NOT_OFFERED}", node.effort),
-            },
+            Field::Effort => self
+                .routes
+                .effort_label(&node.provider, &node.model, &node.effort),
             Field::Dependencies => node.depends_on.join(", "),
             Field::Toolsets => node.toolsets.join(", "),
             _ => String::new(),
@@ -541,24 +451,11 @@ impl Editor {
     /// `<model> on <provider>` for an assignment page, marked when the loaded catalogue does
     /// not list it. Nothing is marked while the catalogue is unavailable.
     pub fn route_label(&self, page: usize) -> String {
-        let Some(node) = page
-            .checked_sub(1)
+        page.checked_sub(1)
             .and_then(|index| self.plan.nodes.get(index))
-        else {
-            return String::new();
-        };
-        let route = route_text(&node.model, &node.provider);
-        let unlisted = self.catalog.is_some()
-            && !node.model.is_empty()
-            && !node.provider.is_empty()
-            && !self
-                .listed
-                .contains(&(node.provider.clone(), node.model.clone()));
-        if unlisted {
-            format!("{route} · not listed")
-        } else {
-            route
-        }
+            .map_or_else(String::new, |node| {
+                self.routes.label(&node.model, &node.provider)
+            })
     }
 
     /// Where an assignment runs: toolsets that change files need their own worktree.
@@ -580,33 +477,16 @@ impl Editor {
 
     /// The open Route picker, in the shape the shared picker frame draws.
     pub fn route_picker_view(&self) -> Option<PickerView<'_>> {
-        let Some(Overlay::Route(picker)) = &self.overlay else {
-            return None;
-        };
-        Some(PickerView {
-            browse: Some(BrowseView {
-                scope: ListScope::Configured,
-                counts: picker.counts,
-                details: &picker.details,
-                details_open: false,
-                details_scroll: 0,
-                current: Some(&picker.current),
-            }),
-            title: "Route",
-            filter: &picker.text,
-            effort: "",
-            hints: ROUTE_HINTS,
-            refreshing: false,
-            rows: &picker.rows,
-            selected: picker.selected,
-            banner: picker.banner.as_deref(),
-        })
+        match &self.overlay {
+            Some(Overlay::Route(picker)) => Some(picker.view()),
+            _ => None,
+        }
     }
 
     /// The scope a route chosen now would apply to.
     pub fn batch_scope(&self) -> BatchScope {
         match &self.overlay {
-            Some(Overlay::Route(picker)) => picker.scope,
+            Some(Overlay::Route(picker)) => BatchScope::ALL[picker.scope()],
             _ => BatchScope::default(),
         }
     }
@@ -614,14 +494,14 @@ impl Editor {
     /// How many assignments the open Route picker would change, in words.
     pub fn route_scope_note(&self) -> Option<&str> {
         match &self.overlay {
-            Some(Overlay::Route(picker)) => Some(&picker.note),
+            Some(Overlay::Route(picker)) => Some(picker.note()),
             _ => None,
         }
     }
 
     /// True while the Route picker has no catalogue and takes a route typed by hand.
     pub fn route_is_typed(&self) -> bool {
-        matches!(self.overlay, Some(Overlay::Route(_))) && self.catalog.is_none()
+        matches!(self.overlay, Some(Overlay::Route(_))) && self.routes.catalog.is_none()
     }
 
     pub fn effort_selector(&self) -> Option<&EffortSelector> {
@@ -692,8 +572,8 @@ impl Editor {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if matches!(self.overlay, Some(Overlay::Route(_))) {
-            self.route_type(text);
+        if let Some(Overlay::Route(picker)) = self.overlay.as_mut() {
+            picker.insert(&self.routes, text);
             return;
         }
         let multiline = self.field().is_some_and(Field::multiline);
@@ -874,6 +754,10 @@ impl Editor {
         match field {
             Field::Name => self.plan.name = text,
             Field::Description => self.plan.description = text,
+            Field::Check => {
+                let check = text.trim();
+                self.plan.check = (!check.is_empty()).then(|| check.to_owned());
+            }
             Field::Id if !self.rename_assignment(&text) => return false,
             Field::Id => {}
             Field::Title => self.plan.nodes[self.page - 1].title = text,
@@ -890,7 +774,10 @@ impl Editor {
         match self.field() {
             Some(Field::Route) => self.open_route_picker(),
             Some(Field::Effort) => self.open_effort_selector(),
-            Some(Field::Toolsets) => self.overlay = Some(Overlay::Toolsets(self.toolset_rows(0))),
+            Some(Field::Toolsets) => {
+                let chosen = &self.plan.nodes[self.page - 1].toolsets;
+                self.overlay = Some(Overlay::Toolsets(Checklist::toolsets(chosen, 0)));
+            }
             Some(Field::Dependencies) => {
                 let (list, ids) = self.dependency_rows(0);
                 if list.rows.is_empty() {
@@ -979,7 +866,7 @@ impl Editor {
             self.status = Some(NO_EDIT.into());
             return;
         }
-        if text.len() > super::MAX_BYTES as usize {
+        if text.len() > MAX_BYTES as usize {
             self.status = Some("The edited text is larger than 1 MiB; nothing was applied.".into());
             return;
         }
@@ -991,48 +878,15 @@ impl Editor {
         self.status = Some("Applied the edit. Ctrl+S saves it.".into());
     }
 
-    /// The levels the route offers, low to high. `None` means the route takes no effort at
-    /// all; a route the catalogue does not describe keeps the whole ladder.
-    fn effort_levels(&self, provider: &str, model: &str) -> Option<Vec<Effort>> {
-        let Some(caps) = self
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.capabilities(provider, model))
-        else {
-            return Some(Effort::ALL.to_vec());
-        };
-        if !caps.reasoning {
-            return None;
-        }
-        let named: Vec<Effort> = caps
-            .reasoning_efforts
-            .iter()
-            .flatten()
-            .filter_map(|level| Effort::parse(level))
-            .collect();
-        Some(
-            Effort::ALL
-                .into_iter()
-                .filter(|level| named.is_empty() || named.contains(level))
-                .filter(|level| *level != Effort::None || caps.can_disable_reasoning != Some(false))
-                .collect(),
-        )
-    }
-
     /// Step the selected assignment's effort along the levels its route offers, stopping at
     /// either end.
     fn step_effort(&mut self, up: bool) {
         let node = &self.plan.nodes[self.page - 1];
-        let Some(levels) = self.effort_levels(&node.provider, &node.model) else {
+        let Some(levels) = self.routes.effort_levels(&node.provider, &node.model) else {
             self.status = Some(EFFORT_KEPT.into());
             return;
         };
-        let next = match Effort::parse(&node.effort) {
-            Some(current) if up => levels.iter().copied().find(|level| *level > current),
-            Some(current) => levels.iter().rev().copied().find(|level| *level < current),
-            None => levels.first().copied(),
-        };
-        if let Some(level) = next {
+        if let Some(level) = step_effort(&levels, &node.effort, up) {
             self.set_effort(level);
         }
     }
@@ -1047,108 +901,54 @@ impl Editor {
 
     fn open_effort_selector(&mut self) {
         let node = &self.plan.nodes[self.page - 1];
-        match self.effort_levels(&node.provider, &node.model) {
-            Some(levels) if !levels.is_empty() => {
-                let selected = Effort::parse(&node.effort)
-                    .map(|effort| clamp_effort(&levels, effort))
-                    .and_then(|effort| levels.iter().position(|level| *level == effort))
-                    .unwrap_or(0);
-                self.overlay = Some(Overlay::Effort(EffortSelector { levels, selected }));
-            }
-            _ => self.status = Some(EFFORT_KEPT.into()),
+        let levels = self.routes.effort_levels(&node.provider, &node.model);
+        match EffortSelector::new(levels, &node.effort) {
+            Some(selector) => self.overlay = Some(Overlay::Effort(selector)),
+            None => self.status = Some(EFFORT_KEPT.into()),
         }
     }
 
     fn overlay_key(&mut self, key: InputKey) {
-        match self.overlay {
-            Some(Overlay::Route(_)) => self.route_key(key),
-            Some(Overlay::Effort(_)) => self.effort_key(key),
-            Some(Overlay::Toolsets(_) | Overlay::Dependencies(..)) => self.checklist_key(key),
+        match &mut self.overlay {
+            Some(Overlay::Route(picker)) => match picker.key(&self.routes, key) {
+                Answer::Open => {}
+                Answer::Closed => self.overlay = None,
+                Answer::Chosen(route) => self.apply_route(route),
+                Answer::Refused(reason) => self.status = Some(reason.into()),
+            },
+            Some(Overlay::Effort(selector)) => match selector.key(key) {
+                Answer::Closed => self.overlay = None,
+                Answer::Chosen(level) => {
+                    self.overlay = None;
+                    self.set_effort(level);
+                }
+                Answer::Open | Answer::Refused(_) => {}
+            },
+            Some(Overlay::Toolsets(list)) => match list.key(key) {
+                Answer::Closed => self.overlay = None,
+                Answer::Chosen(row) => self.toggle_toolset(row),
+                Answer::Open | Answer::Refused(_) => {}
+            },
+            Some(Overlay::Dependencies(list, _)) => match list.key(key) {
+                Answer::Closed => self.overlay = None,
+                Answer::Chosen(row) => self.toggle_dependency(row),
+                Answer::Open | Answer::Refused(_) => {}
+            },
             None => {}
         }
     }
 
-    fn effort_key(&mut self, key: InputKey) {
-        use InputCode::*;
-        let Some(Overlay::Effort(selector)) = &mut self.overlay else {
-            return;
-        };
-        match (key.ctrl, key.code) {
-            (false, Esc) => self.overlay = None,
-            (false, Up | Left) => selector.selected = selector.selected.saturating_sub(1),
-            (false, Down | Right) => {
-                selector.selected = (selector.selected + 1).min(selector.levels.len() - 1);
-            }
-            (false, Enter) => {
-                let level = selector.levels[selector.selected];
-                self.overlay = None;
-                self.set_effort(level);
-            }
-            _ => {}
-        }
-    }
-
-    fn checklist_key(&mut self, key: InputKey) {
-        use InputCode::*;
-        let (list, dependencies) = match &mut self.overlay {
-            Some(Overlay::Toolsets(list)) => (list, false),
-            Some(Overlay::Dependencies(list, _)) => (list, true),
-            _ => return,
-        };
-        match (key.ctrl, key.code) {
-            (false, Esc | Enter) => self.overlay = None,
-            (false, Up) => list.selected = list.selected.saturating_sub(1),
-            (false, Down) => {
-                list.selected = (list.selected + 1).min(list.rows.len().saturating_sub(1));
-            }
-            (false, Char(' ')) => {
-                let row = list.selected;
-                if dependencies {
-                    self.toggle_dependency(row);
-                } else {
-                    self.toggle_toolset(row);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn toolset_rows(&self, selected: usize) -> Checklist {
-        let node = &self.plan.nodes[self.page - 1];
-        Checklist {
-            rows: TOOLSETS
-                .iter()
-                .map(|tool| ChecklistRow {
-                    label: (*tool).to_owned(),
-                    checked: node.toolsets.iter().any(|chosen| chosen == tool),
-                    blocked: false,
-                })
-                .collect(),
-            selected,
-        }
-    }
-
-    /// Toggle one toolset, keeping the listed order and at least one toolset. Values the
-    /// plan format does not know are dropped by the first change.
+    /// Toggle one toolset, keeping at least one.
     fn toggle_toolset(&mut self, row: usize) {
-        let Some(tool) = TOOLSETS.get(row).copied() else {
-            return;
-        };
         let node = &mut self.plan.nodes[self.page - 1];
-        let chosen = |candidate: &str| node.toolsets.iter().any(|value| value == candidate);
-        let was_chosen = chosen(tool);
-        let next: Vec<String> = TOOLSETS
-            .iter()
-            .filter(|candidate| (**candidate == tool) != chosen(candidate))
-            .map(|candidate| (*candidate).to_owned())
-            .collect();
-        if was_chosen && next.is_empty() {
+        let next = toggle_toolset(&node.toolsets, row);
+        if next.is_empty() {
             self.status = Some("An assignment needs at least one toolset.".into());
             return;
         }
+        self.overlay = Some(Overlay::Toolsets(Checklist::toolsets(&next, row)));
         node.toolsets = next;
         self.changed();
-        self.overlay = Some(Overlay::Toolsets(self.toolset_rows(row)));
     }
 
     /// The other assignments, then any dependency that names none of them. An unchecked row
@@ -1239,149 +1039,20 @@ impl Editor {
 
     fn open_route_picker(&mut self) {
         let node = &self.plan.nodes[self.page - 1];
-        self.overlay = Some(Overlay::Route(RoutePicker {
-            rows: Vec::new(),
-            choices: Vec::new(),
-            selected: None,
-            text: String::new(),
-            scope: BatchScope::default(),
-            banner: None,
-            details: Vec::new(),
-            current: route_text(&node.model, &node.provider),
-            note: String::new(),
-            counts: BrowseCounts::default(),
-        }));
-        self.rebuild_route_rows(true);
-    }
-
-    /// Rebuild the picker's rows for its text: staffing tiers first, then the catalogue.
-    /// `on_route` selects the assignment's own route; otherwise the first row Enter can choose.
-    fn rebuild_route_rows(&mut self, on_route: bool) {
-        let Some(Overlay::Route(mut picker)) = self.overlay.take() else {
-            return;
-        };
-        let node = &self.plan.nodes[self.page - 1];
-        let terms: Vec<String> = if self.catalog.is_some() {
-            picker
-                .text
-                .split_whitespace()
-                .map(str::to_lowercase)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        picker.rows.clear();
-        picker.choices.clear();
-        let tiers: Vec<_> = self
-            .tiers
-            .iter()
-            .enumerate()
-            .filter(|(_, tier)| {
-                let text = format!("{} {} {}", tier.name, tier.model, tier.provider).to_lowercase();
-                terms.iter().all(|term| text.contains(term))
-            })
-            .collect();
-        if !tiers.is_empty() {
-            picker.rows.push(PickerRow {
-                key: None,
-                text: "Staffing tiers".into(),
-                badges: Vec::new(),
-                price: None,
-                effort: None,
-                tags: Vec::new(),
-                dim: false,
-                header: true,
-            });
-            picker.choices.push(None);
-        }
-        for (index, tier) in tiers {
-            // The shared frame highlights only keyed rows, and its keys have no tier. A tier
-            // row borrows the starred-route key; `choices` holds what Enter really does.
-            picker.rows.push(PickerRow {
-                key: Some(RouteKey::Favourite {
-                    provider: tier.provider.clone(),
-                    model: tier.model.clone(),
-                }),
-                text: format!("   {} · {} on {}", tier.name, tier.model, tier.provider),
-                badges: Vec::new(),
-                price: None,
-                effort: tier
-                    .effort
-                    .map(|effort| format!("effort {}", effort.as_wire())),
-                tags: Vec::new(),
-                dim: false,
-                header: false,
-            });
-            picker.choices.push(Some(RouteChoice::Tier(index)));
-        }
-        picker.counts = BrowseCounts::default();
-        if let Some(catalog) = &self.catalog {
-            let open = self
-                .listed
-                .iter()
-                .map(|(provider, _)| (provider.clone(), true))
-                .collect();
-            let listed = browse_rows(
-                catalog,
-                &[],
-                self.zone,
-                ListScope::Configured,
-                &picker.text,
-                &open,
-                &[],
-            );
-            picker.counts = listed.counts;
-            for mut row in listed.rows {
-                let choice = if let Some(RouteKey::Model { provider, model }) = &row.key {
-                    // The catalogue marks the session's route. Here the mark means the
-                    // route this assignment has now.
-                    let assigned = *provider == node.provider && *model == node.model;
-                    row.text = format!(" {} {model}", if assigned { "●" } else { " " });
-                    row.badges.retain(|badge| badge != "current");
-                    if assigned && row.badges.is_empty() {
-                        row.badges.push("current".into());
-                    }
-                    Some(RouteChoice::Route {
-                        model: model.clone(),
-                        provider: provider.clone(),
-                    })
-                } else {
-                    if row.key.is_none() && row.text.starts_with("No models listed") {
-                        row.text = "No models listed for this provider".into();
-                    }
-                    None
-                };
-                picker.rows.push(row);
-                picker.choices.push(choice);
+        let scopes = BatchScope::ALL.map(|scope| {
+            let targets = self.route_targets(scope).len();
+            let plural = if targets == 1 { "" } else { "s" };
+            Scope {
+                label: scope.label(),
+                reach: format!("{targets} assignment{plural}"),
             }
-        }
-        let own = picker.choices.iter().position(|choice| {
-            matches!(choice, Some(RouteChoice::Route { model, provider })
-                if *model == node.model && *provider == node.provider)
         });
-        picker.selected = own
-            .filter(|_| on_route)
-            .or_else(|| picker.choices.iter().position(Option::is_some));
-        picker.banner = if self.catalog.is_none() {
-            Some(
-                "Offline: the model catalogue is unavailable. Routes already in the plan are \
-                 kept. Type <model> on <provider> and press Enter to set one by hand."
-                    .into(),
-            )
-        } else if picker.selected.is_some() {
-            None
-        } else if let Some((model, provider)) = parse_route(&picker.text) {
-            Some(format!(
-                "No listed route matches. Enter uses {model} on {provider} as typed."
-            ))
-        } else {
-            Some(
-                "No listed route matches. Type <model> on <provider> to use an unlisted route."
-                    .into(),
-            )
-        };
-        self.overlay = Some(Overlay::Route(picker));
-        self.refresh_route_details();
+        self.overlay = Some(Overlay::Route(Box::new(RoutePicker::new(
+            &self.routes,
+            "plan",
+            (&node.model, &node.provider),
+            scopes.into(),
+        ))));
     }
 
     /// The assignments a route chosen from this page would change.
@@ -1402,184 +1073,20 @@ impl Editor {
         }
     }
 
-    /// Describe the selected row and the scope for the picker's count line and details pane.
-    fn refresh_route_details(&mut self) {
-        let Some(Overlay::Route(mut picker)) = self.overlay.take() else {
-            return;
-        };
-        let targets = self.route_targets(picker.scope).len();
-        let plural = if targets == 1 { "" } else { "s" };
-        picker.note = format!("Applies to {targets} assignment{plural} · Tab changes scope");
-        let choice = picker
-            .selected
-            .and_then(|index| picker.choices[index].as_ref());
-        let route = match choice {
-            Some(RouteChoice::Route { model, provider }) => {
-                Some((None, model.as_str(), provider.as_str(), None))
-            }
-            Some(RouteChoice::Tier(index)) => {
-                let tier = &self.tiers[*index];
-                Some((
-                    Some(tier.name.as_str()),
-                    tier.model.as_str(),
-                    tier.provider.as_str(),
-                    tier.effort,
-                ))
-            }
-            None => None,
-        };
-        picker.details = match route {
-            Some((tier, model, provider, tier_effort)) => {
-                let mut lines = Vec::new();
-                if let Some(tier) = tier {
-                    lines.push(format!("Staffing tier: {tier}"));
-                }
-                lines.push(format!("Route: {model} on {provider}"));
-                if let Some(price) = picker
-                    .selected
-                    .and_then(|index| picker.rows[index].price.as_ref())
-                {
-                    lines.push(format!("Price: {price} per million tokens, input/output"));
-                }
-                lines.push(match self.effort_levels(provider, model) {
-                    None => "Reasoning effort: not offered; the stored value is kept".into(),
-                    Some(levels) => {
-                        let names: Vec<_> = levels.iter().map(|level| level.as_wire()).collect();
-                        format!("Reasoning effort: {}", names.join(", "))
-                    }
-                });
-                if let Some(effort) = tier_effort {
-                    lines.push(format!("Tier effort: {}", effort.as_wire()));
-                }
-                lines.push(format!(
-                    "Applies to: {} ({targets} assignment{plural})",
-                    picker.scope.label().to_lowercase()
-                ));
-                lines.push(
-                    "An effort the route does not offer moves to the nearest level it does.".into(),
-                );
-                lines
-            }
-            None => vec!["Type <model> on <provider>, then press Enter.".into()],
-        };
-        self.overlay = Some(Overlay::Route(picker));
-    }
-
-    fn route_key(&mut self, key: InputKey) {
-        use InputCode::*;
-        let Some(Overlay::Route(picker)) = &mut self.overlay else {
-            return;
-        };
-        match (key.ctrl, key.code) {
-            // With a catalogue the text is a filter, and Esc clears it before it closes.
-            (false, Esc) if self.catalog.is_some() && !picker.text.is_empty() => {
-                picker.text.clear();
-                self.rebuild_route_rows(true);
-            }
-            (false, Esc) => self.overlay = None,
-            (false, Enter) => self.choose_route(),
-            (false, Tab) | (true, Char('b')) => {
-                picker.scope = picker.scope.step(key.shift);
-                self.refresh_route_details();
-            }
-            (false, Up | Down) => self.move_route(key.code == Down),
-            (false, Backspace) => {
-                picker.text.pop();
-                let empty = picker.text.is_empty();
-                self.rebuild_route_rows(empty);
-            }
-            (true, Char('u')) => {
-                picker.text.clear();
-                self.rebuild_route_rows(true);
-            }
-            (false, Char(character)) => self.route_type(character.encode_utf8(&mut [0; 4])),
-            _ => {}
-        }
-    }
-
-    fn route_type(&mut self, text: &str) {
-        let Some(Overlay::Route(picker)) = &mut self.overlay else {
-            return;
-        };
-        let text = clean_text(text, false);
-        if picker.text.len() + text.len() <= ROUTE_TEXT_MAX {
-            picker.text.push_str(&text);
-            self.rebuild_route_rows(false);
-        }
-    }
-
-    fn move_route(&mut self, down: bool) {
-        let Some(Overlay::Route(picker)) = &mut self.overlay else {
-            return;
-        };
-        let choosable: Vec<usize> = picker
-            .choices
-            .iter()
-            .enumerate()
-            .filter(|(_, choice)| choice.is_some())
-            .map(|(index, _)| index)
-            .collect();
-        if choosable.is_empty() {
-            return;
-        }
-        let at = picker
-            .selected
-            .and_then(|selected| choosable.iter().position(|index| *index == selected));
-        let step = if down { 1 } else { choosable.len() - 1 };
-        picker.selected = Some(choosable[at.map_or(0, |at| (at + step) % choosable.len())]);
-        self.refresh_route_details();
-    }
-
-    /// Enter in the picker. Without a catalogue, typed text is the route. With one, a
-    /// selected row wins, and typed text is used only when no listed route matches it.
-    fn choose_route(&mut self) {
-        let Some(Overlay::Route(picker)) = &self.overlay else {
-            return;
-        };
-        let scope = picker.scope;
-        let typed = parse_route(&picker.text);
-        let by_hand = self.catalog.is_none() && !picker.text.trim().is_empty();
-        let choice = picker
-            .selected
-            .and_then(|index| picker.choices[index].clone())
-            .filter(|_| !by_hand);
-        match (choice, typed) {
-            (Some(RouteChoice::Route { model, provider }), _) => {
-                self.apply_route(model, provider, None, scope);
-            }
-            (Some(RouteChoice::Tier(index)), _) => {
-                let tier = &self.tiers[index];
-                let (model, provider, effort) =
-                    (tier.model.clone(), tier.provider.clone(), tier.effort);
-                self.apply_route(model, provider, effort, scope);
-            }
-            (None, Some((model, provider))) => self.apply_route(model, provider, None, scope),
-            (None, None) => {
-                self.status = Some("Type the route as <model> on <provider>.".into());
-            }
-        }
-    }
-
     /// Set the route on every assignment in scope as one change. A tier's effort is applied
     /// first, then each effort moves to the nearest level its new route offers.
-    fn apply_route(
-        &mut self,
-        model: String,
-        provider: String,
-        tier_effort: Option<Effort>,
-        scope: BatchScope,
-    ) {
-        let levels = self.effort_levels(&provider, &model);
+    fn apply_route(&mut self, route: Chosen) {
+        let Chosen {
+            model,
+            provider,
+            effort: tier_effort,
+            scope,
+        } = route;
+        let levels = self.routes.effort_levels(&provider, &model);
         let mut changed = 0;
-        for index in self.route_targets(scope) {
+        for index in self.route_targets(BatchScope::ALL[scope]) {
             let node = &mut self.plan.nodes[index];
-            let mut effort = tier_effort
-                .map_or_else(|| node.effort.clone(), |effort| effort.as_wire().to_owned());
-            if let (Some(levels), Some(level)) = (&levels, Effort::parse(&effort)) {
-                clamp_effort(levels, level)
-                    .as_wire()
-                    .clone_into(&mut effort);
-            }
+            let effort = effort_on_route(levels.as_deref(), tier_effort, &node.effort);
             if node.model != model || node.provider != provider || node.effort != effort {
                 node.model.clone_from(&model);
                 node.provider.clone_from(&provider);
@@ -1627,131 +1134,9 @@ impl Editor {
     }
 }
 
-/// The words the shared catalogue uses for a model that takes no reasoning effort.
-const EFFORT_NOT_OFFERED: &str = talaria_core::models::EFFORT_NOT_OFFERED;
 const EFFORT_KEPT: &str = "This route does not offer reasoning effort. The stored value is kept.";
 const EDITOR_FIELDS: &str =
     "Ctrl+E opens the Description, Prompt or Expected result in your editor.";
 const NO_EDIT: &str = "The editor made no changes.";
 pub(super) const STALE_EDIT: &str =
     "The plan changed while the editor was open. The edit was not applied.";
-
-fn route_text(model: &str, provider: &str) -> String {
-    if model.is_empty() && provider.is_empty() {
-        "not set".into()
-    } else {
-        format!("{model} on {provider}")
-    }
-}
-
-/// Read `<model> on <provider>`. The last ` on ` splits, so a model name may contain one.
-fn parse_route(text: &str) -> Option<(String, String)> {
-    let (model, provider) = text.trim().rsplit_once(" on ")?;
-    let (model, provider) = (model.trim(), provider.trim());
-    (!model.is_empty() && !provider.is_empty()).then(|| (model.to_owned(), provider.to_owned()))
-}
-
-/// The nearest offered level at or below `effort`, or the lowest one offered.
-fn clamp_effort(levels: &[Effort], effort: Effort) -> Effort {
-    if levels.contains(&effort) {
-        return effort;
-    }
-    levels
-        .iter()
-        .rev()
-        .copied()
-        .find(|level| *level < effort)
-        .or_else(|| levels.first().copied())
-        .unwrap_or(effort)
-}
-
-/// Normalize line endings and drop control characters, keeping breaks and tabs when asked.
-fn clean_text(text: &str, multiline: bool) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .chars()
-        .filter(|character| {
-            !character.is_control() || (multiline && matches!(character, '\n' | '\t'))
-        })
-        .collect()
-}
-
-struct TextEdit {
-    text: String,
-    caret: usize,
-}
-
-impl TextEdit {
-    fn new(text: String) -> Self {
-        Self {
-            caret: text.len(),
-            text,
-        }
-    }
-
-    fn insert(&mut self, text: &str, multiline: bool) {
-        let text = clean_text(text, multiline);
-        if self.text.len() + text.len() <= super::MAX_BYTES as usize {
-            self.text.insert_str(self.caret, &text);
-            self.caret += text.len();
-        }
-    }
-
-    fn key(&mut self, key: InputKey, multiline: bool) {
-        use InputCode::*;
-        let before = &self.text[..self.caret];
-        let after = &self.text[self.caret..];
-        let previous = before
-            .char_indices()
-            .next_back()
-            .map_or(0, |(index, _)| index);
-        let next = self.caret + after.chars().next().map_or(0, char::len_utf8);
-        match (key.ctrl, key.code) {
-            (false, Char(character)) => self.insert(character.encode_utf8(&mut [0; 4]), multiline),
-            (false, Enter) if multiline => self.insert("\n", true),
-            (true, Char('u')) => {
-                self.text.clear();
-                self.caret = 0;
-            }
-            (false, Left) => self.caret = previous,
-            (false, Right) => self.caret = next,
-            (false, Backspace) => {
-                self.text.drain(previous..self.caret);
-                self.caret = previous;
-            }
-            (false, Delete) => {
-                self.text.drain(self.caret..next);
-            }
-            (false, Home) => self.caret = before.rfind('\n').map_or(0, |index| index + 1),
-            (false, End) => self.caret += after.find('\n').unwrap_or(after.len()),
-            (true, Home) => self.caret = 0,
-            (true, End) => self.caret = self.text.len(),
-            (false, Up | Down) if multiline => self.move_line(key.code == Down),
-            _ => {}
-        }
-    }
-
-    fn move_line(&mut self, down: bool) {
-        let before = &self.text[..self.caret];
-        let start = before.rfind('\n').map_or(0, |index| index + 1);
-        let column = self.text[start..self.caret].chars().count();
-        let target = if down {
-            let Some(end) = self.text[self.caret..].find('\n') else {
-                return;
-            };
-            self.caret + end + 1
-        } else if start == 0 {
-            return;
-        } else {
-            self.text[..start - 1]
-                .rfind('\n')
-                .map_or(0, |index| index + 1)
-        };
-        let line = self.text[target..].split('\n').next().unwrap_or_default();
-        self.caret = target
-            + line
-                .char_indices()
-                .nth(column)
-                .map_or(line.len(), |(index, _)| index);
-    }
-}

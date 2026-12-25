@@ -273,6 +273,23 @@ fn a_command_that_does_not_fit_is_not_cut() {
     }
 }
 
+/// A run that is kept in another folder than usual is found only with that folder.
+#[test]
+fn a_command_names_the_folder_of_the_runs_when_that_is_not_the_usual_one() {
+    let told = approvals_begin().stop();
+    let id = told.manifest.run_id.as_str();
+    let command = format!("talaria workflow resume --runs-dir /srv/runs {id}");
+    for (width, height) in SIZES {
+        let mut seat = Seat::first(&told, "coordinator #1", width, height);
+        seat.state.no_live_runner = true;
+        seat.state.runs_flag = " --runs-dir /srv/runs".into();
+        let (line, page) = way_on(&mut seat);
+        assert!(page.contains(&command), "{page}");
+        assert_eq!(line.contains(&command), width >= 120, "{line}");
+        assert_eq!(line.contains("resume"), width >= 120, "{line}");
+    }
+}
+
 #[test]
 fn an_earlier_round_does_not_say_that_work_cost_nothing() {
     let told = approvals();
