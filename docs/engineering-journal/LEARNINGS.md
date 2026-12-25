@@ -46,6 +46,27 @@ standard input keeps the lock until the child, and everything it started with th
 **Generalizable rule.** When a child can outlive its parent and change what a lock protects, give the child
 a copy of the locked file, and unlock it explicitly when the work is done.
 
+## 2026-12-25 — Count what a stopping rule does with answers at random
+
+**Evidence.** A join sets work aside for a failing check when each answer leads the other one by two, and was to
+give up after five runs of the same files. Written out, the fifth run can never help: after two passes and two
+failures the lead is one at most. A check that passes or fails by chance, on 30 pieces that are all fine, gave
+these results in 4,000 joins each. `wrong_answers_end_the_search_and_no_answer_counts_without_a_lead` in
+`crates/talaria-workflow/src/join/record.rs` holds the rule itself.
+
+| Wrong answers | Searches | Fine work set aside | Stopped without a name |
+| --- | --- | --- | --- |
+| 1 of 2 | 2,001 | 507 (25%) | 1,630 |
+| 1 of 5 | 781 | 202 (26%) | 430 |
+| 1 of 10 | 393 | 61 (16%) | 118 |
+| 1 of 20 | 212 | 10 (5%) | 33 |
+
+**Mechanism.** Two equal answers in a row are common by chance, and a search asks many times. The lead of two
+stops most mistakes and not all of them.
+
+**Generalizable rule.** Before you promise what a rule for unsteady answers does, run it on answers at random
+and write down how often it is wrong. Say in the report how many answers there were.
+
 ## 2026-12-25 — A story made up for a test agrees with the view that it tests
 
 **Evidence.** The first swarm with a real model was shown as `○ queued` in every cell while the header counted three

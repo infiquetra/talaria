@@ -2,8 +2,9 @@
 //!
 //! The caller names a start commit and the pieces in order. Each piece is merged with a real merge
 //! commit in a folder that belongs to the join alone, so the commits of the pieces keep their ids
-//! and "landed" can be proven. A piece that conflicts is set aside whole. The check runs once, on
-//! the result, and only a result that passed becomes a branch.
+//! and "landed" can be proven. A piece that conflicts is set aside whole. The check runs on the
+//! result, and only a result that passed becomes a branch. When it fails, the join can look for the
+//! pieces that make it fail, set them aside too and join the rest.
 //!
 //! Every finished step is a line in the join's own record. The same request with the same record
 //! folder goes on behind the last line, also after a kill.
@@ -11,13 +12,14 @@
 use super::{
     check::{self, Ended},
     record::{self, CheckEnd, Line, Next, Record, State},
+    search::{Answers, Step},
 };
 use crate::{
     runner::files::{now_ms, private_dir},
     untrusted_file::{InTheWay, in_the_way, open_own},
     worktree::{
         Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, different,
-        different_since, merge_program, rev_list,
+        different_since, merge_program, rev_list, tree_of,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +53,23 @@ pub struct JoinRequest {
     pub check: Option<String>,
     /// The branch to create. One that exists is never moved.
     pub branch: String,
+    /// When the check fails, look for the pieces that make it fail, set them aside and join the
+    /// rest. That runs the check many more times. A join whose check failed goes on with it.
+    #[serde(default)]
+    pub find_failing: bool,
+}
+
+impl JoinRequest {
+    /// Whether `other` joins the same into the same branch. Looking for pieces that make the check
+    /// fail comes on top of that.
+    pub(super) fn same_work(&self, other: &Self) -> bool {
+        let find_failing = other.find_failing;
+        *other
+            == Self {
+                find_failing,
+                ..self.clone()
+            }
+    }
 }
 
 /// A file two sides changed, under a name one of them has it.
@@ -71,6 +90,22 @@ pub enum SetAside {
     Conflict(Vec<Clash>),
     /// A tip has no commit in common with the start commit.
     NoSharedHistory,
+    FailsCheck(Failing),
+}
+
+/// A piece the check passes without and fails with. It can be fine by itself, and fail only
+/// together with one that was joined before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failing {
+    /// The answers on what was joined before it, and with it on top. In both, one leads by two.
+    pub without: Answers,
+    pub with: Answers,
+    /// How many pieces were joined before it.
+    pub after: usize,
+    /// The pieces that were set aside before it and that it brings work of.
+    pub built_on: Vec<String>,
+    /// What the check printed when it failed with it. In the record it is a name in that folder.
+    pub log: PathBuf,
 }
 
 /// Where a piece is.
@@ -91,6 +126,32 @@ pub struct CheckResult {
     pub asked: bool,
     /// What it printed.
     pub log: PathBuf,
+    pub took: Duration,
+    /// Whether it says anything about the files it ran on. It does not when it could not be run or
+    /// find a command, was ended by a signal, or wanted to ask something.
+    pub answered: bool,
+}
+
+/// What looking for the pieces that make the check fail came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub end: SearchEnd,
+    /// How often the check ran for this join, with the first time.
+    pub checks: usize,
+    /// How many times it gave both answers for the same files. It is not reliable then.
+    pub unsteady: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchEnd {
+    /// The check passes on what is left, or nothing is left.
+    Found,
+    /// It fails on the start commit too, so it tells nothing about the pieces.
+    StartFails,
+    /// It gave these answers for the same files.
+    NoLead(Answers),
+    /// The last check did not come to an answer. The same request goes on with it.
+    NoAnswer,
 }
 
 /// How a join ended.
@@ -99,8 +160,10 @@ pub struct Joined {
     /// One for each piece of the request, in its order.
     pub pieces: Vec<Place>,
     pub commit: String,
-    /// `None` when none was asked for, or no piece landed.
+    /// The check that decided. `None` when none was asked for, or no piece landed.
     pub check: Option<CheckResult>,
+    /// `None` when nobody looked for pieces that make the check fail.
+    pub search: Option<Search>,
     /// `None` when the check failed, or no piece landed.
     pub branch: Option<String>,
     /// The join's folder, when it is still there: after a failed check, for looking at it, or
@@ -137,13 +200,15 @@ impl From<Unchanged> for NotJoined {
 /// a link on the way there or in it is refused, also when the check puts it there.
 ///
 /// It takes a lock of its own there and none on a workflow run. The work is done on a thread that
-/// may block. It stops when `stop` is cancelled or the future is dropped, and then ends the check
-/// with everything the check started. `checking` gets the check's log when the check has started.
+/// may block. When the request asks to look for pieces that make the check fail, that is done as
+/// well, also for a join whose check has failed before. A search that was begun goes on, whether the
+/// request asks for it or not. It stops when `stop` is cancelled or the future is dropped, and then ends the check
+/// with everything the check started. `checking` gets the log of each check when that has started.
 pub async fn join_pieces(
     request: JoinRequest,
     records: PathBuf,
     stop: CancellationToken,
-    checking: impl FnOnce(&Path) + Send + 'static,
+    checking: impl FnMut(&Path) + Send + 'static,
 ) -> Result<Joined, NotJoined> {
     let stop = stop.child_token();
     let _dropped = stop.clone().drop_guard();
@@ -171,14 +236,20 @@ fn cancelled_soon(stop: &CancellationToken) -> bool {
 
 /// The names a join uses in its record folder, beside the record.
 const LOCK: &str = "join.lock";
-const LOG: &str = "check.log";
 const CHECKOUT: &str = "checkout";
+/// The log of the check with this number, counted from zero.
+fn log_name(number: usize) -> String {
+    match number {
+        0 => "check.log".into(),
+        _ => format!("check-{}.log", number + 1),
+    }
+}
 
 /// Refuse when something in the folder `records` is not what a join makes there. The check runs
-/// code that agents wrote, and people move folders and leave links.
-pub(super) fn look(records: &Path) -> Result<(), NotJoined> {
+/// code that agents wrote, and people move folders and leave links. `checks` have ended.
+pub(super) fn look(records: &Path, checks: usize) -> Result<(), NotJoined> {
     let folders = [records.to_owned(), records.join(CHECKOUT)];
-    let files = [LOCK, LOG, record::FILE].map(|name| records.join(name));
+    let files = [LOCK, record::FILE, &log_name(checks)].map(|name| records.join(name));
     let folders = folders.iter().map(|path| (path, true));
     for (path, folder) in folders.chain(files.iter().map(|path| (path, false))) {
         let found = in_the_way(path, folder);
@@ -231,12 +302,12 @@ fn run(
     request: &JoinRequest,
     records: &Path,
     stop: &CancellationToken,
-    checking: impl FnOnce(&Path),
+    mut checking: impl FnMut(&Path),
 ) -> Result<Joined, NotJoined> {
     let failed = NotJoined::Failed;
     let cannot = |e: io::Error| NotJoined::Failed(format!("cannot use {}: {e}", records.display()));
     let records = &std::path::absolute(records).map_err(cannot)?;
-    look(records)?;
+    look(records, 0)?;
     let fresh = !records.exists();
     if fresh {
         // What is refused leaves nothing behind.
@@ -246,16 +317,16 @@ fn run(
     let lock = Lock::take(records)?;
     let found = record::read(records).map_err(failed)?;
     let state = found.as_ref().map(|(state, _)| state);
-    if state.is_some_and(|state| state.request != *request) {
+    if state.is_some_and(|state| !state.request.same_work(request)) {
         return Err(NotJoined::Refused(format!(
             "{} holds the record of another join",
             records.display()
         )));
     }
-    if !fresh && state.is_none_or(|state| state.next() != Next::Nothing) {
+    if !fresh && state.is_none_or(|state| state.goes_on(request)) {
         possible(request, state)?;
         if let Some(state) = state {
-            all_commits(&request.repo, &[&state.commit]).map_err(|e| {
+            all_commits(&request.repo, &[state.commit()]).map_err(|e| {
                 NotJoined::Refused(format!(
                     "the last merge of this join is gone ({e}); remove {} to start over",
                     records.display()
@@ -267,32 +338,42 @@ fn run(
     let at = state.map_or(now, |state| state.at);
     let folder =
         JoinFolder::new(&request.repo, &records.join(CHECKOUT), &lock.0, at).map_err(failed)?;
-    let log = records.join(LOG);
     let mut record = Record::open(records, found, request, now).map_err(cannot)?;
-    let mut made = false;
-    let mut checking = Some(checking);
+    // The commit whose files are in the folder, with nothing else there.
+    let mut holds = None;
     let mut changes = Changes::new();
-    loop {
-        let next = record.state.next();
-        if next == Next::Nothing {
-            break;
-        }
+    let worked = record.state.goes_on(request);
+    let mut unanswered = false;
+    while !unanswered && record.state.goes_on(request) {
         if stop.is_cancelled() {
             return Err(NotJoined::Stopped);
         }
-        look(records)?;
-        if !made && next != Next::Publish {
-            folder.make(&record.state.commit)?;
-            made = true;
+        let number = record.state.checks.len();
+        look(records, number)?;
+        let next = record.state.next();
+        if let Next::Merge(pieces) | Next::Check(pieces) = next {
+            let commit = record.state.commit_with(pieces);
+            if holds.as_deref() != Some(commit) {
+                folder.make(commit)?;
+                holds = Some(commit.to_owned());
+            }
         }
         let line = match (next, &request.check) {
-            (Next::Merge(piece), _) => merge(&folder, &record.state, &mut changes, piece)?,
-            (Next::Check, Some(check)) => {
+            (Next::Merge(piece), _) => {
+                let line = merge(&folder, &record.state, &mut changes, piece)?;
+                if let Line::Landed { merges, .. } = &line {
+                    holds = merges.last().cloned().or(holds);
+                }
+                line
+            }
+            (Next::Check(pieces), Some(check)) => {
+                // A check can leave anything in the folder, so the next one gets a new folder.
+                holds = None;
+                let tree = record.state.tree_with(pieces).to_owned();
+                let (log, started) = (records.join(log_name(number)), Instant::now());
                 let ended = check::run(check, folder.path(), &log, &lock.0, stop, |process| {
                     record.add(Line::CheckStarted { process })?;
-                    if let Some(checking) = checking.take() {
-                        checking(&log);
-                    }
+                    checking(&log);
                     Ok(())
                 });
                 let status = match ended.map_err(failed)? {
@@ -300,13 +381,21 @@ fn run(
                     Ended::Asking => None,
                     Ended::Stopped => return Err(NotJoined::Stopped),
                 };
-                look(records)?;
-                Line::CheckFinished(CheckEnd {
+                look(records, number)?;
+                let end = CheckEnd {
+                    tree,
                     passed: status.is_some_and(|status| status.success()),
                     exit: status.and_then(|status| status.code()),
                     asked: status.is_none(),
-                })
+                    ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                };
+                unanswered = record.state.search.is_some() && !end.answered();
+                Line::CheckFinished(end)
             }
+            (Next::SetAside(piece), _) => set_aside(&record.state, piece).map_err(failed)?,
+            (Next::Nothing, _) => Line::Searching {
+                tree: tree_of(&request.repo, &request.start).map_err(failed)?,
+            },
             _ => {
                 publish(&folder, &record.state)?;
                 Line::Published
@@ -314,28 +403,65 @@ fn run(
         };
         record.add(line).map_err(failed)?;
     }
-    let state = record.state;
-    // A failed result stays for a look at it.
-    let (left, left_alone) = match state.check {
-        Some(check) if !check.passed => (folder.path().exists(), None),
-        _ => match folder.remove() {
+    result(&record.state, &folder, records, worked)
+}
+
+/// How the join ended. Its folder is removed unless a check that failed decided that. `worked` says
+/// whether anything was done in it now.
+fn result(
+    state: &State,
+    folder: &JoinFolder,
+    records: &Path,
+    worked: bool,
+) -> Result<Joined, NotJoined> {
+    let search = state.search.as_ref().map(|_| match state.step() {
+        Step::StartFails => SearchEnd::StartFails,
+        Step::NoLead(answers) => SearchEnd::NoLead(answers),
+        Step::Check(_) => SearchEnd::NoAnswer,
+        _ => SearchEnd::Found,
+    });
+    // The last one, unless what is left had passed before it.
+    let decided = |check: &&CheckEnd| {
+        search != Some(SearchEnd::Found) || check.tree == state.tree_with(state.pieces.len())
+    };
+    let check = state.checks.iter().enumerate().filter(|_| state.landed());
+    let check = check.rev().find(|(_, check)| decided(check));
+    // It stays for a look at all that was joined, and not at what a search checked last.
+    let (left, left_alone) = if check.is_some_and(|(_, check)| !check.passed) {
+        if worked && search.is_some() {
+            let _ = folder.make(state.commit());
+        }
+        (folder.path().exists(), None)
+    } else {
+        match folder.remove() {
             Ok(()) => (false, None),
             Err(Unchanged::InTheWay(found)) => (false, Some(found)),
             Err(Unchanged::Failed(_)) => (true, None),
-        },
+        }
     };
+    let mut trees: Vec<&str> = state.checks.iter().map(|check| &*check.tree).collect();
+    trees.sort_unstable();
+    trees.dedup();
+    trees.retain(|tree| state.answers(tree).both());
     Ok(Joined {
-        pieces: places(&state).map_err(failed)?,
-        check: state.check.map(|check| CheckResult {
+        pieces: places(state, records).map_err(NotJoined::Failed)?,
+        check: check.map(|(number, check)| CheckResult {
             passed: check.passed,
             exit: check.exit,
             asked: check.asked,
-            log,
+            log: records.join(log_name(number)),
+            took: Duration::from_millis(check.ms),
+            answered: check.answered(),
         }),
-        branch: state.published.then(|| request.branch.clone()),
+        search: search.map(|end| Search {
+            end,
+            checks: state.checks.len(),
+            unsteady: trees.len(),
+        }),
+        branch: state.published.then(|| state.request.branch.clone()),
         folder: left.then(|| folder.path().to_owned()),
         left_alone: left_alone.map(|found| format!("{} is {}", found.path.display(), found.what)),
-        commit: state.commit,
+        commit: state.commit().to_owned(),
     })
 }
 
@@ -356,7 +482,7 @@ fn possible(request: &JoinRequest, state: Option<&State>) -> Result<(), NotJoine
     }
     if let Some(tip) = branch_tip(repo, branch).map_err(refused)? {
         // A kill can come between creating the branch and noting it.
-        if !state.is_some_and(|state| state.next() == Next::Publish && state.commit == tip) {
+        if !state.is_some_and(|state| state.next() == Next::Publish && state.commit() == tip) {
             return Err(refused(taken(branch, &tip)));
         }
     }
@@ -386,7 +512,7 @@ fn merge(
     let message = format!("Join {}", name.replace(char::is_control, " "));
     let mut merges: Vec<String> = Vec::new();
     for tip in &piece.tips {
-        let at = merges.last().unwrap_or(&state.commit).clone();
+        let at = merges.last().map_or(state.commit(), |last| last).to_owned();
         let merged = folder.merge(&at, tip, &message);
         let why = match merged.map_err(|error| match error {
             Unchanged::Failed(why) => Unchanged::Failed(format!("{name}: {why}")),
@@ -402,13 +528,46 @@ fn merge(
             }
         };
         if !merges.is_empty() {
-            folder.back_to(&state.commit)?;
+            folder.back_to(state.commit())?;
         }
         return Ok(Line::SetAside { piece: name, why });
     }
+    let commit = merges.last().map_or(state.commit(), |last| last);
     Ok(Line::Landed {
         piece: name,
+        tree: tree_of(&state.request.repo, commit)?,
         merges,
+    })
+}
+
+/// Set a piece aside that the check fails with.
+fn set_aside(state: &State, number: usize) -> Result<Line, String> {
+    let JoinRequest { repo, pieces, .. } = &state.request;
+    let good = state.commit_with(number);
+    let work = |piece: &Piece| -> Result<HashSet<String>, String> {
+        let tips: Vec<&str> = piece.tips.iter().map(String::as_str).collect();
+        let commits = rev_list(repo, &tips, &[good])?;
+        Ok(commits.into_iter().map(|commit| commit.id).collect())
+    };
+    let (own, mut built_on) = (work(&pieces[number])?, Vec::new());
+    for (piece, done) in pieces.iter().zip(&state.pieces[..number]) {
+        if done.place != Place::Landed && !own.is_disjoint(&work(piece)?) {
+            built_on.push(piece.name.clone());
+        }
+    }
+    let before = state.pieces[..number].iter();
+    let with = state.tree_with(number + 1);
+    // It ended with an answer that led by two, so the last run failed.
+    let log = state.checks.iter().rposition(|check| check.tree == with);
+    Ok(Line::SetAside {
+        piece: pieces[number].name.clone(),
+        why: SetAside::FailsCheck(Failing {
+            without: state.answers(state.tree_with(number)),
+            with: state.answers(with),
+            after: before.filter(|done| done.place == Place::Landed).count(),
+            built_on,
+            log: log_name(log.unwrap_or_default()).into(),
+        }),
     })
 }
 
@@ -428,7 +587,7 @@ fn clashes(
         ..
     } = &state.request;
     let done = pieces.iter().zip(&state.pieces);
-    let done = done.map(|(piece, (_, merges))| (piece.name.as_str(), merges.as_slice()));
+    let done = done.map(|(piece, done)| (piece.name.as_str(), done.merges.as_slice()));
     let done: Vec<(&str, &[String])> = done.chain([own]).collect();
     // The lists are read once and whole: there can be very many files.
     for merge in done.iter().flat_map(|(_, merges)| *merges) {
@@ -455,18 +614,19 @@ fn clashes(
 fn publish(folder: &JoinFolder, state: &State) -> Result<(), NotJoined> {
     let request = &state.request;
     let landed = request.pieces.iter().zip(&state.pieces);
-    let landed = landed.filter(|(_, (place, _))| *place == Place::Landed);
+    let landed = landed.filter(|(_, done)| done.place == Place::Landed);
     for (piece, _) in landed {
-        if !is_in(request, piece, &state.commit).map_err(NotJoined::Failed)? {
+        if !is_in(request, piece, state.commit()).map_err(NotJoined::Failed)? {
             return Err(NotJoined::Failed(format!(
                 "{} was merged and is not part of the joined commit {}",
-                piece.name, state.commit
+                piece.name,
+                state.commit()
             )));
         }
     }
-    let there = folder.create_branch(&request.branch, &state.commit);
+    let there = folder.create_branch(&request.branch, state.commit());
     match there.map_err(NotJoined::Failed)? {
-        Some(tip) if tip != state.commit => Err(NotJoined::Refused(taken(&request.branch, &tip))),
+        Some(tip) if tip != state.commit() => Err(NotJoined::Refused(taken(&request.branch, &tip))),
         _ => Ok(()),
     }
 }
@@ -478,14 +638,18 @@ fn is_in(request: &JoinRequest, piece: &Piece, commit: &str) -> Result<bool, Str
 }
 
 /// Where each piece is in the end. One that was set aside can have come in with another.
-fn places(state: &State) -> Result<Vec<Place>, String> {
+fn places(state: &State, records: &Path) -> Result<Vec<Place>, String> {
     let pieces = state.request.pieces.iter().zip(&state.pieces);
     pieces
-        .map(|(piece, (place, _))| {
-            if *place != Place::Landed && is_in(&state.request, piece, &state.commit)? {
+        .map(|(piece, done)| {
+            let mut place = done.place.clone();
+            if place != Place::Landed && is_in(&state.request, piece, state.commit())? {
                 return Ok(Place::Landed);
             }
-            Ok(place.clone())
+            if let Place::SetAside(SetAside::FailsCheck(why)) = &mut place {
+                why.log = records.join(&why.log);
+            }
+            Ok(place)
         })
         .collect()
 }

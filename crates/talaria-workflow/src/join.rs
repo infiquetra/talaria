@@ -23,13 +23,16 @@ mod claims;
 mod pieces;
 mod record;
 mod run;
+mod search;
 mod select;
 
 pub use crate::worktree::{Commit, FolderContents};
 pub use pieces::{
-    CheckResult, Clash, JoinRequest, Joined, NotJoined, Piece, Place, SetAside, join_pieces,
+    CheckResult, Clash, Failing, JoinRequest, Joined, NotJoined, Piece, Place, Search, SearchEnd,
+    SetAside, join_pieces,
 };
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
+pub use search::{Answers, checks_to_find_one};
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names};
 
 /// Why there is no plan.
