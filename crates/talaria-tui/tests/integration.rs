@@ -294,6 +294,8 @@ mod view_colours_off;
 mod view_colours_themed;
 #[path = "integration/voice_view.rs"]
 mod voice_view;
+#[path = "integration/work_map.rs"]
+mod work_map;
 #[path = "integration/work_panel_content.rs"]
 mod work_panel_content;
 #[path = "integration/workflow_dock.rs"]

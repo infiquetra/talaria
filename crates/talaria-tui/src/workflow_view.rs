@@ -1,5 +1,5 @@
 //! Windowed alternate-screen progress presentation. Untrusted content stays literal.
-pub(crate) mod map;
+mod map;
 mod overview;
 
 use crate::{activity::FRAME_MS, checklist::cut_to_width, history::sanitize, theme::Motion};
@@ -561,7 +561,7 @@ impl WorkflowView {
                 && let Some(overview) = overview::Overview::new(inner, state)
             {
                 return map::Map::new(overview.map, state, &state.visible_nodes())
-                    .vertical_key(&state.selection, key);
+                    .vertical_key(key);
             }
             return key;
         };

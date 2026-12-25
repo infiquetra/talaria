@@ -1348,6 +1348,84 @@ mod tests {
     }
 
     #[test]
+    fn dependency_graph_folds_a_branch_and_follows_a_reference_to_its_card() {
+        let plan = HivecodePlan {
+            name: "parser".into(),
+            description: "Parser diagnostics".into(),
+            nodes: vec![
+                node("read", "Read inputs", ("m", "p"), &[]),
+                node("test", "Write tests", ("m", "p"), &["read"]),
+                node("docs", "Update docs", ("m", "p"), &["read"]),
+                node("sum", "Summarise", ("m", "p"), &["test", "docs"]),
+            ],
+        };
+        let mut editor = Editor::new(plan);
+        press(&mut editor, InputCode::Char('g'));
+        let lines = |editor: &Editor, width| {
+            rows(&render(editor, width, 20, &ViewStyles::default()))
+                .iter()
+                .map(|row| row.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+        use InputCode::{Down, Left, Right};
+        for code in [Right, Right, Left, Down, Right] {
+            press(&mut editor, code);
+        }
+        assert_eq!(
+            lines(&editor, 80),
+            [
+                " Hyper graph · parser",
+                " Saved revision                               Assignment   ⋈ Join   ↗ Reference",
+                " ┌ Branch map ───────────────────────────────────┐ ┌ Inspector ───────────────┐",
+                " │parser / read / docs / sum                     │ │ Summarise                │",
+                " │ ┌─ ▸ test ─────────┐                          │ │ Reference · sum          │",
+                " │ │ Write tests      │                          │ │                          │",
+                " │ └──────────────────┘                          │ │ Model      m             │",
+                " │                                               │ │ Provider   p             │",
+                " │ ┌─ docs ───────────┐    ┌─ > sum ──────────┐  │ │ Effort     medium        │",
+                " │ │ Update docs      ├────┤ ↗ Reference      │  │ │ Tools      file          │",
+                " │ └──────────────────┘    └──────────────────┘  │ │ Depends on test, docs    │",
+                " │                                               │ │ Prompt  Prompt for       │",
+                " │                                               │ │ Summarise                │",
+                " │                                               │ │ Expected result  Result  │",
+                " │← parent levels                                │ │ for Summarise            │",
+                " └───────────────────────────────────────────────┘ └──────────────────────────┘",
+                " ↑↓ select at level  ← fold/parent  → original",
+                " G/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
+                " Node estimate unpriced / local · 1034–2058 tokens",
+                " Total estimate unpriced / local · 4139–8235 tokens",
+            ]
+        );
+        // Its card is inside the folded branch, and one column less leaves no inspector.
+        press(&mut editor, Right);
+        assert_eq!(
+            lines(&editor, 79),
+            [
+                " Hyper graph · parser",
+                " Saved revision                              Assignment   ⋈ Join   ↗ Reference",
+                " ┌ Branch map ───────────────────────────────────────────────────────────────┐",
+                " │parser / read / test / sum                                                 │",
+                " │  ┌─ read ────────────┐    ┌─ test ────────────┐    ┌─ > sum ───────────┐  │",
+                " │  │ Read inputs       ├─┬──┤ Write tests       ├────┤ ⋈ Summarise       │  │",
+                " │  └───────────────────┘ │  └───────────────────┘    └───────────────────┘  │",
+                " │                        │                                                  │",
+                " │                        │  ┌─ docs ────────────┐    ┌─ sum ─────────────┐  │",
+                " │                        └──┤ Update docs       ├────┤ ↗ Reference       │  │",
+                " │                           └───────────────────┘    └───────────────────┘  │",
+                " │                                                                           │",
+                " │                                                                           │",
+                " │                                                                           │",
+                " │← parent levels                                                            │",
+                " └───────────────────────────────────────────────────────────────────────────┘",
+                " ↑↓ select at level  ← fold/parent  → expand/child",
+                " G/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
+                " Node estimate unpriced / local · 1034–2058 tokens",
+                " Total estimate unpriced / local · 4139–8235 tokens",
+            ]
+        );
+    }
+
+    #[test]
     fn structured_planner_collapses_to_a_switcher_strip_below_78_columns() {
         for width in [60, 77] {
             let mut editor = structured_editor();
