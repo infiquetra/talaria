@@ -27,6 +27,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Agents in a workflow start in the order the script asks for them when they have to wait for a free place. Now and then a later agent took the place of an earlier one.
 - When a paused workflow goes on, its waiting agents start in the order the script asked for them. Now and then a later one could take the place of an earlier one.
 - `talaria configure --dry-run` always ends at the first Ctrl+C. Before, an interrupt could be missed while the reply was coming in.
+- With Talaria as the agent of an editor, an approval or a question that comes while a session is being opened or loaded now reaches the editor. Before, it could be lost, and Hermes waited until its own time limit.
 
 ## [0.9.8] - 2026-12-14
 

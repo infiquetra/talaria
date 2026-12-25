@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use flight_recorder::{Event as FlightEvent, FlightRedactor, Severity};
 use hermes_client::liveness::{LinkEvent, LinkState};
+use hermes_client::replay::Cursor;
 use hermes_client::rpc::{CallError, CallOptions};
-use hermes_client::{Client, Inbound, Responder};
+use hermes_client::{Client, Inbound, InboundEvent, Responder};
 use hermes_contract::schemas::ClarifyRequestParams;
 use hermes_contract::server_requests::ServerRequest as ContractRequest;
 use serde_json::{Map, Value, json};
@@ -84,6 +85,9 @@ const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Maximum queued outbound stdout bytes before treating a wedged editor pipe as closed.
 const MAX_PENDING_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Bound on the events kept for sessions that are still being opened.
+const MAX_EARLY_BYTES: usize = 4 * 1024 * 1024;
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -592,6 +596,7 @@ where
         link_generation,
         link_up: true,
         pending_session_opens: 0,
+        early: EarlyArrivals::default(),
         caps: ClientCapabilities::default(),
         sessions: HashMap::new(),
         pending_permissions: Vec::new(),
@@ -705,6 +710,98 @@ fn trim_cr(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\r").unwrap_or(bytes)
 }
 
+/// What Hermes sent for sessions that are still being opened, in order.
+///
+/// The reply that opens a session and its events reach the main loop by different ways, so an
+/// event can be here before the session is registered.
+#[derive(Default)]
+struct EarlyArrivals {
+    items: VecDeque<EarlyArrival>,
+    bytes: usize,
+}
+
+struct EarlyArrival {
+    session_id: String,
+    bytes: usize,
+    item: Inbound,
+}
+
+impl EarlyArrivals {
+    /// Keep an item. Past the bound the oldest event goes, one that asks or settles nothing
+    /// first. The client bounds the server requests that are open.
+    fn keep(&mut self, session_id: String, item: Inbound, limit: usize) {
+        let bytes = match &item {
+            Inbound::Event(event) => event.raw.to_string().len(),
+            _ => 0,
+        };
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.items.push_back(EarlyArrival {
+            session_id,
+            bytes,
+            item,
+        });
+        while self.bytes > limit {
+            let event = |arrival: &EarlyArrival| matches!(arrival.item, Inbound::Event(_));
+            let Some(oldest) = self
+                .items
+                .iter()
+                .position(|arrival| event(arrival) && !is_about_a_question(&arrival.item))
+                .or_else(|| self.items.iter().position(event))
+            else {
+                return;
+            };
+            if let Some(dropped) = self.items.remove(oldest) {
+                self.bytes = self.bytes.saturating_sub(dropped.bytes);
+            }
+        }
+    }
+
+    /// Take what came for one session.
+    fn take(&mut self, session_id: &str) -> Vec<Inbound> {
+        let (taken, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition(|arrival| arrival.session_id == session_id);
+        self.items = rest.into();
+        self.bytes = self.items.iter().map(|arrival| arrival.bytes).sum();
+        taken.into_iter().map(|arrival| arrival.item).collect()
+    }
+
+    fn take_all(&mut self) -> Vec<Inbound> {
+        self.bytes = 0;
+        self.items.drain(..).map(|arrival| arrival.item).collect()
+    }
+}
+
+fn event_kind(event: &InboundEvent) -> &str {
+    event.raw.get("type").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether an event asks the person something, or says that it needs no answer any more.
+fn is_about_a_question(item: &Inbound) -> bool {
+    match item {
+        Inbound::Event(event) => {
+            let kind = event_kind(event);
+            kind.starts_with("approval.") || kind.starts_with("clarify.")
+        }
+        _ => false,
+    }
+}
+
+/// The session an item is for, when it names one.
+fn inbound_session(item: &Inbound) -> Option<String> {
+    let named = match item {
+        Inbound::Event(event) => event
+            .frame
+            .session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or_else(|| event.raw["payload"]["session_id"].as_str()),
+        Inbound::ServerRequest(request) => request.session_id.as_deref(),
+        _ => None,
+    };
+    named.filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
 struct Bridge {
     connection: OpenConnection,
     client: Client,
@@ -720,6 +817,7 @@ struct Bridge {
     link_generation: u64,
     link_up: bool,
     pending_session_opens: usize,
+    early: EarlyArrivals,
     caps: ClientCapabilities,
     sessions: HashMap<String, BridgedSession>,
     pending_permissions: Vec<PendingPermission>,
@@ -1874,6 +1972,144 @@ impl Bridge {
         Ok(())
     }
 
+    async fn register_session(
+        &mut self,
+        rpc_id: Value,
+        opened_on: Option<u64>,
+        result: Result<OpenedSession, OpenError>,
+    ) -> std::io::Result<()> {
+        match result {
+            Ok(opened) => {
+                let sid = opened.session_id.clone();
+                if !self.sessions.contains_key(&sid)
+                    && self.sessions.len() >= self.max_retained_sessions
+                {
+                    let service = self.service.clone();
+                    self.jobs.spawn(async move {
+                        let _ = service.detach(&opened).await;
+                        JobReply::Ignored
+                    });
+                    let reason = format!(
+                        "Maximum retained sessions reached (limit: {}).",
+                        self.max_retained_sessions
+                    );
+                    return self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &reason).await;
+                }
+                let cursor = opened.cursor.clone();
+                let attached_on =
+                    opened_on.filter(|&link_gen| self.link_up && link_gen == self.link_generation);
+                let now = Instant::now();
+                let mut drive_after = false;
+                if let Some(existing) = self.sessions.get_mut(&sid) {
+                    existing.opened = opened;
+                    existing.attached_on = attached_on;
+                    existing.sync = SessionSync::Live;
+                    existing.recovery_generation = existing.recovery_generation.saturating_add(1);
+                    if let Some(active) = existing.active_prompt.as_mut() {
+                        // `session/load` resets the replay cursor to the new snapshot, so
+                        // intermediate deltas may be skipped: open a text gap and reconcile.
+                        active.text_gap = true;
+                        if active.admission_id.is_some() {
+                            active.arm_receipt();
+                        }
+                        drive_after = true;
+                    }
+                    ensure_attach_deadline(
+                        existing,
+                        self.link_up,
+                        self.link_generation,
+                        self.reattach_deadline,
+                        now,
+                    );
+                } else {
+                    self.sessions.insert(
+                        sid.clone(),
+                        BridgedSession {
+                            opened,
+                            active_prompt: None,
+                            settled_admissions: VecDeque::new(),
+                            attached_on,
+                            sync: SessionSync::Live,
+                            attach_deadline: None,
+                            recovery_generation: 0,
+                        },
+                    );
+                }
+                self.connection.link.track(&sid, cursor);
+                let meta = self.metadata(&sid);
+                self.send_result(
+                    rpc_id,
+                    json!({
+                        "sessionId": sid,
+                        "_meta": meta,
+                    }),
+                )
+                .await?;
+                if drive_after {
+                    self.drive_turn(&sid).await?;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let message = open_error_message(&error);
+                self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &message)
+                    .await
+            }
+        }
+    }
+
+    /// Hand over what came for the session while it was being opened. When no session is being
+    /// opened any more, the rest belongs to nobody.
+    async fn release_early(&mut self, opened: Option<(String, Cursor)>) -> std::io::Result<()> {
+        if let Some((session_id, cursor)) = opened
+            && self.sessions.contains_key(&session_id)
+        {
+            for item in self.early.take(&session_id) {
+                if let Inbound::Event(event) = &item
+                    && let Some(epoch) = event.frame.replay_epoch.as_deref()
+                    && let Some(seq) = event.frame.seq
+                {
+                    if epoch != cursor.replay_epoch {
+                        continue;
+                    }
+                    if seq <= cursor.last_sequence {
+                        // The snapshot already holds this one. Only its open questions are not
+                        // read from there.
+                        let payload = &event.raw["payload"];
+                        match event_kind(event) {
+                            "approval.request" => {
+                                self.handle_approval_event(&session_id, &event.raw, payload)
+                                    .await?;
+                                continue;
+                            }
+                            "clarify.request" => {
+                                self.handle_clarify_event(&session_id, &event.raw, payload)
+                                    .await?;
+                                continue;
+                            }
+                            _ if is_about_a_question(&item) => {}
+                            _ => continue,
+                        }
+                    }
+                }
+                self.handle_link_event(LinkEvent::Inbound {
+                    item,
+                    replayed: false,
+                })
+                .await?;
+            }
+        }
+        if self.pending_session_opens == 0 {
+            for item in self.early.take_all() {
+                // Hermes waits for an answer to a request, so say that nobody can be asked.
+                if let Inbound::ServerRequest(request) = item {
+                    self.handle_hermes_server_request(request).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn handle_job_reply(&mut self, reply: JobReply) -> std::io::Result<()> {
         match reply {
             JobReply::SessionOpened {
@@ -1882,85 +2118,10 @@ impl Bridge {
                 result,
             } => {
                 self.pending_session_opens = self.pending_session_opens.saturating_sub(1);
-                match result {
-                    Ok(opened) => {
-                        let sid = opened.session_id.clone();
-                        if !self.sessions.contains_key(&sid)
-                            && self.sessions.len() >= self.max_retained_sessions
-                        {
-                            let service = self.service.clone();
-                            self.jobs.spawn(async move {
-                                let _ = service.detach(&opened).await;
-                                JobReply::Ignored
-                            });
-                            let reason = format!(
-                                "Maximum retained sessions reached (limit: {}).",
-                                self.max_retained_sessions
-                            );
-                            return self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &reason).await;
-                        }
-                        let cursor = opened.cursor.clone();
-                        let attached_on = opened_on
-                            .filter(|&link_gen| self.link_up && link_gen == self.link_generation);
-                        let now = Instant::now();
-                        let mut drive_after = false;
-                        if let Some(existing) = self.sessions.get_mut(&sid) {
-                            existing.opened = opened;
-                            existing.attached_on = attached_on;
-                            existing.sync = SessionSync::Live;
-                            existing.recovery_generation =
-                                existing.recovery_generation.saturating_add(1);
-                            if let Some(active) = existing.active_prompt.as_mut() {
-                                // `session/load` resets the replay cursor to the new snapshot, so
-                                // intermediate deltas may be skipped: open a text gap and reconcile.
-                                active.text_gap = true;
-                                if active.admission_id.is_some() {
-                                    active.arm_receipt();
-                                }
-                                drive_after = true;
-                            }
-                            ensure_attach_deadline(
-                                existing,
-                                self.link_up,
-                                self.link_generation,
-                                self.reattach_deadline,
-                                now,
-                            );
-                        } else {
-                            self.sessions.insert(
-                                sid.clone(),
-                                BridgedSession {
-                                    opened,
-                                    active_prompt: None,
-                                    settled_admissions: VecDeque::new(),
-                                    attached_on,
-                                    sync: SessionSync::Live,
-                                    attach_deadline: None,
-                                    recovery_generation: 0,
-                                },
-                            );
-                        }
-                        self.connection.link.track(&sid, cursor);
-                        let meta = self.metadata(&sid);
-                        self.send_result(
-                            rpc_id,
-                            json!({
-                                "sessionId": sid,
-                                "_meta": meta,
-                            }),
-                        )
-                        .await?;
-                        if drive_after {
-                            self.drive_turn(&sid).await?;
-                        }
-                        Ok(())
-                    }
-                    Err(error) => {
-                        let message = open_error_message(&error);
-                        self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &message)
-                            .await
-                    }
-                }
+                let opened = result.as_ref().ok();
+                let opened = opened.map(|o| (o.session_id.clone(), o.cursor.clone()));
+                self.register_session(rpc_id, opened_on, result).await?;
+                self.release_early(opened).await
             }
             JobReply::PromptSubmitted {
                 session_id,
@@ -2638,6 +2799,18 @@ impl Bridge {
     }
 
     async fn handle_link_event(&mut self, event: LinkEvent) -> std::io::Result<()> {
+        let event = match event {
+            LinkEvent::Inbound { item, replayed } if self.pending_session_opens > 0 => {
+                match inbound_session(&item) {
+                    Some(session_id) if !self.sessions.contains_key(&session_id) => {
+                        self.early.keep(session_id, item, MAX_EARLY_BYTES);
+                        return Ok(());
+                    }
+                    _ => LinkEvent::Inbound { item, replayed },
+                }
+            }
+            event => event,
+        };
         match event {
             LinkEvent::State(LinkState::Connected { generation }) => {
                 let now = Instant::now();
@@ -2690,24 +2863,16 @@ impl Bridge {
                 Ok(())
             }
             LinkEvent::Inbound {
-                item: Inbound::Event(event),
+                item: item @ Inbound::Event(_),
                 ..
             } => {
+                let session_id = inbound_session(&item);
+                let Inbound::Event(event) = item else {
+                    return Ok(());
+                };
                 let raw = event.raw;
                 let payload = raw.get("payload").cloned().unwrap_or(Value::Null);
                 let kind = raw.get("type").and_then(Value::as_str).unwrap_or("");
-                let session_id = event
-                    .frame
-                    .session_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .or_else(|| {
-                        payload
-                            .get("session_id")
-                            .and_then(Value::as_str)
-                            .filter(|id| !id.is_empty())
-                    })
-                    .map(str::to_owned);
                 self.handle_hermes_event(kind, session_id.as_deref(), &raw, &payload)
                     .await
             }
@@ -4101,6 +4266,41 @@ fn sanitize_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_events_are_bounded_and_questions_outlast_text() {
+        let event = |kind: &str, text: &str| {
+            let raw = json!({"type": kind, "session_id": "s", "payload": {"text": text, "prompt_id": "p"}});
+            Inbound::Event(InboundEvent {
+                generation: hermes_client::channel::Generation(1),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("an event"),
+                raw,
+            })
+        };
+        let mut early = EarlyArrivals::default();
+        early.keep("s".into(), event("approval.request", "first"), 1_000);
+        early.keep("other".into(), event("message.delta", "other"), 1_000);
+        for n in 0..50 {
+            early.keep("s".into(), event("message.delta", &n.to_string()), 1_000);
+            assert!(early.bytes <= 1_000);
+        }
+        let taken = early.take("s");
+        let texts: Vec<_> = taken
+            .iter()
+            .map(|item| match item {
+                Inbound::Event(event) => event.raw["payload"]["text"].as_str().unwrap(),
+                _ => unreachable!("only events were kept"),
+            })
+            .collect();
+        assert_eq!(texts.first(), Some(&"first"), "the question is kept");
+        assert_eq!(texts.last(), Some(&"49"), "the newest text is kept");
+        assert!(texts.len() > 2, "{texts:?}");
+        assert!(texts[1..].windows(2).all(|pair| {
+            pair[0].parse::<u32>().unwrap() + 1 == pair[1].parse::<u32>().unwrap()
+        }));
+        assert!(early.take_all().is_empty(), "the oldest text went first");
+        assert_eq!(early.bytes, 0);
+    }
 
     #[test]
     fn a_refused_folder_keeps_the_bridge_wording_it_had() {
