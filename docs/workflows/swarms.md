@@ -257,10 +257,9 @@ below the honeycomb says that the goal has the answer.
 | `i` | Hide or show the inspector | The same | |
 | Tab | Swarm, Map, Team, Board, and again from the start | The same | The same |
 
-With the mouse, a click selects a cell, a card or a row, and a second click on a cell or a row does what Enter does. The
-side between two
-cells belongs to the one whose colour it has. The mouse is off until you set `mouse = true` under `[ui]` in the
-[configuration](../configuration.md), or use `/layout mouse` for one session.
+With the mouse, a click selects a cell, a card or a row, and a second click on a cell or a row does what Enter does.
+The side between two cells belongs to the one whose colour it has. The mouse is off until you set `mouse = true` under
+`[ui]` in the [configuration](../configuration.md), or use `/layout mouse` for one session.
 
 New pieces do not move the selection, and folds stay as they are. Only a second swarm of the same run takes over the
 screen and the selection when it opens, unless a page is open or an earlier round is on the screen. Closing the view and
