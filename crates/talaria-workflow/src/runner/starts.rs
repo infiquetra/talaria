@@ -177,7 +177,7 @@ impl Inner {
             if own.iter().any(|id| there.contains(id)) || agent.sources.iter().any(began_with) {
                 start.from.push(name.clone());
             }
-            let missing = missing(repo, agent, &own, &commit, aside.get(name))?;
+            let missing = missing(repo, agent, &own, (&commit, &there), aside.get(name))?;
             let missing = missing.into_iter().map(|(why, on)| without(name, &why, on));
             start.without.extend(missing);
         }
@@ -296,17 +296,20 @@ fn made_by<'p>(agent: &JoinAgent, plan: &'p JoinPlan) -> Vec<&'p str> {
     plan.agents.iter().flat_map(made).collect()
 }
 
-/// What of the work of `agent` is not in `commit`: why, and the branches it is on. `own` are the
-/// commits it made, and `aside` says why its work was not joined.
+/// What of the work of `agent` is not in `commit`: why, and the branches it is on. `there` are the
+/// commits that came into it, `own` those the agent made, and `aside` says why its work was not
+/// joined.
 fn missing(
     repo: &Path,
     agent: &JoinAgent,
     own: &[&str],
-    commit: &str,
+    (commit, there): (&str, &BTreeSet<&str>),
     aside: Option<&String>,
 ) -> Result<Vec<(String, Vec<String>)>, String> {
     let mut left: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for source in &agent.sources {
+    // What a commit is built on came with it.
+    let not_whole = agent.sources.iter();
+    for source in not_whole.filter(|source| !there.contains(source.tip.as_str())) {
         let not_there = rev_list(repo, &[&source.tip], &[commit])?;
         if not_there.iter().any(|one| own.contains(&one.id.as_str())) {
             let why = match source.saved_because {

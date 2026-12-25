@@ -223,7 +223,9 @@ impl<'a> Claims<'a> {
             rev_list(self.repo, &tips, &holders)
         };
         let (made, unclear) = (gone_by(Step::Made)?, gone_by(Step::Unclear)?);
-        let at_end = match &tree.tip {
+        // Only what the folder took over asks for that.
+        let took = tree.steps.iter().any(|(step, _)| *step == Step::Taken);
+        let at_end = match tree.tip.as_deref().filter(|_| took) {
             Some(tip) => rev_list(self.repo, &[tip], &[start])?,
             None => Vec::new(),
         };

@@ -1030,16 +1030,26 @@ impl GitWorktrees {
 
     /// Whether `folder` is a worktree of the source repository, whatever it has checked out.
     pub(super) fn is_repo_worktree(folder: &Path, repo: &Path) -> bool {
-        folder.is_dir()
-            && checked(folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()])
-                .ok()
-                .and_then(|root| path_output(&root).ok())
-                .as_deref()
-                == Some(folder)
-            && Self::common(folder)
-                .ok()
-                .zip(Self::common(repo).ok())
-                .is_some_and(|(a, b)| a == b)
+        Self::common(repo).is_ok_and(|common| Self::is_worktree_of(&common, folder))
+    }
+
+    /// The same for the repository whose [`Self::common`] is known.
+    pub(super) fn is_worktree_of(common: &Path, folder: &Path) -> bool {
+        let args = [
+            "rev-parse",
+            "--show-toplevel",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ];
+        let told = || checked(folder, &args.map(OsStr::new));
+        let Some(Ok(told)) = folder.is_dir().then(told) else {
+            return false;
+        };
+        let is = |bytes: &[u8], path: &Path| path_output(bytes).as_deref() == Ok(path);
+        // One path for each line. A path can have line breaks as well.
+        let told = told.strip_suffix(b"\n").unwrap_or(&told);
+        let mut breaks = (0..told.len()).filter(|&at| told[at] == b'\n');
+        breaks.any(|at| is(&told[..at], folder) && is(&told[at + 1..], common))
     }
 
     /// The real path of `folder` when it is one of this run's worktrees and still a worktree of
