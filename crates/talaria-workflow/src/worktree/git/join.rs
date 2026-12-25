@@ -919,6 +919,9 @@ mod tests {
                 "rebase (merge): Merge branch 'side'",
                 "rebase (continue): add x",
                 "pull --rebase . other (pick): add x",
+                // A merge commit right after a reset. Git writes its subject behind the reset.
+                "rebase (reset): 'onto': Merge branch 'topic' into x",
+                "pull --rebase=merges . other (reset): 'onto': Merge branch 'topic' into x",
                 // Until 2.38, and a few of them in 2.43.
                 "rebase (continue) (pick): add x",
                 "rebase (skip): Merge branch 'side'",

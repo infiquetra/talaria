@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -422,7 +422,7 @@ fn commits_on_switched_branches_and_detached_heads_are_found() {
     assert_eq!(
         plan["notes"],
         json!([
-            "agent looked had branch older checked out; 1 commit there was not made in its folder, so this plan leaves it out"
+            "agent looked had branch older checked out; no agent's log shows who made 1 commit there, so this plan leaves it out"
         ])
     );
     let agent = of(&plan, "amended");
@@ -1391,9 +1391,12 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
     );
     let text = run.text();
     for line in [
-        format!("  guest (on no branch, maker unknown): {} a gift\n", &gift[..12]),
+        format!(
+            "  guest (on no branch, maker unknown): {} a gift\n",
+            &gift[..12]
+        ),
         format!("  glance (maker unknown): {} seen once\n", &seen[..12]),
-        "  1 commit listed under agent guest was only checked out there or on its branch; no agent's log shows who made it\n".into(),
+        "  no agent's log shows who made 1 commit listed under agent guest\n".into(),
         "\nNo commits of their own to join: reviewer, tidy, finder, stepper\n".into(),
     ] {
         assert!(text.contains(&line), "{line}{text}");
@@ -1550,6 +1553,291 @@ fn moving_over_the_work_of_others_takes_nothing_over() {
     assert_eq!(listed, its);
     assert_eq!(commits(of(&plan, "quitter"), "join"), [own]);
     assert_eq!(plan["notes"], json!([]));
+}
+
+#[test]
+fn a_commit_no_log_tells_of_is_always_marked() {
+    let mut run = Run::new();
+    // A tool makes a commit, and all the log has is a reset to it.
+    let squash = |agent: &Agent, onto: &str, subject: &str| {
+        let args = ["commit-tree", "HEAD^{tree}", "-p", onto, "-m", subject];
+        let made = git(&agent.tree, &args);
+        git(&agent.tree, &["reset", "-q", "--hard", &made]);
+        made
+    };
+    let base = run.base.clone();
+    let failer = run.agent("failer");
+    commit(&failer.tree, "a.txt", "one");
+    commit(&failer.tree, "b.txt", "two");
+    let squashed = squash(&failer, &base, "one and two");
+    let taker = run.agent("taker");
+    git(&taker.tree, &["merge", "-q", "--ff-only", &failer.branch]);
+    // On a branch it then left, and nothing else tells of it.
+    let leaver = run.agent("leaver");
+    git(&leaver.tree, &["switch", "-q", "-c", "feat"]);
+    squash(&leaver, &base, "on a branch it left");
+    git(&leaver.tree, &["switch", "-q", &leaver.branch]);
+    // A merge commit made right after a reset in a rebase, whose entry begins like the reset's.
+    let rebaser = run.agent("rebaser");
+    git(&rebaser.tree, &["switch", "-q", "-c", "topic"]);
+    commit(&rebaser.tree, "t.txt", "topic");
+    git(&rebaser.tree, &["switch", "-q", &rebaser.branch]);
+    git(
+        &rebaser.tree,
+        &["merge", "-q", "--no-ff", "--no-edit", "topic"],
+    );
+    let user = commit(&run.repo, "u.txt", "by the user");
+    git(&rebaser.tree, &["rebase", "-q", "-r", "main"]);
+    let topic = git(&rebaser.tree, &["rev-parse", "HEAD^2"]);
+    let merge = git(&rebaser.tree, &["rev-parse", "HEAD"]);
+    let heir = run.agent("heir");
+    git(&heir.tree, &["merge", "-q", "--ff-only", &rebaser.branch]);
+    // Three that saw the same branch get one note. So do the user's commits one had there.
+    for label in ["first", "second", "third"] {
+        let looker = run.agent(label);
+        git(&looker.tree, &["switch", "-q", "--detach", "feat"]);
+        git(&looker.tree, &["switch", "-q", &looker.branch]);
+        run.complete(&looker);
+    }
+    for agent in [&taker, &leaver, &heir] {
+        run.complete(agent);
+    }
+    run.fail(&failer);
+    run.fail(&rebaser);
+    run.end("completed_with_failures");
+    let plan = run.plan();
+    let agent = of(&plan, "taker");
+    assert_eq!(commits(agent, "join"), [squashed.as_str()], "{plan:#}");
+    assert_eq!(agent["maker_unknown"], json!([squashed]));
+    let agent = of(&plan, "heir");
+    let mut listed = commits(agent, "join");
+    listed.sort();
+    let mut its = [user.as_str(), &topic, &merge];
+    its.sort();
+    assert_eq!(listed, its);
+    assert_eq!(agent["maker_unknown"], json!([user]));
+    let named = not_completed(agent);
+    let named = named.as_array().unwrap().iter();
+    let mut named: Vec<_> = named
+        .map(|from| (&from["commit"], &from["agent"]))
+        .collect();
+    named.sort_by_key(|(commit, _)| commit.as_str());
+    let mut made = [json!(topic), json!(merge)];
+    made.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    let rebaser = json!("rebaser");
+    assert_eq!(named, [(&made[0], &rebaser), (&made[1], &rebaser)]);
+    let notes = plan["notes"].as_array().unwrap();
+    let left_out = "agents first, second, third and leaver had branch feat checked out; no agent's log shows who made 1 commit there, so this plan leaves it out";
+    assert_eq!(
+        notes.iter().filter(|note| *note == left_out).count(),
+        1,
+        "{notes:#?}"
+    );
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|note| note.as_str().unwrap().contains("feat"))
+            .count(),
+        1
+    );
+}
+
+/// Whatever an entry of a log is taken for, the plan may know less because of it, but it says
+/// so: no commit goes to an agent that did not make it, or is left out, without a word.
+#[test]
+fn a_misread_entry_costs_a_mark_and_not_a_wrong_plan() {
+    for seed in 1..=8 {
+        let mut any = Any(seed);
+        let (run, agents, made) = any_history(&mut any);
+        check_makers(
+            &run,
+            &agents,
+            &made,
+            &made.keys().collect(),
+            &format!("history {seed}"),
+        );
+        let logs = agents
+            .each_ref()
+            .map(|agent| run.data(agent).join("logs/HEAD"));
+        let whole = logs.each_ref().map(|log| fs::read_to_string(log).unwrap());
+        for round in 0..5 {
+            let mut told: BTreeSet<&String> = made.keys().collect();
+            let mut changed = String::new();
+            let entries: Vec<_> = made
+                .iter()
+                .filter_map(|(id, by)| Some((id, (*by)?)))
+                .collect();
+            // One entry in the first round, and about half of them in the others.
+            let one = any.below(entries.len());
+            let mut texts = whole.clone();
+            for (number, &(id, by)) in entries.iter().enumerate() {
+                if (round == 0 && number != one) || (round > 0 && any.below(2) == 0) {
+                    continue;
+                }
+                let action = [
+                    format!("reset: moving to {id}"),
+                    "checkout: moving from a to b".to_owned(),
+                    "words nobody thought of".to_owned(),
+                ][any.below(3)]
+                .clone();
+                let lines = texts[by].lines().map(|line| {
+                    let (entry, _) = line.split_once('\t').unwrap_or((line, ""));
+                    let mut ids = entry.split(' ');
+                    let new = ids.next() != Some(id) && ids.next() == Some(id);
+                    if new && told.remove(id) {
+                        format!("{entry}\t{action}\n")
+                    } else {
+                        format!("{line}\n")
+                    }
+                });
+                texts[by] = lines.collect();
+                assert!(!told.contains(id));
+                changed += &format!("\n  {} of a{by}: {action}", &id[..12]);
+            }
+            for (log, text) in logs.iter().zip(&texts) {
+                fs::write(log, text).unwrap();
+            }
+            check_makers(
+                &run,
+                &agents,
+                &made,
+                &told,
+                &format!("history {seed}{changed}"),
+            );
+        }
+    }
+}
+
+/// Numbers that look random and are the same in every run.
+struct Any(u64);
+impl Any {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap() % end
+    }
+}
+
+/// A run of three agents that commit, amend, merge, take over, give back, leave branches and look
+/// at one another's work, and for each commit since the start the agent that made it. A commit
+/// without one is the user's.
+fn any_history(any: &mut Any) -> (Run, [Agent; 3], BTreeMap<String, Option<usize>>) {
+    let mut run = Run::new();
+    let agents = ["a0", "a1", "a2"].map(|label| run.agent(label));
+    let mut made = BTreeMap::new();
+    let head = |tree: &Path| git(tree, &["rev-parse", "HEAD"]);
+    for step in 0..18 {
+        let by = any.below(3);
+        let tree = &agents[by].tree;
+        let other = head(&agents[any.below(3)].tree);
+        let file = format!("{step}.txt");
+        match any.below(12) {
+            0..=3 => drop(commit(tree, &file, &format!("commit {step}"))),
+            4 if head(tree) != run.base => {
+                let subject = format!("amend {step}");
+                git(tree, &["commit", "-q", "--amend", "-m", &subject]);
+            }
+            5 => drop(git(tree, &["merge", "-q", "--no-edit", &other])),
+            6 | 7 => drop(git(tree, &["reset", "-q", "--hard", &other])),
+            8 => drop(git(tree, &["reset", "-q", "--hard", &run.base])),
+            9 => drop(git(
+                tree,
+                &["switch", "-q", "-c", &format!("branch-{step}")],
+            )),
+            10 => drop(git(tree, &["switch", "-q", &agents[by].branch])),
+            11 if any.below(2) == 0 => {
+                made.insert(commit(&run.repo, &file, &format!("user {step}")), None);
+            }
+            _ => drop(git(tree, &["switch", "-q", "--detach", &other])),
+        }
+        let new = head(tree);
+        if new != run.base {
+            made.entry(new).or_insert(Some(by));
+        }
+    }
+    // Some of them take over what the user did.
+    git(
+        &agents[any.below(3)].tree,
+        &["merge", "-q", "--no-edit", "main"],
+    );
+    for (by, agent) in agents.iter().enumerate() {
+        made.entry(head(&agent.tree)).or_insert(Some(by));
+        if any.below(2) == 0 {
+            run.fail(agent);
+        } else {
+            run.complete(agent);
+        }
+    }
+    made.remove(&run.base);
+    run.end("completed_with_failures");
+    (run, agents, made)
+}
+
+/// Compare the plan with who `made` the commits. A log tells it of those in `told`.
+fn check_makers(
+    run: &Run,
+    agents: &[Agent; 3],
+    made: &BTreeMap<String, Option<usize>>,
+    told: &BTreeSet<&String>,
+    history: &str,
+) {
+    let plan = run.plan();
+    let notes = plan["notes"].as_array().unwrap();
+    let failed = |by: usize| of(&plan, &format!("a{by}"))["ending"] != "completed";
+    for (id, &maker) in made {
+        let told = maker.is_some() && told.contains(id);
+        let lists = |agent: &Value| {
+            let sources = commits(agent, "join")
+                .into_iter()
+                .chain(commits(agent, "saved"));
+            sources
+                .chain(loose(agent).iter().map(|&id| id.to_owned()))
+                .any(|listed| listed == *id)
+        };
+        let of_agent = |by: &usize| of(&plan, &format!("a{by}"));
+        let at = (0..agents.len()).find(|by| lists(of_agent(by)));
+        let case =
+            || format!("{id} made by {maker:?}, listed under {at:?}, in {history}\n{plan:#}");
+        let Some(at) = at else {
+            // Only commits no log tells of may be left out, and a note names where they are.
+            assert!(!told, "left out: {}", case());
+            let contains = ["branch", "--format=%(refname:short)", "--contains", id];
+            let holders = git(&run.repo, &contains);
+            let named = holders.lines().any(|branch| {
+                let named = format!("had branch {branch} checked out");
+                notes
+                    .iter()
+                    .any(|note| note.as_str().unwrap().contains(&named))
+            });
+            assert!(
+                named || maker.is_none(),
+                "left out without a word: {}",
+                case()
+            );
+            continue;
+        };
+        let agent = of_agent(&at);
+        let marked = agent["maker_unknown"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id));
+        assert_eq!(marked, !told, "marked: {}", case());
+        let from = not_completed(agent);
+        let from = from
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|from| from["commit"] == *id);
+        let brought = maker.filter(|&by| told && by != at && failed(by) && !failed(at));
+        assert_eq!(
+            from.map(|from| from["agent"].clone()),
+            brought.map(|by| json!(format!("a{by}"))),
+            "made by: {}",
+            case()
+        );
+    }
 }
 
 #[test]
