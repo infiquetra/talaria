@@ -518,9 +518,12 @@ fn roster(authenticated: bool) -> Value {
         "authenticated":authenticated,"models":["scripted-model","alternate-model"]}]})
 }
 fn services(wire: &CountingWireFactory, authenticated: bool) -> RunnerServices {
+    services_with(wire, roster(authenticated))
+}
+fn services_with(wire: &CountingWireFactory, roster: Value) -> RunnerServices {
     let source = Arc::new(FixtureRosterSource::new());
     for _ in 0..20 {
-        source.push("fixture", Ok(roster(authenticated)));
+        source.push("fixture", Ok(roster.clone()));
     }
     let mut config = PortConfig::default();
     config.poll.start = Duration::from_millis(20);
@@ -566,6 +569,7 @@ impl Harness {
         RunRequest {
             script: self.source.clone(),
             approved_plan: None,
+            approved_charter: None,
             args: Value::Null,
             profile: "fixture".into(),
             session_model: None,
@@ -4385,4 +4389,327 @@ fn a_workers_leftover_edits_are_listed_and_a_swarm_turn_is_not_restarted() {
         matches!(refused, Ok(ControlOutcome::Kept { .. })),
         "{refused:?}"
     );
+}
+
+fn approved_charter(h: &Harness) -> talaria_workflow::swarm::charter::file::CharterFile {
+    let route = |model: &str, effort: &str| json!([[{"model": model, "provider": "scripted", "effort": effort}]]);
+    let charter = json!({
+        "name": "cause", "description": "Find the cause.",
+        "goal": "Find the cause.", "criteria": ["It is named."],
+        "roles": {
+            "coordinator": {"tools": ["file"], "ladder": route("scripted-model", "high")},
+            "worker": {"tools": ["file"], "ladder": route("alternate-model", "low")}
+        },
+        "budget": {"tokens": 100_000}
+    });
+    let path = h.root.join("cause.charter.json");
+    fs::write(&path, charter.to_string()).unwrap();
+    talaria_workflow::swarm::charter::file::read(&path, None).unwrap()
+}
+
+/// A charter's run that was killed while its first worker was at work.
+fn killed_charter_run(h: &Harness, mut request: RunRequest) -> (PathBuf, String) {
+    h.wire.answer(
+        "Coordinator turn 1",
+        &swarm_plan(json!([swarm_piece("p1", "@one", "hold p1")]), false, ""),
+    );
+    h.wire.answer(
+        "Coordinator turn 2",
+        &swarm_plan(json!([swarm_piece("p2", "@two", "look again")]), false, ""),
+    );
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    h.wire
+        .answer("You are @", r#"{"summary":"Seen.","not_done":[]}"#);
+    request.approved_charter = Some(Box::new(approved_charter(h)));
+    request.budget_tokens = None;
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let held = || {
+        h.wire.frames().into_iter().find_map(|f| {
+            let text = f.params.get("text")?.as_str()?;
+            text.contains("You are @one").then(|| text.to_owned())
+        })
+    };
+    wait_for(|| held().is_some());
+    worker.kill();
+    h.wire.release(&held().unwrap());
+    let run = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    (folder, run)
+}
+
+#[test]
+fn editing_staffing_after_approval_changes_no_route() {
+    let (h, request) = swarm_harness("throw new Error('must run the charter');");
+    let (folder, run) = killed_charter_run(&h, request);
+    // Every tier is another one now, and none of them could be used.
+    fs::write(
+        &h.staffing,
+        "[defaults]\ntier = 'first'\n[tiers.first]\nmodel = 'gone'\n[tiers.'not a name']\neffort = 'huge'\n",
+    )
+    .unwrap();
+    fs::remove_file(h.root.join("cause.charter.json")).unwrap();
+    let (exit, events) =
+        Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    assert_eq!(outcome_file(&folder)["result"]["answer"], "Named.");
+    let routes: Vec<_> = h
+        .wire
+        .frames()
+        .iter()
+        .filter(|f| f.method == "session.create")
+        .map(|f| {
+            json!([
+                f.params["model"],
+                f.params["provider"],
+                f.params["reasoning"]
+            ])
+        })
+        .collect();
+    let coordinator = json!(["scripted-model", "scripted", "high"]);
+    let worker = json!(["alternate-model", "scripted", "low"]);
+    assert_eq!(
+        routes,
+        [&coordinator, &worker, &coordinator, &worker, &coordinator].map(Clone::clone)
+    );
+    // Nor is there a word about tiers that the run does not use.
+    let said = diagnostics_of(&events);
+    assert!(!said.iter().any(|text| text.contains("first")), "{said:?}");
+    assert!(
+        !said
+            .iter()
+            .any(|text| text.contains("approved with the charter")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_charter_run_takes_another_budget_on_a_resume_but_no_other_script() {
+    let (h, request) = swarm_harness("return 'replacement';");
+    let replacement = request.script.clone();
+    let (folder, run) = killed_charter_run(&h, request);
+    let begun = sessions(&h);
+    let mut resume = h.resume(&run);
+    resume.script = Some(replacement.clone());
+    let (exit, _) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 2);
+    let told = |part: &str| exit.problems.iter().any(|p| p.contains(part));
+    assert!(told("without a replacement script"), "{:?}", exit.problems);
+
+    let manifest = RunDir::open(&folder).unwrap().manifest().clone();
+    let stored = folder
+        .join("scripts")
+        .join(format!("{}.js", manifest.workflow.script_sha256));
+    let script = fs::read(&stored).unwrap();
+    fs::copy(&replacement, &stored).unwrap();
+    let (exit, _) = Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 2);
+    let told = |part: &str| exit.problems.iter().any(|p| p.contains(part));
+    assert!(told("changed after approval"), "{:?}", exit.problems);
+    assert_eq!(sessions(&h), begun);
+    fs::write(&stored, script).unwrap();
+
+    let mut resume = h.resume(&run);
+    resume.budget_tokens = Some(250_000);
+    let (exit, events) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    let raised = "token budget approved with the charter: 100000; now: 250000";
+    assert!(said.iter().any(|text| text == raised), "{said:?}");
+    let resumed: Vec<_> = records(&folder)
+        .into_iter()
+        .filter(|r| r["t"] == "run_resumed")
+        .map(|r| r["budget_tokens"].clone())
+        .collect();
+    assert_eq!(resumed, [json!(250_000)]);
+    // What was approved stays what it was.
+    let after = RunDir::open(&folder).unwrap().manifest().clone();
+    assert_eq!(after.approval_policy, manifest.approval_policy);
+    assert_eq!(after.approval_policy["charter"]["tokens"], 100_000);
+}
+
+#[test]
+fn a_charter_with_a_route_that_nobody_offers_starts_nothing() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    let mut charter = approved_charter(&h);
+    let Some(talaria_workflow::swarm::charter::Route::Full { model, .. }) =
+        charter.charter.roles.worker.ladder[0].first_mut()
+    else {
+        panic!("a charter has full routes")
+    };
+    *model = "misspelt".into();
+    request.approved_charter = Some(Box::new(charter));
+    let (exit, _) = Worker::start(Start::New(request), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 2);
+    let told = |p: &String| p.contains("the swarm's worker") && p.contains("misspelt");
+    assert!(exit.problems.iter().any(told), "{:?}", exit.problems);
+    assert_eq!(sessions(&h), 0);
+    assert!(!h.runs.exists());
+}
+
+/// Someone who starts a charter is about to spend, and the charter says on what.
+#[test]
+fn a_charter_run_is_priced_by_the_routes_it_names() {
+    let (h, request) = swarm_harness("return 'unused';");
+    let mut priced = roster(true);
+    priced["providers"][0]["pricing"] = json!({
+        "scripted-model": {"free": false, "input": "$10", "output": "$40"},
+        "alternate-model": {"free": false, "input": "$1", "output": "$2"}
+    });
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    let mut request = request;
+    request.approved_charter = Some(Box::new(approved_charter(&h)));
+    let (exit, events) =
+        Worker::start(Start::New(request), services_with(&h.wire, priced)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    let estimate = "Estimated cost: $0.10 to $4.00, not counting cache reads";
+    assert!(said.iter().any(|text| text == estimate), "{said:?}");
+}
+
+/// The money budget cannot count what has no price, and a person must hear that before the start.
+#[test]
+fn a_charter_run_warns_about_a_route_that_the_money_budget_cannot_see() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    request.approved_charter = Some(Box::new(approved_charter(&h)));
+    request.budget_usd = Some(1.0);
+    let (exit, events) = Worker::start(Start::New(request), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    let told =
+        "role 'worker': 'alternate-model' has no price; the money budget cannot see its cost";
+    assert!(said.iter().any(|text| text == told), "{said:?}");
+}
+
+#[test]
+fn a_charter_run_that_used_up_its_tokens_goes_on_with_more() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    let mut charter = approved_charter(&h);
+    charter.tokens = 1;
+    request.approved_charter = Some(Box::new(charter));
+    h.wire.answer(
+        "Coordinator turn 1",
+        &swarm_plan(json!([swarm_piece("p1", "@one", "look")]), false, ""),
+    );
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    h.wire
+        .answer("You are @one", r#"{"summary":"Seen.","not_done":[]}"#);
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 4, "{:?}", exit.problems);
+    let begun = sessions(&h);
+    let run = folder.file_name().unwrap().to_str().unwrap();
+    let (exit, _) = Worker::start(Start::Resume(h.resume(run)), services(&h.wire, true)).finish();
+    assert_eq!((exit.code, sessions(&h)), (4, begun));
+    let mut resume = h.resume(run);
+    resume.budget_tokens = Some(500_000);
+    let (exit, _) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    assert_eq!(outcome_file(&folder)["result"]["answer"], "Named.");
+}
+
+/// The start said that the budget cannot see a route. Whoever resumes the run may be someone else,
+/// also when it was killed before its swarm opened.
+#[test]
+fn a_charter_run_killed_before_its_swarm_warns_again() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    request.approved_charter = Some(Box::new(approved_charter(&h)));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    // Only the first line of the journal is left: the run had started and nothing more.
+    let journal = folder.join("journal.jsonl");
+    let first = fs::read_to_string(&journal).unwrap();
+    fs::write(&journal, format!("{}\n", first.lines().next().unwrap())).unwrap();
+    fs::remove_file(folder.join("board.jsonl")).unwrap();
+    let mut resume = h.resume(folder.file_name().unwrap().to_str().unwrap());
+    resume.budget_usd = Some(1.0);
+    let (exit, events) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    for role in ["coordinator", "worker"] {
+        let told =
+            |text: &String| text.contains(&format!("role '{role}'")) && text.contains("no price");
+        assert!(said.iter().any(told), "{role}: {said:?}");
+    }
+}
+
+/// An agent without a route of its own takes a default tier that came after the start.
+#[test]
+fn a_default_tier_that_is_new_on_a_resume_is_mentioned() {
+    let h = Harness::new("return await agent('hold it', {label:'a'});");
+    let table = fs::read_to_string(&h.staffing).unwrap();
+    fs::write(&h.staffing, "[limits]\nmax_in_flight = 1\n").unwrap();
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    worker.kill();
+    h.wire.release("hold it");
+    fs::write(&h.staffing, table).unwrap();
+    let run = folder.file_name().unwrap().to_str().unwrap();
+    let (_, events) = Worker::start(Start::Resume(h.resume(run)), services(&h.wire, true)).finish();
+    let said = diagnostics_of(&events);
+    assert!(
+        said.iter().any(|t| t.starts_with("first: (absent)")),
+        "{said:?}"
+    );
+}
+
+/// The default tier was taken by an agent that names nothing, also when there is none any more.
+#[test]
+fn a_changed_default_tier_is_mentioned_after_it_is_gone() {
+    let h = Harness::new("return await agent('hold it', {label:'a'});");
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    worker.kill();
+    h.wire.release("hold it");
+    let table = "[tiers.first]\nmodel = 'alternate-model'\nprovider = 'scripted'\n";
+    fs::write(&h.staffing, table).unwrap();
+    let run = folder.file_name().unwrap().to_str().unwrap();
+    let (_, events) = Worker::start(Start::Resume(h.resume(run)), services(&h.wire, true)).finish();
+    let said = diagnostics_of(&events);
+    assert!(said.iter().any(|t| t.starts_with("first: ")), "{said:?}");
+}
+
+/// Drift of a tier says that finished agents may run again, so it is only said when one took a
+/// tier, whatever kind of run it is.
+#[test]
+fn a_changed_tier_is_only_mentioned_when_an_agent_took_one() {
+    for (route, mentioned) in [
+        ("tier: 'second'", true),
+        ("model: 'scripted-model', provider: 'scripted'", false),
+    ] {
+        let h = Harness::new(&format!(
+            "return await agent('hold it', {{label:'a', {route}}});"
+        ));
+        let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+        let folder = run_folder(&worker);
+        wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+        worker.kill();
+        h.wire.release("hold it");
+        let table = fs::read_to_string(&h.staffing).unwrap();
+        fs::write(
+            &h.staffing,
+            table.replace(
+                "[tiers.second]\nmodel = 'scripted-model'",
+                "[tiers.second]\nmodel = 'alternate-model'",
+            ),
+        )
+        .unwrap();
+        let run = folder.file_name().unwrap().to_str().unwrap();
+        let (_, events) =
+            Worker::start(Start::Resume(h.resume(run)), services(&h.wire, true)).finish();
+        let said = diagnostics_of(&events);
+        let told = said.iter().any(|text| text.starts_with("second: "));
+        assert_eq!(told, mentioned, "{route}: {said:?}");
+    }
 }

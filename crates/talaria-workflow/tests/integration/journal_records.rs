@@ -23,6 +23,7 @@ fn round_trip_every_record_type() {
         Record::RunResumed {
             script_sha256: "b".repeat(64),
             resume_count: 1,
+            budget_tokens: None,
         },
         Record::Engine {
             event: Some(EngineEvent::Log {
