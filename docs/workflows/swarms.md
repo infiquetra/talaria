@@ -38,17 +38,20 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
 | `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step with one route: a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
+| `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
+| `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
+| `budget.stall` | After how many [rounds without progress](#when-it-goes-in-circles) the swarm asks you: 1 to 50, 4 if you leave it out |
 
 Any other setting is refused by name. So are a second step and a fallback in a ladder.
 
 A swarm needs a token budget for the run, because nobody knows beforehand how many turns it takes. The budget stops a
-swarm as it stops every other agent. `talaria workflow run` checks the settings, the budget and the route of both roles
-first and ends with exit 2, before any session, if one of them cannot work. It finds a swarm by running the script with
-stand-in agents. A swarm that only a real answer leads to, or one inside a child workflow, is checked when it opens; a
-refusal there is a `WorkflowOptionError` that the script can catch. Another swarm is no way to fall back: after a
-refused route or budget no other swarm opens in that execution, so put the cause right and resume the run. No swarm
-opens either once the budget has refused or stopped any agent in that execution. That agent runs again on the resume, and
-the goal may need its answer.
+swarm as it stops every other agent. It is the only token budget: `swarm()` has none of its own. `talaria workflow run`
+checks the settings, the budget and the route of both roles first and ends with exit 2, before any session, if one of
+them cannot work. It finds a swarm by running the script with stand-in agents. A swarm that only a real answer leads to,
+or one inside a child workflow, is checked when it opens; a refusal there is a `WorkflowOptionError` that the script can
+catch. Another swarm is no way to fall back: after a refused route or budget no other swarm opens in that execution, so
+put the cause right and resume the run. No swarm opens either once the budget has refused or stopped any agent in that
+execution. That agent runs again on the resume, and the goal may need its answer.
 
 A run works on one swarm at a time. Ordinary agents can work beside it.
 
@@ -95,7 +98,8 @@ The settings and their limits are those of `swarm()`, with these differences:
 - **A toolset is one word**, without a comma or a space, so that the list you approve cannot mislead.
 - `name` and `description` are required, and `session_id` is allowed and ignored.
 
-A setting that Talaria cannot keep to yet, such as `budget.usd` or `files`, is refused by name.
+A setting that Talaria cannot keep to yet, such as `budget.usd` or `files`, is refused by name. For a limit in money, use
+`--budget-usd` or `staffing.toml`.
 
 The run keeps its own copy. You can edit or delete the file and edit every tier; the run and its resumes use the approved
 routes. The other settings of `staffing.toml` still apply: its limits on how many agents work at once, and its money
@@ -139,10 +143,56 @@ it says whose words they are, and every other line is Talaria's. So nothing a me
 or for Talaria. Where Talaria cut or shortened a text, it says so on a line of its own.
 
 A reply that cannot be used changes nothing, and the coordinator is told what was wrong. The swarm is **stuck** after
-three such turns in a row, or after 60 sessions without an answer. It then lets running workers finish. The last of the
-60 goes to the coordinator once nothing else runs, so it has read every result.
+three such turns in a row, or when its `turns` are used up. It then lets running workers finish.
+
+The coordinator is told in each turn how many turns and tokens are left, what a turn has used on average and how many
+more fit. With a money budget it is told the same of the money.
 
 Nothing limits how long a worker may take, so one that never answers holds the swarm open. Stop that agent, or the run.
+
+## When it goes in circles
+
+A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
+round before. Four workers that end one after another make one round. A round made progress if
+
+- a question was closed for the first time, and work had ended since it was opened, or
+- the coordinator named a criterion as met for the first time, in `met`.
+
+That is the coordinator's own word, and it is told so in every brief. Closing a question again, or taking a criterion
+back and naming it again, is no progress. A swarm that opens no question at all gets on by its criteria.
+
+After half of the `stall` rounds without progress the coordinator is told to close what is answered, to name what is
+met, or to choose another way. After all of them the swarm asks you. New pieces wait; what runs goes on. The run is shown
+as `parked`, and waiting costs nothing and has no time limit. Answer with Alt+A or with the command that the run prints:
+
+| Answer | Effect |
+| --- | --- |
+| `rerun` | The waiting pieces start, and the count begins again |
+| `fail` | The swarm is stuck, exit 5. You get its plan, its questions and every result so far. A resume cannot undo it, so the card of Alt+A asks for a second key |
+| `abort` | The run ends, exit 3. That is no answer, so a resume asks again |
+
+With `--on-unknown fail` the swarm ends as with `fail`, without asking. It does not ask either when only a final turn is
+left, because no more work could start, or when the coordinator has just said that it is done and waits for the last
+worker. If it hands out more work after that, the question comes then. A resume with another budget begins the count
+again.
+
+## When the budget or the turns run out
+
+The coordinator then takes a **final turn**. No new piece starts. Running workers finish first, so it has read every
+result. It is asked for the best answer that the results allow and for what is still open. That answer reaches you
+whatever the exit code is: it is printed at the end of the run, it stands in `answer`, and the page of the goal in the
+workflow view has it. A script that catches the error and returns or throws something else decides for itself what the
+output shows; the answer is then still on [the board](#the-board).
+
+- **The last of the `turns`** always goes to the coordinator. If the work is not done, the swarm is stuck, exit 5.
+- **The held-back share of the budget** is measured when the swarm opens: with 2,000,000 tokens left and 0.15, the last
+  300,000 are kept. Once only they are left, the final turn comes. If the work is not done, the run ends with exit 4, and
+  a resume with a larger budget goes on from there. The share is then taken from what the new budget has left, so any
+  budget above what was spent gives room for work.
+
+The share is no guarantee. Workers that are running when it is reached go on and can use it up. When the whole budget is
+gone they are stopped, no final turn starts, and the output shows what the swarm had by then. If the last of the `turns`
+and the held-back share come together, the turns count, because no larger budget would help.
 
 ## What you get back
 
@@ -152,7 +202,7 @@ Nothing limits how long a worker may take, so one that never answers holds the s
 | --- | --- |
 | `status` | `done` or `stuck` |
 | `reason` | Why it ended |
-| `answer` | The coordinator's answer. Empty when it got stuck |
+| `answer` | The coordinator's answer. When it got stuck, how far it got, or nothing |
 | `plan`, `questions` | The last plan, and each question with `open` true or false |
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
 
@@ -164,8 +214,9 @@ A stuck swarm ends the run with exit 5. A failed worker does not: the coordinato
 Two things end a swarm early. It starts no more turns, lets the running ones finish and throws an error that says why. A
 resume then goes on where it stopped:
 
-- **The budget is used up:** `BudgetExhaustedError`, exit 4. The output then ends with the command that goes on, and says
-  where the board is.
+- **The budget is used up:** `BudgetExhaustedError`, exit 4. The output then has the answer so far, the open questions
+  and the pieces without a result, and ends with the command that goes on and says where the board is. The run's result
+  is the object above with the status `paused`, unless the script catches the error and returns something else.
 - **A turn could not be started:** `AgentNotStartedError`, exit 1. The gateway never took its prompt, for example because
   it refused the session, its queue was full or the provider is out of credit.
 
@@ -283,18 +334,21 @@ cargo run -p talaria-tui --example swarm_view -- RUN_FOLDER  # one of your own r
 Like the journal it is private: it holds briefs and results.
 
 Each line has `v` (1), `n` (its number), `swarm` (which swarm of the run), `after` (the agent call whose end caused it,
-as `call_id.digest` in the journal, or `null`), `by` (`runner` or a member) and `type`:
+as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a member) and `type`:
 
 | `type` | Other fields |
 | --- | --- |
 | `opened` | `charter` |
-| `planned` | `turn`, `plan`, `questions`, and `refused` when the reply could not be used |
+| `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when` |
 | `started` | `piece`, `worker`, `try`, `call` |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, and `saved_branch` if there is one |
+| `asked` | `key`, `cause` (`stalled`), `reason`, and `held` with the pieces that wait |
+| `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` |
 | `closed` | `outcome`, `reason`, `answer` |
 
-A line has no time of its own. It happened when the call in `after` ended. `started` says that the swarm handed the
+A line has no time of its own. It happened when the call in `after` ended. What a larger budget started on a resume has
+the last call that had ended. `started` says that the swarm handed the
 piece out; if the budget refuses the call at that moment, no agent follows.
 
 A program can follow the board while it grows: `swarm::board::read_from` in the `talaria-workflow` crate continues from
@@ -329,5 +383,12 @@ version with other rules says that a session no longer matches. Then go on with 
 The journal alone decides. The board is compared with it before a run goes on: missing lines are added and half a last
 line is written again. If a complete line differs, the run is not resumed. Delete `board.jsonl` and it is written again,
 byte for byte.
+
+A question is asked once. If the run was killed while it waited, a resume waits for the same answer and prints the command
+again. An answer that you gave in the meantime counts.
+
+What the budget read at the end of each turn is in the journal, and a resume tells the swarm the same numbers again. If
+you give it another budget, the coordinator hears of it after everything that was recorded. A swarm that began before
+Talaria had `turns`, `held_back` and `stall` goes on without them.
 
 A run with a swarm cannot be read by an older Talaria.

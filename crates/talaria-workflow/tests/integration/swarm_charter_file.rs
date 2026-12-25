@@ -78,7 +78,7 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     later["files"] = json!({"allowed": ["src/"]});
     later["verifier"] = json!({"checks": {}});
     later["roles"]["verifier"] = json!({});
-    for limit in ["usd", "held_back", "agents", "stall", "wait_minutes"] {
+    for limit in ["usd", "wait_minutes"] {
         later["budget"][limit] = json!(1);
     }
     let found = problems(&later);
@@ -87,9 +87,6 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
         "verifier",
         "roles.verifier",
         "budget.usd",
-        "budget.held_back",
-        "budget.agents",
-        "budget.stall",
         "budget.wait_minutes",
     ] {
         let told = format!("`{name}` is not supported yet; this Talaria could not keep to it");

@@ -1,7 +1,7 @@
 //! What the page of a card and the inspector beside the map both say.
 use super::{
     Paint,
-    facts::{Facts, Halt, tokens},
+    facts::{Facts, Halt, capital, tokens},
 };
 use crate::history::word_wrapped;
 use ratatui::{
@@ -17,7 +17,7 @@ use talaria_workflow::{
         swarm_view::Focus,
     },
     swarm::{
-        SwarmOutcome,
+        Asked, Decision, SwarmOutcome,
         state::{PieceOutcome, Question},
     },
 };
@@ -141,6 +141,8 @@ pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
 pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
     let no_answer = "Why it has no answer";
     let warning = text.paint.theme.warning;
+    let so_far = facts.answer_so_far();
+    let no_answer = so_far.map_or(no_answer, |_| "Why it was not finished");
     match &facts.board.ended {
         Some(ended) if ended.outcome == SwarmOutcome::Done => {
             text.section("Answer");
@@ -158,6 +160,31 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
                 way_on(&halt, text);
             }
         }
+    }
+    let is_over = facts.board.ended.as_ref().map(|ended| ended.outcome);
+    if let Some(answer) = so_far
+        && is_over != Some(SwarmOutcome::Done)
+        && (is_over.is_some() || facts.halt().is_some())
+        && !facts.state.swarm.looks_back()
+    {
+        text.section("The answer so far");
+        text.plain(answer);
+    }
+}
+
+/// What the swarm wants the person to decide.
+pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
+    text.say(&capital(&ask.reason), text.paint.theme.warning);
+    if !ask.held.is_empty() {
+        text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
+    }
+    text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
+}
+
+pub(super) fn verdict(answer: Decision) -> &'static str {
+    match answer {
+        Decision::Rerun => "Go on.",
+        Decision::Fail => "End the swarm with what it has.",
     }
 }
 
@@ -303,6 +330,14 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
         }
     };
     let Some(piece) = id.and_then(|id| facts.board.piece(id)) else {
+        let is_asking = facts.coordinator() == Standing::NeedsYou;
+        let question = facts.board.question(facts.agents).filter(|_| is_asking);
+        if let Some((ask, episode)) = question {
+            text.section("Needs you");
+            asks(ask, text);
+            text.quiet("Answer it in the fleet view, or with this command:");
+            text.plain(&facts.state.resolve_command(&ask.key, episode));
+        }
         let budget = budget.filter(|_| facts.coordinator() == Standing::Stopped);
         return why(held_up.or(budget), text);
     };

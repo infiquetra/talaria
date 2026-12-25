@@ -622,6 +622,7 @@ fn parked_calls(path: &Path, id: &str) -> Result<Vec<(i64, ParkedCall)>, Journal
                     label: call.label,
                     detail: call.detail,
                     stopped: call.cause == AttentionCause::Stopped,
+                    swarm: call.cause == AttentionCause::Stalled,
                 },
             )
         })

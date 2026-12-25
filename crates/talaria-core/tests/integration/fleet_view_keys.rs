@@ -182,6 +182,7 @@ mod triage {
             label: "Check".into(),
             detail: "Agent stopped".into(),
             stopped: true,
+            swarm: false,
         }
     }
 
@@ -238,6 +239,25 @@ mod triage {
         assert_eq!(state.selected_run(), Some(&run));
         effects_of(&mut state, FleetViewInput::Text('x'));
         assert!(state.cursor().is_none());
+    }
+
+    #[test]
+    fn one_key_does_not_end_a_whole_swarm() {
+        let call = ParkedCall {
+            swarm: true,
+            stopped: false,
+            ..parked()
+        };
+        let mut state = begin_parked(&call);
+        for cancel in ['f', 'n'] {
+            assert!(effects_of(&mut state, FleetViewInput::Text('f')).is_empty());
+            assert_eq!(state.parked_confirmation(), Some(ParkedAnswer::Fail));
+            assert!(effects_of(&mut state, FleetViewInput::Text(cancel)).is_empty());
+            assert_eq!(state.parked_confirmation(), None);
+        }
+        effects_of(&mut state, FleetViewInput::Text('f'));
+        let fail = FleetViewEffect::AnswerParked(Box::new(call), ParkedAnswer::Fail);
+        assert_eq!(effects_of(&mut state, FleetViewInput::Text('y')), [fail]);
     }
 
     #[test]

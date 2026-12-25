@@ -10077,6 +10077,7 @@ mod tests {
                 label: "agent".into(),
                 detail: "waiting".into(),
                 stopped: false,
+                swarm: false,
             };
             cards.app.fleet.as_mut().unwrap().set_runs(vec![run]);
             cards.input(FleetViewInput::Snapshot {

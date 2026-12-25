@@ -10,7 +10,7 @@ use talaria_workflow::{
         swarm_view::{Focus, Spend, Tab},
     },
     schedule::BudgetKind,
-    swarm::SwarmOutcome,
+    swarm::{SwarmOutcome, TURNS, charter::Charter},
 };
 
 pub(super) struct Facts<'a> {
@@ -186,13 +186,20 @@ impl<'a> Facts<'a> {
         )
     }
 
+    /// How far a swarm got that did not get done. A later final turn went on from an earlier one.
+    pub(super) fn answer_so_far(&self) -> Option<&'a str> {
+        let mut rounds = self.board.rounds.iter().rev();
+        rounds.find_map(|round| round.answer.as_deref())
+    }
+
     fn goal(&self) -> Row {
         use SwarmOutcome::{Done, Stuck};
+        let no_answer = (self.answer_so_far()).map_or("no answer", |_| "unfinished");
         match self.board.ended.as_ref().map(|ended| ended.outcome) {
             Some(Done) => Row::new('✓', "answered", Tone::Success),
-            Some(Stuck) => Row::new('✗', "no answer", Tone::Failure),
+            Some(Stuck) => Row::new('✗', no_answer, Tone::Failure),
             None if !self.state.swarm.looks_back() && self.halt().is_some() => {
-                Row::new('!', "no answer", Tone::Warning)
+                Row::new('!', no_answer, Tone::Warning)
             }
             None => Row::new('◇', "open", Tone::Muted),
         }
@@ -247,6 +254,11 @@ impl<'a> Facts<'a> {
     /// How many turns the swarm started, the coordinator's included.
     pub(super) fn turns(&self) -> usize {
         self.state.swarm.turns(&self.state.progress).count()
+    }
+
+    pub(super) fn most_turns(&self) -> usize {
+        let charter = self.board.charter.as_ref();
+        charter.map_or(TURNS, Charter::most_turns) as usize
     }
 
     /// The pieces this one waits for.

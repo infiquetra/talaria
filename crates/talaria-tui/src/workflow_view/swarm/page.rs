@@ -20,7 +20,7 @@ use talaria_workflow::{
         swarm::Piece,
         swarm_view::{Focus, SwarmKey, pages},
     },
-    swarm::{SESSIONS, board::Post, state::PieceOutcome},
+    swarm::{board::Post, state::PieceOutcome},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -235,7 +235,10 @@ fn limits(facts: &Facts<'_>, text: &mut Text<'_>) {
     if let Some(charter) = &facts.board.charter {
         text.field("At once", &format!("{} agents", charter.at_once));
     }
-    text.field("Turns", &format!("{} of {SESSIONS}", facts.turns()));
+    text.field(
+        "Turns",
+        &format!("{} of {}", facts.turns(), facts.most_turns()),
+    );
     let spend = &facts.spend;
     let mut tokens = super::tokens(spend);
     if let Some(budget) = run.token_budget {

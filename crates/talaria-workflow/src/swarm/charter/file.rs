@@ -143,10 +143,25 @@ impl CharterFile {
         let roles = &self.charter.roles;
         lines.push(format!("coordinator: {}", staffed(&roles.coordinator)));
         lines.push(format!("worker: {}", staffed(&roles.worker)));
+        let kept = match self.charter.held_back {
+            Some(share) if share > 0.0 => format!(
+                " (the last {:.0} for the final answer)",
+                self.tokens as f64 * share
+            ),
+            _ => String::new(),
+        };
         lines.push(format!(
-            "limits: {} tokens, {} agents at the same time",
-            self.tokens, self.charter.at_once
+            "limits: {} tokens{kept}, {} turns, {} agents at the same time",
+            self.tokens,
+            self.charter.most_turns(),
+            self.charter.at_once
         ));
+        if let Some(rounds) = self.charter.stall {
+            lines.push(format!(
+                "asks you after {rounds} {} without progress",
+                if rounds == 1 { "round" } else { "rounds" }
+            ));
+        }
         lines
     }
 }

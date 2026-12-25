@@ -207,6 +207,9 @@ impl Place {
         command.arg("--runs-dir").arg(self.path("runs"));
         command
     }
+    pub(crate) fn wait_for(&self, what: &str, condition: impl FnMut() -> bool) {
+        wait_for(what, condition);
+    }
     pub(crate) fn wait_for_outcome(&self, folder: &Path) {
         wait_for("the outcome", || folder.join("outcome.json").exists());
     }
