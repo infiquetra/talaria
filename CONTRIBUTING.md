@@ -65,6 +65,7 @@ cargo llvm-cov nextest --workspace --ignore-filename-regex /generated/ --fail-un
 | `crates/hermes-client/` | Gateway discovery, transport and request correlation |
 | `crates/hermes-contract/` | Generated protocol types and canonical events |
 | `tools/contract-gen/` | Hermes contract generator |
+| `tools/hermes-lab/` | Live checks against stock Hermes with a scripted model |
 | `tools/bench/` | Performance harness and budgets |
 | `fixtures/frames/` | Redacted gateway frames for tests |
 

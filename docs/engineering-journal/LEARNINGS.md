@@ -2,6 +2,17 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A live check that waits for a heading must also wait for what is under it
+
+**Evidence.** In the Hermes lab `new_ask_quit_resume_roundtrip` failed in 2 of 5 runs against Hermes v1.0.0
+and 3 of 5 against v1.1.1. It waited for `Resumed:` and then read the screen once, when only the heading was
+drawn. Waiting for the question and its answer passed 12 of 12.
+
+**Mechanism.** Talaria draws the heading of a resumed session one frame before its history. A gateway that
+answers in milliseconds puts the read between the two more often than a slow one.
+
+**Generalizable rule.** Wait for the text a check is about, not for something that is drawn near it.
+
 ## 2026-12-25 — Ask a helper program whether it has a command before reading its failure
 
 **Evidence.** `talaria update` stopped on Ubuntu 24.04, because GitHub CLI 2.45 has no `gh attestation`

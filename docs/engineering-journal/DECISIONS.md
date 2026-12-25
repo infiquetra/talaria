@@ -4,6 +4,22 @@
 
 ## 2026-12-25
 
+### Live checks can run against stock Hermes with a scripted model
+
+**Decision.** [`tools/hermes-lab`](../../tools/hermes-lab/README.md) starts stock Hermes at a release tag in
+a home folder of its own, with a scripted model behind it, and runs `smoke-phase1` and `live-tests` there. A
+person starts it. No schedule or workflow runs it, and it does not follow Hermes releases. A pass is feedback
+for a developer. It never counts as release evidence or as an operator check.
+
+**Rationale.** Trying a newer Hermes needed the operator's gateway, profile and paid model. The breaks that
+matter are in timing, wording and defaults, which the generated contract does not show. On first use it found
+a live test that would have turned a confirmation off in the operator's profile.
+
+**Rejected.** Running the suites that compare the screen with one named provider and model: a script under
+that name proves nothing about them. A patched or mocked gateway: the point is what Hermes really does.
+
+**Revisit when.** The live checks need an answer that a rule cannot work out from the conversation.
+
 ### The Hermes contract is generated without builders
 
 **Decision.** `contract_gen.py` runs cargo-typify with `--no-builder` and refuses output that

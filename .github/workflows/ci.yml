@@ -184,6 +184,9 @@ jobs:
       # Some of these read documents, so they run for every change.
       - name: Package tests
         run: python3 -I -m unittest discover -s tools/package/tests -t tools/package
+      - name: Hermes lab tests
+        if: steps.scope.outputs.documents_only != 'true'
+        run: python3 -I -m unittest discover -s tools/hermes-lab/tests -t tools/hermes-lab
 
   # The whole suite on macOS, one part in each job.
   tests-macos:
