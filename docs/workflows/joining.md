@@ -40,9 +40,11 @@ This is a plan. Nothing was changed.
 ## Join the work
 
 With `--check '<command>'` Talaria merges the commits listed under **To join**, one agent after the
-other in the order of the plan, in a folder of its own. It then runs your command there once, on the
-result. Only when that succeeds it creates the branch `talaria/joined/<run-id>-<number>`. It never
-pushes, never moves a branch that exists, and leaves your checkout and your branches alone. Merge the
+other in the order of the plan, in a folder of its own. Work that is built on that of other agents,
+for example because they [started from it](worktrees.md#start-from-the-work-of-others), comes before
+the rest, so that nothing keeps out both at once. It then runs your command there once, on the result.
+Only when that succeeds it creates the branch `talaria/joined/<run-id>-<number>`. It never pushes,
+never moves a branch that exists, and leaves your checkout and your branches alone. Merge the
 new branch yourself when you like it. `--no-check` joins without a check.
 
 The check runs code the agents wrote, as you, on your computer. So Talaria shows what it is about to do
@@ -180,7 +182,10 @@ the agent that had it, unless the log of another agent shows that it was made th
 of an agent that did not complete is damaged or gone, its branch can still name it as the maker.
 
 When an agent started from a commit that already holds another agent's work, that work is not
-listed again. The text output then says how many commits are in which starting commit.
+listed again. The text output then says how many commits are in which starting commit. When Talaria
+[put that start together](worktrees.md#start-from-the-work-of-others), the work stays listed under the
+agent that made it, Talaria's own merges are listed nowhere, and a note says whose work the agent
+started from and what it had to do without. In `--json` that is `start`.
 
 **To join** holds the commits of agents that completed. **Saved, not joined** holds the rest,
 each with its reason:

@@ -400,6 +400,18 @@ insufficient for switching terminal backends.
 **Worth it when.** Someone meets one of them, or remote gateways behind a sign-in become common. The sign-out is the
 one to take first, because it leaves access open that a person believes is closed.
 
+### A resize that comes together with a key can be lost
+
+**Priority.** P3. Found by reading, not seen live.
+
+**Evidence.** `crossterm` 0.29.0, `src/event/source/unix/mio.rs`, `UnixInternalEventSource::try_read`. One poll can
+report both the terminal and the signal of a changed window size. The loop returns with the first key it reads and
+does not look at the signal. The next call polls again, and `mio` reports a signal only when a new one comes. The
+size is then wrong until the window changes once more, and a part of the screen can stay cut off or empty.
+
+**Worth it when.** Someone sees a screen drawn for an old size, or `crossterm` is updated: look there first whether it
+is fixed. On our side it would be enough to compare the size of the terminal with the drawn one after a key.
+
 ### The view of a swarm
 
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.

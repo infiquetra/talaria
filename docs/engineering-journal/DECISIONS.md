@@ -102,6 +102,28 @@ stop ends it.
 **Revisit when.** A failed check should find the work that breaks it. The place is marked in
 `runner/joined_work.rs`.
 
+### An assignment starts from the joined work of those it depends on
+
+**Decision.** The worktree of a dependent assignment starts at one commit with the committed work of its prerequisites,
+through a new option of `agent()`, `startFrom`. Several are joined first, with the library of `talaria workflow join`.
+Work that conflicts, that an agent cut short left, or that nobody committed stays out, and the agent is told of it.
+
+**Rationale.** Before, the lead had to write into each prompt how to fetch the work of the others, and an agent that
+got it wrong worked on the wrong files without anybody noticing. Talaria knows the branches. The option is one of the
+engine, not of Hyper, because the approved script has to say what an agent starts from.
+
+**The worktree's record keeps the start** and is written before Git makes the folder. Joining again on a resume could
+give another commit, because branches move.
+
+**The end merges what stands on others first.** In the order of finishing, work that conflicts with a prerequisite could
+land before it and then keep out everything that is built on it.
+
+**Rejected.** The newer `HEAD` of the checkout as the base: two assignments of one run would start from different code.
+Stopping the run at a conflict: the assignment can often settle it, and the join at the end names it in any case.
+Joining the work that a run with `--from-node` took over: it waits until somebody needs it, and is named until then.
+
+**Revisit when.** Agents settle such conflicts badly, or people ask for the work of an older run in a new one.
+
 ### The team of a swarm takes the place of the list of agents
 
 **Decision.** A run with a swarm has the tabs Swarm, Map, Team and Board. The list of agents, which every other run

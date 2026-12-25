@@ -34,6 +34,8 @@ use talaria_workflow::{
 };
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
+#[path = "hyper_joined_starts.rs"]
+mod hyper_joined_starts;
 #[path = "hyper_joined_work.rs"]
 mod hyper_joined_work;
 
@@ -255,6 +257,11 @@ fn receipt(session_id: &str, session: &Session, status: &str, include_result: bo
             for field in ["estimated_cost_usd", "cost_status", "cost_source"] {
                 value["result"].as_object_mut().unwrap().remove(field);
             }
+        }
+        if session.prompt.contains("capped") {
+            // Hermes stopped the agent at its step limit, and it had an answer.
+            value["result"]["completed"] = json!(false);
+            value["result"]["turn_exit_reason"] = json!("max_iterations_reached(60/60)");
         }
         if session.prompt.contains("billing") {
             // The answer arrives, but the provider reports the account out of credit.

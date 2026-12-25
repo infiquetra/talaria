@@ -8,7 +8,7 @@ use crate::{
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
-    worktree::{AgentTree, GitWorktrees, Survey, older_than},
+    worktree::{AgentTree, GitWorktrees, Start, Survey, older_than},
 };
 use claims::{Claimant, Claims};
 use serde::Serialize;
@@ -33,6 +33,7 @@ pub use pieces::{
 };
 pub(crate) use run::new_slot;
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
+pub(crate) use select::by_what_they_hold;
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
 pub use words::{check_failed, quoted, saved_note, why_aside};
 
@@ -122,7 +123,11 @@ pub struct JoinAgent {
     pub call: String,
     /// `None` when the journal does not know the call.
     pub ending: Option<CallEnding>,
+    /// Where its work began. With a `start`, that is where the work it stands on began too.
     pub starting_commit: String,
+    /// What its worktree started with of the work of others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
     /// Only sources with commits since the starting commit.
     pub sources: Vec<Source>,
     /// The agent's other commits, which no ref and no agent's checkout holds. An amend, a rebase
@@ -228,6 +233,27 @@ pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan
     plan.notes.splice(0..0, forgotten);
     plan.notes.extend(untracked_work(&records));
     Ok(plan)
+}
+
+/// What each agent of `trees` left, as far as it is not an earlier one's. Whether it completed is
+/// given with it.
+pub(crate) fn work_of(
+    survey: &Survey,
+    trees: &[(&AgentTree, bool)],
+) -> Vec<(Vec<Source>, Vec<String>)> {
+    let ending = [CallEnding::Failed, CallEnding::Completed];
+    let agents = trees.iter().map(|&(tree, done)| Claimant {
+        tree,
+        label: None,
+        ending: Some(ending[usize::from(done)]),
+    });
+    let starts = trees.iter().map(|(tree, _)| tree.starting_commit.as_str());
+    let starts = BTreeSet::from_iter(starts).into_iter().collect();
+    let shares = Claims::new(&survey.repo, starts, agents.collect()).settle();
+    shares
+        .into_iter()
+        .map(|share| (share.sources, share.problems))
+        .collect()
 }
 
 /// Why commits of the run can be missing although every log that is left looks whole, or `None`
@@ -449,6 +475,7 @@ fn sort(
             call: tree.call.clone(),
             ending: call.map(|call| call.ending),
             starting_commit: tree.starting_commit.clone(),
+            start: tree.start.clone(),
             sources: share.sources,
             on_no_branch: share.on_no_branch,
             maker_unknown: share.maker_unknown,
@@ -488,6 +515,11 @@ fn sort(
             "the repository has stash entries; this plan did not look at them, so check `git stash list` for work of this run"
                 .into(),
         );
+    }
+    for (tree, agent) in trees.iter().zip(&agents) {
+        let who = agent.agent.as_deref().unwrap_or(&tree.call);
+        let told = tree.start.as_ref().and_then(Start::told);
+        notes.extend(told.map(|told| format!("agent {who}: {}", told.replace('\n', " "))));
     }
     let commits = claims.counts;
     JoinPlan {

@@ -75,6 +75,7 @@ fn request(prompt: &str, schema: Option<Value>, toolsets: Vec<String>) -> AgentR
         toolsets: Some(toolsets),
         skills: None,
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path: Vec::new(),
     }

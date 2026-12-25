@@ -494,6 +494,9 @@ pub(crate) fn commit_named(repo: &Path, name: &str) -> Result<String, String> {
 
 /// `tips` without those that another one is built on, in the order given.
 pub(crate) fn independent(repo: &Path, tips: &[&str]) -> Result<Vec<String>, String> {
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
     let args = [&["merge-base", "--independent"], tips].concat();
     let found = told(repo, &args)?;
     let mut left: Vec<&str> = found.lines().collect();

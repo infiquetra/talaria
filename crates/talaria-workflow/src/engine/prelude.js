@@ -73,7 +73,7 @@
     }
     return decode(encode(schema));
   };
-  const allowed = ["label", "phase", "schema", "tier", "model", "provider", "effort", "profile", "toolsets", "skills", "isolation", "reportFile", "maxTurns", "stallMs"];
+  const allowed = ["label", "phase", "schema", "tier", "model", "provider", "effort", "profile", "toolsets", "skills", "isolation", "startFrom", "reportFile", "maxTurns", "stallMs"];
   const normalize = (prompt, opts) => {
     if (!nonblank(prompt)) bad("agent(): prompt must be a non-blank string");
     if (opts == null) opts = {};
@@ -96,13 +96,14 @@
         if (value !== "worktree") bad("agent(): isolation must be 'worktree'");
       } else if (key === "maxTurns" || key === "stallMs") {
         if (!Number.isInteger(value) || value <= 0 || (key === "maxTurns" && value > 10000)) bad(`agent(): ${key} must be a positive integer${key === "maxTurns" ? " at most 10000" : ""}`);
-      } else if (key === "toolsets" || key === "skills") {
+      } else if (key === "toolsets" || key === "skills" || key === "startFrom") {
         if (!Array.isArray(value) || value.length === 0 || value.some(v => !nonblank(v)) || new Set(value).size !== value.length) bad(`agent(): ${key} must be a non-empty array of distinct non-blank strings`);
         for (let i = 0; i < value.length; i++) if (!Object.hasOwn(value, i)) bad(`agent(): ${key} has an array hole`);
       }
-      const name = key === "maxTurns" ? "max_turns" : key === "reportFile" ? "report_file" : key;
+      const name = key === "maxTurns" ? "max_turns" : key === "reportFile" ? "report_file" : key === "startFrom" ? "start_from" : key;
       result[name] = key === "schema" ? schemaJSON(value) : value;
     }
+    if (result.start_from && !result.isolation) bad("agent(): startFrom needs isolation: 'worktree'");
     result.label ??= cut(trim(prompt.split("\n").find(nonblank)), 60);
     return result;
   };

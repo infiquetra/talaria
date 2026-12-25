@@ -31,6 +31,7 @@ impl LaunchResolver for Resolver {
             skills: r.skills.clone().unwrap_or_default(),
             max_turns: r.max_turns,
             isolation: r.isolation,
+            start: None,
             cwd: None,
         })
     }

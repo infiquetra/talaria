@@ -21,6 +21,9 @@ pub struct ResolvedLaunch {
     pub isolation: Option<Isolation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// What the agent is told of the work its folder starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateSession {
@@ -253,6 +256,10 @@ pub enum NextStep {
 }
 pub const MAX_TURNS_PER_CALL: u32 = 2;
 pub trait LaunchResolver: Send + Sync + 'static {
+    /// Do beforehand what takes long in [`Self::resolve`]. It stops when the future is dropped.
+    fn prepare(&self, _request: &AgentRequest) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String>;
 }
 pub trait AdmissionGate: Send + Sync + 'static {

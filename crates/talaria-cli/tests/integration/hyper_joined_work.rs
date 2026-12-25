@@ -96,13 +96,24 @@ impl Hyper {
 
     /// Write a plan of two assignments that start together. Gives its path and its revision.
     fn plan(&self, check: Option<&str>, words: &str) -> (String, String) {
-        let node = |id: &str| {
+        self.plan_of(&[("lexer", &[]), ("grammar", &[])], check, words)
+    }
+
+    /// [`Self::plan`], of these assignments and those they depend on.
+    fn plan_of(
+        &self,
+        nodes: &[(&str, &[&str])],
+        check: Option<&str>,
+        words: &str,
+    ) -> (String, String) {
+        let node = |&(id, after): &(&str, &[&str])| {
             json!({"id":id,"title":format!("Write {id}"),"prompt":format!("write {id} {words}"),
                 "expected_result":"A commit","model":"scripted-model","provider":"scripted",
-                "effort":"medium","toolsets":["terminal"],"depends_on":[]})
+                "effort":"medium","toolsets":["terminal"],"depends_on":after})
         };
+        let nodes: Vec<Value> = nodes.iter().map(node).collect();
         let mut plan = json!({"name":"parser","description":"Two parts of one parser",
-            "nodes":[node("lexer"), node("grammar")]});
+            "nodes":nodes});
         if let Some(check) = check {
             plan["check"] = json!(check);
         }
@@ -338,6 +349,76 @@ fn work_that_an_older_run_made_is_named_when_only_its_answer_was_taken_over() {
     let text = shown(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(!text.contains("Joined the work"), "{text}");
+}
+
+#[test]
+fn an_assignment_starts_from_the_work_it_depends_on_and_everyone_is_told() {
+    let mut hyper = Hyper::new();
+    let nodes: [(&str, &[&str]); 3] = [
+        ("lexer", &[]),
+        ("grammar", &[]),
+        ("docs", &["lexer", "grammar"]),
+    ];
+    let check = "test -f lexer.txt && test -f grammar.txt && test -f docs.txt";
+    let (plan, revision) = hyper.plan_of(&nodes, Some(check), "now");
+    let read = hyper
+        .command(&["workflow", "check", &plan])
+        .output()
+        .unwrap();
+    let words = "An assignment starts from the committed work of those it depends on.\n\
+                 After the last assignment, this command runs";
+    assert!(shown(&read).contains(words), "{}", shown(&read));
+
+    let agents = [
+        ("write lexer now", "lexer.txt", "tokens\n"),
+        ("write grammar now", "grammar.txt", "rules\n"),
+        ("write docs now", "docs.txt", "words\n"),
+    ];
+    let (output, run) = hyper.run(&[&plan, "--plan-revision", &revision], &agents);
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    let words =
+        "The folder starts from the committed work of \"Write lexer\" and \"Write grammar\".";
+    for said in [
+        format!("agent Write docs: {words}\n"),
+        format!("Joined the work of 3 assignments. The check passed: {check}\n"),
+    ] {
+        assert!(text.contains(&said), "{text}");
+    }
+    let told = |hyper: &Hyper| {
+        let submitted = hyper.gateway.requests("prompt.submit");
+        let text = submitted.last().unwrap().params["text"].clone();
+        text.as_str().unwrap().to_owned()
+    };
+    assert!(told(&hyper).contains(words), "{}", told(&hyper));
+    let first = run.file_name().unwrap().to_str().unwrap().to_owned();
+    let read = hyper
+        .command(&["workflow", "join", &first, "--runs-dir"])
+        .arg(hyper.runs())
+        .output()
+        .unwrap();
+    let text = shown(&read);
+    assert!(
+        text.contains(&format!("agent Write docs: {words}")),
+        "{text}"
+    );
+    assert!(text.contains("3 commits from 3 agents to join"), "{text}");
+
+    // The docs alone run again. Their agent is told where the work is that they do not start from.
+    let from = ["--from-node", "docs", "--prior-run", &first];
+    let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
+    let (output, _) = hyper.run(&again, &agents[2..]);
+    for title in ["Write lexer", "Write grammar"] {
+        let words = format!(
+            "The folder does not have the work of \"{title}\": kept from run {first}, on branch talaria/wf/{first}/"
+        );
+        assert!(told(&hyper).contains(&words), "{}", told(&hyper));
+    }
+    let text = shown(&output);
+    assert!(
+        text.contains("Not in it: Write lexer: kept from run"),
+        "{text}"
+    );
 }
 
 #[test]

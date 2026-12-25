@@ -19,7 +19,8 @@ folder. Invalid digests are refused before creation.
 
 The source folder can be a subdirectory or another worktree of the source repository.
 Discovery caches that repository's root on first use. Each new worktree starts at the
-repository's committed `HEAD`, captured as an object id before creation. A later new
+repository's committed `HEAD`, captured as an object id before creation, or
+[from the work of other agents](#start-from-the-work-of-others). A later new
 call can use a newer `HEAD`; an existing call keeps its folder and recorded base.
 Dirty source checkouts are allowed. Uncommitted edits, untracked files and ignored
 files (including environment files and build output) are not copied. The sidecar
@@ -29,12 +30,36 @@ All paths use a canonical existing prefix. This keeps a symlinked run folder and
 resolved spelling identical for creation, listing, reuse and removal, including macOS
 temporary-folder aliases.
 
+## Start from the work of others
+
+`agent()` with [`startFrom`](script-api.md) makes a worktree that holds what the named agents
+committed. In a [Hyper plan](hyper.md#what-an-assignment-starts-from) every assignment starts from
+those it depends on.
+
+- When one agent's commit holds the work of all of them, the worktree starts there. Otherwise
+  Talaria joins their work as [`talaria workflow join`](joining.md#join-the-work) does, without a
+  check, in `starts/<call>/` in the run's folder. Work that conflicts stays out whole.
+- The join starts where the named agents' work began, not at a newer `HEAD`.
+- Only commits of agents that completed go in. When the others left something, or a completed one left
+  changes it did not commit, the start names it with its branch or folder.
+- When nothing can be joined, for example because of a merge driver, the worktree starts from the work
+  of the first agent that has some, and the others are named as missing.
+
+The `start` in the sidecar has the commit that work began at, the agents whose work is in it, the
+merges Talaria made, and what is missing. The agent reads the same in its first message. Talaria
+writes it before Git makes the folder, so a resumed run goes on with the same start.
+
+Talaria's merges are no work of anyone: `worktrees` does not count them, and removes such a worktree
+once your checkout has the work itself.
+
 ## Durable ownership and recovery
 
 Each worktree has an adjacent `<call>.json` sidecar with exactly `call_digest`,
 `occurrence`, `branch`, `base_commit`, `repo_root` and `base_dirty`. A provisional
 sidecar is written before fresh Git creation. It also says `"making": true` until Git has
-finished the folder, and no agent starts there before. Publication uses a create-new temporary
+finished the folder, and no agent starts there before. An agent that started from the work of others
+has a `start` too. A Talaria from before that option cannot use such a sidecar and says so.
+Publication uses a create-new temporary
 file, file sync, atomic rename and directory sync. An existing temporary file is left
 untouched. Failed creation removes its provisional sidecar only when no folder exists.
 

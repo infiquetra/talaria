@@ -56,6 +56,7 @@ fn resolved(
         (call.toolsets.is_some(), "toolsets"),
         (call.max_turns.is_some(), "maxTurns"),
         (call.report_file.is_some(), "reportFile"),
+        (call.starts_from_others, "startFrom"),
     ] {
         if present {
             return Err(CompileFailure::new(
@@ -619,6 +620,7 @@ mod tests {
             toolsets: None,
             skills: None,
             isolation: None,
+            starts_from_others: false,
             max_turns: None,
             workflow_path: vec![],
             outstanding: false,

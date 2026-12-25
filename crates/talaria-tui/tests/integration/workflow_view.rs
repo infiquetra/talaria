@@ -151,7 +151,7 @@ fn future_assignment_is_selectable_before_the_runner_admits_its_agent() {
              "depends_on":[],"toolsets":["todo"],"model":"small","provider":"fixture","effort":"low"},
             {"id":"review","title":"Review sample","prompt":"Inspect the sample","expected_result":"List confirmed findings",
              "depends_on":["prepare"],"toolsets":["todo"],"model":"review-model","provider":"fixture","effort":"high"}
-        ]}}),
+        ]}, "hivecode_starts_from": {"review": ["prepare"]}}),
     );
     let mut state = ProgressState::blank(&m);
     let selection = NodeKey::Phase {
@@ -177,13 +177,38 @@ fn future_assignment_is_selectable_before_the_runner_admits_its_agent() {
     for text in [
         "review-model on fixture",
         "high effort",
-        "Prerequisites: prepare",
+        "Prerequisites: prepare · starts from its work",
         "List confirmed findings",
     ] {
         assert!(narrow.contains(text), "{text}: {narrow}");
     }
     update(&mut state, ProgressInput::Key(ProgressKey::CloseView));
     assert_eq!(state.selection, selection);
+}
+
+#[test]
+fn the_details_of_an_agent_say_what_its_folder_started_with() {
+    use talaria_workflow::progress::live::{NodeKey, ProgressInput, ProgressKey, update};
+    let words = [
+        "The folder starts from the committed work of \"Lexer\".",
+        "The folder does not have the work of \"Grammar\": cut short.",
+    ];
+    let mut lines = review_lines();
+    for line in &mut lines {
+        if let Record::CallIntent { launch, .. } = &mut line.record {
+            launch.start = Some(words.join("\n"));
+        }
+    }
+    let progress = RunProgress::from_records(&manifest(), &lines);
+    let agent = progress.agents()[0].key.clone();
+    let mut state = ProgressState::new(progress);
+    let select = ProgressKey::SelectNode(NodeKey::Agent(agent));
+    update(&mut state, ProgressInput::Key(select));
+    update(&mut state, ProgressInput::Key(ProgressKey::Details));
+    let detail = paint(&state, 80, 24);
+    for text in words {
+        assert!(detail.contains(text), "{text}: {detail}");
+    }
 }
 
 fn review_lines() -> Vec<RecordLine> {
@@ -201,6 +226,7 @@ fn review_lines() -> Vec<RecordLine> {
         skills: Vec::new(),
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: None,
     };
     let records = [
@@ -228,6 +254,7 @@ fn review_lines() -> Vec<RecordLine> {
                     toolsets: None,
                     skills: None,
                     isolation: None,
+                    start_from: None,
                     max_turns: None,
                     workflow_path: Vec::new(),
                 },
@@ -886,6 +913,7 @@ fn mixed_lines(run: RunOutcomeKind) -> Vec<RecordLine> {
             skills: Vec::new(),
             max_turns: None,
             isolation: None,
+            start: None,
             cwd: None,
         },
         request_id: format!("wf:run:{key}"),
@@ -1212,6 +1240,7 @@ fn a_running_agent_row_shows_its_current_step() {
                         skills: Vec::new(),
                         max_turns: None,
                         isolation: None,
+                        start: None,
                         cwd: None,
                     },
                     request_id: "wf:run:d".to_string(),

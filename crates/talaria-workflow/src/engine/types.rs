@@ -162,11 +162,24 @@ pub struct AgentRequest {
     pub toolsets: Option<Vec<String>>,
     pub skills: Option<Vec<String>>,
     pub isolation: Option<Isolation>,
+    /// The agents whose committed work its worktree starts with, in the script's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_from: Option<Box<[Before]>>,
     pub max_turns: Option<u32>,
     pub workflow_path: Vec<String>,
     /// Which turn of a swarm this is. Absent for an agent the script asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<Box<SwarmTurn>>,
+}
+
+/// An agent that had ended when the script started another one from its work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Before {
+    pub label: String,
+    pub call_id: CallId,
+    /// How it did not complete. `None` when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -518,6 +531,19 @@ pub enum OutcomeKind {
     },
     Aborted,
     Abandoned,
+}
+impl OutcomeKind {
+    /// What to call an end without the whole work done. `None` for a completed agent.
+    pub fn incomplete(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Completed => return None,
+            Self::CutShort { .. } => "cut short",
+            Self::Failed { .. } => "failed",
+            Self::Skipped => "skipped",
+            Self::NotStarted { .. } => "never started",
+            Self::Stopped { .. } | Self::Aborted | Self::Abandoned => "stopped",
+        })
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

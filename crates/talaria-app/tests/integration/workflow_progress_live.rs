@@ -72,6 +72,7 @@ fn launch() -> ResolvedLaunch {
         skills: vec![],
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: None,
     }
 }

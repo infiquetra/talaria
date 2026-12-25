@@ -222,3 +222,55 @@ async fn agent_limit() {
     assert_eq!(result(outcome), json!("AgentLimitError"));
     assert_eq!(backend.requests().len(), 3);
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_agent_starts_from_the_agents_its_script_names() {
+    let backend = backend(
+        r#"{"default":{"text":"ok"},"rules":[{"match":{"prompt_equals":"b"},"outcome":{"failed":"no"}}]}"#,
+    );
+    let body = "const own = {isolation:'worktree'};
+        await agent('a', {...own, label:'A'}); await agent('b', {...own, label:'B'});
+        await agent('d', {...own, startFrom:['B', 'A']}); await agent('d', own);";
+    let (outcome, _) = run(body, backend.clone()).await;
+    result(outcome);
+    let requests = backend.requests();
+    let before = requests[2].start_from.as_ref().unwrap();
+    let labels: Vec<_> = before.iter().map(|one| one.label.as_str()).collect();
+    assert_eq!(labels, ["B", "A"]);
+    assert_eq!(before[1].call_id, requests[0].call_id);
+    assert_eq!(before[0].incomplete.as_deref(), Some("failed"));
+    assert_eq!(before[1].incomplete, None);
+    // Another start is another call, and without one a call is the same as ever.
+    assert_ne!(requests[2].call_id.digest, requests[3].call_id.digest);
+    assert!(requests[3].start_from.is_none());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_start_from_an_agent_that_is_not_there_is_refused_with_the_reason() {
+    let body = "const own = {isolation:'worktree'};
+        const why = async (opts) => { try { await agent('d', opts); return 'started'; } catch (e) { return `${e.name}: ${e.message}`; } };
+        const running = agent('a', {...own, label:'A'});
+        const early = await why({...own, startFrom:['A']});
+        await running; await agent('shared', {label:'S'});
+        await agent('one', {...own, label:'T'}); await agent('two', {...own, label:'T'});
+        return [early, await why({...own, startFrom:['S']}), await why({...own, startFrom:['T']}),
+            await why({startFrom:['A']}), await why({...own, startFrom:[]}), await why({...own, startFrom:['A']})];";
+    let (outcome, _) = run(body, default_backend()).await;
+    let said = result(outcome);
+    let not_there = |label| {
+        format!(
+            "WorkflowOptionError: agent(): startFrom: no agent called '{label}' that has a worktree of its own has ended; await it first"
+        )
+    };
+    assert_eq!(
+        said,
+        json!([
+            not_there("A"),
+            not_there("S"),
+            "WorkflowOptionError: agent(): startFrom: 2 agents that ended are called 'T'; give each a label of its own",
+            "WorkflowOptionError: agent(): startFrom needs isolation: 'worktree'",
+            "WorkflowOptionError: agent(): startFrom must be a non-empty array of distinct non-blank strings",
+            "started"
+        ])
+    );
+}

@@ -172,12 +172,15 @@ fn a_link_the_check_puts_in_place_of_the_records_folder_costs_nobody_a_folder() 
 fn work_another_agent_started_from_is_in_the_report_when_it_does_not_fit() {
     let mut run = Run::new();
     let (rival, first) = (run.agent("rival"), run.agent("first"));
-    commit(&rival.tree, "README.md", "rival");
+    let theirs = commit(&rival.tree, "README.md", "rival");
     let lost = commit(&first.tree, "README.md", "first");
     // The person takes the first one's work over while the run goes on, and a later agent starts there.
     git(&run.repo, &["merge", "-q", "--ff-only", &first.branch]);
     let later = run.agent("later");
-    for agent in [&rival, &first, &later] {
+    git(&run.repo, &["switch", "-q", "-c", "side", &rival.branch]);
+    let after = run.agent("after");
+    git(&run.repo, &["switch", "-q", "-"]);
+    for agent in [&rival, &first, &after, &later] {
         run.complete(agent);
     }
     run.end("completed");
@@ -195,21 +198,31 @@ fn work_another_agent_started_from_is_in_the_report_when_it_does_not_fit() {
         "{text}"
     );
 
-    // The later one's work is built on it. It counts once, where it was made.
+    // The later one's work is built on it, as another one's is on the rival's. It counts once,
+    // where it was made.
     let own = commit(&later.tree, "later.txt", "later");
+    commit(&after.tree, "after.txt", "after");
     let base = ["--no-check", "--base", &run.base];
     let text = join(&run, &base, 5);
-    assert!(text.contains(&counts(1, 2, 0)), "{text}");
+    assert!(text.contains(&counts(2, 2, 0)), "{text}");
     assert!(
         text.contains(&(clash.to_owned() + &named(&lost, &first.branch))),
         "{text}"
     );
     assert!(text.contains(&named(&own, &later.branch)), "{text}");
-    let text = join(&run, &[&base[..], &["--skip", "rival"]].concat(), 5);
-    assert!(text.contains(&counts(2, 0, 1)), "{text}");
-    let both = ["--skip", "first", "--skip", "later"];
-    let text = join(&run, &[&base[..], &both].concat(), 5);
-    assert!(text.contains(&counts(1, 0, 2)), "{text}");
+    // Work that others stand on comes before the rest. The one that made a change is named for it.
+    let text = join(&run, &[&base[..], &["--skip", "after"]].concat(), 5);
+    assert!(text.contains(&counts(2, 1, 1)), "{text}");
+    let clash = "\n  rival: conflicts in README.md (also changed by first)";
+    assert!(
+        text.contains(&(clash.to_owned() + &named(&theirs, &rival.branch))),
+        "{text}"
+    );
+    for [one, other] in [["rival", "after"], ["first", "later"]] {
+        let skip = ["--skip", one, "--skip", other];
+        let text = join(&run, &[&base[..], &skip].concat(), 5);
+        assert!(text.contains(&counts(2, 0, 2)), "{text}");
+    }
 }
 
 #[test]
@@ -802,8 +815,9 @@ fn only_what_agents_made_counts_as_their_work() {
         let named = ids.iter().filter(|id| text.contains(short(id)));
         assert_eq!(named.count(), ids.len(), "{text}");
     };
-    let text = look(&[], [1, 2, 0], 3);
-    named(&text, &[&lost, &own]);
+    // What the later one stands on comes before the rest.
+    let text = look(&[], [2, 1, 0], 5);
+    named(&text, &[&theirs]);
     assert!(!mine.iter().any(|id| text.contains(short(id))), "{text}");
     let text = look(&["--skip", "rival"], [2, 0, 1], 5);
     named(&text, &[&theirs]);

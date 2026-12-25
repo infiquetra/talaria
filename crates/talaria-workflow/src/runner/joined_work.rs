@@ -15,7 +15,7 @@ use crate::{
         Purpose, Selection, Source, Whereabouts,
     },
     journal::{Manifest, Record, RecordLine, RunId},
-    worktree::rev_list,
+    worktree::{Without, rev_list},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -463,7 +463,10 @@ impl End<'_> {
         let names = join::agent_names(plan);
         let pieces = || selection.pieces.iter().zip(&joined.pieces);
         let landed = pieces().filter(|(_, place)| **place == Place::Landed);
-        result.assignments = landed.map(|(piece, _)| piece.name.clone()).collect();
+        let landed: Vec<&String> = landed.map(|(piece, _)| &piece.name).collect();
+        // In the order the assignments finished, and not as they were merged.
+        let finished = names.iter().filter(|name| landed.contains(name));
+        result.assignments = finished.cloned().collect();
         let ledger = selection.ledger(plan, &joined);
         let found = ledger.as_ref().map_or(&[][..], |ledger| &ledger.found);
         // A place here for each piece also when Git cannot say where the commits are.
@@ -522,6 +525,13 @@ impl End<'_> {
 
     /// What of the plan has no place in the lists.
     fn note(&self, plan: &JoinPlan, result: &mut JoinedWork) {
+        for (agent, name) in plan.agents.iter().zip(join::agent_names(plan)) {
+            let without = agent.start.iter().flat_map(|start| &start.without);
+            result.notes.extend(without.map(|one| {
+                let (of, why) = (&one.agent, one.reason());
+                format!("{name} was done without the work of {of}: {why}")
+            }));
+        }
         let look = self.command("");
         if plan.commits.on_no_branch > 0 {
             let count = commits(plan.commits.on_no_branch);
@@ -563,58 +573,92 @@ impl End<'_> {
 
     /// Assignments whose answers were taken from an older run, with work that is not in `commit`.
     fn kept_elsewhere(&self, commit: Option<&str>) -> Vec<NotInIt> {
+        let runs = self.run_dir.parent().unwrap_or(Path::new(""));
         let manifest = files::read_json::<Manifest>(&self.run_dir.join("manifest.json"));
         let Some(args) = manifest.ok().and_then(|manifest| manifest.args) else {
             return Vec::new();
         };
         let kept: BTreeMap<String, String> = of(&args, KEPT_FROM).unwrap_or_default();
-        let Some(plan) = of::<HivecodePlan>(&args, "hivecode_plan") else {
-            return Vec::new();
-        };
-        let mut plans: BTreeMap<&str, Result<JoinPlan, String>> = BTreeMap::new();
-        let mut found = Vec::new();
-        for node in &plan.nodes {
-            let (Some(run), true) = (kept.get(&node.id), node.has_worktree()) else {
-                continue;
-            };
-            let old = plans.entry(run).or_insert_with(|| self.older_plan(run));
-            let not_in_it = match old {
-                Ok(old) => {
-                    let agents = old.agents.iter();
-                    let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
-                    let repo = Path::new(&old.source_checkout);
-                    let outside = |source: &&Source| {
-                        let has = [commit.unwrap_or("HEAD")];
-                        let more = rev_list(repo, &[&source.tip], &has);
-                        more.map_or(true, |more| !more.is_empty())
-                    };
-                    let work = own.flat_map(|a| &a.sources).filter(outside);
-                    NotInIt::new(&node.title, format!("kept from run {run}"), work)
-                }
-                Err(why) => {
-                    let why = format!("kept from run {run}, whose work cannot be read ({why})");
-                    NotInIt::new(&node.title, why, [])
-                }
-            };
-            if old.is_err() || !not_in_it.commits.is_empty() {
-                found.push(NotInIt {
-                    run_id: Some(run.clone()),
-                    ..not_in_it
-                });
-            }
-        }
-        found
+        let plan = of::<HivecodePlan>(&args, "hivecode_plan");
+        let found = plan.map(|plan| work_kept(runs, &plan, &kept, commit));
+        found.unwrap_or_default().into_values().collect()
     }
+}
 
-    fn older_plan(&self, run: &str) -> Result<JoinPlan, String> {
-        let id = RunId::parse(run).map_err(|e| e.to_string())?;
-        let runs = self.run_dir.parent().ok_or("no runs folder")?;
-        join::plan(&runs.join(id.as_str())).map_err(|error| match error {
-            JoinError::Unreadable(why) => why,
-            JoinError::Running => "it is running".into(),
-            JoinError::NotFinished(status) => format!("it is {}", status.as_str()),
-        })
+/// The work of the assignments of `plan` that `kept` says an older run made, by the place of the
+/// assignment, as far as it is not in `commit` or else in the checkout.
+fn work_kept(
+    runs: &Path,
+    plan: &HivecodePlan,
+    kept: &BTreeMap<String, String>,
+    commit: Option<&str>,
+) -> BTreeMap<usize, NotInIt> {
+    let mut plans: BTreeMap<&str, Result<JoinPlan, String>> = BTreeMap::new();
+    let mut found = BTreeMap::new();
+    for (at, node) in plan.nodes.iter().enumerate() {
+        let (Some(run), true) = (kept.get(&node.id), node.has_worktree()) else {
+            continue;
+        };
+        let old = plans.entry(run).or_insert_with(|| older_plan(runs, run));
+        let not_in_it = match old {
+            Ok(old) => {
+                let agents = old.agents.iter();
+                let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
+                let repo = Path::new(&old.source_checkout);
+                let outside = |source: &&Source| {
+                    let has = [commit.unwrap_or("HEAD")];
+                    let more = rev_list(repo, &[&source.tip], &has);
+                    more.map_or(true, |more| !more.is_empty())
+                };
+                let work = own.flat_map(|a| &a.sources).filter(outside);
+                NotInIt::new(&node.title, format!("kept from run {run}"), work)
+            }
+            Err(why) => {
+                let why = format!("kept from run {run}, whose work cannot be read ({why})");
+                NotInIt::new(&node.title, why, [])
+            }
+        };
+        if old.is_err() || !not_in_it.commits.is_empty() {
+            let run_id = Some(run.clone());
+            found.insert(
+                at,
+                NotInIt {
+                    run_id,
+                    ..not_in_it
+                },
+            );
+        }
     }
+    found
+}
+
+/// What the agents of a new run are told of the work that [`work_kept`] finds.
+pub(super) fn tell_kept(
+    runs: &Path,
+    plan: &HivecodePlan,
+    kept: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let told = |(at, one): (usize, NotInIt)| {
+        let without = Without {
+            agent: one.assignment,
+            why: one.why,
+            branches: one.branches,
+        };
+        (plan.nodes[at].id.clone(), without.told())
+    };
+    work_kept(runs, plan, kept, None)
+        .into_iter()
+        .map(told)
+        .collect()
+}
+
+fn older_plan(runs: &Path, run: &str) -> Result<JoinPlan, String> {
+    let id = RunId::parse(run).map_err(|e| e.to_string())?;
+    join::plan(&runs.join(id.as_str())).map_err(|error| match error {
+        JoinError::Unreadable(why) => why,
+        JoinError::Running => "it is running".into(),
+        JoinError::NotFinished(status) => format!("it is {}", status.as_str()),
+    })
 }
 
 fn of<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Option<T> {

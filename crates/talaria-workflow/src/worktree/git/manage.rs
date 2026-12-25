@@ -58,6 +58,10 @@ pub struct WorktreeReport {
     pub work: Option<BranchWork>,
     /// The branches that hold work saved from this worktree, in the order they were made.
     pub saved: Vec<SavedBranch>,
+    /// The merges Talaria made for the worktree to start from. They hold nothing that the commits
+    /// they join do not have, so they are not counted as work.
+    #[serde(skip)]
+    start_merges: Vec<String>,
 }
 
 /// What a branch holds beyond the commit its worktree started from.
@@ -938,19 +942,26 @@ fn head_of(folder: &Path) -> Result<String, String> {
     text(folder, &["rev-parse".as_ref(), "HEAD".as_ref()])
 }
 
-/// Commits reachable from `tip` that the source checkout's HEAD does not contain.
-fn unmerged(repo: &Path, tip: &str) -> Result<usize, String> {
-    text(
-        repo,
-        &[
-            "rev-list".as_ref(),
-            "--count".as_ref(),
-            tip.as_ref(),
-            "--not".as_ref(),
-            "HEAD".as_ref(),
-        ],
-    )
-    .and_then(|n| n.parse::<usize>().map_err(|e| e.to_string()))
+/// Commits reachable from `tips` that the source checkout's HEAD does not contain, without the
+/// `merges` Talaria made.
+fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, String> {
+    let args = [&["rev-list"], tips, &["--not", "HEAD"]].concat();
+    let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+    let commits = text(repo, &args)?;
+    let commits = commits.lines();
+    Ok(commits
+        .filter(|id| !merges.iter().any(|one| one == id))
+        .count())
+}
+
+/// Delete `branch` when HEAD has the work on it. Git's safe form also refuses one that ends in a
+/// merge Talaria made, whose work can be in HEAD without that merge.
+fn delete_merged(repo: &Path, branch: &str, merges: &[String]) -> Result<(), String> {
+    let tip = branch_tip(repo, branch)?.unwrap_or_default();
+    let only_ours = merges.contains(&tip) && unmerged(repo, &[&tip], merges)? == 0;
+    let flag = if only_ours { "-D" } else { "-d" };
+    let args = ["branch", flag, "--", branch].map(OsStr::new);
+    checked(repo, &args).map(drop)
 }
 
 /// What a branch's reflog says about when the branch was made.
@@ -1107,6 +1118,7 @@ impl GitWorktrees {
             base_commit: side.base_commit.clone(),
             work: None,
             saved: Vec::new(),
+            start_merges: side.start.clone().unwrap_or_default().merges,
         };
         if !contained {
             report.problem = Some(match resolved {
@@ -1174,11 +1186,8 @@ impl GitWorktrees {
             }
         }
         if !tips.is_empty() {
-            let mut args: Vec<&OsStr> = vec!["rev-list".as_ref(), "--count".as_ref()];
-            args.extend(tips.iter().map(|tip| OsStr::new(tip.as_str())));
-            args.push(OsStr::new("--not"));
-            args.push(OsStr::new("HEAD"));
-            match text(repo, &args).and_then(|n| n.parse::<usize>().map_err(|e| e.to_string())) {
+            let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
+            match unmerged(repo, &tips, &report.start_merges) {
                 Ok(count) => report.unmerged_commits = count,
                 Err(error) => problems.push(format!(
                     "cannot compare with the source checkout's HEAD: {error}"
@@ -1735,7 +1744,7 @@ impl GitWorktrees {
             ));
         }
         if switched {
-            match head_of(&report.path).and_then(|head| unmerged(repo, &head)) {
+            match head_of(&report.path).and_then(|head| unmerged(repo, &[&head], &report.start_merges)) {
                 Ok(0) => {}
                 Ok(count) => reasons.push(format!(
                     "the folder's checked-out commit{} has {} not contained in the source checkout's HEAD",
@@ -2015,7 +2024,7 @@ impl GitWorktrees {
         };
         let recorded = format!("refs/heads/{}", report.branch);
         if report.branch_exists {
-            match unmerged(repo, &recorded)? {
+            match unmerged(repo, &[&recorded], &report.start_merges)? {
                 0 => plan.recorded = true,
                 count => plan.kept.push(kept(&report.branch, count)),
             }
@@ -2052,7 +2061,7 @@ impl GitWorktrees {
             };
             match unsure {
                 Some(why) => plan.kept.push(format!("branch {agent} kept: {why}")),
-                None => match unmerged(repo, &reference)? {
+                None => match unmerged(repo, &[&reference], &report.start_merges)? {
                     0 => plan.agent_branch = Some(agent.clone()),
                     count => plan.kept.push(kept(agent, count)),
                 },
@@ -2080,17 +2089,8 @@ impl GitWorktrees {
         )
         .map_err(|e| format!("cannot remove the folder: {e}"))?;
         let delete = |branch: &str| {
-            checked(
-                repo,
-                &[
-                    "branch".as_ref(),
-                    "-d".as_ref(),
-                    "--".as_ref(),
-                    branch.as_ref(),
-                ],
-            )
-            .map(|_| ())
-            .map_err(|e| format!("the folder is gone but branch {branch} stays: {e}"))
+            delete_merged(repo, branch, &report.start_merges)
+                .map_err(|e| format!("the folder is gone but branch {branch} stays: {e}"))
         };
         if plan.recorded {
             delete(&report.branch)?;
@@ -2131,17 +2131,13 @@ impl GitWorktrees {
         }
         if Self::branch_exists(repo, &report.branch)? {
             // The safe form refuses a branch whose work HEAD lacks; only --force discards it.
-            let flag = if force { "-D" } else { "-d" };
-            checked(
-                repo,
-                &[
-                    "branch".as_ref(),
-                    flag.as_ref(),
-                    "--".as_ref(),
-                    report.branch.as_ref(),
-                ],
-            )
-            .map_err(|e| format!("the folder is gone but the branch stays: {e}"))?;
+            let deleted = if force {
+                let args = ["branch", "-D", "--", &report.branch].map(OsStr::new);
+                checked(repo, &args).map(drop)
+            } else {
+                delete_merged(repo, &report.branch, &report.start_merges)
+            };
+            deleted.map_err(|e| format!("the folder is gone but the branch stays: {e}"))?;
         }
         fs::remove_file(sidecar).map_err(|e| format!("cannot remove the provenance record: {e}"))
     }
@@ -2248,6 +2244,41 @@ mod tests {
         assert_eq!(f.provider.inspect().unwrap()[0].unmerged_commits, 0);
         assert_eq!(f.actions(false, false)[0].1, CleanupAction::Removed);
         assert!(!f.has_branch(0) && !tree.exists());
+    }
+
+    #[test]
+    fn a_worktree_that_started_from_joined_work_goes_once_that_work_is_merged() {
+        let f = fixture();
+        let made = [0, 1].map(|n| {
+            commit(&f.tree(n), &format!("work-{n}.txt"));
+            f.branch(n)
+        });
+        // As the join of an agent's start makes it.
+        let files = git(&f.repo, &["merge-tree", "--write-tree", &made[0], &made[1]]);
+        let args = ["-p", &made[0], "-p", &made[1], "-m", "Join"];
+        let joined = git(
+            &f.repo,
+            &[&["commit-tree", files.trim()], &args[..]].concat(),
+        );
+        let joined = joined.trim().to_owned();
+        let start = Start {
+            original: git(&f.repo, &["rev-parse", "HEAD"]).trim().to_owned(),
+            merges: vec![joined.clone()],
+            ..Start::default()
+        };
+        let from = Some((joined, start));
+        let digest = "a".repeat(64);
+        f.provider.for_call_from(&digest, 2, from).unwrap();
+        let removed = |f: &Fixture| f.actions(false, false).pop().unwrap().1;
+        // The work of both is in its branch too, and in no other place that counts.
+        assert_eq!(f.provider.inspect().unwrap()[2].unmerged_commits, 2);
+        assert_eq!(removed(&f), CleanupAction::Kept);
+        for branch in &made {
+            git(&f.repo, &["merge", "-q", "--no-edit", branch]);
+        }
+        assert_eq!(f.provider.inspect().unwrap()[2].unmerged_commits, 0);
+        assert_eq!(removed(&f), CleanupAction::Removed);
+        assert!(!f.has_branch(2) && !f.sidecar(2).exists());
     }
 
     #[test]

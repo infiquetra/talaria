@@ -11,6 +11,7 @@ pub(crate) use git::{
     different, different_since, independent, merge_program,
 };
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, submodules_hold_more};
+pub use provenance::{Start, Without};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
 
@@ -25,6 +26,9 @@ use std::path::{Path, PathBuf};
 
 impl WorktreeProvider for GitWorktrees {
     fn worktree_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
+        if request.start_from.is_some() {
+            return Err("this run cannot join work for an agent to start from".into());
+        }
         self.for_call(&request.call_id.digest, request.call_id.occurrence)
     }
 }

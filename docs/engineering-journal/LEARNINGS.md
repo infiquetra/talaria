@@ -45,6 +45,18 @@ end when a program somebody else wrote ran in between.
 it. Do it again right before each deletion, and ask for proof that the folder is yours. A small gap between
 the look and the deletion stays, so end the other program first.
 
+## 2026-12-25 — Work that was cut off can report an ordinary error
+
+**Evidence.** When a run stops, the runtime ends the join of an agent's start in the middle, and the join says "the join
+broke off", as if it had failed. The start then took the way out for joins that cannot be done and recorded a folder
+with the work of one prerequisite only. The resumed run would have kept that record
+(`a_run_stopped_while_a_start_is_put_together_makes_the_whole_start_when_it_goes_on`).
+
+**Mechanism.** Whoever cancels knows it. The part that is cancelled only sees that a program ended or a task is gone.
+
+**Generalizable rule.** Before a failure leads to something that lasts, ask first whether the work was cancelled.
+Then record nothing.
+
 ## 2026-12-25 — After a failed merge, the index does not describe the folder
 
 **Evidence.** A join asked Git which files were changed after a merge had failed, and removed them. When an

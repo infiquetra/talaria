@@ -5,6 +5,7 @@ use crate::{
     journal::{JournaledBackend, LaunchResolver, ResolvedLaunch, RetryPolicy, RunJournal},
     schedule::Scheduler,
 };
+use futures::future::BoxFuture;
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -24,6 +25,9 @@ impl StaffedLaunch {
     }
 }
 impl LaunchResolver for StaffedLaunch {
+    fn prepare(&self, request: &AgentRequest) -> BoxFuture<'static, Result<(), String>> {
+        self.explicit.prepare(request)
+    }
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
         let r = self.resolver.route(request).map_err(|e| e.0)?;
         if let Some(t) = r.ignored_tier

@@ -11,6 +11,7 @@
 use super::{
     check::{self, Ended},
     record::{self, CheckEnd, Line, Next, Record, State},
+    select::added,
 };
 use crate::{
     runner::files::{now_ms, private_dir},
@@ -380,7 +381,7 @@ fn taken(branch: &str, tip: &str) -> String {
     )
 }
 
-/// What each merge commit of a join changed, as far as a conflict made somebody ask.
+/// What each tip that was joined changed itself, as far as a conflict made somebody ask.
 type Changes = HashMap<String, HashSet<Vec<u8>>>;
 
 /// Merge every tip of a piece, or none.
@@ -407,7 +408,7 @@ fn merge(
             }
             Merge::Unrelated => SetAside::NoSharedHistory,
             Merge::Conflict(files) => {
-                SetAside::Conflict(clashes(state, changes, (&name, &merges), tip, files)?)
+                SetAside::Conflict(clashes(&state.request, changes, &at, tip, files)?)
             }
         };
         if !merges.is_empty() {
@@ -421,43 +422,54 @@ fn merge(
     })
 }
 
-/// Say for each file which joined pieces changed it, and whether the start did. `own` is the piece
-/// itself, whose `tip` did not fit, with the merges of it so far.
+/// Say for each file which pieces changed it that are in the commit `at`, and whether the start did.
+/// `tip` did not fit there. Tips of its own piece can be in it.
 fn clashes(
-    state: &State,
+    request: &JoinRequest,
     changes: &mut Changes,
-    own: (&str, &[String]),
+    at: &str,
     tip: &str,
     files: Vec<Conflict>,
 ) -> Result<Vec<Clash>, String> {
-    let JoinRequest {
-        repo,
-        start,
-        pieces,
-        ..
-    } = &state.request;
-    let done = pieces.iter().zip(&state.pieces);
-    let done = done.map(|(piece, (_, merges))| (piece.name.as_str(), merges.as_slice()));
-    let done: Vec<(&str, &[String])> = done.chain([own]).collect();
+    let (repo, start) = (request.repo.as_path(), request.start.as_str());
+    let there = added(repo, &[at], start)?;
+    let pieces = request.pieces.iter().map(|piece| {
+        let tips = piece.tips.iter().filter(|tip| there.contains(*tip));
+        (&piece.name, tips.collect::<Vec<_>>())
+    });
+    let pieces: Vec<(&String, Vec<&String>)> = pieces.collect();
     // The lists are read once and whole: there can be very many files.
-    for merge in done.iter().flat_map(|(_, merges)| *merges) {
-        if !changes.contains_key(merge) {
-            changes.insert(merge.clone(), different(repo, &format!("{merge}^"), merge)?);
+    for tip in pieces.iter().flat_map(|(_, tips)| tips) {
+        if !changes.contains_key(*tip) {
+            changes.insert((*tip).clone(), own_changes(request, tip)?);
         }
     }
     let at_start = different_since(repo, tip, start)?;
     let clash = |Conflict { file, names }: Conflict| {
         let in_one = |list: &HashSet<Vec<u8>>| names.iter().any(|name| list.contains(name));
-        let by = done
+        let by = pieces
             .iter()
-            .filter(|(_, merges)| merges.iter().any(|merge| in_one(&changes[merge])));
+            .filter(|(_, tips)| tips.iter().any(|tip| in_one(&changes[*tip])));
         Clash {
             file: String::from_utf8_lossy(&file).into_owned(),
-            also_changed_by: by.map(|(name, _)| (*name).to_owned()).collect(),
+            also_changed_by: by.map(|(name, _)| (*name).clone()).collect(),
             changed_at_start: in_one(&at_start),
         }
     };
     Ok(files.into_iter().map(clash).collect())
+}
+
+/// What `tip` changed since the start, without what it has from the pieces it is built on.
+fn own_changes(request: &JoinRequest, tip: &str) -> Result<HashSet<Vec<u8>>, String> {
+    let (repo, start) = (request.repo.as_path(), request.start.as_str());
+    let mut own = different_since(repo, start, tip)?;
+    let holds = added(repo, &[tip], start)?;
+    let tips = request.pieces.iter().flat_map(|piece| &piece.tips);
+    for below in tips.filter(|one| *one != tip && holds.contains(*one)) {
+        let since = different(repo, below, tip)?;
+        own.retain(|file| since.contains(file));
+    }
+    Ok(own)
 }
 
 /// Create the branch, once it is certain that everything that landed is part of it.

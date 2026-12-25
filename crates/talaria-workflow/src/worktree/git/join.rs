@@ -56,7 +56,11 @@ pub struct FolderContents {
 #[derive(Debug, Default)]
 pub(crate) struct AgentTree {
     pub call: String,
+    /// The commit the work in its folder began at, its own and what others made for it.
     pub starting_commit: String,
+    /// The commit its folder started with, and what that has of others.
+    pub base: String,
+    pub start: Option<Start>,
     /// What the log of its folder's HEAD tells, oldest first.
     pub steps: Vec<(Step, String)>,
     /// Whether the log tells of every commit the folder was at.
@@ -400,6 +404,11 @@ impl GitWorktrees {
     /// Read what every worktree of this run holds. A worktree that cannot be read says so in its
     /// own `problems`; the error is for what makes the whole run unreadable.
     pub(crate) fn survey(&self) -> Result<Survey, String> {
+        self.survey_of(|_| true)
+    }
+
+    /// [`Self::survey`], with the worktrees of the calls that `wanted` names.
+    pub(crate) fn survey_of(&self, wanted: impl Fn(&str) -> bool) -> Result<Survey, String> {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
@@ -434,6 +443,7 @@ impl GitWorktrees {
         let mut read = Read::default();
         let trees = owned
             .iter()
+            .filter(|(_, side)| wanted(&side.call()))
             .map(|(_, side)| self.agent_tree(&shared, &root.join(side.call()), side, &mut read))
             .collect();
         Ok(Survey {
@@ -459,7 +469,12 @@ impl GitWorktrees {
     ) -> AgentTree {
         let mut tree = AgentTree {
             call: side.call(),
-            starting_commit: side.base_commit.clone(),
+            starting_commit: match &side.start {
+                Some(start) => start.original.clone(),
+                None => side.base_commit.clone(),
+            },
+            base: side.base_commit.clone(),
+            start: side.start.clone(),
             folder: FolderContents {
                 path: folder.display().to_string(),
                 exists: present(folder),

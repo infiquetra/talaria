@@ -1,4 +1,4 @@
-use super::provenance::{Sidecar, canonical, legacy_paths, valid_commit, valid_digest};
+use super::provenance::{Sidecar, Start, canonical, legacy_paths, valid_commit, valid_digest};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -376,7 +376,8 @@ impl GitWorktrees {
         Ok(repo)
     }
 
-    fn branch(&self, call: &str) -> String {
+    /// The branch the worktree of `call` gets.
+    pub(crate) fn branch(&self, call: &str) -> String {
         format!("talaria/wf/{}/{call}", self.run_id)
     }
     fn directory(&self) -> PathBuf {
@@ -391,7 +392,7 @@ impl GitWorktrees {
 
     fn valid_sidecar(&self, side: &Sidecar, file: &Path, repo: &Path) -> bool {
         valid_digest(&side.call_digest)
-            && valid_commit(&side.base_commit)
+            && side.valid_commits()
             && side.branch == self.branch(&side.call())
             && file == self.sidecar(&side.call())
             && side.repo_root.is_absolute()
@@ -501,6 +502,28 @@ impl GitWorktrees {
 
     /// Resolve only stable call identity; labels, prompts and launch options never name a tree.
     pub fn for_call(&self, digest: &str, occurrence: u32) -> Result<PathBuf, String> {
+        self.for_call_from(digest, occurrence, None)
+    }
+
+    /// What the record of this call says of its start, or `None` when it has no record.
+    pub(crate) fn start_of(&self, digest: &str, occurrence: u32) -> Option<Option<Start>> {
+        let file = self.sidecar(&format!("{digest}-{occurrence}"));
+        let side = present(&file).then(|| Sidecar::read(&file));
+        side.map(|side| side.ok()?.start)
+    }
+
+    /// The folder of the run, as Git names it.
+    pub(crate) fn run_dir(&self) -> &Path {
+        &self.run_dir
+    }
+
+    /// [`Self::for_call`], with the commit a new worktree starts from.
+    pub(crate) fn for_call_from(
+        &self,
+        digest: &str,
+        occurrence: u32,
+        from: Option<(String, Start)>,
+    ) -> Result<PathBuf, String> {
         if !valid_digest(digest) {
             return Err(
                 "invalid call identity: digest must be 64 lower-case hexadecimal characters".into(),
@@ -577,6 +600,7 @@ impl GitWorktrees {
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
                     making: false,
+                    start: from.map(|(_, start)| start),
                 })?,
             }
         } else {
@@ -588,28 +612,39 @@ impl GitWorktrees {
                 ));
             }
             fs::create_dir_all(self.directory()).map_err(|e| e.to_string())?;
-            let mut side = match existing {
-                Some(side) => side,
-                None => Sidecar {
+            let mut side = if let Some(side) = existing {
+                side
+            } else {
+                let head = if branch_exists {
+                    branch.as_str()
+                } else {
+                    "HEAD"
+                };
+                let head = || text(&repo, &["rev-parse".as_ref(), head.as_ref()]);
+                let (base_commit, start) = match from {
+                    // The join of the work it starts from makes the branch.
+                    Some((commit, _)) if branch_exists && head()? != commit => {
+                        return Err(format!(
+                            "branch {branch} exists already, and not at {commit}"
+                        ));
+                    }
+                    Some((commit, start)) => (commit, Some(start)),
+                    None => (head()?, None),
+                };
+                Sidecar {
                     call_digest: digest.into(),
                     occurrence,
                     branch: branch.clone(),
-                    base_commit: text(
-                        &repo,
-                        &[
-                            "rev-parse".as_ref(),
-                            if branch_exists {
-                                branch.as_ref()
-                            } else {
-                                "HEAD".as_ref()
-                            },
-                        ],
-                    )?,
+                    base_commit,
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
-                    making: !branch_exists,
-                },
+                    making: !branch_exists || start.is_some(),
+                    start,
+                }
             };
+            if side.making {
+                side.publish(&file)?;
+            }
             let result = if branch_exists {
                 Self::prune_if_registered(&repo, &folder)?;
                 let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
@@ -620,7 +655,6 @@ impl GitWorktrees {
                 args.extend::<[&OsStr; 2]>([folder.as_os_str(), branch.as_ref()]);
                 checked(&repo, &args)
             } else {
-                side.publish(&file)?;
                 checked(
                     &repo,
                     &[

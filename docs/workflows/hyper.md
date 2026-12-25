@@ -9,7 +9,8 @@ directly. A previous yes never authorizes another run.
 ## Review and run a plan
 
 A Hyper plan records each subagent's assignment, expected result, tools, model, provider
-and reasoning effort. A node's dependencies name the assignments whose results it will receive.
+and reasoning effort. A node's dependencies name the assignments whose results it will receive,
+and whose work it [starts from](#what-an-assignment-starts-from).
 Independent assignments can run concurrently within the runner's staffing limits.
 
 With a local gateway, Hyper prepares the assignments before the review choice opens.
@@ -117,6 +118,31 @@ The workflow skill asks the lead to write that line. Without it, Talaria goes by
 each path: "add a flag to src/cli.rs" counts, "follow the pattern in src/cli.rs" does not. That
 finds only some of the clashes, and none in files that no prompt names, such as a lockfile. No
 warning does not mean no clash.
+
+### What an assignment starts from
+
+An assignment with `file` or `terminal` that depends on others starts with their committed work in
+its folder. With several prerequisites Talaria joins their work first. One that has no folder of its
+own, such as a web search, passes on the work of those it depends on. An assignment without
+prerequisites starts from the commit your checkout is at.
+
+Before you approve, the approval screen, the chat review and `talaria workflow check` say so in one
+line, which a small window leaves out. The chat review and the branch map say for each assignment
+whose work it starts from.
+Once it runs, its first message, its details in the map and the run's log say what its folder really
+has and what it does not have:
+
+- **Conflicts:** of two prerequisites that do not fit together, one is left out whole. The line
+  names the files, the other assignment and the branch.
+- **Not finished:** what a prerequisite that was cut short had committed is left out, and its branch is
+  named. An assignment whose prerequisite failed does not start at all.
+- **Not committed:** changes a prerequisite left in its folder are left out. The line names the files
+  and the folder, or the branch where Talaria saved them.
+- **From an older run:** a run with `--from-node` does not start from the work of the assignments it
+  took over, unless your checkout has it. The line names their run and their branches.
+
+The end of the run repeats what an assignment had to do without. [Worktrees](worktrees.md#start-from-the-work-of-others)
+has the details.
 
 ### The work at the end, on one branch
 

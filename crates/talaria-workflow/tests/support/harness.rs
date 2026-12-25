@@ -53,6 +53,7 @@ pub fn launch() -> ResolvedLaunch {
         skills: vec!["skill".into()],
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: None,
     }
 }
@@ -339,6 +340,7 @@ pub fn request() -> AgentRequest {
         toolsets: Some(vec!["web".into()]),
         skills: Some(vec!["skill".into()]),
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path: vec![],
     }

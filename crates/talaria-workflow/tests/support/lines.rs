@@ -96,6 +96,7 @@ fn launch() -> ResolvedLaunch {
         skills: Vec::new(),
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: None,
     }
 }
@@ -124,6 +125,7 @@ fn request(label: &str, phase: &str, digest: &str, workflow_path: Vec<String>) -
         toolsets: None,
         skills: None,
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path,
     }

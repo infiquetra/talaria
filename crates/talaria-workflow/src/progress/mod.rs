@@ -23,6 +23,7 @@ pub mod journal_tree {
 }
 
 use crate::{
+    hivecode_plan::{STARTS_FROM, dependencies},
     journal::{Manifest, RecordLine},
     tokens::Reading,
 };
@@ -104,8 +105,13 @@ impl RunProgress {
             && let Ok(plan) =
                 serde_json::from_value::<crate::hivecode_plan::HivecodePlan>(value.clone())
         {
+            // A run that an older version started has no such starts.
+            let starts = manifest.args.as_ref().map(|args| &args[STARTS_FROM]);
+            let starts = starts.unwrap_or(&Value::Null);
             for node in plan.nodes {
                 let i = result.phase(&[], &node.title);
+                let from = strings(&starts[node.id.as_str()]);
+                result.phases[i].dependencies = dependencies(&node, &from);
                 result.phases[i].assignment = Some(node);
             }
         }
@@ -177,6 +183,7 @@ impl RunProgress {
         self.phases.push(PhaseNode {
             title: title.into(),
             assignment: None,
+            dependencies: String::new(),
             workflow_path: path.to_vec(),
             agents: vec![],
             counts: Counts::default(),
@@ -337,6 +344,7 @@ impl RunProgress {
                 a.model = record["launch"]["model"].as_str().map(str::to_owned);
                 a.provider = record["launch"]["provider"].as_str().map(str::to_owned);
                 a.effort = record["launch"]["effort"].as_str().map(str::to_owned);
+                a.start = record["launch"]["start"].as_str().map(str::to_owned);
             }
             "session_bound" => {
                 a.session_id = record["session_id"].as_str().map(str::to_owned);

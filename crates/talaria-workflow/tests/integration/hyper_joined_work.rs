@@ -2,12 +2,12 @@
 use super::*;
 
 /// A harness whose folder is a repository, and an approved plan for it.
-struct Hyper {
-    h: Harness,
-    repo: PathBuf,
+pub(super) struct Hyper {
+    pub(super) h: Harness,
+    pub(super) repo: PathBuf,
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -18,12 +18,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
     assert!(out.status.success(), "git {args:?}: {error}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
-fn commit(dir: &Path, file: &str, text: &str) {
+pub(super) fn commit(dir: &Path, file: &str, text: &str) {
     fs::write(dir.join(file), text).unwrap();
     git(dir, &["add", file]);
     git(dir, &["commit", "-q", "-m", &format!("write {file}")]);
 }
-fn list(value: &Value) -> Vec<Value> {
+pub(super) fn list(value: &Value) -> Vec<Value> {
     value.as_array().cloned().unwrap_or_default()
 }
 /// The journal's events of the join, in order.
@@ -38,7 +38,7 @@ fn join_events(folder: &Path) -> Vec<String> {
 }
 
 impl Hyper {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let h = Harness::new("throw new Error('must use the approved plan');");
         let repo = h.root.join("source-repo");
         init_repository(&repo);
@@ -46,16 +46,16 @@ impl Hyper {
         Self { h, repo }
     }
     /// The assignment `id` writes `text` to `file` and commits it.
-    fn writes(&self, id: &str, file: &str, text: &str) {
+    pub(super) fn writes(&self, id: &str, file: &str, text: &str) {
         let (file, text) = (file.to_owned(), text.to_owned());
         self.works(id, move |dir| commit(dir, &file, &text));
     }
-    fn works(&self, id: &str, work: impl Fn(&Path) + Send + Sync + 'static) {
+    pub(super) fn works(&self, id: &str, work: impl Fn(&Path) + Send + Sync + 'static) {
         self.h.wire.work(&format!("work on {id}\n"), work);
     }
     /// `nodes` are ids, with more words for the prompt behind a `:` and the ids of the nodes they
     /// depend on behind a `<`.
-    fn plan(check: Option<&str>, nodes: &[&str]) -> Value {
+    pub(super) fn plan(check: Option<&str>, nodes: &[&str]) -> Value {
         let node = |node: &&str| {
             let (id, after) = node.split_once('<').unwrap_or((node, ""));
             let (id, more) = id.split_once(':').unwrap_or((id, ""));
@@ -71,10 +71,10 @@ impl Hyper {
         }
         plan
     }
-    fn start(&self, check: Option<&str>, nodes: &[&str]) -> Worker {
+    pub(super) fn start(&self, check: Option<&str>, nodes: &[&str]) -> Worker {
         self.start_with(check, nodes, |_| {})
     }
-    fn start_with(
+    pub(super) fn start_with(
         &self,
         check: Option<&str>,
         nodes: &[&str],
@@ -88,10 +88,10 @@ impl Hyper {
         Worker::start(Start::New(request), services(&self.h.wire, true))
     }
     /// Run a plan to its end. Gives the exit code, the run's folder and its outcome.
-    fn run(&self, check: Option<&str>, nodes: &[&str]) -> (i32, PathBuf, Value) {
+    pub(super) fn run(&self, check: Option<&str>, nodes: &[&str]) -> (i32, PathBuf, Value) {
         self.end(self.start(check, nodes))
     }
-    fn end(&self, worker: Worker) -> (i32, PathBuf, Value) {
+    pub(super) fn end(&self, worker: Worker) -> (i32, PathBuf, Value) {
         let folder = run_folder(&worker);
         let (exit, events) = worker.finish();
         assert!(
@@ -101,14 +101,14 @@ impl Hyper {
         );
         (exit.code, folder.clone(), outcome_file(&folder))
     }
-    fn resume(&self, folder: &Path) -> (i32, Value) {
+    pub(super) fn resume(&self, folder: &Path) -> (i32, Value) {
         let target = folder.file_name().unwrap().to_str().unwrap();
         let resume = Start::Resume(self.h.resume(target));
         let worker = Worker::start(resume, services(&self.h.wire, true));
         let (code, _, outcome) = self.end(worker);
         (code, outcome)
     }
-    fn file(&self, branch: &Value, file: &str) -> String {
+    pub(super) fn file(&self, branch: &Value, file: &str) -> String {
         git(
             &self.repo,
             &["show", &format!("{}:{file}", branch.as_str().unwrap())],
@@ -647,7 +647,7 @@ fn a_stop_while_the_check_runs_ends_all_of_it_and_a_resume_runs_it_again() {
 
 /// Set the run back to where a kill would have left it: without its end, and with the first
 /// `lines` lines of its join, or without the join for `None`.
-fn killed(folder: &Path, journal: &str, join: &str, lines: Option<usize>) {
+pub(super) fn killed(folder: &Path, journal: &str, join: &str, lines: Option<usize>) {
     fs::remove_file(folder.join("outcome.json")).unwrap();
     let closed = journal
         .lines()
@@ -741,6 +741,19 @@ fn a_failed_check_of_a_run_that_was_not_closed_runs_once_more() {
     assert!(log.ends_with("joins/2/check.log"), "{log}");
 }
 
+/// Run assignment `b` after `a`, from the checkout: it waits for one that has no folder.
+fn a_then_b(hyper: &Hyper, check: &str) -> (i32, PathBuf, Value) {
+    let worker = hyper.start_with(Some(check), &["a", "w:hold", "b<w"], |request| {
+        let plan = request.approved_plan.as_mut().unwrap();
+        plan.nodes[1].toolsets = vec!["web".into()];
+    });
+    let done = |event: &Value| event["event"] == "agent_finished" && event["label"] == "Title a";
+    wait_for(|| worker.events().iter().any(done));
+    let wait = "work on w\nhold\nExpected result: A commit";
+    hyper.h.wire.release(wait);
+    hyper.end(worker)
+}
+
 #[test]
 fn a_checkout_that_moved_during_the_run_gives_the_newest_start() {
     let hyper = Hyper::new();
@@ -751,7 +764,7 @@ fn a_checkout_that_moved_during_the_run_gives_the_newest_start() {
     });
     hyper.writes("b", "b.txt", "from b");
     // The second assignment starts when the first is done, so from the person's commit.
-    let (code, _, outcome) = hyper.run(Some("test -f mine.txt"), &["a", "b<a"]);
+    let (code, _, outcome) = a_then_b(&hyper, "test -f mine.txt");
     assert_eq!(code, 0, "{outcome}");
     let work = &outcome["joined_work"];
     assert_eq!(work["assignments"], json!(["Title a", "Title b"]));
@@ -772,13 +785,16 @@ fn starts_that_no_commit_holds_are_not_joined_and_the_run_says_what_to_do() {
         );
     });
     hyper.writes("b", "b.txt", "from b");
-    let (code, folder, outcome) = hyper.run(Some("test -f 'a.txt'"), &["a", "b<a"]);
+    let (code, folder, outcome) = a_then_b(&hyper, "test -f 'a.txt'");
     assert_eq!(
         (code, &outcome["reason"]),
         (5, &json!("the work was not joined")),
         "{outcome}"
     );
-    assert_eq!(outcome["result"], json!({"a":"READY","b":"READY"}));
+    assert_eq!(
+        outcome["result"],
+        json!({"a":"READY","w":"READY","b":"READY"})
+    );
     let work = &outcome["joined_work"];
     assert!(
         work["problem"]

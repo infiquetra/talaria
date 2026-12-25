@@ -61,6 +61,7 @@ pub fn request() -> AgentRequest {
         toolsets: None,
         skills: None,
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path: vec![],
     }

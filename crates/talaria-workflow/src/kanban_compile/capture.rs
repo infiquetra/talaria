@@ -24,6 +24,7 @@ pub struct CapturedCall {
     pub toolsets: Option<Vec<String>>,
     pub skills: Option<Vec<String>>,
     pub isolation: Option<String>,
+    pub starts_from_others: bool,
     pub max_turns: Option<u32>,
     pub workflow_path: Vec<String>,
     pub outstanding: bool,
@@ -49,6 +50,7 @@ impl CapturedCall {
                 .map_err(|_| "invalid reasoning effort")?,
             isolation: serde_json::from_value(option(&self.isolation))
                 .map_err(|_| "invalid workspace isolation")?,
+            start_from: None,
             profile: self.profile.clone(),
             toolsets: self.toolsets.clone(),
             skills: self.skills.clone(),
@@ -188,6 +190,7 @@ async fn once(
                     toolsets: q.toolsets,
                     skills: q.skills,
                     isolation: name(q.isolation),
+                    starts_from_others: q.start_from.is_some(),
                     max_turns: q.max_turns,
                     workflow_path: q.workflow_path,
                     outstanding,

@@ -420,7 +420,7 @@ impl Editor {
             let after = if node.depends_on.is_empty() {
                 String::new()
             } else {
-                format!(" · after {}", node.depends_on.join(", "))
+                format!(" · after {}", self.plan.dependencies(node))
             };
             lines.push(format!(
                 "{} ({}) · {} on {} · {} effort · tools: {}{after} · {}",

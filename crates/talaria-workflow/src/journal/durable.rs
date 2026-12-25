@@ -567,7 +567,16 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             self.journal.encounter(&key)?;
             return blobs::outcome(self.journal.dir().path(), &outcome, seq);
         }
-        let launch = match self.launch(&request)? {
+        if request.start_from.is_some() {
+            // Others need not wait while its start is put together.
+            drop(place.take());
+        }
+        let prepared = self.resolver.prepare(&request).await;
+        let launch = match prepared {
+            Ok(()) => self.launch(&request)?,
+            Err(reason) => Err(reason),
+        };
+        let launch = match launch {
             Ok(launch) => launch,
             Err(reason) => {
                 let key = swarm::unresolved_key(&request.call_id, &reason);
@@ -641,6 +650,11 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 old_attempt
             };
             if fresh {
+                if let Some(start) = launch.start.as_ref().filter(|_| h.last().is_none()) {
+                    let start = start.replace('\n', " ");
+                    self.note_route(format!("runner: agent {}: {start}", request.label))
+                        .await;
+                }
                 if self.journal.execution() > 1 && next_attempt.is_none() {
                     tokio::task::yield_now().await;
                 }
