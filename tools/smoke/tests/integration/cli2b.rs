@@ -80,6 +80,14 @@ fn phase2b_prints_fifteen_pass_lines_on_fake_herdr() {
         "the result line passes: {}",
         explain(&outcome)
     );
+    assert!(
+        outcome
+            .stdout
+            .lines()
+            .any(|line| line == "clock: manual, for tests only"),
+        "a run that waits for nothing says so: {}",
+        explain(&outcome)
+    );
 }
 
 #[test]

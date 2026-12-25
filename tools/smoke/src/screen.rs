@@ -1,7 +1,7 @@
 //! Pure helpers over screen text: tokens, counts, the approval card, counting lines.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rand::{Rng, RngExt};
@@ -87,21 +87,22 @@ pub fn without_resume_header(text: &str) -> String {
         .join("\n")
 }
 
-/// A regular expression, kept so that a poll loop does not build it again.
-fn cached(key: &str, pattern: &str) -> Option<Regex> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
+/// A regular expression, kept so that a poll loop does not build it again. It is shared, not
+/// copied: a copy builds its search tables again at its first search.
+fn cached(key: &str, pattern: &str) -> Option<Arc<Regex>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Regex>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(pattern) = cache.get(key) {
-        return Some(pattern.clone());
+        return Some(Arc::clone(pattern));
     }
-    let pattern = Regex::new(pattern).ok()?;
-    cache.insert(key.to_owned(), pattern.clone());
+    let pattern = Arc::new(Regex::new(pattern).ok()?);
+    cache.insert(key.to_owned(), Arc::clone(&pattern));
     Some(pattern)
 }
 
 /// A cached regular expression that matches a whole word.
-fn whole_word(word: &str) -> Option<Regex> {
+fn whole_word(word: &str) -> Option<Arc<Regex>> {
     cached(
         &format!("word:{word}"),
         &format!(r"(?i)\b{}\b", regex::escape(word)),
@@ -225,8 +226,8 @@ pub fn counting_values(visible: &str, after_prompt: &str) -> Vec<u32> {
         .iter()
         .rposition(|line| line.contains(after_prompt))
         .map_or(0, |at| at + 1);
-    let pattern =
-        cached("counting", COUNTING_LINE).unwrap_or_else(|| Regex::new("$^").expect("never"));
+    let pattern = cached("counting", COUNTING_LINE)
+        .unwrap_or_else(|| Arc::new(Regex::new("$^").expect("never")));
     let mut values = Vec::new();
     let mut in_tool_output = false;
     for line in &lines[start..] {

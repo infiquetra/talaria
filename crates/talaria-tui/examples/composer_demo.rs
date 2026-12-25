@@ -29,6 +29,7 @@ struct Options {
     config: Option<PathBuf>,
     history: Vec<String>,
     vim: bool,
+    probe_deadline: Duration,
 }
 
 fn parse_options() -> Result<Options, String> {
@@ -37,6 +38,7 @@ fn parse_options() -> Result<Options, String> {
         config: None,
         history: Vec::new(),
         vim: false,
+        probe_deadline: PROBE_DEADLINE,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -47,6 +49,7 @@ fn parse_options() -> Result<Options, String> {
                 let path = args.next().ok_or("--config needs a file")?;
                 options.config = Some(PathBuf::from(path));
             }
+            "--patient-probe" => options.probe_deadline = Duration::from_secs(60),
             "--history" => {
                 let entries = args.next().ok_or("--history needs entries")?;
                 options.history = entries.split('|').map(str::to_string).collect();
@@ -184,7 +187,7 @@ fn run(terminal: &mut InlineTerminal<Stdout>, options: &Options, keyboard: bool)
 /// terminal is restored, so messages are printed by the caller with the terminal back to normal.
 fn session(options: &Options) -> Result<(), TerminalError> {
     let guard = TerminalGuard::acquire()?;
-    let probe = probe_startup(PROBE_DEADLINE)?;
+    let probe = probe_startup(options.probe_deadline)?;
     let size = terminal_size().map_err(TerminalError::Io)?;
     let mut terminal = InlineTerminal::new(io::stdout(), size, 3, probe, guard.link())
         .map_err(TerminalError::Io)?;

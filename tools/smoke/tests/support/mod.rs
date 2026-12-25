@@ -455,7 +455,9 @@ impl ScriptBuilder {
 
     /// The parsed script (panics on a builder mistake, such as a bad regular expression).
     pub fn build(&self) -> Script {
-        Script::from_value(&self.to_value()).expect("the script builder made a bad script")
+        Script::from_value(&self.to_value())
+            .and_then(Script::checked)
+            .expect("the script builder made a bad script")
     }
 }
 
@@ -1633,6 +1635,9 @@ impl FakeHerdr {
     }
 
     pub fn from_json(json: &str) -> Self {
+        Script::parse(json)
+            .and_then(Script::checked)
+            .expect("the fake got a bad script");
         let dir = tempfile::tempdir().expect("temporary folder for the fake");
         fs::write(dir.path().join("script.json"), json).expect("write script.json");
         let wrapper = dir.path().join("herdr");
@@ -1821,6 +1826,7 @@ impl Harness {
             .env("TMPDIR", self.tmp_dir())
             .env("HERDR_ENV", "1")
             .env("HERDR_WORKSPACE_ID", WORKSPACE_ID)
+            .env("SMOKE_TEST_CLOCK", "manual")
             .env("LLVM_PROFILE_FILE", child_profile(self.root.path()))
             .current_dir(self.root.path());
         SmokeCmd { cmd }
