@@ -4,6 +4,8 @@ pub mod blobs;
 pub mod control;
 pub mod live;
 mod nodes;
+pub mod swarm;
+pub mod swarm_view;
 pub mod tail;
 pub mod text;
 pub use blobs::{BlobError, BlobRef, load_text};
@@ -27,6 +29,14 @@ use crate::{
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// When the engine asked for an agent.
+struct Start {
+    order: u64,
+    /// The latest time, after a resume.
+    at_ms: i64,
+    first_at_ms: i64,
+}
+
 pub struct RunProgress {
     pub run: RunNode,
     pub phases: Vec<PhaseNode>,
@@ -38,7 +48,9 @@ pub struct RunProgress {
     indices: HashMap<String, usize>,
     sessions: HashMap<String, usize>,
     calls: HashMap<String, usize>,
-    starts: HashMap<String, (u64, i64)>,
+    starts: HashMap<String, Start>,
+    swarm_turns: HashMap<String, Box<crate::swarm::SwarmTurn>>,
+    not_started: HashMap<String, String>,
     next_order: u64,
     phase_indices: HashMap<(Vec<String>, String), usize>,
 }
@@ -48,6 +60,15 @@ impl RunProgress {
     }
     pub fn agents(&self) -> &[AgentNode] {
         &self.agents
+    }
+    /// Why no agent got the latest turn of this piece of a swarm, or of its coordinator. The swarm
+    /// has not heard of it, and a resume starts the turn again.
+    pub fn not_started(&self, swarm: u32, piece: Option<&str>) -> Option<&str> {
+        self.not_started.iter().find_map(|(call, reason)| {
+            let turn = self.swarm_turns.get(call)?;
+            let is_it = (turn.swarm, turn.piece.as_deref()) == (swarm, piece);
+            is_it.then_some(reason.as_str())
+        })
     }
     pub fn empty(name: String) -> Self {
         Self {
@@ -65,6 +86,8 @@ impl RunProgress {
             sessions: HashMap::new(),
             calls: HashMap::new(),
             starts: HashMap::new(),
+            swarm_turns: HashMap::new(),
+            not_started: HashMap::new(),
             next_order: 0,
             phase_indices: HashMap::new(),
         }
@@ -73,6 +96,9 @@ impl RunProgress {
         let mut result =
             Self::empty(crate::builtins::canonical_name(&manifest.workflow.name).to_owned());
         result.run.run_id = manifest.run_id.as_str().to_owned();
+        let budget = &manifest.roster["budget"];
+        result.run.token_budget = budget["tokens"].as_u64();
+        result.run.money_budget = budget["money_usd"].as_f64();
         if manifest.approval_policy["hivecode_plan"] == true
             && let Some(value) = manifest.args.as_ref().and_then(|a| a.get("hivecode_plan"))
             && let Ok(plan) =
@@ -177,6 +203,11 @@ impl RunProgress {
                 self.run.script_status = None;
                 self.run.finished_at_ms = None;
                 self.run.refused = 0;
+                self.run.budget_reason = None;
+                if kind == "run_resumed" {
+                    self.run.token_budget = None;
+                    self.run.money_budget = None;
+                }
                 if self.run.started_at_ms.is_none() {
                     self.run.started_at_ms = Some(line.at_ms);
                 }
@@ -293,10 +324,12 @@ impl RunProgress {
                 a.call_id = serde_json::from_value(record["call_id"].clone()).ok();
                 if let Some(call) = &a.call_id {
                     let id = format!("{}#{}", call.digest, call.occurrence);
-                    if let Some((order, at_ms)) = self.starts.get(&id) {
-                        a.order = *order;
-                        a.started_at_ms = *at_ms;
+                    if let Some(start) = self.starts.get(&id) {
+                        a.order = start.order;
+                        a.started_at_ms = start.at_ms;
+                        a.first_started_at_ms = start.first_at_ms;
                     }
+                    a.swarm = self.swarm_turns.get(&id).cloned();
                     self.calls.insert(id, i);
                 }
                 a.model = record["launch"]["model"].as_str().map(str::to_owned);
@@ -459,6 +492,7 @@ impl RunProgress {
             }
             "agent_refused" => {
                 self.run.refused += 1;
+                self.run.budget_reason = Some(string(event, "reason"));
                 self.run.logs.push_back(format!(
                     "agent {} refused: {}",
                     string(event, "label"),
@@ -475,10 +509,34 @@ impl RunProgress {
                     string(call, "digest"),
                     call["occurrence"].as_u64().unwrap_or(0)
                 );
+                self.not_started.remove(&id);
+                if let Ok(turn) = serde_json::from_value::<Box<crate::swarm::SwarmTurn>>(
+                    event["request"]["swarm"].clone(),
+                ) {
+                    if let Some(i) = self.calls.get(&id) {
+                        self.agents[*i].swarm = Some(turn.clone());
+                    }
+                    self.swarm_turns.insert(id.clone(), turn);
+                }
+                if let Some(i) = self.calls.get(&id) {
+                    let a = &mut self.agents[*i];
+                    // The engine follows it again after a resume, so it had not ended, unless
+                    // its turn is known to be over.
+                    if a.ended && a.last_outcome.is_none() {
+                        a.ended = false;
+                        a.finished_at_ms = None;
+                        a.derive();
+                    }
+                }
                 if let Some(start) = self.starts.get_mut(&id) {
-                    start.1 = at_ms;
+                    start.at_ms = at_ms;
                 } else {
-                    self.starts.insert(id, (self.next_order, at_ms));
+                    let start = Start {
+                        order: self.next_order,
+                        at_ms,
+                        first_at_ms: at_ms,
+                    };
+                    self.starts.insert(id, start);
                     self.next_order += 1;
                 }
             }
@@ -488,6 +546,14 @@ impl RunProgress {
                     string(&event["call_id"], "digest"),
                     event["call_id"]["occurrence"].as_u64().unwrap_or(0)
                 );
+                let reason = || string(&event["outcome"], "reason");
+                match event["outcome"]["kind"].as_str() {
+                    Some("not_started") => {
+                        self.not_started.insert(id.clone(), reason());
+                    }
+                    Some("stopped") => self.run.budget_reason = Some(reason()),
+                    _ => {}
+                }
                 if let Some(i) = self.calls.get(&id) {
                     let a = &mut self.agents[*i];
                     if matches!(

@@ -1,0 +1,270 @@
+//! What the page of a card and the inspector beside the map both say.
+use super::{
+    Paint,
+    facts::{Facts, Halt},
+};
+use crate::history::word_wrapped;
+use ratatui::{
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+    widgets::Block,
+};
+use talaria_workflow::{
+    progress::{
+        RunState,
+        swarm::{Round, Standing},
+        swarm_view::Focus,
+    },
+    swarm::SwarmOutcome,
+};
+use unicode_width::UnicodeWidthStr;
+
+/// Text laid out for one width, a row at a time.
+pub(super) struct Text<'a> {
+    pub(super) width: u16,
+    pub(super) paint: Paint<'a>,
+    pub(super) rows: Vec<Line<'static>>,
+}
+
+impl<'a> Text<'a> {
+    pub(super) fn new(width: u16, paint: Paint<'a>) -> Self {
+        Self {
+            width,
+            paint,
+            rows: Vec::new(),
+        }
+    }
+
+    pub(super) fn blank(&mut self) {
+        if self.rows.last().is_some_and(|row| !row.spans.is_empty()) {
+            self.rows.push(Line::default());
+        }
+    }
+
+    pub(super) fn section(&mut self, heading: &str) {
+        self.blank();
+        self.say(heading, self.paint.heading());
+    }
+
+    pub(super) fn say(&mut self, text: &str, style: Style) {
+        self.hang("", text, style);
+    }
+
+    pub(super) fn plain(&mut self, text: &str) {
+        self.say(text, self.paint.theme.normal);
+    }
+
+    pub(super) fn quiet(&mut self, text: &str) {
+        self.say(text, self.paint.theme.muted);
+    }
+
+    /// Text that starts behind `lead` and stays behind it when it wraps.
+    pub(super) fn hang(&mut self, lead: &str, text: &str, style: Style) {
+        let indent = lead.width() as u16;
+        let width = self.width.saturating_sub(indent);
+        let rows = self.paint.wrapped.rows(text, width, word_wrapped);
+        for (index, row) in rows.iter().enumerate() {
+            let lead = if index == 0 {
+                lead.to_owned()
+            } else {
+                " ".repeat(usize::from(indent))
+            };
+            let lead = Span::styled(lead, self.paint.theme.muted);
+            self.rows
+                .push(Line::from(vec![lead, Span::styled(row.clone(), style)]));
+        }
+    }
+
+    pub(super) fn field(&mut self, name: &str, value: &str) {
+        self.hang(&format!("{name:<9} "), value, self.paint.theme.normal);
+    }
+
+    /// A text with parts behind `lead`. One that does not fit goes to the next row as a whole.
+    pub(super) fn parts(&mut self, lead: &str, value: &str, style: Style) {
+        let room = usize::from(self.width).saturating_sub(lead.width());
+        let mut rows: Vec<String> = Vec::new();
+        for part in value.split(" · ") {
+            match rows.last_mut() {
+                Some(row) if row.width() + 3 + part.width() <= room => {
+                    row.push_str(" · ");
+                    row.push_str(part);
+                }
+                _ => rows.push(part.to_owned()),
+            }
+        }
+        let below = " ".repeat(lead.width());
+        for (index, row) in rows.iter().enumerate() {
+            self.hang(if index == 0 { lead } else { &below }, row, style);
+        }
+    }
+
+    /// Put another text of the same width below this one.
+    pub(super) fn then(&mut self, other: Self) {
+        if !other.rows.is_empty() {
+            self.blank();
+        }
+        self.rows.extend(other.rows);
+    }
+}
+
+/// The part of a panel that text goes in.
+pub(super) fn inside(area: Rect) -> Rect {
+    let inner = Block::bordered().inner(area);
+    Rect::new(
+        inner.x + 1.min(inner.width),
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    )
+}
+
+/// What the swarm was asked, and when that is done.
+pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let Some(charter) = &facts.board.charter else {
+        return;
+    };
+    text.plain(&charter.goal);
+    text.section("Done means");
+    for criterion in &charter.criteria {
+        text.hang("· ", criterion, text.paint.theme.normal);
+    }
+}
+
+/// The answer, or why there is none and nobody looks for one.
+pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let no_answer = "Why it has no answer";
+    let warning = text.paint.theme.warning;
+    match &facts.board.ended {
+        Some(ended) if ended.outcome == SwarmOutcome::Done => {
+            text.section("Answer");
+            text.plain(&ended.answer);
+        }
+        Some(ended) => {
+            text.section(no_answer);
+            text.say(&ended.reason, warning);
+        }
+        None if facts.state.swarm.looks_back() => {}
+        None => {
+            if let Some(halt) = facts.halt() {
+                text.section(no_answer);
+                text.say(halt.why, warning);
+                way_on(&halt, text);
+            }
+        }
+    }
+}
+
+/// How a run that does not go on by itself does, with the whole command.
+fn way_on(halt: &Halt, text: &mut Text<'_>) {
+    text.quiet(match halt.resume.len() {
+        1 => "This command lets it go on:",
+        _ => "One of these lets it go on, for the budget that was used up:",
+    });
+    for command in &halt.resume {
+        text.plain(command);
+    }
+    if let Some(meaning) = &halt.meaning {
+        text.quiet(meaning);
+    }
+}
+
+/// What the coordinator said in its latest turn.
+pub(super) fn said_last(facts: &Facts<'_>, text: &mut Text<'_>) {
+    text.section("What it said last");
+    match facts.board.rounds.last() {
+        Some(round) => said(round, "", text),
+        None => text.quiet(facts.first_plan()),
+    }
+}
+
+/// What the coordinator said in a turn, behind `lead`.
+pub(super) fn said(round: &Round, lead: &str, text: &mut Text<'_>) {
+    match &round.refused {
+        Some(reason) => text.hang(
+            lead,
+            &format!("Could not use its plan: {reason}"),
+            text.paint.theme.warning,
+        ),
+        None => text.hang(lead, &round.plan, text.paint.theme.normal),
+    }
+}
+
+pub(super) fn job(text: &mut Text<'_>) {
+    text.section("What it does");
+    text.quiet("Reads every result, then adds the next pieces.");
+}
+
+/// Why what is in focus does not go on by itself. For the goal that is the run, unless
+/// [`outcome`] says it already.
+pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let focus = &facts.state.swarm.focus;
+    let id = match focus {
+        Focus::Goal => {
+            let is_said = facts.board.ended.is_none() && !facts.state.swarm.looks_back();
+            if let Some(halt) = facts.halt().filter(|_| !is_said) {
+                text.section("How the run goes on");
+                way_on(&halt, text);
+            }
+            return;
+        }
+        Focus::Coordinator => None,
+        Focus::Piece(id) => Some(id.as_str()),
+    };
+    let number = facts.board.number;
+    let held_up = facts.agents.and_then(|a| a.not_started(number, id));
+    // What was out when the budget was used up was stopped, or never got its agent.
+    let is_over_budget = facts
+        .agents
+        .is_some_and(|a| a.run.state == RunState::BudgetExhausted);
+    let budget = facts.halt().filter(|_| is_over_budget).map(|halt| halt.why);
+    let why = |reason: Option<&str>, text: &mut Text<'_>| {
+        if let Some(reason) = reason {
+            text.section("Why it stopped");
+            text.say(reason, text.paint.theme.warning);
+        }
+    };
+    let Some(piece) = id.and_then(|id| facts.board.piece(id)) else {
+        let budget = budget.filter(|_| facts.coordinator() == Standing::Stopped);
+        return why(held_up.or(budget), text);
+    };
+    let agent = facts.agent(focus);
+    match facts.board.standing(piece, facts.agents) {
+        Standing::NeedsYou => {
+            text.section("Needs you");
+            match agent.and_then(|agent| agent.attention.as_deref()) {
+                Some(cause) => {
+                    let cause = match cause {
+                        "lost" => "Its turn was lost, and the runner cannot tell how it ended.",
+                        "unknown" => "The runner cannot tell how its turn ended.",
+                        "identity_conflict" => "The gateway already has another turn under its id.",
+                        "stopped" => "Its turn was stopped by hand.",
+                        cause => cause,
+                    };
+                    text.say(cause, text.paint.theme.warning);
+                    text.quiet("The run waits for an answer (talaria workflow resolve).");
+                }
+                None => text.say("Its agent waits for an answer.", text.paint.theme.warning),
+            }
+        }
+        Standing::Stopped => {
+            let failure = || agent.and_then(|agent| agent.failure.as_deref());
+            why(held_up.or_else(failure).or(budget), text);
+        }
+        Standing::Waiting => {
+            text.section("Waits for");
+            let missing = facts.missing(piece);
+            if missing.is_empty() {
+                text.quiet("Its worker, or a free place.");
+            }
+            for piece in missing {
+                text.hang(
+                    "· ",
+                    &format!("{}, {}", piece.worker, piece.title),
+                    text.paint.theme.normal,
+                );
+            }
+        }
+        _ => {}
+    }
+}

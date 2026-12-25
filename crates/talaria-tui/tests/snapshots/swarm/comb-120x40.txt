@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ shutdown-hang                   │ Pieces  7/10 done                       │ Tokens  892.0k of 2.0M                   │
+│ ◐ Round 8                       │ ━━━━━━━━━━━━━━━━━━━─────────            │ ━━━━━━━━━━━━━━━━──────────────────────   │
+│ Elapsed 55m00s                  │ 1 needs you · 2 working · 1 cut short   │ $0.62 of $5.00 · 7 unpriced              │
+│[Swarm] Map  Agents                                                                  Round ◂ Start 1 2 3 4 5 6 7 [8] ▸│
+│Coordinator  The fast test holds in 38 of 38 runs, which is enough. Three pieces are still out.                       │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                                                                            │ │ Check the retry timer               ││
+││                            ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                            │ │ ● needs you · round 7               ││
+││                           ╱     > @dunlin      ╲                           │ │ piece timer                         ││
+││                          ╱        medium        ╲                          │ │                                     ││
+││                         ╱ Check the retry timer  ╲                         │ │ Agent     @dunlin                   ││
+││    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    │ │ Model     minimax-m3.1-flash        ││
+││   ╱       @heron       ╲       ● needs you        ╱      @plover       ╲   │ │ Provider  ollama-cloud              ││
+││  ╱        medium        ╲                        ╱        medium        ╲  │ │ Effort    medium                    ││
+││ ╱  Trace what the queue  ╲                      ╱ Force the lost wake-up ╲ │ │ Spend     not reported              ││
+││╱      is waiting for      ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱        on purpose        ╲│ │                                     ││
+││╲          ✓ done          ╱    Coordinator     ╲        ◐ working         ╱│ │ Needs you                           ││
+││ ╲          ✓[✓]          ╱   Find out why the   ╲          ✓[◐]          ╱ │ │ Its turn was lost, and the runner   ││
+││  ╲                      ╱shutdown test sometimes ╲                      ╱  │ │ cannot tell how it ended.           ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱  hangs for 90 seconds.   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ The run waits for an answer         ││
+││   ╱      @kestrel      ╲                          ╱      @curlew       ╲   │ │ (talaria workflow resolve).         ││
+││  ╱        medium        ╲    ━━━━━━━━━━━─────    ╱        medium        ╲  │ │                                     ││
+││ ╱  Check the log writer  ╲     7 of 10 done     ╱   Write a test that    ╲ │ │ Why it was added                    ││
+││╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱        fails fast        ╲│ │ The search found the same pattern   ││
+││╲        ◐ working         ╱                    ╲       ◒ cut short        ╱│ │ here. It has not hung yet, but it   ││
+││ ╲         ✓ ✓[◐]         ╱                      ╲          ✓[◒]          ╱ │ │ can.                                ││
+││  ╲   gave it a result   ╱                        ╲                      ╱  │ │                                     ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ Assignment                          ││
+││                        ╲                          ╱                        │ │ Show whether the retry timer can    ││
+││                         ╲                        ╱                         │ │ lose a wake-up between its check    ││
+││                          ╲                      ╱                          │ │ and its sleep.                      ││
+││                           ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                           │ │                                     ││
+││                                                                            │ │                                     ││
+││@curlew  tests/lost_wakeup.rs fails in 0.2 s on the old code, in 38 of 38 r…│ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│● @dunlin needs you on “Check the retry timer” · o opens its session                                                  │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

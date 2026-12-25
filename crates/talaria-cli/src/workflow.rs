@@ -18,6 +18,7 @@ use talaria_workflow::{
         execute,
         runs::GateState,
     },
+    schedule::BudgetKind,
     tokens::tokens_text,
 };
 
@@ -1348,12 +1349,21 @@ fn how_to_go_on(
     reason: &str,
     spend: &SpendView,
 ) -> String {
-    let (flag, spent) = match spend.money_usd {
-        Some(usd) if reason.starts_with("money") => ("--budget-usd", usd.to_string()),
-        _ => ("--budget-tokens", spend.tokens.to_string()),
-    };
+    let budgets = talaria_workflow::engine::budgets_to_raise(reason);
+    let options = budgets.iter().map(|budget| {
+        let spent = match budget {
+            BudgetKind::Tokens => Some(spend.tokens.to_string()),
+            BudgetKind::Money => spend.money_usd.map(|usd| usd.to_string()),
+        };
+        let spent = spent.as_deref().unwrap_or("what it cost so far");
+        format!("{} N, with N above {spent}", budget.flag())
+    });
+    let mut options = options.collect::<Vec<_>>().join(", or ");
+    if budgets.len() > 1 {
+        options.push_str(", for the budget that was used up");
+    }
     let mut text = format!(
-        "To go on: talaria workflow resume{} {} {flag} N, with N above {spent}. N is for the whole run, and finished agents are not paid for again.\n",
+        "To go on: talaria workflow resume{} {} {options}. N is for the whole run, and finished agents are not paid for again.\n",
         custom_runs_dir_flag(dir.and_then(|dir| dir.parent())),
         safe(run_id)
     );

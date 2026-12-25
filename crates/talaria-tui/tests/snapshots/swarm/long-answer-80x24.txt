@@ -1,0 +1,24 @@
+┌ Swarm run · approvals-twice ─────────────────────────────────────────────────┐
+│✓ Finished · 4m40s  3/3 done                                       344.8k/2.0M│
+│[Swarm] Map  Agents                                    Round ◂ 0 1 2 3 [End] ▸│
+│All three pieces are in and agree; I verified the cited lines myself. No riva…│
+│┌─ Goal ─────────────────────────────────────────────────────────────────────┐│
+││ ✓ answered                                                                 ││
+││ Answer                                                                     ││
+││ Cause: a stale 'deferred' entry outlives the intermediate request it was   ││
+││ scheduled relative to, then timers() fires it without re-checking the      ││
+││ gap. All state is single-task sequential (&mut FleetTask in one serve      ││
+││ loop, service.rs:941-980), so this is loop-iteration ordering in           ││
+││ tokio::select!, not a thread race.                                         ││
+││                                                                            ││
+││ CRITERION 1 - exact event order (session S, approvals_gap=2s,              ││
+││ config.rs:63):                                                             ││
+││ Step 1. Request #1 starts at T0: pump() calls schedule.next(), which       ││
+││ stamps started=T0 and inserts flying (schedule.rs:138-139).                ││
+││ Step 2. A duplicate FetchApprovals for S arrives before T0+2s.             ││
+││ fetch_approvals defers it: deferred[S] = T0+2s (service.rs:1204-1208).     ││
+│└──────────────────────────────────────────────────────────────── 1–13 of 60 ┘│
+│                                                                              │
+│↑↓ Scroll · ←→ Piece · [ Back a round                                         │
+│v Result · Space Coordinator · r Replay · Tab Map · Esc Back                  │
+└──────────────────────────────────────────────────────────────────────────────┘

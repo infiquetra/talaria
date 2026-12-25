@@ -404,6 +404,30 @@ pub(crate) fn workflow_focus_title(normal: Style, mut selection: Style) -> Style
     }
 }
 
+/// The surface with some of `ink` in it, from 0 to 1, at the colour depth of the surface. `None`
+/// when one of them is a colour of the terminal's own, or when no difference is left.
+pub(crate) fn mixed(ink: Option<Color>, surface: Option<Color>, part: f64) -> Option<Color> {
+    use super::{color, contrast::measurable};
+    let below = measurable(surface)?;
+    let mixed = color::blend(below, measurable(ink)?, part);
+    let mixed = match surface? {
+        Color::Indexed(_) => Color::Indexed(color::to_ansi256(mixed)),
+        _ => Color::Rgb(mixed.0, mixed.1, mixed.2),
+    };
+    (measurable(Some(mixed))? != below).then_some(mixed)
+}
+
+/// Whether every one of `inks` that can be read on `surface` can be read on `fill` too.
+pub(crate) fn stays_readable(inks: &[Style], surface: Option<Color>, fill: Color) -> bool {
+    use super::{color::contrast_ratio, contrast::measurable};
+    let Some((surface, fill)) = measurable(surface).zip(measurable(Some(fill))) else {
+        return false;
+    };
+    inks.iter()
+        .filter_map(|ink| measurable(ink.fg))
+        .all(|ink| contrast_ratio(ink, surface) < 4.5 || contrast_ratio(ink, fill) >= 4.5)
+}
+
 impl Default for ViewStyles {
     fn default() -> Self {
         Self {
@@ -431,11 +455,7 @@ impl ViewStyles {
         }
         // Both surfaces can round to the same swatch. Try a hint of the title colour,
         // checking contrast after rounding back to the terminal's palette.
-        let tint = color::blend(surface, measurable(title.fg)?, 0.08);
-        let fill = match status.bg? {
-            Color::Indexed(_) => Color::Indexed(color::to_ansi256(tint)),
-            _ => Color::Rgb(tint.0, tint.1, tint.2),
-        };
+        let fill = mixed(title.fg, status.bg, 0.08)?;
         readable(measurable(Some(fill))?).then_some(fill)
     }
 
@@ -688,6 +708,11 @@ impl ViewStyles {
             return original;
         }
         let single = match original {
+            // The sides of a honeycomb's cells.
+            "╱" | "╲" | "▁" if self.border != BorderPreset::Ascii => return original,
+            "╱" => return "/",
+            "╲" => return "\\",
+            "▁" => return "_",
             "╭" | "┌" | "╔" => "┌",
             "╮" | "┐" | "╗" => "┐",
             "╰" | "└" | "╚" => "└",

@@ -399,3 +399,8 @@ insufficient for switching terminal backends.
 
 **Worth it when.** Someone meets one of them, or remote gateways behind a sign-in become common. The sign-out is the
 one to take first, because it leaves access open that a person believes is closed.
+
+### The view of a swarm
+
+- In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
+- The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.

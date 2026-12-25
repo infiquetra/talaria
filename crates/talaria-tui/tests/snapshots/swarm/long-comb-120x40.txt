@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ approvals-twice                 │ Pieces  3/3 done                        │ Tokens  344.8k of 2.0M                   │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━────────────────────────────────   │
+│ Took 4m40s                      │ nothing left to do                      │ $0.54 of $5.00 · 3 unpriced              │
+│[Swarm] Map  Agents                                                                        Round ◂ Start 1 2 3 [End] ▸│
+│Coordinator  All three pieces are in and agree; I verified the cited lines myself. No rival path survives, so I synth…│
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                                                                            │ │ Goal                                ││
+││                                                                            │ │ ✓ answered                          ││
+││                                                                            │ │                                     ││
+││                                                                            │ │ Answer                              ││
+││                                                                            │ │ Cause: a stale 'deferred' entry     ││
+││    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                            ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    │ │ outlives the intermediate request   ││
+││   ╱      @tracer       ╲                          ╱      @skeptic      ╲   │ │ it was scheduled relative to, then  ││
+││  ╱        medium        ╲                        ╱        medium        ╲  │ │ timers() fires it without           ││
+││ ╱Trace deferred-vs-direct╲                      ╱     Check Schedule     ╲ │ │ re-checking the gap. All state is   ││
+││╱      approvals race      ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱again/finish and rival by…╲│ │ single-task sequential (&mut        ││
+││╲          ✓ done          ╱   > Coordinator    ╲          ✓ done          ╱│ │ FleetTask in one serve loop,        ││
+││ ╲                        ╱  This folder is the  ╲                        ╱ │ │ service.rs:941-980), so this is     ││
+││  ╲                      ╱  source of Talaria, a  ╲                      ╱  │ │ loop-iteration ordering in          ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱Rust terminal client. Its…╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ tokio::select!, not a thread race.  ││
+││   ╱    @chronicler     ╲                          ╱                        │ │                                     ││
+││  ╱        medium        ╲    ━━━━━━━━━━━━━━━━    ╱                         │ │ CRITERION 1 - exact event order     ││
+││ ╱ Confirm FetchApprovals ╲      ✓ answered      ╱                          │ │ (session S, approvals_gap=2s,       ││
+││╱sources and timing reacha…╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                           │ │ config.rs:63):                      ││
+││╲          ✓ done          ╱                                                │ │ Step 1. Request #1 starts at T0:    ││
+││ ╲                        ╱                                                 │ │ pump() calls schedule.next(),       ││
+││  ╲                      ╱                                                  │ │ which stamps started=T0 and         ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                                                   │ │ inserts flying                      ││
+││                                                                            │ │ (schedule.rs:138-139).              ││
+││                                                                            │ │ Step 2. A duplicate FetchApprovals  ││
+││                                                                            │ │ for S arrives before T0+2s.         ││
+││                                                                            │ │ fetch_approvals defers it:          ││
+││                                                                            │ │ deferred[S] = T0+2s                 ││
+││The goal has the answer  Cause: a stale 'deferred' entry outlives the inter…│ │ … Enter shows all                   ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓←→ Move · Enter Open · [ Back a round                                                                               │
+│v Result · i Hide inspector · Space Coordinator · r Replay · Tab Map · Esc Close                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -51,6 +51,9 @@ mod replay_tools;
 #[path = "../../talaria-core/tests/support/snapshot_json.rs"]
 mod snapshot_json;
 
+#[path = "../../talaria-workflow/tests/support/swarm_story.rs"]
+mod swarm_story;
+
 #[path = "support/voice_gateway.rs"]
 mod voice_gateway;
 

@@ -5,6 +5,8 @@ use capabilities_fixture::mock_gateway;
 mod nested_cargo;
 #[path = "support/mod.rs"]
 mod support;
+#[path = "../../talaria-workflow/tests/support/swarm_story.rs"]
+mod swarm_story;
 
 #[path = "integration/acp_cmd.rs"]
 mod acp_cmd;
@@ -130,6 +132,8 @@ mod workflow_live;
 mod workflow_skill_cli;
 #[path = "integration/workflow_swarm_resume.rs"]
 mod workflow_swarm_resume;
+#[path = "integration/workflow_swarm_view.rs"]
+mod workflow_swarm_view;
 #[path = "integration/working_row.rs"]
 mod working_row;
 

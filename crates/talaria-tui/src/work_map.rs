@@ -9,7 +9,10 @@ use ratatui::{
     text::Line,
     widgets::{Block, Widget},
 };
-use talaria_core::work_map::{Piece, Row, WorkMap};
+use talaria_core::{
+    round_map::{self, Fit, Place, RoundMap},
+    work_map::{Piece, Row, WorkMap},
+};
 use unicode_width::UnicodeWidthStr;
 
 const CARD_HEIGHT: u16 = 3;
@@ -31,19 +34,17 @@ struct Node<'a, K> {
     key: &'a K,
     parent: Option<usize>,
     children: Vec<usize>,
+    /// Other cards whose lines converge on this one.
+    joins: Vec<usize>,
+    /// The card right below, joined to this one without being a step from it.
+    below: Option<usize>,
+    /// Another card's lines converge from here.
+    joined: bool,
     level: u16,
-    first_leaf: usize,
-    last_leaf: usize,
-}
-
-impl<K> Node<'_, K> {
-    fn lane(&self) -> usize {
-        self.first_leaf + (self.last_leaf - self.first_leaf) / 2
-    }
+    lane: usize,
 }
 
 /// Graph coordinates are derived from the visible hierarchy once per input or draw.
-/// Each leaf owns a lane and every ancestor sits at the center of its descendant lanes.
 pub struct Map<'a, K> {
     panel: Rect,
     canvas: Rect,
@@ -57,6 +58,8 @@ pub struct Map<'a, K> {
     level_count: u16,
     card_width: u16,
     steps: Option<Steps<'a>>,
+    /// A line to a card that is scrolled away runs on to the edge.
+    open_ends: bool,
 }
 
 /// Names the columns when each one is a step of the work, not only a level of the tree.
@@ -65,9 +68,7 @@ pub struct Steps<'a> {
     /// One heading for each column. They take the place of the path to the focused card.
     pub headings: &'a [String],
     /// The column of the step the map shows.
-    pub now: usize,
-    /// What a new card says beside its state, longest first. The first that fits is drawn.
-    pub mark: &'a [&'a str],
+    pub now: Option<usize>,
 }
 
 impl<'a> Map<'a, Row> {
@@ -79,27 +80,80 @@ impl<'a> Map<'a, Row> {
             ancestors.push(index);
             (row, parent)
         });
-        // Fit two connected cards even in a 32-column split.
-        let min_width = (panel.width.saturating_sub(8) / 2).min(19);
-        Self::from_parents(panel, rows, Some(work.selected()), min_width)
+        Self::from_parents(panel, rows, Some(work.selected()), round_card(panel))
     }
+}
+
+impl<'a> Map<'a, round_map::Card> {
+    /// How many columns and lanes of a round map can be seen at once.
+    pub fn fit(panel: Rect) -> Fit {
+        let canvas = canvas(panel);
+        Fit {
+            columns: usize::from(columns(canvas, round_card(panel)).max(1)),
+            lanes: usize::from((canvas.height + 1) / ROW_PITCH),
+        }
+    }
+
+    pub fn from_rounds(panel: Rect, map: &'a RoundMap, selected: Option<usize>) -> Self {
+        let mut nodes: Vec<_> = map
+            .cards
+            .iter()
+            .map(|card| Node {
+                key: card,
+                parent: card.parent,
+                children: card.children.clone(),
+                joins: card.joins.clone(),
+                below: None,
+                joined: false,
+                level: u16::try_from(card.column).unwrap_or(u16::MAX),
+                lane: card.lane,
+            })
+            .collect();
+        for card in &map.cards {
+            for &source in &card.joins {
+                nodes[source].joined = true;
+            }
+        }
+        if let Some(goal) = map.find(Place::Goal) {
+            nodes[goal].below = map.find(Place::Root);
+        }
+        let levels = u16::try_from(map.columns.len()).unwrap_or(u16::MAX);
+        Self {
+            open_ends: true,
+            ..Self::placed(panel, nodes, map.lanes, levels, selected, round_card(panel))
+        }
+    }
+}
+
+/// Fit two connected cards even in a 32-column split.
+fn round_card(panel: Rect) -> u16 {
+    (panel.width.saturating_sub(8) / 2).min(19)
+}
+
+fn canvas(panel: Rect) -> Rect {
+    let inner = Block::bordered().inner(panel);
+    Rect::new(
+        inner.x + 1,
+        inner.y + 1,
+        inner.width.saturating_sub(2),
+        inner.height.saturating_sub(2),
+    )
+}
+
+/// How many cards of this width fit beside each other.
+fn columns(canvas: Rect, min_card_width: u16) -> u16 {
+    (canvas.width + COLUMN_GAP) / (min_card_width + COLUMN_GAP)
 }
 
 impl<'a, K> Map<'a, K> {
     /// Each item is a distinct visible row and the index of its parent in this traversal.
+    /// Each leaf owns a lane and every ancestor sits at the center of its descendant lanes.
     pub fn from_parents(
         panel: Rect,
         parents: impl ExactSizeIterator<Item = (&'a K, Option<usize>)>,
         selected: Option<usize>,
         min_card_width: u16,
     ) -> Self {
-        let inner = Block::bordered().inner(panel);
-        let canvas = Rect::new(
-            inner.x + 1,
-            inner.y + 1,
-            inner.width.saturating_sub(2),
-            inner.height.saturating_sub(2),
-        );
         let mut nodes: Vec<Node<'_, K>> = Vec::with_capacity(parents.len());
         for (index, (key, parent)) in parents.enumerate() {
             let level = if let Some(parent) = parent {
@@ -112,23 +166,27 @@ impl<'a, K> Map<'a, K> {
                 key,
                 parent,
                 children: Vec::new(),
+                joins: Vec::new(),
+                below: None,
+                joined: false,
                 level,
-                first_leaf: usize::MAX,
-                last_leaf: 0,
+                lane: 0,
             });
         }
         let mut lanes = 0;
-        for node in &mut nodes {
+        let mut leaves = vec![(usize::MAX, 0); nodes.len()];
+        for (node, leaves) in nodes.iter().zip(&mut leaves) {
             if node.children.is_empty() {
-                node.first_leaf = lanes;
-                node.last_leaf = lanes;
+                *leaves = (lanes, lanes);
                 lanes += 1;
             }
         }
         for index in (0..nodes.len()).rev() {
+            let (first, last) = leaves[index];
+            nodes[index].lane = first + (last - first) / 2;
             if let Some(parent) = nodes[index].parent {
-                nodes[parent].first_leaf = nodes[parent].first_leaf.min(nodes[index].first_leaf);
-                nodes[parent].last_leaf = nodes[parent].last_leaf.max(nodes[index].last_leaf);
+                let leaves = &mut leaves[parent];
+                *leaves = (leaves.0.min(first), leaves.1.max(last));
             }
         }
         let levels = nodes
@@ -137,8 +195,20 @@ impl<'a, K> Map<'a, K> {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        let level_count =
-            ((canvas.width + COLUMN_GAP) / (min_card_width + COLUMN_GAP)).clamp(1, levels);
+        Self::placed(panel, nodes, lanes, levels, selected, min_card_width)
+    }
+
+    /// Choose the part of the map that shows the focused card and what it came from.
+    fn placed(
+        panel: Rect,
+        nodes: Vec<Node<'a, K>>,
+        lanes: usize,
+        levels: u16,
+        selected: Option<usize>,
+        min_card_width: u16,
+    ) -> Self {
+        let canvas = canvas(panel);
+        let level_count = columns(canvas, min_card_width).clamp(1, levels);
         let lane_count = usize::from((canvas.height + 1) / ROW_PITCH);
         let focus = selected.and_then(|index| nodes.get(index));
         let first_level = focus.map_or(0, |node| {
@@ -147,7 +217,7 @@ impl<'a, K> Map<'a, K> {
                 .min(levels - level_count)
         });
         let first_lane = focus.map_or(0, |node| {
-            node.lane()
+            node.lane
                 .saturating_sub(lane_count / 2)
                 .min(lanes.saturating_sub(lane_count))
         });
@@ -165,6 +235,7 @@ impl<'a, K> Map<'a, K> {
             level_count,
             card_width,
             steps: None,
+            open_ends: false,
         }
     }
 
@@ -197,7 +268,7 @@ impl<'a, K> Map<'a, K> {
     fn card_rect(&self, node: &Node<'_, K>) -> Option<Rect> {
         Some(Rect::new(
             self.x(node.level)?,
-            self.y(node.lane())?,
+            self.y(node.lane)?,
             self.card_width,
             CARD_HEIGHT,
         ))
@@ -208,6 +279,10 @@ impl<'a, K> Map<'a, K> {
             self.card_rect(node)
                 .is_some_and(|area| area.contains(position))
         })
+    }
+
+    pub fn card_width(&self) -> u16 {
+        self.card_width
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -227,12 +302,12 @@ impl<'a, K> Map<'a, K> {
             .filter(|(_, node)| {
                 node.level == selected.level
                     && if up {
-                        node.lane() < selected.lane()
+                        node.lane < selected.lane
                     } else {
-                        node.lane() > selected.lane()
+                        node.lane > selected.lane
                     }
             })
-            .min_by_key(|(_, node)| node.lane().abs_diff(selected.lane()))
+            .min_by_key(|(_, node)| node.lane.abs_diff(selected.lane))
             .map(|(index, _)| index)
     }
 }
@@ -243,7 +318,8 @@ pub struct Card {
     pub status: String,
     /// Drawn into the lower border unless it is empty.
     pub foot: String,
-    pub is_new: bool,
+    /// What the card says beside its state, longest first. The first that fits is drawn.
+    pub marks: Vec<String>,
     pub selected: bool,
     pub collapsed: bool,
     pub base: Style,
@@ -272,7 +348,6 @@ impl Card {
         Self {
             status: piece.state.clone(),
             foot: piece.foot.clone(),
-            is_new: piece.is_new,
             collapsed: row.collapsed,
             ..card
         }
@@ -297,12 +372,18 @@ impl<K> Map<'_, K> {
         } else {
             self.draw_path(&card, inner, theme, buf);
         }
-        for node in &self.nodes {
-            self.draw_edges(node, theme, styles, buf);
-        }
+        self.lines().draw(theme.muted, styles, buf);
         for (index, node) in self.nodes.iter().enumerate() {
             if let Some(area) = self.card_rect(node) {
                 self.draw_card(card(index, node.key), node, area, theme, styles, buf);
+            }
+        }
+        for node in &self.nodes {
+            if let Some(below) = node.below
+                && let Some(upper) = self.card_rect(node)
+                && let Some(lower) = self.card_rect(&self.nodes[below])
+            {
+                draw_link(upper, lower, theme, styles, buf);
             }
         }
         let mut overflow = Vec::new();
@@ -353,7 +434,7 @@ impl<K> Map<'_, K> {
             let Some(x) = self.x(level) else {
                 continue;
             };
-            let style = if usize::from(level) == steps.now {
+            let style = if Some(usize::from(level)) == steps.now {
                 theme.normal.add_modifier(Modifier::BOLD)
             } else {
                 theme.muted
@@ -447,23 +528,21 @@ impl<K> Map<'_, K> {
         let inner = block.inner(area);
         block.render(area, buf);
         put(inner, 0, &format!(" {}", card.status), card.detail, buf);
-        if let Some(steps) = self.steps.filter(|_| card.is_new) {
-            let used = clean(&card.status, inner.width).width() + 3;
-            let mark = steps
-                .mark
-                .iter()
-                .find(|mark| used + mark.width() <= usize::from(inner.width));
-            if let Some(mark) = mark {
-                let width = mark.width() as u16;
-                let area = Rect::new(inner.right() - 1 - width, inner.y, width, 1);
-                let style = card.detail.add_modifier(Modifier::BOLD);
-                put(area, 0, mark, style, buf);
-            }
+        let used = clean(&card.status, inner.width).width() + 3;
+        let mark = card
+            .marks
+            .iter()
+            .find(|mark| used + mark.width() <= usize::from(inner.width));
+        if let Some(mark) = mark {
+            let width = mark.width() as u16;
+            let area = Rect::new(inner.right() - 1 - width, inner.y, width, 1);
+            put(area, 0, mark, card.detail.add_modifier(Modifier::BOLD), buf);
         }
-        if node.parent.is_some() && self.x(node.level - 1).is_some() {
+        let shown = |level: u16| self.open_ends || self.x(level).is_some();
+        if node.parent.is_some() && shown(node.level - 1) {
             set(buf, area.x, area.y + 1, left, card.border, styles);
         }
-        if !node.children.is_empty() && self.x(node.level.saturating_add(1)).is_some() {
+        if node.joined || !node.children.is_empty() && shown(node.level.saturating_add(1)) {
             set(
                 buf,
                 area.right() - 1,
@@ -475,76 +554,173 @@ impl<K> Map<'_, K> {
         }
     }
 
-    fn draw_edges(
-        &self,
-        node: &Node<'_, K>,
-        theme: &WorkflowTheme,
-        styles: Option<&ViewStyles>,
-        buf: &mut Buffer,
-    ) {
-        let Some(left) = self.x(node.level) else {
-            return;
+    /// The columns the lines between two cards run through: from after the first card to before
+    /// the second. A card that is scrolled away ends at the edge of the map, or has no line.
+    fn gap(&self, from: u16, to: u16) -> Option<(u16, u16)> {
+        let start = match self.x(from) {
+            Some(x) => x + self.card_width,
+            None if self.open_ends && from < self.first_level => self.canvas.x,
+            None => return None,
         };
-        let Some(right) = self.x(node.level.saturating_add(1)) else {
-            return;
+        let end = match self.x(to) {
+            Some(x) => x,
+            None if self.open_ends && to > self.first_level => self.canvas.right(),
+            None => return None,
         };
-        let (Some(&first), Some(&last)) = (node.children.first(), node.children.last()) else {
-            return;
-        };
-        let start_x = left + self.card_width;
-        let rail = start_x + 1;
-        let lane = node.lane();
-        if let Some(y) = self.y(lane) {
-            set(buf, start_x, y + 1, "─", theme.muted, styles);
+        Some((start, end))
+    }
+
+    fn lines(&self) -> Lines {
+        let mut lines = Lines::new(self.canvas);
+        // A panel too low for a card shows none, so there is nothing to join.
+        if self.lane_count == 0 {
+            return lines;
         }
-        let lowest = self.nodes[first].lane().min(lane);
-        let highest = self.nodes[last].lane().max(lane);
-        let mut children = node.children.iter().peekable();
-        let first_slot = self.first_lane.max(lowest);
-        let last_slot = (self.first_lane + self.lane_count).min(highest + 1);
-        for slot in first_slot..last_slot {
-            while children
-                .peek()
-                .is_some_and(|&&i| self.nodes[i].lane() < slot)
-            {
-                children.next();
-            }
-            let west = slot == lane;
-            let east = children
-                .peek()
-                .is_some_and(|&&i| self.nodes[i].lane() == slot);
-            let Some(y) = self.y(slot).map(|y| y + 1) else {
-                continue;
-            };
-            let glyph = match (slot > lowest, slot < highest, west, east) {
-                (true, true, true, true) => "┼",
-                (true, true, true, false) => "┤",
-                (true, true, false, true) => "├",
-                (true, true, false, false) => "│",
-                (false, false, _, _) => "─",
-                (false, true, true, true) => "┬",
-                (false, true, true, false) => "┐",
-                (false, true, false, _) => "┌",
-                (true, false, true, true) => "┴",
-                (true, false, true, false) => "┘",
-                (true, false, false, _) => "└",
-            };
-            set(buf, rail, y, glyph, theme.muted, styles);
-            if east {
-                for x in rail + 1..right {
-                    set(buf, x, y, "─", theme.muted, styles);
+        for node in &self.nodes {
+            let near = self.x(node.level).map(|x| x + self.card_width + 1);
+            let mut ends = (node.lane, node.lane);
+            for child in node.children.iter().map(|&index| &self.nodes[index]) {
+                let Some((start, end)) = self.gap(node.level, child.level) else {
+                    continue;
+                };
+                ends = (ends.0.min(child.lane), ends.1.max(child.lane));
+                let row = self.y(child.lane).map(|y| y + 1);
+                if let Some(rail) = near {
+                    if let Some(y) = self.y(node.lane).map(|y| y + 1) {
+                        lines.across(start, rail, y);
+                        lines.add(rail, y, WEST);
+                    }
+                    if let Some(y) = row {
+                        lines.add(rail, y, EAST);
+                        lines.across(rail + 1, end, y);
+                    }
+                } else if let Some(y) = row {
+                    lines.across(start, end, y);
                 }
             }
-            if slot == self.first_lane && slot > lowest {
-                for top in self.canvas.y..y {
-                    set(buf, rail, top, "│", theme.muted, styles);
+            if let Some(rail) = near {
+                self.upright(rail, ends, &mut lines);
+            }
+            // The other cards it comes from meet in a rail of their own, right before it.
+            let far = self.x(node.level).and_then(|x| x.checked_sub(2));
+            let mut ends = (node.lane, node.lane);
+            for source in node.joins.iter().map(|&index| &self.nodes[index]) {
+                let Some((start, end)) = self.gap(source.level, node.level) else {
+                    continue;
+                };
+                ends = (ends.0.min(source.lane), ends.1.max(source.lane));
+                if let Some(y) = self.y(source.lane).map(|y| y + 1) {
+                    lines.across(start, far.unwrap_or(end), y);
+                    if let Some(rail) = far {
+                        lines.add(rail, y, WEST);
+                    }
                 }
             }
-            if slot < highest {
-                for bottom in y + 1..(y + ROW_PITCH).min(self.canvas.bottom()) {
-                    set(buf, rail, bottom, "│", theme.muted, styles);
-                }
+            if let Some(rail) = far {
+                self.upright(rail, ends, &mut lines);
             }
+        }
+        lines
+    }
+
+    /// A line down between two lanes, as far as the map shows them.
+    fn upright(&self, x: u16, (first, last): (usize, usize), lines: &mut Lines) {
+        let end = self.first_lane + self.lane_count;
+        if first == last || last < self.first_lane || first >= end {
+            return;
+        }
+        let top = self.y(first).map(|y| y + 1);
+        let bottom = self.y(last).map(|y| y + 1);
+        let from = top.map_or(self.canvas.y, |y| y + 1);
+        // To where the line of the next lane would be.
+        let below = self.canvas.y + 1 + self.lane_count as u16 * ROW_PITCH;
+        for y in from..bottom.unwrap_or(below.min(self.canvas.bottom())) {
+            lines.add(x, y, NORTH | SOUTH);
+        }
+        if let Some(y) = top {
+            lines.add(x, y, SOUTH);
+        }
+        if let Some(y) = bottom {
+            lines.add(x, y, NORTH);
+        }
+    }
+}
+
+/// Join a card to the one right below it, where the title of the lower one leaves room.
+fn draw_link(
+    upper: Rect,
+    lower: Rect,
+    theme: &WorkflowTheme,
+    styles: Option<&ViewStyles>,
+    buf: &mut Buffer,
+) {
+    if upper.width < 4 {
+        return;
+    }
+    let x = upper.right() - 3;
+    let symbol = |glyph| styles.map_or(glyph, |view| view.border_symbol(glyph));
+    let line = symbol("─");
+    for (y, light, heavy) in [(upper.bottom() - 1, "┬", "┯"), (lower.y, "┴", "┷")] {
+        let cell = &mut buf[(x, y)];
+        if cell.symbol() == line {
+            cell.set_symbol(symbol(light));
+        } else if cell.symbol() == "━" {
+            cell.set_symbol(heavy);
+        }
+    }
+    for y in upper.bottom()..lower.y {
+        set(buf, x, y, "│", theme.muted, styles);
+    }
+}
+
+const NORTH: u8 = 1;
+const EAST: u8 = 2;
+const SOUTH: u8 = 4;
+const WEST: u8 = 8;
+
+/// The lines between the cards, as the sides that each cell reaches. Lines that meet join up,
+/// whatever order they are added in.
+struct Lines {
+    area: Rect,
+    sides: Vec<u8>,
+}
+
+impl Lines {
+    fn new(area: Rect) -> Self {
+        Self {
+            area,
+            sides: vec![0; usize::from(area.width) * usize::from(area.height)],
+        }
+    }
+
+    fn add(&mut self, x: u16, y: u16, sides: u8) {
+        if self.area.contains(Position::new(x, y)) {
+            let (column, row) = (x - self.area.x, y - self.area.y);
+            self.sides[usize::from(row) * usize::from(self.area.width) + usize::from(column)] |=
+                sides;
+        }
+    }
+
+    fn across(&mut self, from: u16, to: u16, y: u16) {
+        for x in from..to {
+            self.add(x, y, EAST | WEST);
+        }
+    }
+
+    fn draw(&self, style: Style, styles: Option<&ViewStyles>, buf: &mut Buffer) {
+        const GLYPHS: [&str; 16] = [
+            "", "│", "─", "└", "│", "│", "┌", "├", "─", "┘", "─", "┴", "┐", "┤", "┬", "┼",
+        ];
+        for (index, sides) in self
+            .sides
+            .iter()
+            .enumerate()
+            .filter(|(_, sides)| **sides != 0)
+        {
+            let width = usize::from(self.area.width);
+            let x = self.area.x + (index % width) as u16;
+            let y = self.area.y + (index / width) as u16;
+            set(buf, x, y, GLYPHS[usize::from(*sides)], style, styles);
         }
     }
 }

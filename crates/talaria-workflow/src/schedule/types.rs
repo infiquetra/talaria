@@ -222,6 +222,15 @@ pub enum BudgetKind {
     Tokens,
     Money,
 }
+impl BudgetKind {
+    /// The option of `talaria workflow` that sets this budget.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Tokens => "--budget-tokens",
+            Self::Money => "--budget-usd",
+        }
+    }
+}
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
     #[error("roster: {0}")]

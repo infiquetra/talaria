@@ -1,0 +1,20 @@
+┌ Swarm run · approvals-twice ─────────────────────────────┐
+│✓ Finished · 4m40s  3/3 done                   344.8k/2.0M│
+│[Swarm] Map  Agents                Round ◂ 0 1 2 3 [End] ▸│
+│All three pieces are in and agree; I verified the cited l…│
+│┌─ Goal ─────────────────────────────────────────────────┐│
+││ ✓ answered                                             ││
+││ Answer                                                 ││
+││ Cause: a stale 'deferred' entry outlives the           ││
+││ intermediate request it was scheduled relative to,     ││
+││ then timers() fires it without re-checking the gap.    ││
+││ All state is single-task sequential (&mut FleetTask    ││
+││ in one serve loop, service.rs:941-980), so this is     ││
+││ loop-iteration ordering in tokio::select!, not a       ││
+││ thread race.                                           ││
+││                                                        ││
+│└───────────────────────────────────────────── 1–9 of 79 ┘│
+│                                                          │
+│↑↓ Scroll · ←→ Piece · [ Back a round                     │
+│v Result · r Replay · Tab Map · Esc Back                  │
+└──────────────────────────────────────────────────────────┘

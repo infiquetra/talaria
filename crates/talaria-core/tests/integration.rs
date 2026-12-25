@@ -79,6 +79,10 @@ mod checklist_snapshot;
 mod checklist_tracker;
 #[path = "integration/choice_list.rs"]
 mod choice_list;
+#[path = "integration/comb.rs"]
+mod comb;
+#[path = "integration/comb_text.rs"]
+mod comb_text;
 #[path = "integration/commands_catalog.rs"]
 mod commands_catalog;
 #[path = "integration/commands_local.rs"]

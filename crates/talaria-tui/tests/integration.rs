@@ -17,6 +17,14 @@ mod status_support;
 #[path = "support/stopwatch.rs"]
 mod stopwatch;
 mod support;
+#[path = "integration/swarm_comb.rs"]
+mod swarm_comb;
+#[path = "integration/swarm_long_texts.rs"]
+mod swarm_long_texts;
+#[path = "../../talaria-workflow/tests/support/swarm_story.rs"]
+mod swarm_story;
+#[path = "integration/swarm_view.rs"]
+mod swarm_view;
 #[path = "integration/theme_readability.rs"]
 mod theme_readability;
 #[path = "support/theme_scenarios.rs"]
@@ -220,6 +228,8 @@ mod resize_anchor;
 mod review_render;
 #[path = "integration/rewind_render.rs"]
 mod rewind_render;
+#[path = "integration/round_map.rs"]
+mod round_map;
 #[path = "integration/scrollback.rs"]
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]

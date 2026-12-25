@@ -95,7 +95,6 @@ impl Map<'_, NodeKey> {
                 let mut card = Card {
                     label: row.label,
                     status: row.status,
-                    selected,
                     collapsed: state.collapsed.contains(key),
                     base: theme.normal,
                     border: tone,
@@ -103,21 +102,7 @@ impl Map<'_, NodeKey> {
                     ..Card::default()
                 };
                 if selected {
-                    card.base = workflow_focus_title(theme.normal, theme.selected);
-                    let focus = styles.map_or(theme.normal, |view| {
-                        view.style(tokens::WORKFLOW_PLAN_FOCUSED, theme.normal)
-                    });
-                    card.border = Style {
-                        fg: focus.fg,
-                        ..theme.normal
-                    }
-                    .add_modifier(Modifier::BOLD);
-                    card.detail = tone.remove_modifier(Modifier::REVERSED);
-                    if let Some(fill) =
-                        styles.and_then(|view| view.workflow_focus_fill(tone, card.base))
-                    {
-                        card.detail = card.detail.bg(fill);
-                    }
+                    focus_card(&mut card, tone, theme, styles);
                 }
                 card
             },
@@ -126,6 +111,29 @@ impl Map<'_, NodeKey> {
             styles,
             buf,
         );
+    }
+}
+
+/// Make a card the one in focus. `tone` is the colour of its state.
+pub(super) fn focus_card(
+    card: &mut Card,
+    tone: Style,
+    theme: &WorkflowTheme,
+    styles: Option<&ViewStyles>,
+) {
+    card.selected = true;
+    card.base = workflow_focus_title(theme.normal, theme.selected);
+    let focus = styles.map_or(theme.normal, |view| {
+        view.style(tokens::WORKFLOW_PLAN_FOCUSED, theme.normal)
+    });
+    card.border = Style {
+        fg: focus.fg,
+        ..theme.normal
+    }
+    .add_modifier(Modifier::BOLD);
+    card.detail = tone.remove_modifier(Modifier::REVERSED);
+    if let Some(fill) = styles.and_then(|view| view.workflow_focus_fill(tone, card.base)) {
+        card.detail = card.detail.bg(fill);
     }
 }
 
@@ -159,6 +167,16 @@ impl Tone {
     }
 }
 
+/// The sign and the colour of a run's state.
+pub(super) fn run_mark(state: RunState) -> (char, Tone) {
+    match state {
+        RunState::Running => ('◐', Tone::Running),
+        RunState::Completed => ('✓', Tone::Success),
+        RunState::CompletedWithFailures | RunState::BudgetExhausted => ('!', Tone::Warning),
+        RunState::Failed | RunState::Aborted => ('✗', Tone::Failure),
+    }
+}
+
 pub(super) struct Row {
     pub(super) label: String,
     pub(super) status: String,
@@ -171,12 +189,7 @@ impl Row {
         let (label, status, tone) = match key {
             NodeKey::Run => {
                 let run = &state.progress.run;
-                let (glyph, tone) = match run.state {
-                    RunState::Running => ('◐', Running),
-                    RunState::Completed => ('✓', Success),
-                    RunState::CompletedWithFailures | RunState::BudgetExhausted => ('!', Warning),
-                    RunState::Failed | RunState::Aborted => ('✗', Failure),
-                };
+                let (glyph, tone) = run_mark(run.state);
                 (
                     run.name.clone(),
                     format!("{glyph} {}", run.state.as_str()),

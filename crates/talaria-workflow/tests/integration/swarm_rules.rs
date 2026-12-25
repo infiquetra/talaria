@@ -23,7 +23,7 @@ fn charter(at_once: u32) -> Charter {
 
 /// What a member says, before it is known which turn says it.
 #[derive(Clone, Debug)]
-enum Says {
+pub(crate) enum Says {
     Pieces(Vec<(u8, u8, Vec<u8>)>),
     Nothing,
     Done { open: bool },
@@ -32,7 +32,7 @@ enum Says {
     Skipped,
 }
 
-fn says() -> impl Strategy<Value = Says> {
+pub(crate) fn says() -> impl Strategy<Value = Says> {
     let piece = (0u8..5, 0u8..12, prop::collection::vec(0u8..12, 0..3));
     prop_oneof![
         6 => prop::collection::vec(piece, 1..5).prop_map(Says::Pieces),
@@ -77,7 +77,10 @@ fn outcome(turn: &SwarmTurn, says: &Says, round: usize) -> AgentOutcome {
 
 /// Play a whole swarm: `picks` chooses which running turn ends next, `says` what it says.
 /// Returns every action in order, and the deliveries that caused them.
-fn play(at_once: u32, script: &[(u8, Says)]) -> (Vec<Vec<Action>>, Vec<(u32, AgentOutcome)>) {
+pub(crate) fn play(
+    at_once: u32,
+    script: &[(u8, Says)],
+) -> (Vec<Vec<Action>>, Vec<(u32, AgentOutcome)>) {
     let (mut swarm, first) = Swarm::open(1, vec![], charter(at_once));
     let mut running: BTreeMap<u32, SwarmTurn> = BTreeMap::new();
     let (mut all, mut deliveries) = (vec![first], Vec::new());

@@ -1,8 +1,15 @@
 //! Windowed alternate-screen progress presentation. Untrusted content stays literal.
 mod map;
 mod overview;
+mod swarm;
 
-use crate::{activity::FRAME_MS, checklist::cut_to_width, history::sanitize, theme::Motion};
+use crate::{
+    activity::FRAME_MS,
+    checklist::cut_to_width,
+    history::sanitize,
+    keys::{Action, KeyMap},
+    theme::Motion,
+};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -11,12 +18,14 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Paragraph, Widget},
 };
+pub use swarm::Motions as SwarmMotions;
 use talaria_core::background::format_elapsed;
 use talaria_core::subagents::RowState;
 pub use talaria_workflow::progress::live::ProgressKey;
 use talaria_workflow::progress::{
     AgentNode, AgentState, RunState, format_money, format_tokens,
     live::{NodeKey, ProgressState, VisibleNode, WaitView},
+    swarm_view::{SwarmKey, Tab},
 };
 use talaria_workflow::tokens::tokens_text;
 /// The failed agents a finished run lists above its rows before the rest are counted.
@@ -388,7 +397,7 @@ impl WorkflowView {
         state: &ProgressState,
         theme: &WorkflowTheme,
     ) {
-        Self::render_inner(area, buf, state, theme, None);
+        Self::render_inner(area, buf, state, theme, None, &KeyMap::defaults(), None);
     }
     pub fn render_themed(
         area: Rect,
@@ -397,7 +406,21 @@ impl WorkflowView {
         theme: &WorkflowTheme,
         styles: &crate::theme::surfaces::ViewStyles,
     ) {
-        Self::render_inner(area, buf, state, theme, Some(styles));
+        let keys = KeyMap::defaults();
+        Self::render_inner(area, buf, state, theme, Some(styles), &keys, None);
+    }
+    /// Like [`Self::render_themed`], for a person who bound these keys, and with the latest step
+    /// of a swarm on its way: `moved` is what [`SwarmMotions::frame`] says for this frame.
+    pub fn render_moving(
+        area: Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        state: &ProgressState,
+        theme: &WorkflowTheme,
+        styles: &crate::theme::surfaces::ViewStyles,
+        keys: &KeyMap,
+        moved: Option<f64>,
+    ) {
+        Self::render_inner(area, buf, state, theme, Some(styles), keys, moved);
     }
     fn render_inner(
         area: Rect,
@@ -405,7 +428,14 @@ impl WorkflowView {
         state: &ProgressState,
         theme: &WorkflowTheme,
         styles: Option<&crate::theme::surfaces::ViewStyles>,
+        keys: &KeyMap,
+        moved: Option<f64>,
     ) {
+        let keys = Keys { map: keys, state };
+        if Self::shows_swarm(state) {
+            swarm::render(area, keys, theme, styles, moved, buf);
+            return;
+        }
         let details = state.detail_offset.filter(|_| state.error.is_none());
         let overview = if details.is_none() && state.error.is_none() {
             overview::Overview::new(Block::bordered().inner(area), state)
@@ -429,6 +459,17 @@ impl WorkflowView {
         };
         let block = workflow_block(title, theme, styles);
         let inner = block.inner(area);
+        let takes_keys = details.is_some()
+            || state.evidence.is_some()
+            || state.steer_input.is_some()
+            || state.confirmation_text().is_some();
+        let block = match keys.fixed(&SwarmKey::Tab) {
+            Some(tab) if state.error.is_none() && !takes_keys => {
+                let way = format!(" {tab} shows the swarm ");
+                block.title_top(Line::styled(way, theme.muted).right_aligned())
+            }
+            _ => block,
+        };
         block.render(area, buf);
         if inner.height == 0 || inner.width == 0 {
             return;
@@ -527,6 +568,12 @@ impl WorkflowView {
         }
     }
 
+    /// A swarm, its map or the page of a piece is on the screen, and nothing covers it.
+    fn shows_swarm(state: &ProgressState) -> bool {
+        let is_open = matches!(state.swarm.tab(), Some(Tab::Swarm | Tab::Map));
+        is_open && state.error.is_none() && state.evidence.is_none()
+    }
+
     /// Keep vertical navigation on the current map level and bound detail scrolling.
     pub fn route_key(state: &ProgressState, area: Rect, key: ProgressKey) -> ProgressKey {
         if let Some(view) = &state.evidence {
@@ -549,6 +596,9 @@ impl WorkflowView {
                 ProgressKey::EvidenceEnd => ProgressKey::ScrollEvidence(max),
                 _ => key,
             };
+        }
+        if Self::shows_swarm(state) {
+            return swarm::route(state, area, key);
         }
         if !matches!(key, ProgressKey::Up | ProgressKey::Down) {
             return key;
@@ -592,6 +642,9 @@ impl WorkflowView {
             || state.confirmation_text().is_some()
         {
             return None;
+        }
+        if Self::shows_swarm(state) {
+            return swarm::click(state, area, Position::new(column, row));
         }
         let inner = Block::bordered().inner(area);
         let nodes = state.visible_nodes();
@@ -827,6 +880,9 @@ fn run_header(state: &ProgressState, width: u16) -> Vec<(String, HeaderRole)> {
             "journal only — live state and controls unavailable".into(),
             Warning,
         ));
+    }
+    if let Some(problem) = state.swarm.no_map() {
+        lines.push((overview::missing_map(problem), Warning));
     }
     lines.extend(result_notices(
         state,
@@ -1299,8 +1355,8 @@ pub fn picker_key_input(map: &crate::keys::KeyMap, key: crate::keys::Key) -> Opt
 
 /// Whether `key` asks for the results of a run: the bound key, pressed in the run list
 /// (`state` is `None`) or in the run view while that view is not showing evidence, taking a
-/// steering message or waiting for a confirmation. In those three the key means what that
-/// view says it means.
+/// steering message, waiting for a confirmation or replaying a swarm. In those the key means what
+/// that view says it means.
 pub fn opens_results(
     map: &crate::keys::KeyMap,
     key: crate::keys::Key,
@@ -1314,6 +1370,7 @@ pub fn opens_results(
         state.evidence.is_some()
             || state.steer_input.is_some()
             || state.confirmation_text().is_some()
+            || state.swarm.replays()
     });
     !busy && map.resolve(&key, KeyContext::WorkflowProgress) == Some(Action::ProgressResults)
 }
@@ -1463,11 +1520,17 @@ pub fn key_input(
             _ => None,
         };
     }
+    let action = map.resolve(&key, KeyContext::WorkflowProgress);
+    if state.swarm.replays() && action != Some(Action::ProgressNextAttention) {
+        return Some(K::Swarm(SwarmKey::Replay));
+    }
+    if state.confirmation_text().is_none()
+        && let Some(key) = swarm_key(map, key, state)
+    {
+        return Some(K::Swarm(key));
+    }
     Some(
-        match map
-            .resolve(&key, KeyContext::WorkflowProgress)
-            .or_else(|| state.confirmation_text().map(|_| Action::CloseView))?
-        {
+        match action.or_else(|| state.confirmation_text().map(|_| Action::CloseView))? {
             Action::ProgressUp => K::Up,
             Action::ProgressDown => K::Down,
             Action::ProgressLeft => K::Left,
@@ -1501,6 +1564,85 @@ pub fn key_input(
     )
 }
 
+/// The fixed keys of a run with a swarm. A key that the person bound to something in the run view
+/// keeps that meaning.
+fn swarm_key(map: &KeyMap, key: crate::keys::Key, state: &ProgressState) -> Option<SwarmKey> {
+    use crate::keys::KeyContext;
+    let fixed = fixed_key(key, state)?;
+    match map.resolve(&key, KeyContext::WorkflowProgress) {
+        None => Some(fixed),
+        // A restart belongs to the list of agents, so its key has another meaning here.
+        Some(Action::RestartAgent) => (fixed == SwarmKey::Replay).then_some(fixed),
+        Some(_) => None,
+    }
+}
+
+fn fixed_key(key: crate::keys::Key, state: &ProgressState) -> Option<SwarmKey> {
+    use crate::keys::KeyCode;
+    if state.error.is_some() || key.mods.ctrl || key.mods.alt || key.mods.super_key {
+        return None;
+    }
+    let tab = state.swarm.tab()?;
+    if key.code == KeyCode::Tab {
+        return (state.detail_offset.is_none()).then_some(SwarmKey::Tab);
+    }
+    if tab == Tab::Agents {
+        return None;
+    }
+    Some(match key.code {
+        KeyCode::Char('r') if tab == Tab::Swarm => SwarmKey::Replay,
+        KeyCode::Char(' ') if tab == Tab::Swarm => SwarmKey::NextPiece,
+        KeyCode::Char('[') => SwarmKey::Back,
+        KeyCode::Char(']') => SwarmKey::Forward,
+        KeyCode::Char('o') => SwarmKey::Session,
+        KeyCode::Char('i') => SwarmKey::Inspector,
+        KeyCode::Char(' ') => SwarmKey::Fold,
+        KeyCode::PageUp => SwarmKey::PageUp,
+        KeyCode::PageDown => SwarmKey::PageDown,
+        KeyCode::Home => SwarmKey::Home,
+        KeyCode::End => SwarmKey::End,
+        _ => return None,
+    })
+}
+
+/// The keys that work in the run view now, by the names a hint calls them.
+#[derive(Clone, Copy)]
+struct Keys<'a> {
+    map: &'a KeyMap,
+    state: &'a ProgressState,
+}
+
+impl Keys<'_> {
+    /// The key of the first of these actions that has one.
+    fn of(self, actions: &[Action]) -> Option<String> {
+        let chords = |action: &Action| self.map.chords(*action).first();
+        let chord = actions.iter().find_map(chords)?;
+        Some(chord.short_label())
+    }
+
+    /// The fixed key that does this, unless the person bound it to something else.
+    fn fixed(self, does: &SwarmKey) -> Option<&'static str> {
+        use crate::keys::{Key, KeyCode, KeyKind, Mods};
+        let fixed = [
+            (KeyCode::Tab, "Tab"),
+            (KeyCode::Char(' '), "Space"),
+            (KeyCode::Char('r'), "r"),
+            (KeyCode::Char('['), "["),
+            (KeyCode::Char(']'), "]"),
+            (KeyCode::Char('o'), "o"),
+            (KeyCode::Char('i'), "i"),
+        ];
+        let key = |code| Key {
+            code,
+            mods: Mods::default(),
+            kind: KeyKind::Press,
+        };
+        let mut fixed = fixed.into_iter();
+        let is_it = |code| swarm_key(self.map, key(code), self.state).as_ref() == Some(does);
+        Some(fixed.find(|(code, _)| is_it(*code))?.1)
+    }
+}
+
 /// One run in the run list, before it is cleaned for the screen.
 pub fn picker_row(row: &talaria_workflow::runner::RunSummary) -> String {
     format!(
@@ -1529,7 +1671,7 @@ pub fn picker_row(row: &talaria_workflow::runner::RunSummary) -> String {
 }
 
 pub(crate) fn workflow_block<'a>(
-    title: &'static str,
+    title: impl Into<Line<'a>>,
     theme: &WorkflowTheme,
     styles: Option<&'a crate::theme::surfaces::ViewStyles>,
 ) -> Block<'a> {

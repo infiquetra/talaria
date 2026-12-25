@@ -2888,6 +2888,21 @@ impl KeyChord {
         parts.join("+")
     }
 
+    /// Display text for a row of keys that is short of room: a letter as it is typed and an arrow
+    /// as an arrow, such as `X` for `Shift+X`.
+    #[must_use]
+    pub fn short_label(&self) -> String {
+        let is_plain = !(self.ctrl || self.alt || self.super_key);
+        match self.to_key().code {
+            KeyCode::Char(c) if is_plain && c != ' ' && self.shift == c.is_uppercase() => c.into(),
+            KeyCode::Up if is_plain && !self.shift => "↑".into(),
+            KeyCode::Down if is_plain && !self.shift => "↓".into(),
+            KeyCode::Left if is_plain && !self.shift => "←".into(),
+            KeyCode::Right if is_plain && !self.shift => "→".into(),
+            _ => self.label(),
+        }
+    }
+
     /// True when a settings chooser takes this chord as an action instead of typing it into its
     /// filter: any key but a character, or a character with Ctrl or Alt held. `route_settings`
     /// applies the same test to a pressed key.

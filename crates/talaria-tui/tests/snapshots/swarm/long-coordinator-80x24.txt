@@ -1,0 +1,24 @@
+┌ Swarm run · approvals-twice ─────────────────────────────────────────────────┐
+│✓ Finished · 4m40s  3/3 done                                       344.8k/2.0M│
+│[Swarm] Map  Agents                                    Round ◂ 0 1 2 3 [End] ▸│
+│All three pieces are in and agree; I verified the cited lines myself. No riva…│
+│┌─ Coordinator ──────────────────────────────────────────────────────────────┐│
+││ ✓ done                                   o opens the coordinator’s session ││
+││ What it said last                                                          ││
+││ All three pieces are in and agree; I verified the cited lines myself. No   ││
+││ rival path survives, so I synthesize criteria 1-3 and close q1/q2.         ││
+││                                                                            ││
+││ Questions                                                                  ││
+││ ✓ q1  What is the exact event order, with file:line evidence, by which     ││
+││       two approval.pending requests for the same session go out ~1ms       ││
+││       apart despite approvals_gap=2s?                                      ││
+││ ✓ q2  Does the duplicate materialize via Schedule flying/again/finish      ││
+││       (schedule.rs:87,144) or via a deferred trigger after the             ││
+││       intermediate flight already finished, and is any other bypass (e.g.  ││
+││       reconnect preserving started/flying) also viable?                    ││
+││                                                                            ││
+│└──────────────────────────────────────────────────────────────── 1–13 of 44 ┘│
+│                                                                              │
+│↑↓ Scroll · ←→ Piece · [ Back a round · o Session                             │
+│v Result · Space Goal · r Replay · Tab Map · Esc Back                         │
+└──────────────────────────────────────────────────────────────────────────────┘

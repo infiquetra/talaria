@@ -1,0 +1,419 @@
+//! Everything the board and the journal know about one card, on a page. What counts most comes
+//! first: the answer, a result, or what the coordinator said last. The inspector shows its start,
+//! so whoever opens the page to read on finds it there.
+use super::{
+    super::{Keys, workflow_block},
+    Paint,
+    facts::{Facts, money, partial_cache, spend_line},
+    put,
+    sections::{self, Text, holds, inside, job, outcome, said, said_last},
+};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    text::{Line, Span},
+    widgets::Widget,
+};
+use talaria_workflow::{
+    progress::{
+        format_tokens,
+        swarm::Piece,
+        swarm_view::{Focus, SwarmKey, pages},
+    },
+    swarm::{SESSIONS, board::Post, state::PieceOutcome},
+};
+use unicode_width::UnicodeWidthStr;
+
+/// Two columns need this many cells inside the page.
+const TWO_COLUMNS: u16 = 100;
+/// Between two columns: a space, the line and a space.
+const DIVIDER: u16 = 3;
+
+/// The card before or after the one in focus. The last is followed by the first.
+pub(super) fn next(facts: &Facts<'_>, forward: bool) -> Focus {
+    let mut order = pages(facts.board);
+    let at = order
+        .iter()
+        .position(|focus| *focus == facts.state.swarm.focus)
+        .unwrap_or(0);
+    let step = if forward { 1 } else { order.len() - 1 };
+    let next = (at + step) % order.len();
+    order.swap_remove(next)
+}
+
+/// The columns of a page, one or two, and how wide each is. The second one has the facts, and
+/// where what counts most fills the first one, all that follows it.
+fn columns<'a>(body: Rect, facts: &Facts<'_>, paint: Paint<'a>) -> Vec<Text<'a>> {
+    let is_wide = body.width >= TWO_COLUMNS;
+    let (left, right) = if is_wide {
+        let left = (body.width - DIVIDER) / 2;
+        (left, body.width - DIVIDER - left)
+    } else {
+        (body.width, body.width)
+    };
+    let focus = &facts.state.swarm.focus;
+    let piece = match focus {
+        Focus::Piece(id) => facts.board.piece(id),
+        _ => None,
+    };
+    let mut first = Text::new(left, paint);
+    if !is_wide {
+        holds(facts, &mut first);
+    }
+    match (focus, piece) {
+        (Focus::Goal, _) => outcome(facts, &mut first),
+        (Focus::Coordinator, _) => said_last(facts, &mut first),
+        (_, Some(piece)) if piece.report.is_some() => result(facts, piece, &mut first),
+        _ => {}
+    }
+    let mut side = Text::new(right, paint);
+    if is_wide {
+        holds(facts, &mut side);
+    }
+    match (focus, piece) {
+        (Focus::Goal, _) => limits(facts, &mut side),
+        (Focus::Coordinator, _) => {
+            job(&mut side);
+            route(facts, &mut side);
+        }
+        (_, Some(_)) => work(facts, &mut side),
+        _ => {}
+    }
+    let is_full = is_wide && first.rows.len() > usize::from(body.height);
+    let mut rest = Text::new(if is_full { right } else { left }, paint);
+    match (focus, piece) {
+        (Focus::Goal, _) => {
+            rest.section("Goal");
+            sections::goal(facts, &mut rest);
+        }
+        (Focus::Coordinator, _) => {
+            questions(facts, &mut rest);
+            earlier_rounds(facts, &mut rest);
+        }
+        (_, Some(piece)) => assignment(facts, piece, &mut rest),
+        _ => {}
+    }
+    if is_full {
+        rest.then(side);
+        return vec![first, rest];
+    }
+    first.then(rest);
+    if is_wide {
+        return vec![first, side];
+    }
+    first.then(side);
+    vec![first]
+}
+
+/// How the card stands and which one it is. This stays when the page scrolls.
+fn head(inner: Rect, facts: &Facts<'_>, paint: Paint<'_>) -> Vec<Line<'static>> {
+    let focus = &facts.state.swarm.focus;
+    let row = facts.row(focus);
+    let mut state = Span::styled(row.line(), paint.tone(row.tone));
+    let Focus::Piece(id) = focus else {
+        return vec![Line::from(state)];
+    };
+    let mut text = Text::new(inner.width, paint);
+    let mut lead = " ".repeat(state.width() + 2);
+    // An id that has no room beside the state has more of it below.
+    let is_beside = lead.len() + "piece ".len() + id.width() <= inner.width.into();
+    if !is_beside {
+        text.rows.push(Line::from(state.clone()));
+        lead.clear();
+    }
+    if let Some(piece) = facts.board.piece(id) {
+        let about = format!("piece {id} · {} · round {}", piece.worker, piece.round);
+        text.parts(&lead, &about, paint.theme.muted);
+    }
+    if is_beside && let Some(first) = text.rows.first_mut() {
+        state.content.to_mut().push_str("  ");
+        first.spans[0] = state;
+    }
+    text.rows
+}
+
+/// The rows below the head.
+fn scrolled(inner: Rect, head: &[Line<'_>]) -> Rect {
+    let top = inner.height.min(head.len() as u16);
+    Rect::new(inner.x, inner.y + top, inner.width, inner.height - top)
+}
+
+fn length(columns: &[Text<'_>]) -> usize {
+    columns.iter().map(|c| c.rows.len()).max().unwrap_or(0)
+}
+
+/// The first row of the page's last screen.
+pub(super) fn last_line(area: Rect, facts: &Facts<'_>) -> usize {
+    let inner = inside(area);
+    let theme = super::WorkflowTheme::default();
+    let paint = Paint {
+        theme: &theme,
+        styles: None,
+        wrapped: &facts.state.swarm.wrapped,
+    };
+    let body = scrolled(inner, &head(inner, facts, paint));
+    length(&columns(body, facts, paint)).saturating_sub(body.height.into())
+}
+
+/// Draw the page from its row `first`, and tell whether there is more than fits.
+pub(super) fn draw(
+    area: Rect,
+    facts: &Facts<'_>,
+    first: usize,
+    keys: Keys<'_>,
+    paint: Paint<'_>,
+    buf: &mut Buffer,
+) -> bool {
+    if area.width < 5 || area.height < 3 {
+        return false;
+    }
+    let focus = &facts.state.swarm.focus;
+    let title = super::clean(facts.title(focus), area.width - 4);
+    let title = Line::styled(format!(" {title} "), paint.heading());
+    let inner = inside(area);
+    let head = head(inner, facts, paint);
+    let body = scrolled(inner, &head);
+    let columns = columns(body, facts, paint);
+    let (rows, room) = (length(&columns), usize::from(body.height));
+    let first = first.min(rows.saturating_sub(room));
+    let mut block = workflow_block("", paint.theme, paint.styles)
+        .border_style(paint.theme.muted)
+        .title(title);
+    if rows > room {
+        let shown = format!(" {}–{} of {rows} ", first + 1, first + room);
+        block = block.title_bottom(Line::styled(shown, paint.theme.muted).right_aligned());
+    }
+    block.render(area, buf);
+
+    for (y, row) in (inner.y..inner.bottom()).zip(&head) {
+        buf.set_line(inner.x, y, row, inner.width);
+    }
+    let owner = match focus {
+        Focus::Piece(id) => facts.board.piece(id).map(|piece| piece.worker.as_str()),
+        _ => None,
+    };
+    let owner = owner.unwrap_or("the coordinator");
+    let end = inner.x + head.first().map_or(0, |row| row.width() as u16);
+    if facts.has_session(focus)
+        && let Some(key) = keys.fixed(&SwarmKey::Session)
+    {
+        let hint = super::clean(&format!("{key} opens {owner}’s session"), inner.width);
+        let width = hint.width() as u16;
+        if end + 2 + width <= inner.right() {
+            let area = Rect::new(inner.right() - width, inner.y, width, 1);
+            put(area, 0, &hint, paint.theme.muted, buf);
+        }
+    }
+    let mut x = body.x;
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 {
+            for y in body.y..body.bottom() {
+                buf[(x + 1, y)]
+                    .set_symbol(paint.symbol("│"))
+                    .set_style(paint.theme.muted);
+            }
+            x += DIVIDER;
+        }
+        for (y, row) in (body.y..body.bottom()).zip(column.rows.iter().skip(first)) {
+            buf.set_line(x, y, row, column.width);
+        }
+        x += column.width;
+    }
+    rows > room
+}
+
+fn questions(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let Some(round) = facts.board.rounds.last() else {
+        return;
+    };
+    if round.questions.is_empty() {
+        return;
+    }
+    text.section("Questions");
+    for question in &round.questions {
+        let (mark, style) = if question.open {
+            ('?', text.paint.theme.normal)
+        } else {
+            ('✓', text.paint.theme.muted)
+        };
+        // The plans call it by its id.
+        let lead = format!("{mark} {}  ", question.id);
+        text.hang(&lead, &question.text, style);
+    }
+}
+
+fn limits(facts: &Facts<'_>, text: &mut Text<'_>) {
+    questions(facts, text);
+    text.section("Limits");
+    let run = &facts.state.progress.run;
+    if let Some(charter) = &facts.board.charter {
+        text.field("At once", &format!("{} agents", charter.at_once));
+    }
+    text.field("Turns", &format!("{} of {SESSIONS}", facts.turns()));
+    let spend = &facts.spend;
+    let mut tokens = super::tokens(spend);
+    if let Some(budget) = run.token_budget {
+        tokens.push_str(&format!(" of {}", format_tokens(budget)));
+    }
+    tokens.push_str(partial_cache(spend));
+    text.field("Tokens", &tokens);
+    let cost = money(spend, run.money_budget);
+    text.field("Cost", cost.strip_prefix("cost ").unwrap_or(&cost));
+}
+
+fn earlier_rounds(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let rounds = facts.board.rounds.iter().enumerate();
+    let earlier = rounds.rev().skip(1);
+    if earlier.len() > 0 {
+        text.section("Earlier rounds");
+    }
+    for (index, round) in earlier {
+        let number = index + 1;
+        let mut head = format!("Round {number}");
+        if let Some(time) = facts.time(round.call.as_deref()) {
+            head.push_str(&format!(" · {time}"));
+        }
+        let added = facts.board.pieces.iter().filter(|p| p.round == number);
+        match added.count() {
+            0 => {}
+            1 => head.push_str(" · added 1 piece"),
+            count => head.push_str(&format!(" · added {count} pieces")),
+        }
+        text.quiet(&head);
+        said(round, "  ", text);
+    }
+}
+
+/// What a card runs on and what it used.
+fn route(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let focus = &facts.state.swarm.focus;
+    text.section("Model and effort");
+    let Some(agent) = facts.agent(focus) else {
+        text.quiet(if facts.is_idle() {
+            "It never started."
+        } else {
+            "Known when it starts."
+        });
+        return;
+    };
+    let model = agent.model.as_deref().unwrap_or("unknown model");
+    match &agent.provider {
+        Some(provider) => text.plain(&format!("{model} on {provider}")),
+        None => text.plain(model),
+    }
+    if let Some(effort) = agent.effort.as_deref().filter(|e| !e.is_empty()) {
+        text.plain(&format!("{effort} effort"));
+    }
+    text.section("Spend");
+    let spend = facts.spend_of(focus);
+    text.plain(&spend_line(&spend));
+}
+
+/// What a piece gave, or that it gave nothing.
+fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
+    text.section("Result");
+    match &piece.report {
+        Some(report) => {
+            let style = match report.outcome {
+                PieceOutcome::Failed => text.paint.theme.warning,
+                _ => text.paint.theme.normal,
+            };
+            text.say(&report.summary, style);
+        }
+        None => text.quiet(not_written(facts)),
+    }
+    let others = facts.board.pieces.iter();
+    for user in others.filter(|other| other.needs.contains(&piece.id)) {
+        text.quiet(&format!("Used by {}, {}", user.worker, user.title));
+    }
+    let Some(report) = &piece.report else {
+        return;
+    };
+    if !report.not_done.is_empty() {
+        text.section("Not done");
+        for item in &report.not_done {
+            text.hang("· ", item, text.paint.theme.warning);
+        }
+    }
+    if let Some(branch) = &report.saved_branch {
+        text.section("Saved branch");
+        text.plain(branch);
+    }
+}
+
+fn not_written(facts: &Facts<'_>) -> &'static str {
+    if facts.is_idle() {
+        "It was never written."
+    } else {
+        "Not written yet."
+    }
+}
+
+fn assignment(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
+    text.section("Assignment");
+    text.plain(&piece.brief);
+    text.section("Done when");
+    text.plain(&piece.done_when);
+
+    text.section(&format!("Why it was added in round {}", piece.round));
+    text.plain(&piece.why);
+    let round = facts.board.rounds.get(piece.round.wrapping_sub(1));
+    let time = round.and_then(|round| facts.time(round.call.as_deref()));
+    if let Some(time) = time {
+        text.quiet(&format!("Added by the coordinator {time} into the run."));
+    }
+
+    text.section("What it starts from");
+    let asked = facts.board.rounds.last().and_then(|round| {
+        let mut questions = round.questions.iter();
+        questions.find(|question| question.id == piece.from)
+    });
+    if let Some(question) = asked {
+        text.quiet(&format!("For the question “{}”", question.text));
+    }
+    let came_from = facts.board.piece(&piece.from);
+    if let Some(from) = came_from.filter(|from| !piece.needs.contains(&from.id)) {
+        text.quiet(&format!("Follows {}, {}", from.worker, from.title));
+    }
+    for needed in piece.needs.iter().filter_map(|id| facts.board.piece(id)) {
+        text.quiet(&format!("From {}, {}", needed.worker, needed.title));
+        match &needed.report {
+            Some(report) => text.plain(&report.summary),
+            None => text.quiet(not_written(facts)),
+        }
+    }
+    if asked.is_none() && came_from.is_none() && piece.needs.is_empty() {
+        text.quiet("The goal.");
+    }
+    if piece.report.is_none() {
+        result(facts, piece, text);
+    }
+}
+
+fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
+    route(facts, text);
+    text.section("What happened");
+    let mut posts: Vec<_> = facts.state.swarm.posts().collect();
+    posts.reverse();
+    for line in posts {
+        let what = match &line.post {
+            Post::Piece { .. } => "added".to_owned(),
+            Post::Started { attempt: 1, .. } => "started".to_owned(),
+            Post::Started { attempt, .. } => format!("started, try {attempt}"),
+            Post::Result { outcome, .. } => match outcome {
+                PieceOutcome::Completed => "result".to_owned(),
+                PieceOutcome::CutShort => "result, cut short".to_owned(),
+                PieceOutcome::Failed => "failed".to_owned(),
+                PieceOutcome::Skipped => "skipped".to_owned(),
+            },
+            _ => continue,
+        };
+        let time = facts.time(line.after.as_deref()).unwrap_or_default();
+        // The runner only passes things on.
+        let by = match line.by.as_str() {
+            "runner" => what,
+            by => format!("{what} · {by}"),
+        };
+        text.hang(&format!("{time:<7} "), &by, text.paint.theme.normal);
+    }
+}

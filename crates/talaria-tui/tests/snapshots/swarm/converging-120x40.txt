@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ shutdown-hang                   │ Pieces  11/11 done                      │ Tokens  1.3M of 2.0M                     │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━━━━━━━━━━━━━━━━━━━──────────────   │
+│ Took 1h 12m                     │ 1 cut short · nothing left to do        │ $1.08 of $5.00 · 11 unpriced             │
+│ Swarm [Map] Agents                                                      Round ◂ Start 1 2 3 4 5 6 7 8 9 10 11 [End] ▸│
+│Coordinator  Done. The cause is named, and it can be forced in all three places.                                      │
+│┌ Branch map ────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││   Round 6                   Round 7                   Round 9              │ │ Put the findings together           ││
+││ ┌─ Force the lost w… ┐                                                     │ │ ✓ done · round 9                    ││
+││ ┤ ✓ done             ├────────────────────────────┐                        │ │ piece proof                         ││
+││ └─ @plover · medium ─┘                            │                        │ │                                     ││
+││                                                   │                        │ │ Agent     @heron                    ││
+││ ┌─ Look for the sam… ┐    ┌─ Check the retry … ┐  │ ┏━ > Put the findin… ┓ │ │ Model     minimax-m3.1-flash        ││
+││ ┤ ✓ done             ├─┬──┤ ✓ done             ├──┼─┨ ✓ done             ┃ │ │ Provider  ollama-cloud              ││
+││ └─ @kestrel · medium ┘ │  └─ @dunlin · medium ─┘  │ ┗━ @heron · medium ━━┛ │ │ Effort    medium                    ││
+││                        │                          │                        │ │ Spend     58.0k tokens              ││
+││                        │  ┌─ Check the log wr… ┐  │                        │ │           cost unknown              ││
+││                        └──┤ ✓ done             ├──┘                        │ │                                     ││
+││                           └─ @kestrel · medium ┘                           │ │ Result                              ││
+││                                                                            │ │ The queue, the retry timer and the  ││
+││                                                                            │ │ log writer each check and then      ││
+││                                                                            │ │ sleep without one lock.             ││
+││                                                                            │ │ out/force-order.sh hangs all three. ││
+││                                                                            │ │                                     ││
+││                                                                            │ │ Why it was added                    ││
+││                                                                            │ │ Three pieces each prove a part.     ││
+││                                                                            │ │ Together they have to tell one      ││
+││                                                                            │ │ story.                              ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││← earlier                                                                   │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│v Result · i Hide inspector · Tab Agents · Esc Close                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

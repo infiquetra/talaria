@@ -12,7 +12,6 @@ pub(super) fn plan_graph(plan: &HivecodePlan, page: usize) -> PlanGraph {
         state: format!("{} assignments", plan.nodes.len()),
         foot: String::new(),
         parents: Vec::new(),
-        is_new: false,
     };
     let assignments = plan.nodes.iter().map(|node| Piece {
         key: Some(node.id.clone()),
@@ -20,7 +19,6 @@ pub(super) fn plan_graph(plan: &HivecodePlan, page: usize) -> PlanGraph {
         state: node.title.clone(),
         foot: String::new(),
         parents: node.depends_on.iter().cloned().map(Some).collect(),
-        is_new: false,
     });
     PlanGraph::new(root, assignments, page)
 }

@@ -1,0 +1,20 @@
+┌ Swarm run · shutdown-hang ───────────────────────────────┐
+│✓ Finished · 1h 12m  11/11 done · 1 cut short    1.3M/2.0M│
+│ Swarm [Map] Agents  Round ◂ … 3 4 5 6 7 8 9 10 11 [End] ▸│
+│Done. The cause is named, and it can be forced in all thr…│
+│┌─ Goal ─────────────────────────────────────────────────┐│
+││ ✓ answered                                             ││
+││ Answer                                                 ││
+││ The queue checks its count and then goes to sleep. An  ││
+││ item that finishes between the two wakes nobody, so    ││
+││ shutdown waits until the 90 second limit.              ││
+││ src/queue/drain.rs, src/net/retry.rs and               ││
+││ src/net/log.rs all have it. out/force-order.sh hangs   ││
+││ each of them every time.                               ││
+││                                                        ││
+││ Goal                                                   ││
+│└───────────────────────────────────────────── 1–9 of 26 ┘│
+│                                                          │
+│↑↓ Scroll · ←→ Piece · [ Back a round                     │
+│v Result · Tab Agents · Esc Back                          │
+└──────────────────────────────────────────────────────────┘

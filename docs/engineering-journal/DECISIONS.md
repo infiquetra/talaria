@@ -4,6 +4,46 @@
 
 ## 2026-12-25
 
+### A swarm opens on a honeycomb of its members
+
+**Decision.** The first tab of a run with a swarm is a honeycomb with the coordinator and the goal in the middle and a
+cell for each member, in the order of their first pieces. The map of the pieces is the second tab. Seats, sizes, edges,
+arrow keys and clicks are pure and live in [`comb.rs`](../../crates/talaria-core/src/comb.rs); the drawing is
+[`swarm/comb.rs`](../../crates/talaria-tui/src/workflow_view/swarm/comb.rs). The cells are as large as the panel allows:
+first the fewest rings that hold everyone, then the highest cells, then the widest.
+
+**Rationale.** A map of the pieces has every fact, but it looks like a workflow. A swarm is a group around a goal, and
+its members last longer than their pieces. A fixed seat lets a person find a member again, whatever round is on the
+screen.
+
+**Consequence.** A cell shows one piece of its member. The others are marks in the cell, and Space goes through them.
+When another piece than the one shown needs a person, the cell says so with a mark of its own. Members without room are
+counted on the border, those who need a person apart. A honeycomb that does not fit moves only when the chosen cell
+would leave the panel, so a second click finds the cell of the first. The line that names who needs a person is the last
+thing a small terminal gives up: the keys, the tabs, the time and the counts go before it.
+
+**Rejected.** The map as the first tab: it does not show who is there. A cell for each piece: a worker with four pieces
+would look like four workers. Time in the drawing state: the screen alone knows how far a dot is, so a run at rest draws
+nothing.
+
+**Revisit when.** Swarms have so many members that most cells show only a name, or a piece passes between workers.
+
+### The map of a swarm has a column for each round
+
+**Decision.** The run view reads what a swarm's pieces are from `board.jsonl` and what their agents do from the journal,
+and joins the two by the `call` on the board
+([`progress/swarm.rs`](../../crates/talaria-workflow/src/progress/swarm.rs)). The map puts a piece in the column of the
+round that added it ([`round_map.rs`](../../crates/talaria-core/src/round_map.rs)). Hyper's plan and the view of other
+runs keep their columns by depth. All three are drawn by the same code.
+
+**Rationale.** A piece of round 6 can come straight from the goal. By depth it would land beside the pieces of round 1,
+and each round would move what a person has just found. By round, new pieces only appear on the right.
+
+**Consequence.** A line can pass columns that have nothing to do with it. When the lines to a piece that needs several
+others would run into the line of another piece, or do not all fit, the map shows the others as reference cards.
+
+**Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
+
 ### Live checks can run against stock Hermes with a scripted model
 
 **Decision.** [`tools/hermes-lab`](../../tools/hermes-lab/README.md) starts stock Hermes at a release tag in

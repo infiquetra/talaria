@@ -19,7 +19,6 @@ enum Key {
 
 fn piece(key: Key, title: &str, state: &str, foot: &str, parents: Vec<Key>) -> Piece<Key> {
     Piece {
-        is_new: false,
         key,
         title: title.into(),
         state: state.into(),
@@ -32,10 +31,8 @@ fn piece(key: Key, title: &str, state: &str, foot: &str, parents: Vec<Key>) -> P
 fn rounds() -> WorkMap<Key> {
     use Key::{Goal, Piece as P};
     let goal = piece(Goal, "Goal", "◐ working", "you", vec![]);
-    let mut trace = piece(P(3), "Trace the wait", "◐ working", "heron", vec![P(1)]);
-    let mut join = piece(P(4), "Join both", "○ waiting", "", vec![P(1), P(2)]);
-    trace.is_new = true;
-    join.is_new = true;
+    let trace = piece(P(3), "Trace the wait", "◐ working", "heron", vec![P(1)]);
+    let join = piece(P(4), "Join both", "○ waiting", "", vec![P(1), P(2)]);
     WorkMap::new(
         goal,
         [
@@ -59,13 +56,24 @@ fn draw(work: &WorkMap<Key>, width: u16, height: u16, steps: Option<Steps<'_>>) 
     let area = Rect::new(0, 0, width, height);
     let mut buffer = Buffer::empty(area);
     let mut map = Map::from_work(area, work);
-    if let Some(steps) = steps {
+    let marks: &[&str] = if let Some(steps) = steps {
         map = map.with_steps(steps);
-    }
+        &["round 2", "R2"]
+    } else {
+        &[]
+    };
     map.draw_tree(
         |index, row| {
             let selected = index == work.selected();
-            Card::of(work.piece(row), row, selected, Style::new())
+            let is_new = matches!(work.piece(row).key, Key::Piece(3 | 4)) && !row.is_reference;
+            Card {
+                marks: marks
+                    .iter()
+                    .filter(|_| is_new)
+                    .map(|m| (*m).into())
+                    .collect(),
+                ..Card::of(work.piece(row), row, selected, Style::new())
+            }
         },
         None,
         &theme(),
@@ -87,8 +95,7 @@ fn rounds_name_the_columns_and_mark_the_new_pieces() {
     let headings = ["Start", "Round 1", "Round 2"].map(String::from);
     let steps = Steps {
         headings: &headings,
-        now: 2,
-        mark: &["round 2", "R2"],
+        now: Some(2),
     };
     let work = rounds();
     let wide = draw(&work, 84, 15, Some(steps));
@@ -151,8 +158,7 @@ fn headings_and_marks_fit_every_size() {
     let headings = ["Start", "Round 1", "Round 2"].map(String::from);
     let steps = Steps {
         headings: &headings,
-        now: 1,
-        mark: &["round 2", "R2"],
+        now: Some(1),
     };
     for (width, height) in (20..100).flat_map(|w| (2..16).map(move |h| (w, h))) {
         let shown = rows(&draw(&rounds(), width, height, Some(steps)));
@@ -173,6 +179,26 @@ fn without_steps_the_map_shows_the_path_to_the_focus_and_no_marks() {
 }
 
 /// The plan moves with the cards alone and a run moves with the drawn map.
+#[test]
+fn a_panel_too_low_for_a_card_has_no_loose_lines() {
+    let mut work = rounds();
+    for selected in 0..5 {
+        work.select(selected);
+        for height in 3..7 {
+            let drawn = rows(&draw(&work, 60, height, None));
+            // Inside the border there is the path, and nothing below it.
+            for row in &drawn[2..drawn.len() - 1] {
+                let inside = row.trim_matches('│').trim();
+                assert!(
+                    inside.is_empty() || inside.contains("more branches"),
+                    "{height} high\n{}",
+                    drawn.join("\n")
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn up_and_down_reach_the_same_card_with_and_without_a_drawn_map() {
     for folded in [None, Some(1)] {

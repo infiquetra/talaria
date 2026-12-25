@@ -2,6 +2,33 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A story made up for a test agrees with the view that it tests
+
+**Evidence.** The first swarm with a real model was shown as `○ queued` in every cell while the header counted three
+members as working. The gateway answers each turn with `queued`, also one that it begins at once. The stories of the
+tests said `started`. Their results had two sentences and a real one has 4,000 characters or more, so nobody saw that
+the page began with other text and the result was off the screen.
+`the_cells_and_the_header_agree_on_who_works` and `a_page_starts_with_what_counts_most` in
+`crates/talaria-tui/tests/integration/swarm_long_texts.rs` failed on both before the fix.
+
+**Mechanism.** Whoever writes the view also writes the story, and takes the words and the lengths that the view expects.
+
+**Rule.** Record one real run as soon as there is one, shorten it with its longest texts left long, and keep it as a
+story beside the invented ones. Take the words of a peer from a recording, not from its documentation.
+
+## 2026-12-25 — A key hint that is written by hand can name a key that does something else
+
+**Evidence.** With `workflow_pause = ["r"]` the foot of the swarm view still said `p Pause` and `r Replay`: `p` did
+nothing and `r` paused the run. With `workflow_stop_run = ["o"]` the key shown as `o Session` asked to stop the run.
+`the_keys_at_the_foot_are_the_ones_that_are_bound` in
+`crates/talaria-tui/tests/integration/swarm_view.rs` failed on the first of these before the fix.
+
+**Mechanism.** The hints were fixed text, and only a pressed key was looked up in the key map. The tests pressed the
+default keys, so the two agreed.
+
+**Rule.** Take the name of a key in a hint from the function that decides what a pressed key does, and leave the hint
+out when no key does it. Test it with other bindings than the default ones.
+
 ## 2026-12-25 — What a brief leaves out is paid for again by a member that remembers nothing
 
 **Evidence.** In a swarm's first runs with a real model, the reports had 1,300 to 8,000 characters. The coordinator got

@@ -1,0 +1,24 @@
+┌ Swarm run · crowd ───────────────────────────────────────────────────────────┐
+│◐ Round 1 · 21m00s  21/64 done · 1 needs you · 42 more              14.0k/2.0M│
+│[Swarm] Map  Agents                                            Round ◂ 0 [1] ▸│
+│Everyone takes one part.                                                      │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││          ▁▁▁▁▁▁▁▁          ▁▁▁▁▁▁▁▁           │ │ Check part 1 of the      ││
+││ ▁▁▁▁▁▁▁▁╱○ knot-2╲▁▁▁▁▁▁▁▁╱○ lapwi…╲▁▁▁▁▁▁▁▁  │ │ parser                   ││
+││╱◐ finch…╲▁▁▁▁▁▁▁▁╱◐ heron…╲▁▁▁▁▁▁▁▁╱◐ godwi…╲ │ │ ✓ done · round 1         ││
+││╲▁▁▁▁▁▁▁▁╱ ✓ ibis ╲▁▁▁▁▁▁▁▁╱◐ jackd…╲▁▁▁▁▁▁▁▁╱ │ │ piece p0                 ││
+││╱✓ dipper╲▁▁▁▁▁▁▁▁╱✓ dunlin╲▁▁▁▁▁▁▁▁╱✓ egret ╲ │ │                          ││
+││╲▁▁▁▁▁▁▁▁╱✓ heron ╲▁▁▁▁▁▁▁▁╱✓ plover╲▁▁▁▁▁▁▁▁╱ │ │ Agent     @heron         ││
+││╱✓ bitte…╲▁▁▁▁▁▁▁▁╱  Goal  ╲▁▁▁▁▁▁▁▁╱✓ crane ╲ │ │ Model     minimax-m3.1-f ││
+││╲▁▁▁▁▁▁▁▁╱✓ kestr…╲▁▁▁▁▁▁▁▁╱✓ curlew╲▁▁▁▁▁▁▁▁╱ │ │           lash           ││
+││╱✓ finch ╲▁▁▁▁▁▁▁▁╱✓ avocet╲▁▁▁▁▁▁▁▁╱✓ godwit╲ │ │ Provider  ollama-cloud   ││
+││╲▁▁▁▁▁▁▁▁╱ ● knot ╲▁▁▁▁▁▁▁▁╱◐ lapwi…╲▁▁▁▁▁▁▁▁╱ │ │ Effort    medium         ││
+││╱○ ibis-2╲▁▁▁▁▁▁▁▁╱◐ plove…╲▁▁▁▁▁▁▁▁╱○ jackd…╲ │ │ Spend     1.0k tokens    ││
+││╲▁▁▁▁▁▁▁▁╱○ heron…╲▁▁▁▁▁▁▁▁╱○ plove…╲▁▁▁▁▁▁▁▁╱ │ │           cost unknown   ││
+││╱○ dunli…╲▁▁▁▁▁▁▁▁╱○ curle…╲▁▁▁▁▁▁▁▁╱○ avoce…╲ │ │                          ││
+││╲▁▁▁▁▁▁▁▁╱        ╲▁▁▁▁▁▁▁▁╱        ╲▁▁▁▁▁▁▁▁╱ │ │ … Enter shows all        ││
+│└────────────────────────── 35 more out of view ┘ └──────────────────────────┘│
+│● @knot needs you on “Check part 15 of the parser” · a goes there             │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close          │
+└──────────────────────────────────────────────────────────────────────────────┘

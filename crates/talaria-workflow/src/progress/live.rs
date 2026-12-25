@@ -2,6 +2,7 @@
 use super::{
     AgentState, ControlId, ControlOutcome, ControlRequest, PendingControls, RunProgress, RunState,
     hold_generation,
+    swarm_view::{self, SwarmKey, SwarmView, Tab},
 };
 use crate::{journal::RecordLine, tokens::Reading};
 use hermes_contract::events::Notification;
@@ -97,6 +98,7 @@ pub enum ProgressKey {
     Char(char),
     Backspace,
     Confirm,
+    Swarm(SwarmKey),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GatewayAction {
@@ -157,6 +159,7 @@ pub struct ProgressState {
     pub connected: bool,
     pub detail_offset: Option<usize>,
     pub evidence: Option<EvidenceView>,
+    pub swarm: SwarmView,
     next_evidence: u64,
     pub now_ms: i64,
     pub opened_at_ms: i64,
@@ -247,6 +250,7 @@ impl ProgressState {
             connected: false,
             detail_offset: None,
             evidence: None,
+            swarm: SwarmView::default(),
             next_evidence: 0,
             now_ms: 0,
             opened_at_ms: 0,
@@ -306,6 +310,11 @@ impl ProgressState {
         agent.state.needs_you()
             || agent.guardrail_halt.is_some()
             || matches!(agent.state, AgentState::Failed | AgentState::Ended)
+    }
+    /// The question is whether to stop the run.
+    pub fn asks_to_stop_run(&self) -> bool {
+        let question = self.confirmation.as_ref();
+        question.is_some_and(|(question, _)| matches!(question, Confirmation::StopRun))
     }
     pub fn confirmation_text(&self) -> Option<&str> {
         self.confirmation.as_ref().map(|(c, _)| match c {
@@ -490,7 +499,12 @@ impl ProgressState {
             }
         }
     }
-    fn select_node(&mut self, node: NodeKey) {
+    /// Come back to `node` from the session it opened.
+    pub fn restore_selection(&mut self, node: NodeKey) {
+        self.selection = node;
+        swarm_view::follow_selection(self);
+    }
+    pub(super) fn select_node(&mut self, node: NodeKey) {
         if self.selection != node {
             let previous = std::mem::replace(&mut self.selection, node);
             let previous_agent = match &previous {
@@ -502,6 +516,35 @@ impl ProgressState {
             }
             self.revision += 1;
         }
+    }
+
+    /// Open the session of the selected agent.
+    pub(super) fn open_selected(&mut self) -> Vec<ProgressEffect> {
+        if !self.connected {
+            self.refuse("gateway disconnected — showing the journal");
+            return vec![];
+        }
+        if let Some(key) = self.selected_agent_key() {
+            if let Some(a) = self.progress.agent(key) {
+                let session = match &self.selection {
+                    NodeKey::Subagent { id, .. } => {
+                        a.subagents.get(id).and_then(|r| r.child_session_id.clone())
+                    }
+                    _ => a.stored_session_id.clone().or_else(|| a.session_id.clone()),
+                };
+                if let Some(session_id) = session {
+                    return vec![ProgressEffect::OpenSession { session_id }];
+                }
+                if matches!(self.selection, NodeKey::Subagent { .. }) {
+                    self.refuse("child session unavailable — showing its tail on the parent");
+                } else {
+                    self.refuse("no session bound yet");
+                }
+            }
+        } else {
+            self.refuse("select an agent first");
+        }
+        vec![]
     }
 
     fn next_attention(&mut self) {
@@ -537,6 +580,11 @@ impl ProgressState {
             self.filter = Filter::All;
             self.revision += 1;
         }
+        self.reveal(node);
+    }
+
+    /// Select `node`, with every branch open that it is in.
+    fn reveal(&mut self, node: NodeKey) {
         let mut parent = self.parent(&node);
         loop {
             if self.collapsed.remove(&parent) {
@@ -549,6 +597,16 @@ impl ProgressState {
         }
         self.select_node(node);
     }
+
+    /// Select an agent in the list, whatever is folded or filtered away there.
+    pub(super) fn show_agent(&mut self, key: String) {
+        let agent = self.progress.agent(&key);
+        if !agent.is_some_and(|agent| self.matches(agent)) {
+            self.filter = Filter::All;
+        }
+        self.reveal(NodeKey::Agent(key));
+        self.revision += 1;
+    }
     fn write(&mut self, request: ControlRequest) -> ProgressEffect {
         self.next_control += 1;
         let id = ControlId(self.next_control);
@@ -556,7 +614,7 @@ impl ProgressState {
             .insert(id, (request.clone(), self.now_ms));
         ProgressEffect::WriteControl(id, request)
     }
-    fn refuse(&mut self, text: impl Into<String>) {
+    pub(super) fn refuse(&mut self, text: impl Into<String>) {
         self.footer = Some(text.into());
         self.footer_at_ms = self.now_ms;
         self.revision += 1;
@@ -570,6 +628,8 @@ pub enum ProgressInput {
         result: Result<Vec<String>, String>,
     },
     Journal(Vec<RecordLine>),
+    /// The board's next lines and where the ones after them begin, or why it cannot be read.
+    Board(Result<(Vec<crate::swarm::board::Line>, u64), String>),
     Gateway {
         session_id: String,
         event: Notification,
@@ -974,6 +1034,32 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                 state.revision += 1;
             }
         }
+        ProgressInput::Board(Ok((lines, offset))) => {
+            state.swarm.offset = offset;
+            if !lines.is_empty() {
+                let is_first = state.swarm.tab().is_none();
+                state.swarm.add(lines, state.now_ms);
+                // Someone who is typing or reading about an agent is not taken away from it.
+                if is_first
+                    && state.swarm.tab().is_some()
+                    && (state.steer_input.is_some()
+                        || state.confirmation.is_some()
+                        || state.detail_offset.is_some())
+                {
+                    state.swarm.stay_with_the_agents();
+                }
+                state.revision += 1;
+            }
+            if state.swarm.problem.take().is_some() {
+                state.revision += 1;
+            }
+        }
+        ProgressInput::Board(Err(problem)) => {
+            if state.swarm.problem.as_ref() != Some(&problem) {
+                state.swarm.problem = Some(problem);
+                state.revision += 1;
+            }
+        }
         ProgressInput::Connected(connected) => {
             if state.connected != connected {
                 state.connected = connected;
@@ -1000,6 +1086,7 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
             state.closed = false;
             // A reopened view starts unfolded and quiet; only the selection is kept.
             state.collapsed.clear();
+            state.swarm.reopen();
             state.detail_offset = None;
             state.footer = None;
             state.confirmation = None;
@@ -1115,6 +1202,9 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                 state.revision += 1;
             }
             state.now_ms = now_ms;
+            if state.swarm.go_on(now_ms) {
+                state.revision += 1;
+            }
             effects.extend(tick(state));
         }
         ProgressInput::Tick => effects.extend(tick(state)),
@@ -1622,6 +1712,19 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
         }
         return vec![];
     }
+    match s.swarm.tab() {
+        Some(Tab::Swarm | Tab::Map) => {
+            if let Some(effects) = swarm_view::key_input(s, &key) {
+                return effects;
+            }
+        }
+        Some(Tab::Agents) => {
+            if let ProgressKey::Swarm(key @ (SwarmKey::Tab | SwarmKey::Show(_))) = &key {
+                swarm_view::show_tab(s, key);
+            }
+        }
+        None => {}
+    }
     match key {
         ProgressKey::ViewResult | ProgressKey::ViewReport(_) => {
             let agent = match key {
@@ -1728,32 +1831,7 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
                 s.revision += 1;
             }
         }
-        ProgressKey::OpenAgent | ProgressKey::Enter => {
-            if !s.connected {
-                s.refuse("gateway disconnected — showing the journal");
-                return vec![];
-            }
-            if let Some(key) = s.selected_agent_key() {
-                if let Some(a) = s.progress.agent(key) {
-                    let session = match &s.selection {
-                        NodeKey::Subagent { id, .. } => {
-                            a.subagents.get(id).and_then(|r| r.child_session_id.clone())
-                        }
-                        _ => a.stored_session_id.clone().or_else(|| a.session_id.clone()),
-                    };
-                    if let Some(session_id) = session {
-                        return vec![ProgressEffect::OpenSession { session_id }];
-                    }
-                    if matches!(s.selection, NodeKey::Subagent { .. }) {
-                        s.refuse("child session unavailable — showing its tail on the parent");
-                    } else {
-                        s.refuse("no session bound yet");
-                    }
-                }
-            } else {
-                s.refuse("select an agent first");
-            }
-        }
+        ProgressKey::OpenAgent | ProgressKey::Enter => return s.open_selected(),
         ProgressKey::Steer | ProgressKey::StopAgent | ProgressKey::RestartAgent => {
             let Some(agent) = s.selected_agent_key().map(str::to_owned) else {
                 s.refuse("select an agent first");

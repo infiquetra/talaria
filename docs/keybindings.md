@@ -54,6 +54,23 @@ PageDown, opens the sheet and leaves closing it to Esc.
 | Workflow close | Esc | Close this view. | `workflow_close` |
 | Workflow confirm | Y | Confirm the pending action. | `workflow_confirm` |
 
+## Workflow swarm
+
+A run with a [swarm](workflows/swarms.md#watch-it) opens on a honeycomb of its members, with a map of its pieces behind
+it. The keys above work there too, except that steer, stop agent, restart and filter belong to the list of agents. The
+keys below are fixed. A key that you bind to a workflow action above keeps that meaning.
+
+| Key | What it does |
+|---|---|
+| Tab | Go to the next of Swarm, Map and Agents. |
+| [, ] | Look at the round before, or the one after. |
+| Home, End | Go to the start, or to the newest pieces. On a page: to its top or its end. |
+| Page Up, Page Down | Scroll a page ten rows. |
+| Space | On the honeycomb: go to the next piece of the selected member. On the map: fold or unfold what came from the selected card. |
+| R | On the honeycomb: replay the rounds from the start. Any key stops it. Not when you have bound R to something else than restart. |
+| O | Open the session of the selected agent. |
+| I | Hide or show the inspector. |
+
 ## Workflow results screen
 
 L in the run view, or on a run in the run list that `/workflows` opens, shows that run's
