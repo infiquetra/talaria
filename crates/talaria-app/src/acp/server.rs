@@ -2091,7 +2091,8 @@ impl Bridge {
             .push_back((session_id.to_owned(), prompt_id.to_owned()));
     }
 
-    /// Ask what was already waiting for an answer when the session was opened.
+    /// Ask what the snapshot says is waiting for an answer and was not asked here: when the
+    /// session was opened, and after events were lost.
     ///
     /// None of it is this editor's to end: it stays open when nobody answers here, until Hermes
     /// ends it by its own time limit.
@@ -2778,6 +2779,8 @@ impl Bridge {
                             );
                             self.connection.link.resync(&session_id, cursor);
                         }
+                        // The events that asked for an answer may be among those lost.
+                        self.ask_waiting(&session_id).await?;
                         self.drive_turn(&session_id).await
                     }
                     Err(error) => {

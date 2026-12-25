@@ -3280,6 +3280,63 @@ fn allowing_a_card_with_several_jobs_names_them_to_hermes() {
     }
 }
 
+/// Events were lost, and with them the request for an approval. Only the new snapshot holds it.
+#[test]
+fn an_approval_that_is_only_in_the_snapshot_after_lost_events_is_asked_once() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    rig.approval("asked-before", 60.0);
+    let before = editor.server_request("session/request_permission");
+    let approval = |id: &str| {
+        json!({
+            "kind": "approval", "prompt_id": id, "execution_generation": 1,
+            "command": "ls -a", "description": "List the fixture folder",
+            "choices": ["once", "deny"], "timeout_s": 60,
+        })
+    };
+    let lose_events = |latest: u64, waiting: &[&str]| {
+        rig.gateway.push_method_result(
+            "session.resume",
+            snapshot_with_waiting(waiting.iter().map(|id| approval(id)).collect()),
+        );
+        rig.gateway.block_on(rig.gateway.send_event(
+            "session.replay_gap",
+            json!({"latest_seq": latest, "replay_epoch": "epoch-lost"}),
+        ));
+    };
+    lose_events(50, &["asked-before", "lost"]);
+    let asked = editor.server_request("session/request_permission");
+    assert_eq!(asked["params"]["sessionId"], session);
+    let call = &asked["params"]["toolCall"];
+    assert_eq!(call["toolCallId"], "lost");
+    assert_eq!(call["title"], "List the fixture folder");
+    assert_eq!(call["rawInput"]["command"], "ls -a");
+
+    // Events are lost once more while both are open: neither is asked again.
+    lose_events(90, &["asked-before", "lost"]);
+    let _ = rig.seen("session.resume", 1);
+    select_permission(&mut editor, &asked, "allow_once");
+    rig.assert_decision(0, "lost", "once");
+    select_permission(&mut editor, &before, "allow_once");
+    rig.assert_decision(1, "asked-before", "once");
+
+    // A snapshot from before the answers arrived holds them still. Only the new one is asked.
+    lose_events(130, &["asked-before", "lost", "new"]);
+    let _ = editor.until("the new approval", |frame| {
+        frame["params"]["toolCall"]["toolCallId"] == "new"
+    });
+    let asked: Vec<_> = editor
+        .frames
+        .iter()
+        .filter(|frame| frame["method"] == "session/request_permission")
+        .map(|frame| &frame["params"]["toolCall"]["toolCallId"])
+        .collect();
+    assert_eq!(asked, ["asked-before", "lost", "new"]);
+    editor.disconnect();
+}
+
 #[test]
 fn closing_the_editor_leaves_open_what_waited_before_it_came() {
     let rig = Rig::new();
