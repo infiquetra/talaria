@@ -164,6 +164,9 @@ Set aside:
 
 An interrupted search goes on like any join, and repeats at most the check that was running.
 
+An approved Hyper plan checks once and never looks by itself. The end of its run
+[names the command](hyper.md#when-the-check-fails) that goes on from there.
+
 ## Which runs
 
 Only a finished run gets a plan: one that completed, failed, ran out of budget or was stopped.

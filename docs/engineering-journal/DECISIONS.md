@@ -99,8 +99,13 @@ stop ends it.
 
 **Costs.** Older versions refuse a plan with a `check`, and cannot read a journal with the new `work_join` event.
 
-**Revisit when.** A failed check should find the work that breaks it. The place is marked in
-`runner/joined_work.rs`.
+**After a failed check.** The run checks once. [The search](#a-join-finds-the-work-that-fails-by-halving) takes
+about ten checks with thirty assignments, and the operator approved one. The end of the run names the command
+that goes on with the search. It makes the same request as the run did, with the same start, so it takes over
+the merges and the check from the record.
+
+**Revisit when.** A plan can say how many checks its run may take. Then the run can search by itself: that is
+`find_failing` in the request.
 
 ### The team of a swarm takes the place of the list of agents
 

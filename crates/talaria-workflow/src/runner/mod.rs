@@ -24,7 +24,7 @@ pub use execute::{
 };
 #[cfg(feature = "mock")]
 pub use execute::{run_new_with_services, run_resume_with_services};
-pub use joined_work::{JoinedWork, NotInIt, WorkCheck};
+pub use joined_work::{FindFailing, JoinedWork, NotInIt, WorkCheck};
 pub use leftover::CallEnding;
 pub use resolver::FilesystemResolver;
 pub use runs::{

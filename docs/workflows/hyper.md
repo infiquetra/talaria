@@ -163,8 +163,12 @@ Not in it: Update docs: conflicts in README.md (also changed by Rename flags), o
   check the text says that nothing tested the work.
 - **Some work conflicts:** it is set aside whole, on its own branch, and the rest is joined and
   checked. The run has completed with failures.
-- **The check fails:** there is no branch. The text names the log and the folder with the joined
-  files. The run has completed with failures.
+- **The check fails:** there is no branch. The text names the log, the folder with the joined files, and
+  the command that [looks for the work that makes it fail](#when-the-check-fails). The run has completed
+  with failures.
+- **The check comes to no answer:** it could not find or run a command (exit code 127 or 126), was ended
+  from outside by a signal, or wanted to ask something. That says nothing about the work, so there is no
+  branch and nothing to look for. The run has completed with failures.
 - **It cannot be joined at all**, for example because the disk is full: the text says why and gives
   the command that does it later. The run has completed with failures.
 - **The run failed or its budget ran out:** the finished work is joined and checked all the same, and
@@ -186,6 +190,30 @@ about joining when nobody committed anything, or when only one assignment did.
 
 A run that has completed with failures is not cleaned up automatically. Runs without a Hyper plan
 join nothing by themselves.
+
+#### When the check fails
+
+The run checks the joined work once. Looking for the work that makes the check fail takes many more checks,
+and nobody is there to agree to them when a run ends. So the run stops there and names the command:
+
+```text
+Joined the work of 5 assignments. The check failed with exit code 101, so no branch was made: cargo test --workspace
+Log: /home/me/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/check.log
+Joined files: /home/me/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/checkout
+The assignments' own branches are unchanged.
+To find the work that makes the check fail and join the rest: talaria workflow join 01JB2X9Q4M8Z7K3T5V6W8Y0A1C --check 'cargo test --workspace' --find-failing
+That goes on from this join. It takes up to 7 more checks of about 6 minutes each, and more if the work of several agents fails.
+```
+
+The command uses what the run has done: it merges nothing again and counts the check that failed as its
+first one. It asks before it starts, sets the work that fails aside and joins the rest into the branch
+([how it looks](joining.md#when-the-check-fails)). The run itself keeps its outcome. In `outcome.json` this
+is `find_failing`, with the `command` and what it `takes`.
+
+The command has to stay as it is. With another check, or with `--skip` or `--include`, Talaria joins again
+under a new number.
+
+### The draft file
 
 The draft is a `.plan.json` file. To check a draft without starting any subagent, use
 `talaria workflow check <plan-path> --json`. The report includes the reviewed file's
