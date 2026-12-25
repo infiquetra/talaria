@@ -6,9 +6,9 @@ use std::{
 };
 
 use talaria_workflow::join::{
-    Answers, CheckResult, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger, NotJoined,
-    Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed, join_pieces,
-    more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
+    Answers, CheckResult, Checking, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger,
+    NotJoined, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed,
+    join_pieces, more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -88,9 +88,13 @@ async fn join(args: &JoinArgs, dir: &Path, seen: &JoinPlan) -> Result<u8, Refusa
 /// Do the join, and give the exit code of a signal that came too late to stop it.
 async fn work(request: &JoinRequest, records: &Path) -> Result<(Joined, Option<u8>), Refusal> {
     let stop = CancellationToken::new();
-    let checking = |log: &Path| {
-        let log = safe(&log.display().to_string());
-        tell(&format!("The check runs. What it prints is in {log}\n"));
+    let checking = |check: Checking<'_>| {
+        let which = match check.search {
+            Some((number, most)) => format!("Check {number}, up to {most}"),
+            None => "The check runs".into(),
+        };
+        let log = safe(&check.log.display().to_string());
+        tell(&format!("{which}. What it prints is in {log}\n"));
     };
     let work = join_pieces(request.clone(), records.to_owned(), stop.clone(), checking);
     tokio::pin!(work);
@@ -187,7 +191,7 @@ fn question(args: &JoinArgs, plan: &JoinPlan, ready: &Ready<'_>) -> String {
         );
     }
     if request.find_failing {
-        let checks = more_checks(request.pieces.len(), None);
+        let checks = more_checks(request.pieces.len());
         let _ = writeln!(
             text,
             "When it fails, Talaria looks for the work that makes it fail, in {checks}."
@@ -320,11 +324,16 @@ fn report(
     if let Some(folder) = &joined.folder {
         let _ = writeln!(
             text,
-            "The joined files are in {}\nRemove them with: git -C {} worktree remove --force {}",
-            safe(&folder.display().to_string()),
-            quoted(&request.repo),
-            quoted(folder)
+            "The joined files are in {}",
+            safe(&folder.display().to_string())
         );
+        let [repo, folder] =
+            [&request.repo, folder].map(|path| shell_quoted(&path.display().to_string()));
+        let command = format!("git -C {repo} worktree remove --force {folder}");
+        // Cleaned for the terminal it would be another command.
+        if safe(&command) == command {
+            let _ = writeln!(text, "Remove them with: {command}");
+        }
     }
     if let Some(found) = &joined.left_alone {
         let _ = writeln!(text, "{}. It was left alone.", safe(found));
@@ -395,12 +404,12 @@ fn report(
     }
 
     let mut notes: Vec<String> = Vec::new();
-    let with_others = |place: &Place| matches!(place, Place::SetAside(SetAside::FailsCheck(why)) if why.after > 0);
-    if joined.pieces.iter().any(with_others) {
-        notes.push("Work that is set aside for the check may be fine by itself, and fail only together with work that was joined before it.".into());
+    let fails = |place: &Place| matches!(place, Place::SetAside(SetAside::FailsCheck(_)));
+    if joined.pieces.len() > 1 && joined.pieces.iter().any(fails) {
+        notes.push("Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined before it, or only because work that it needs came later or was set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.".into());
     }
     let steady = joined.search.is_none_or(|search| search.unsteady == 0);
-    let told = |end| matches!(end, SearchEnd::NoLead(_));
+    let told = |end| matches!(end, SearchEnd::NoLead(_) | SearchEnd::MoreThanFiles);
     if !steady && !joined.search.is_some_and(|search| told(search.end)) {
         notes.push(
             "The check gave different answers for the same files, so do not rely on it.".into(),
@@ -473,6 +482,7 @@ fn no_branch(check: &CheckResult, search: Option<SearchEnd>, start: &str) -> Str
             "The check gives different answers for the same files: it passed {passed} of {} times. {nobody}",
             passed + failed
         ),
+        Some(SearchEnd::MoreThanFiles) => "The check passed on these files, and fails on the commit that would become the branch, which has the same ones. So it depends on more than the files, such as the history, and what the search found cannot be relied on. No branch was made.".into(),
         Some(SearchEnd::NoAnswer) => format!(
             "The check {how}, which says nothing about anybody's work. So the search stopped, and no branch was made. The same command goes on from there."
         ),
@@ -493,9 +503,4 @@ fn commits(found: &Found<'_>) -> String {
         ids.join(", "),
         branch.map_or("no branch".into(), safe)
     )
-}
-
-/// `path` as a POSIX shell takes it.
-fn quoted(path: &Path) -> String {
-    safe(&shell_quoted(&path.display().to_string()))
 }

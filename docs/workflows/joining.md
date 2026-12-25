@@ -121,12 +121,13 @@ global configuration if it is yours.
 In a terminal, Talaria then asks whether it should look for the work that makes the check fail:
 
 ```text
-The check failed. Look for the work that makes it fail? That takes up to 9 more checks of about 6 minutes each, and more if the work of several agents fails. [y/N]
+The check failed. Look for the work that makes it fail? That takes up to 9 more checks, and more if the work of several agents fails. The one that failed took about 6 minutes; one that passes can take longer. [y/N]
 ```
 
-It does not ask after `--yes`. Say `--find-failing` to have it look without a question. The same command
-with this option also goes on from a join whose check has failed. The report then names what was set
-aside for the check, and the rest is joined into a branch that has passed it:
+It does not ask after `--yes`, or when only one agent's work was joined. Say `--find-failing` to have it
+look without a question. The same command with this option also goes on from a join whose check has failed.
+The report then names what was set aside for the check, and the rest is joined into a branch that has
+passed it:
 
 ```text
 Joined the work of 29 of 30 agents. The check passed.
@@ -144,23 +145,33 @@ Set aside:
   difference. It sets that aside, joins what comes after it again and checks the whole, until that passes.
   Work that conflicted with what is gone now gets another try. Each check runs in a new folder.
 - **How long it takes.** One failing piece of work among 30 takes 10 checks with the first one, and three of
-  them take up to 26. The same files are checked again only before work is set aside for them.
-- **Work can fail only together with other work.** Then the later of the two is named. The check does not
-  run on it alone, so the report says that it may be fine by itself.
+  them take up to 26. The same files are checked again only before work is set aside for them. Talaria says
+  which check runs, such as `Check 3, up to 10`. The second number grows when more work fails.
+- **Work that is set aside may be fine by itself.** The check does not run on it alone, but on top of the
+  work before it. So it can fail only together with that work: then the later of the two is named. It can
+  also fail only because work that it needs came later or was set aside, such as tests that finished before
+  the code they test, or two halves of one change. The report says so. To join it, give the command again
+  with `--skip` for the work that is really broken, and only that.
 - **Work that is built on work that fails** is judged for itself. If it brings the failure in, it is set
-  aside as well, and the report says what it is built on. If it mends the failure, both are in the branch.
+  aside as well, and the report names the work it is built on that was set aside before it. If it mends the
+  failure, both are in the branch.
 - **A check that gives different answers.** Before anybody's work is set aside, the check has to fail with it
   and pass without it at least twice, and each answer has to lead the other one by two. If the same files
   pass twice and fail twice, Talaria stops and names nobody. This makes a mistake less likely and does not
   rule it out: a check that fails every tenth time for no reason can still fail twice in a row. When the same
   files gave different answers anywhere, the report says so and the exit code is not 0.
+- **A check that reads more than the files,** such as the messages of the commits. The search keeps
+  each answer for the files, whatever commit has them, but a branch is only made of a commit that has passed the check
+  itself. When the files had passed on another commit, the check runs once more. If it fails there, no
+  branch is made, and what the search found cannot be relied on.
 - **When it says nothing about the work.** If the check fails on the commit the branch starts from too, the
   search ends. If the check cannot find or run a command (exit code 127 or 126), is ended from outside by a
-  signal or wants to ask something, the search stops, and the same command goes on with that check. In all
-  of these nobody's work is set aside for it, no branch is made, and the exit code is 1.
+  signal or wants to ask something, the search stops, and the same command goes on with that check. The exit
+  codes 129, 130, 131, 137 and 143 count as such a signal too: a shell gives them when one ended a command
+  of the check. In all of these nobody's work is set aside for it, no branch is made, and the exit code
+  is 1.
 - **A crash is a failure.** That is a check that ends itself with `SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGILL`,
-  `SIGFPE`, `SIGTRAP` or `SIGSYS`. When one command of a longer check ends by any signal, the shell makes an
-  exit code of that, and it counts as a failure too.
+  `SIGFPE`, `SIGTRAP` or `SIGSYS`. The exit codes a shell makes of them, such as 139, count as a failure too.
 
 An interrupted search goes on like any join, and repeats at most the check that was running.
 

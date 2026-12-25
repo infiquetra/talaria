@@ -150,8 +150,18 @@ pub enum SearchEnd {
     StartFails,
     /// It gave these answers for the same files.
     NoLead(Answers),
+    /// It passed on these files, and failed on the commit with them that was to be the branch.
+    MoreThanFiles,
     /// The last check did not come to an answer. The same request goes on with it.
     NoAnswer,
+}
+
+/// A check that has started.
+#[derive(Clone, Copy, Debug)]
+pub struct Checking<'a> {
+    pub log: &'a Path,
+    /// Its number in a search, and that of the last one if no more work fails than is known.
+    pub search: Option<(usize, usize)>,
 }
 
 /// How a join ended.
@@ -203,12 +213,12 @@ impl From<Unchanged> for NotJoined {
 /// may block. When the request asks to look for pieces that make the check fail, that is done as
 /// well, also for a join whose check has failed before. A search that was begun goes on, whether the
 /// request asks for it or not. It stops when `stop` is cancelled or the future is dropped, and then ends the check
-/// with everything the check started. `checking` gets the log of each check when that has started.
+/// with everything the check started. `checking` is told of each check that has started.
 pub async fn join_pieces(
     request: JoinRequest,
     records: PathBuf,
     stop: CancellationToken,
-    checking: impl FnMut(&Path) + Send + 'static,
+    checking: impl FnMut(Checking<'_>) + Send + 'static,
 ) -> Result<Joined, NotJoined> {
     let stop = stop.child_token();
     let _dropped = stop.clone().drop_guard();
@@ -311,7 +321,7 @@ fn run(
     request: &JoinRequest,
     records: &Path,
     stop: &CancellationToken,
-    mut checking: impl FnMut(&Path),
+    mut checking: impl FnMut(Checking<'_>),
 ) -> Result<Joined, NotJoined> {
     let failed = NotJoined::Failed;
     let cannot = |e: io::Error| NotJoined::Failed(format!("cannot use {}: {e}", records.display()));
@@ -378,11 +388,15 @@ fn run(
             (Next::Check(pieces), Some(check)) => {
                 // A check can leave anything in the folder, so the next one gets a new folder.
                 holds = None;
+                let commit = record.state.commit_with(pieces).to_owned();
                 let tree = record.state.tree_with(pieces).to_owned();
+                let search = record.state.search.as_ref();
+                let search = search.map(|_| record.state.most_checks().max(number + 1));
+                let search = search.map(|most| (number + 1, most));
                 let (log, started) = (records.join(log_name(number)), Instant::now());
                 let ended = check::run(check, folder.path(), &log, &lock.0, stop, |process| {
                     record.add(Line::CheckStarted { process })?;
-                    checking(&log);
+                    checking(Checking { log: &log, search });
                     Ok(())
                 });
                 let status = match ended.map_err(failed)? {
@@ -392,6 +406,7 @@ fn run(
                 };
                 look(records, number)?;
                 let end = CheckEnd {
+                    commit,
                     tree,
                     passed: status.is_some_and(|status| status.success()),
                     exit: status.and_then(|status| status.code()),
@@ -427,6 +442,7 @@ fn result(
     let search = state.search.as_ref().map(|_| match state.step() {
         Step::StartFails => SearchEnd::StartFails,
         Step::NoLead(answers) => SearchEnd::NoLead(answers),
+        Step::MoreThanFiles => SearchEnd::MoreThanFiles,
         Step::Check(_) => SearchEnd::NoAnswer,
         _ => SearchEnd::Found,
     });
@@ -553,18 +569,13 @@ fn merge(
 /// Set a piece aside that the check fails with.
 fn set_aside(state: &State, number: usize) -> Result<Line, String> {
     let JoinRequest { repo, pieces, .. } = &state.request;
-    let good = state.commit_with(number);
-    let work = |piece: &Piece| -> Result<HashSet<String>, String> {
-        let tips: Vec<&str> = piece.tips.iter().map(String::as_str).collect();
-        let commits = rev_list(repo, &tips, &[good])?;
-        Ok(commits.into_iter().map(|commit| commit.id).collect())
-    };
-    let (own, mut built_on) = (work(&pieces[number])?, Vec::new());
-    for (piece, done) in pieces.iter().zip(&state.pieces[..number]) {
-        if done.place != Place::Landed && !own.is_disjoint(&work(piece)?) {
-            built_on.push(piece.name.clone());
-        }
-    }
+    let tips: Vec<&str> = pieces[number].tips.iter().map(String::as_str).collect();
+    // Without the work that landed, or that other work brought in all the same.
+    let history = rev_list(repo, &tips, &[state.commit_with(number)])?;
+    let holds = |tip: &String| history.iter().any(|commit| commit.id == *tip);
+    let built_on = pieces[..number].iter();
+    let built_on = built_on.filter(|piece| piece.tips.iter().any(holds));
+    let built_on = built_on.map(|piece| piece.name.clone()).collect();
     let before = state.pieces[..number].iter();
     let with = state.tree_with(number + 1);
     // It ended with an answer that led by two, so the last run failed.

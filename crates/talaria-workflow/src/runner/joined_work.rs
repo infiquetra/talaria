@@ -71,7 +71,7 @@ pub struct WorkCheck {
 pub struct FindFailing {
     /// It goes on from this join.
     pub command: String,
-    /// How many more checks that is, and how long each takes.
+    /// How many more checks that is, and how long the one took that failed.
     pub takes: String,
 }
 
@@ -239,11 +239,24 @@ impl JoinedWork {
             format!("Not in it: {}: {}{at}", one.assignment, one.why)
         }));
         lines.extend(self.notes.iter().cloned());
+        // Cleaned for the terminal it would be another command.
+        let as_it_is = |text: &str| sanitize(text) == text;
+        let shown = |command: &String| match &self.check {
+            _ if as_it_is(command) => command.clone(),
+            check => format!(
+                "{} has characters that cannot be shown here. The command is in the run's outcome.json.",
+                match check {
+                    Some(check) if !as_it_is(&check.command) => "the check",
+                    _ => "the runs folder",
+                }
+            ),
+        };
         let later = self.join_later.iter();
-        lines.extend(later.map(|command| format!("To join it later: {command}")));
+        lines.extend(later.map(|command| format!("To join it later: {}", shown(command))));
         if let Some(FindFailing { command, takes }) = &self.find_failing {
             lines.push(format!(
-                "To find the work that makes the check fail and join the rest: {command}"
+                "To find the work that makes the check fail and join the rest: {}",
+                shown(command)
             ));
             lines.push(format!("That goes on from this join. It takes {takes}."));
         }
@@ -447,9 +460,9 @@ impl End<'_> {
             std::thread::sleep(Duration::from_millis(250));
         }
         let say = self.say.clone();
-        let checking = move |log: &Path| {
+        let checking = move |check: join::Checking<'_>| {
             let step = WorkJoin::Checking;
-            let log = log.display().to_string();
+            let log = check.log.display().to_string();
             let text = format!(
                 "{}; what it prints is in {}",
                 step.describe(),
@@ -557,9 +570,13 @@ impl End<'_> {
     /// What of the plan has no place in the lists.
     fn note(&self, plan: &JoinPlan, result: &mut JoinedWork) {
         let look = self.command("");
+        let look = |what| match sanitize(&look) == look {
+            true => format!(" To see {what}: {look}"),
+            false => String::new(),
+        };
         if plan.commits.on_no_branch > 0 {
             let count = commits(plan.commits.on_no_branch);
-            let note = format!("Not in it: {count} on no branch. To see them: {look}");
+            let note = format!("Not in it: {count} on no branch.{}", look("them"));
             result.notes.push(note);
         }
         let more = plan.not_in_it.iter();
@@ -569,7 +586,7 @@ impl End<'_> {
         result.incomplete |= !plan.not_in_it.is_empty();
         if !plan.complete {
             result.incomplete = true;
-            let note = format!("Some of the run's work could not be read. To see why: {look}");
+            let note = format!("Some of the run's work could not be read.{}", look("why"));
             result.notes.push(note);
         }
     }
@@ -578,7 +595,7 @@ impl End<'_> {
         let base = base.map_or(String::new(), |base| format!(" --base {base}"));
         let check = self.check.map_or_else(
             || " --no-check".to_owned(),
-            |check| format!(" --check {}", join::quoted(check)),
+            |check| format!(" --check={}", join::quoted(check)),
         );
         result.problem = Some(why);
         result.join_later = Some(self.command(&format!("{base}{check}")));
@@ -600,7 +617,7 @@ impl End<'_> {
         };
         let check = join::quoted(self.check.unwrap_or_default());
         self.command(&format!(
-            "{base}{incomplete} --check {check} --find-failing"
+            "{base}{incomplete} --check={check} --find-failing"
         ))
     }
 
@@ -609,7 +626,7 @@ impl End<'_> {
         let run = self.run_dir.file_name().unwrap_or_default();
         let run_dir = self.run_dir.canonicalize();
         let run_dir = run_dir.as_deref().unwrap_or(self.run_dir);
-        let runs = super::runs_dir_flag(run_dir.parent());
+        let runs = super::runs::exact_runs_dir_flag(run_dir.parent());
         let run = run.to_string_lossy();
         format!("talaria workflow join {run}{runs}{options}")
     }

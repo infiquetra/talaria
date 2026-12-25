@@ -84,7 +84,7 @@ pub(super) fn run(
 fn shell(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut shell = Command::new("sh");
-    shell.arg("-c").arg(command).process_group(0);
+    shell.args(["-c", "--", command]).process_group(0);
     shell
 }
 

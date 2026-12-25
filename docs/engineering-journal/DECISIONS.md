@@ -208,8 +208,13 @@ check the start, halve between the longest beginning that passes and the next on
 failing and the passing tree until one answer leads by two, set the piece aside, merge the later ones again,
 check the whole. A record whose check failed goes on with the search when a request asks for it.
 
-**What is no answer.** Exit codes 126 and 127, the end by a signal that is no crash, and a check that wants the
-terminal. The line is in the record, the search stops there, and the same request repeats that check. Ctrl+C
+**Answers belong to files, a branch to a commit.** The same files are asked for once, also when an empty commit
+makes another commit of them. A check can read the history too, so a branch is only made of a commit on which the
+check itself has passed. When the files passed on another commit it runs once more, and if it fails there, the
+search ends without a branch: it has blamed work by files, and they do not decide.
+
+**What is no answer.** Exit codes 126 and 127, the end by a signal that is no crash, a check that wants the
+terminal, and the exit codes a shell makes of such a signal: 129, 130, 131, 137 and 143. The line is in the record, the search stops there, and the same request repeats that check. Ctrl+C
 leaves no line. If the first check ends like that, there is no search. `SIGSEGV`, `SIGABRT`, `SIGBUS`,
 `SIGILL`, `SIGFPE`, `SIGTRAP` and `SIGSYS` are what a program does to itself, so they count as a failure. A
 machine that is short of memory sends `SIGKILL`, and that says nothing about the files.
@@ -241,7 +246,11 @@ report can say that it is not known. Skipping a tree without an answer, as `git 
 almost always the machine, and then the next tree has the same trouble. Calling an answer certain after two
 runs in every case: see [the learning](LEARNINGS.md#2026-12-25--count-what-a-stopping-rule-does-with-answers-at-random).
 
-**Revisit when.** People have five or more failing pieces in one join, or want to know which two fail together.
+**What it costs.** Work that needs later work is judged without it, and set aside when a check falls between the
+two. The report says that this can be so, and `--skip` joins it.
+
+**Revisit when.** People have five or more failing pieces in one join, want to know which two fail together, or
+lose work that only needed other work.
 
 ### The macOS suite runs in five parts
 

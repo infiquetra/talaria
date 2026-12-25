@@ -201,14 +201,16 @@ Joined the work of 5 assignments. The check failed with exit code 101, so no bra
 Log: /home/me/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/check.log
 Joined files: /home/me/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/checkout
 The assignments' own branches are unchanged.
-To find the work that makes the check fail and join the rest: talaria workflow join 01JB2X9Q4M8Z7K3T5V6W8Y0A1C --check 'cargo test --workspace' --find-failing
-That goes on from this join. It takes up to 7 more checks of about 6 minutes each, and more if the work of several agents fails.
+To find the work that makes the check fail and join the rest: talaria workflow join 01JB2X9Q4M8Z7K3T5V6W8Y0A1C --check='cargo test --workspace' --find-failing
+That goes on from this join. It takes up to 7 more checks, and more if the work of several agents fails. The one that failed took about 6 minutes; one that passes can take longer.
 ```
 
 The command uses what the run has done: it merges nothing again and counts the check that failed as its
 first one. It asks before it starts, sets the work that fails aside and joins the rest into the branch
 ([how it looks](joining.md#when-the-check-fails)). The run itself keeps its outcome. In `outcome.json` this
-is `find_failing`, with the `command` and what it `takes`.
+is `find_failing`, with the `command` and what it `takes`. When only one assignment's work was joined, there
+is nothing to look for, and no command. When the check or the path of the runs folder has characters that a
+terminal cannot show, the end says so and prints no command; `outcome.json` has it as it is.
 
 The command has to stay as it is. With another check, or with `--skip` or `--include`, Talaria joins again
 under a new number.

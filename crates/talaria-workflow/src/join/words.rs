@@ -70,7 +70,8 @@ pub fn check_failed(exit: Option<i32>, asked: bool, answered: bool) -> String {
             "wanted to ask something on the terminal, where it cannot get an answer".into()
         }
         Some(code) if answered => format!("failed with exit code {code}"),
-        Some(code) => format!("could not run a command (exit code {code})"),
+        Some(code @ (126 | 127)) => format!("could not run a command (exit code {code})"),
+        Some(code) => format!("was ended by a signal (exit code {code})"),
         None if answered => "crashed".into(),
         None => "was ended by a signal".into(),
     }
@@ -80,18 +81,22 @@ pub fn check_failed(exit: Option<i32>, asked: bool, answered: bool) -> String {
 /// `None` when there is nothing to look for.
 pub fn search_takes(joined: &Joined) -> Option<String> {
     let check = joined.check.as_ref()?;
-    if check.passed || !check.answered || joined.search.is_some() {
+    let landed = joined.pieces.iter().filter(|&at| *at == Place::Landed);
+    let landed = landed.count();
+    // Without the only one nothing would be left to join.
+    if check.passed || !check.answered || joined.search.is_some() || landed < 2 {
         return None;
     }
-    let landed = joined.pieces.iter().filter(|&at| *at == Place::Landed);
-    Some(more_checks(landed.count(), Some(check.took)))
+    let (checks, took) = (more_checks(landed), about(check.took));
+    Some(format!(
+        "{checks}. The one that failed took {took}; one that passes can take longer"
+    ))
 }
 
-/// How many more checks a search takes among `pieces`, each as long as `took`.
-pub fn more_checks(pieces: usize, took: Option<Duration>) -> String {
+/// How many more checks a search takes among `pieces`.
+pub fn more_checks(pieces: usize) -> String {
     let checks = checks_to_find_one(pieces);
-    let each = took.map_or(String::new(), |took| format!(" of {} each", about(took)));
-    format!("up to {checks} more checks{each}, and more if the work of several agents fails")
+    format!("up to {checks} more checks, and more if the work of several agents fails")
 }
 
 /// `time` as a person would say it.
@@ -125,7 +130,7 @@ pub fn quoted(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::CheckResult, *};
 
     #[test]
     fn a_conflict_names_what_is_known_of_the_other_side() {
@@ -169,6 +174,34 @@ mod tests {
         ] {
             assert_eq!(about(Duration::from_secs(seconds)), words);
         }
+    }
+
+    #[test]
+    fn a_search_is_offered_for_what_was_joined_when_something_would_be_left() {
+        let takes = |joined: usize, passed| {
+            let mut pieces = vec![Place::SetAside(SetAside::Conflict(vec![])); 3];
+            pieces.extend(vec![Place::Landed; joined]);
+            let check = CheckResult {
+                passed,
+                exit: Some(1),
+                asked: false,
+                log: "check.log".into(),
+                took: Duration::from_secs(370),
+                answered: true,
+            };
+            search_takes(&Joined {
+                pieces,
+                commit: "1".into(),
+                check: Some(check),
+                search: None,
+                branch: None,
+                folder: None,
+                left_alone: None,
+            })
+        };
+        let words = "up to 5 more checks, and more if the work of several agents fails. The one that failed took about 6 minutes; one that passes can take longer";
+        assert_eq!(takes(2, false).as_deref(), Some(words));
+        assert_eq!((takes(1, false), takes(2, true)), (None, None));
     }
 
     #[test]

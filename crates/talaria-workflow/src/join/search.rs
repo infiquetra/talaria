@@ -36,6 +36,8 @@ pub(super) enum Step {
     Passes,
     StartFails,
     NoLead(Answers),
+    /// The check passed on the files of the whole, and fails on the commit that has them.
+    MoreThanFiles,
 }
 
 /// Say what comes next. `all` has the files of every beginning of the join, from the start alone

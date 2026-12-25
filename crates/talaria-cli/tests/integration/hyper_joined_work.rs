@@ -297,7 +297,7 @@ fn a_failed_check_and_work_that_does_not_fit_are_in_the_printed_end_and_in_its_j
 fn the_command_a_failed_check_names_goes_on_with_the_join_and_the_check_of_the_run() {
     let mut hyper = Hyper::new();
     let ran = hyper.home.path().join("ran");
-    let check = format!("echo x >> '{}'; ! grep -sx bad *.txt", ran.display());
+    let check = format!("-x; echo x >> '{}'; ! grep -sx bad *.txt", ran.display());
     let (plan, revision) = hyper.plan(Some(&check), "now");
     let (output, run) = hyper.run(
         &[&plan, "--plan-revision", &revision],

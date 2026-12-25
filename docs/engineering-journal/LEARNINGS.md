@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A command that was cleaned for the terminal is another command
+
+**Evidence.** The end of a Hyper run cleaned every line it printed, also the one with a command to copy. A check
+with a no-break space came out with `‹U+00A0›` in it, inside the quotes. Pasted with `--yes`, that ran another check,
+started a second join and made a branch. No error said so.
+`a_command_that_cannot_be_shown_as_it_is_is_not_printed` in the
+[tests of the run's end](../../crates/talaria-workflow/tests/integration/hyper_joined_work.rs) holds the rule.
+
+**Mechanism.** Cleaning is made for reading. A shell takes the stand-ins for part of the text.
+
+**Generalizable rule.** Print a command only when cleaning it changes nothing. Otherwise say why it is missing and
+where the exact one is.
+
 ## 2026-12-25 — Count what a stopping rule does with answers at random
 
 **Evidence.** A join sets work aside for a failing check when each answer leads the other one by two, and was to

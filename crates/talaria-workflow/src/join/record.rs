@@ -4,7 +4,7 @@
 
 use super::{
     pieces::{JoinRequest, Place, SetAside},
-    search::{self, Answers, Step},
+    search::{self, Answers, Step, checks_to_find_one},
 };
 use crate::{
     runner::files::sync_dir,
@@ -58,7 +58,8 @@ pub(super) enum Line {
 /// How a check ended. `exit` is its exit code, and there is none when a signal ended it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CheckEnd {
-    /// The files it ran on.
+    /// The commit it ran on, and the files of that.
+    pub commit: String,
     pub tree: String,
     pub passed: bool,
     pub exit: Option<i32>,
@@ -71,9 +72,11 @@ pub(super) struct CheckEnd {
 }
 impl CheckEnd {
     /// Whether it says anything about the files. It does not when it could not be run or find a
-    /// command, was ended by a signal that is no crash, or wanted to ask something.
+    /// command, was ended by a signal that is no crash, or wanted to ask something. When such a
+    /// signal ended a command of the check, the shell makes one of the higher numbers of it.
     pub fn answered(&self) -> bool {
-        self.crashed || (!self.asked && !matches!(self.exit, None | Some(126 | 127)))
+        let none = matches!(self.exit, None | Some(126 | 127 | 129..=131 | 137 | 143));
+        self.crashed || !(self.asked || none)
     }
 }
 
@@ -155,7 +158,28 @@ impl State {
     pub fn step(&self) -> Step {
         let trees = (0..=self.pieces.len()).map(|pieces| self.tree_with(pieces));
         let all: Vec<(&str, Answers)> = trees.map(|tree| (tree, self.answers(tree))).collect();
-        search::step(&all)
+        // These are answers for files, and a check can also read the history. So it has to pass
+        // on the very commit that becomes the branch.
+        let whole = self.pieces.len();
+        let here = |check: &CheckEnd| check.commit == self.commit() && check.answered();
+        let passed = self.checks.iter().any(|check| here(check) && check.passed);
+        if !passed && all[whole].1.passed > 0 && self.checks.last().is_some_and(here) {
+            return Step::MoreThanFiles;
+        }
+        match search::step(&all) {
+            Step::Passes if !passed => Step::Check(whole),
+            step => step,
+        }
+    }
+
+    /// How many checks a search has come to at most when the next piece that fails is found and
+    /// the rest is checked.
+    pub fn most_checks(&self) -> usize {
+        let count = |is: fn(&Place) -> bool| self.pieces.iter().filter(|p| is(&p.place)).count();
+        let found = count(|place| matches!(place, Place::SetAside(SetAside::FailsCheck(_))));
+        let joined = found + count(|place| *place == Place::Landed);
+        let more = self.answers(self.tree_with(self.pieces.len())).failed > 0;
+        1 + (found + usize::from(more)) * checks_to_find_one(joined)
     }
 
     pub fn landed(&self) -> bool {
@@ -190,7 +214,7 @@ impl State {
                 Step::Check(pieces) => Next::Check(pieces),
                 Step::Blame(piece) => Next::SetAside(piece),
                 Step::Passes => Next::Publish,
-                Step::StartFails | Step::NoLead(_) => Next::Nothing,
+                Step::StartFails | Step::NoLead(_) | Step::MoreThanFiles => Next::Nothing,
             },
         }
     }
@@ -320,7 +344,7 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::join::checks_to_find_one;
+    use crate::join::Failing;
     use std::collections::{BTreeMap, BTreeSet};
 
     /// The same numbers each time.
@@ -349,8 +373,9 @@ mod tests {
         together: Vec<(usize, usize)>,
         clash: Vec<(usize, usize)>,
         built_on: Vec<(usize, usize)>,
-        /// These change no file.
+        /// These change no file, and some of them have a history that the check does not pass.
         empty: Work,
+        told: Work,
         start_fails: bool,
         /// One of so many answers is the wrong one. Zero is none.
         wrong: usize,
@@ -372,6 +397,7 @@ mod tests {
                 clash: any.pairs(pieces, 6),
                 built_on: any.pairs(pieces, 3),
                 empty,
+                told: Work::new(),
                 start_fails: any.below(12) == 0,
                 wrong: 0,
             }
@@ -391,7 +417,8 @@ mod tests {
         }
         fn passes(&self, held: &Work) -> bool {
             let both = |(one, two): &(usize, usize)| held.contains(one) && held.contains(two);
-            !self.start_fails && self.bad.is_disjoint(held) && !self.together.iter().any(both)
+            let bad = !self.bad.is_disjoint(held) || !self.told.is_disjoint(held);
+            !self.start_fails && !bad && !self.together.iter().any(both)
         }
         fn tree(&self, held: &Work) -> String {
             format!("{:?}", held.difference(&self.empty).collect::<Vec<_>>())
@@ -457,9 +484,17 @@ mod tests {
                         }
                     }
                     Next::Check(at) => {
+                        let steady = self.wrong == 0 && self.told.is_empty();
+                        if state.search.is_some() && steady {
+                            // Once more for the commit itself is not in what was said.
+                            let passed = state.answers(state.tree_with(at)).passed;
+                            let again = usize::from(at == self.pieces && passed > 0);
+                            assert!(state.checks.len() < state.most_checks() + again);
+                        }
                         let wrong = self.wrong > 0 && any.below(self.wrong) == 0;
                         let passed = self.passes(&held(state.commit_with(at))) != wrong;
                         Line::CheckFinished(CheckEnd {
+                            commit: state.commit_with(at).to_owned(),
                             tree: state.tree_with(at).to_owned(),
                             passed,
                             exit: Some(i32::from(!passed)),
@@ -478,7 +513,13 @@ mod tests {
                         );
                         Line::SetAside {
                             piece: at.to_string(),
-                            why: SetAside::Conflict(vec![]),
+                            why: SetAside::FailsCheck(Failing {
+                                without,
+                                with,
+                                after: 0,
+                                built_on: vec![],
+                                log: "log".into(),
+                            }),
                         }
                     }
                     Next::Nothing => Line::Searching { tree: "[]".into() },
@@ -498,9 +539,16 @@ mod tests {
         };
         state.pieces.iter().map(place).collect()
     }
-    fn runs(state: &State) -> BTreeMap<&str, usize> {
+    /// The checks without the one that only asked again for the commit of the branch.
+    fn for_files(state: &State) -> &[CheckEnd] {
+        let (last, before) = state.checks.split_last().unwrap();
+        let other = |one: &CheckEnd| one.tree == last.tree && one.commit != last.commit;
+        let again = before.iter().any(|one| one.passed && other(one));
+        if again { before } else { &state.checks }
+    }
+    fn runs(checks: &[CheckEnd]) -> BTreeMap<&str, usize> {
         let mut runs = BTreeMap::new();
-        for check in &state.checks {
+        for check in checks {
             *runs.entry(check.tree.as_str()).or_default() += 1;
         }
         runs
@@ -523,18 +571,31 @@ mod tests {
             assert_eq!(found, world.one_by_one(), "{world:?}");
             assert_eq!(state.published, found.contains(&'l'), "{world:?}");
             // Only what a piece was judged by was checked twice.
-            let runs = runs(&state);
+            let checks = for_files(&state);
+            let runs = runs(checks);
             let twice = runs.values().filter(|&&runs| runs == 2).count();
             assert!(runs.values().all(|&runs| runs <= 2) && twice <= 2 * failing);
             let most = 1 + failing * checks_to_find_one(world.pieces);
-            assert!(
-                state.checks.len() <= most,
-                "{} {world:?}",
-                state.checks.len()
-            );
+            assert!(checks.len() <= most, "{} {world:?}", checks.len());
             blamed += failing;
         }
         assert!(blamed > 500);
+    }
+
+    #[test]
+    fn a_branch_is_a_commit_that_the_check_passes_on() {
+        let mut any = Any(3);
+        let (mut published, mut refused) = (0, 0);
+        for _ in 0..1500 {
+            let mut world = World::any(&mut any);
+            world.told = world.empty.clone();
+            let state = world.join(&mut any);
+            let whole: Work = serde_json::from_str(state.commit()).unwrap();
+            assert!(!state.published || world.passes(&whole), "{world:?}");
+            published += usize::from(state.published);
+            refused += usize::from(state.step() == Step::MoreThanFiles);
+        }
+        assert!(published > 100 && refused > 100, "{published} {refused}");
     }
 
     #[test]
@@ -576,10 +637,13 @@ mod tests {
             };
             // Setting a piece aside without a lead of two on both sides fails in there.
             let state = world.join(&mut any);
-            assert!(runs(&state).values().all(|&runs| runs <= 4), "{world:?}");
+            let runs = runs(for_files(&state));
+            assert!(runs.values().all(|&runs| runs <= 4), "{world:?}");
             if state.published {
                 let last = state.answers(state.tree_with(world.pieces));
                 assert!(last.passed > last.failed, "{world:?}");
+                let here = |check: &CheckEnd| check.passed && check.commit == state.commit();
+                assert!(state.checks.iter().any(here), "{world:?}");
             }
         }
     }

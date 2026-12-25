@@ -30,8 +30,8 @@ mod words;
 pub use crate::worktree::{Commit, FolderContents};
 pub(crate) use pieces::busy;
 pub use pieces::{
-    CheckResult, Clash, Failing, JoinRequest, Joined, NotJoined, Piece, Place, Search, SearchEnd,
-    SetAside, join_pieces,
+    CheckResult, Checking, Clash, Failing, JoinRequest, Joined, NotJoined, Piece, Place, Search,
+    SearchEnd, SetAside, join_pieces,
 };
 pub(crate) use run::new_slot;
 pub use run::{HeldRun, Progress, Slot, at_work, slot};

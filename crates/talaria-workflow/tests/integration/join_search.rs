@@ -7,11 +7,14 @@ use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use talaria_workflow::join::{
     Answers, Failing, JoinRequest, Joined, NotJoined, Piece, Place, SearchEnd, SetAside,
+    join_pieces,
 };
+use tokio_util::sync::CancellationToken;
 
 /// Passes when no file says that it is bad, and tells which do.
 const NONE_BAD: &str = "! grep -sx bad *.txt";
@@ -282,8 +285,49 @@ async fn different_answers_for_the_same_files_blame_nobody_without_a_lead_of_two
 }
 
 #[tokio::test]
+async fn each_check_of_a_search_says_which_one_it_is_and_how_many_there_can_be() {
+    for (second, script, said) in [
+        ("good", "F P F F P P", vec![6; 5]),
+        // Another piece fails as well, so there is more to do than was said.
+        ("bad", "", vec![6, 6, 6, 6, 6, 11]),
+        // Different answers take more checks than that.
+        (
+            "good",
+            "F P P F F F F F F F",
+            vec![6, 6, 6, 6, 6, 7, 8, 9, 10],
+        ),
+    ] {
+        let f = Fixture::new();
+        let all = [
+            ("one", None, "one.txt", "bad"),
+            ("two", None, "two.txt", second),
+        ];
+        let check = match script {
+            "" => NONE_BAD.to_owned(),
+            script => scripted(&f, script),
+        };
+        let request = searching(&f, pieces(&f, &all), &check);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let tell = told.clone();
+        let join = join_pieces(
+            request,
+            f.records(),
+            CancellationToken::new(),
+            move |check| {
+                tell.lock().unwrap().push(check.search);
+            },
+        );
+        join.await.unwrap();
+        let numbered = said.iter().enumerate();
+        let mut expected: Vec<_> = numbered.map(|(at, most)| Some((at + 2, *most))).collect();
+        expected.insert(0, None);
+        assert_eq!(*told.lock().unwrap(), expected, "{second} {script}");
+    }
+}
+
+#[tokio::test]
 async fn a_check_that_does_not_come_to_an_answer_is_run_again_and_blames_nobody() {
-    for stops in ["exit 127", "exit 126", "kill -9 $$"] {
+    for stops in ["exit 127", "exit 126", "exit 137", "kill -9 $$"] {
         let f = Fixture::new();
         let check = scripted(&f, "F P F F - P P");
         fs::write(f.root.join("answers/5"), stops).unwrap();
@@ -330,6 +374,25 @@ async fn a_crash_is_a_failure_and_any_other_signal_is_no_answer() {
         assert_eq!(said, (false, None, false, answered), "{signal}");
     }
 
+    // A shell gives such a signal to one of its commands as an exit code. What begins with a dash
+    // is a command as well.
+    for (code, answered) in [
+        (129, false),
+        (130, false),
+        (131, false),
+        (137, false),
+        (143, false),
+        (2, true),
+        (134, true),
+        (139, true),
+    ] {
+        let f = Fixture::new();
+        let one = pieces(&f, &[("one", None, "one.txt", "good")]);
+        let request = f.request(one, Some(&format!("-x 2>/dev/null; exit {code}")));
+        let check = f.join(&request).await.unwrap().check.unwrap();
+        assert_eq!((check.exit, check.answered), (Some(code), answered));
+    }
+
     // Work that makes the check crash is found like work that makes it fail.
     let f = Fixture::new();
     let all = [
@@ -374,15 +437,125 @@ async fn a_piece_built_on_a_bad_one_is_judged_for_itself() {
     let all = [
         ("parser", None, "parser.txt", "bad"),
         ("mended", Some("parser"), "parser.txt", "good"),
-        ("other", None, "other.txt", "bad"),
+        ("other", Some("parser"), "other.txt", "bad"),
         ("two", None, "two.txt", "good"),
     ];
     let request = searching(&f, pieces(&f, &all), NONE_BAD);
     let joined = f.join(&request).await.unwrap();
-    let aside = |place: &Place| *place != Place::Landed;
-    let aside: Vec<bool> = joined.pieces.iter().map(aside).collect();
-    assert_eq!(aside, [false, false, true, false]);
+    // The bad work it is built on is in the branch, so that is not why.
+    let aside = [None, None, Some(vec![]), None];
+    assert_eq!(built_on(&joined), aside);
     adds_up(&f, &request, &joined);
+}
+
+/// What each piece that was set aside for the check is said to be built on.
+fn built_on(joined: &Joined) -> Vec<Option<Vec<&str>>> {
+    let places = joined.pieces.iter().map(|place| match place {
+        Place::SetAside(SetAside::FailsCheck(why)) => {
+            Some(why.built_on.iter().map(String::as_str).collect())
+        }
+        _ => None,
+    });
+    places.collect()
+}
+
+#[tokio::test]
+async fn work_is_built_only_on_what_its_own_history_has() {
+    // Several that are built on one bad piece know nothing of each other.
+    let f = Fixture::new();
+    let all = [
+        ("parser", None, "parser.txt", "bad"),
+        ("cli", Some("parser"), "cli.txt", "good"),
+        ("docs", Some("parser"), "docs.txt", "good"),
+        ("tests", Some("docs"), "tests.txt", "good"),
+    ];
+    let request = searching(&f, pieces(&f, &all), NONE_BAD);
+    let joined = f.join(&request).await.unwrap();
+    let (parser, both) = (vec!["parser"], vec!["parser", "docs"]);
+    let expected = [Some(vec![]), Some(parser.clone()), Some(parser), Some(both)];
+    assert_eq!(built_on(&joined), expected);
+
+    // The one that took the bad work over finished first.
+    let f = Fixture::new();
+    let all = [
+        ("bad", None, "bad.txt", "bad"),
+        ("onto", Some("bad"), "more.txt", "good"),
+    ];
+    let mut turned = pieces(&f, &all);
+    turned.reverse();
+    let joined = f.join(&searching(&f, turned, NONE_BAD)).await.unwrap();
+    assert_eq!(built_on(&joined), [Some(vec![]), Some(vec![])]);
+}
+
+/// A piece with one commit that changes no file.
+fn empty(f: &Fixture, name: &str, message: &str) -> Piece {
+    let folder = f.agent(name);
+    git(&folder, &["commit", "-q", "--allow-empty", "-m", message]);
+    let tips = vec![git(&folder, &["rev-parse", "HEAD"])];
+    Piece {
+        name: name.into(),
+        tips,
+    }
+}
+
+#[tokio::test]
+async fn a_branch_is_made_only_of_a_commit_the_check_has_passed_on() {
+    let all = [
+        ("first", None, "first.txt", "good"),
+        ("last", None, "last.txt", "bad"),
+    ];
+    for (message, check, passes) in [
+        ("Say nothing", NONE_BAD, true),
+        // It reads the history, and blames whoever changed a file next.
+        ("WIP", "! git log --format=%s | grep ^WIP", false),
+    ] {
+        let f = Fixture::new();
+        let mut three = pieces(&f, &all);
+        three.insert(1, empty(&f, "empty", message));
+        let request = searching(&f, three, check);
+        let joined = f.join(&request).await.unwrap();
+        // The files had passed without the piece in the middle, which changes none.
+        let last = lines(&f);
+        let last = last.iter().rfind(|line| line["t"] == "check_finished");
+        assert_eq!(last.unwrap()["commit"], joined.commit, "{message}");
+        assert_eq!(last.unwrap()["passed"], passes, "{message}");
+        let search = joined.search.unwrap();
+        assert_eq!(search.checks, 6, "{message}");
+        let end = if passes { "Found" } else { "MoreThanFiles" };
+        assert_eq!(format!("{:?}", search.end), end);
+        assert_eq!(joined.branch.is_some(), passes, "{message}");
+        assert_eq!(f.tip("joined/one").is_some(), passes, "{message}");
+        assert_eq!(joined.check.as_ref().unwrap().passed, passes, "{message}");
+        assert_eq!(joined.folder.is_some(), !passes, "{message}");
+        // That is the end. Asked again, it only tells the same.
+        let record = f.record();
+        assert_eq!(f.join(&request).await.unwrap(), joined, "{message}");
+        assert_eq!(f.record(), record, "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_the_log_of_any_check_is_refused() {
+    // The first check leaves it for the second one, or the second one puts it there itself.
+    for script in ["LINK;false P", "F LINK"] {
+        let f = Fixture::new();
+        let (keep, log) = (f.root.join("keep"), f.records().join("check-2.log"));
+        fs::write(&keep, "keep").unwrap();
+        let link = format!("ln -sf '{}' '{}'", keep.display(), log.display());
+        let check = scripted(&f, script);
+        for number in ["1", "2"] {
+            let answer = f.root.join("answers").join(number);
+            let text = fs::read_to_string(&answer).unwrap();
+            fs::write(answer, text.replace("LINK", &link)).unwrap();
+        }
+        let refused = f.join(&searching(&f, two(&f), &check)).await.unwrap_err();
+        let why = format!("{} is a link to {}", log.display(), keep.display());
+        assert!(
+            matches!(&refused, NotJoined::Refused(text) if text.contains(&why)),
+            "{script}: {refused:?}"
+        );
+        assert_eq!(fs::read_to_string(&keep).unwrap(), "keep", "{script}");
+    }
 }
 
 #[tokio::test]
