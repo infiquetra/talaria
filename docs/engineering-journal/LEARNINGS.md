@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A missing number and a number in the past are two facts
+
+**Evidence.** A limit whose end had passed was stored as a limit without a known end, so it closed a model for the rest
+of the run. Three sequences led there: a queue that paused for longer than the limit, a run killed before the failure was
+handed on, and a clock that was wrong for one turn (`swarm_fallback.rs`). In the same way "no tokens" stood for "did not
+run": a provider that was down was tried again without end, and answers without usage cost no turn.
+
+**Mechanism.** A filter dropped the value that did not fit, and the next step read its absence as a fact of its own.
+
+**Generalizable rule.** Pass on what was said and compare it where it is used. Give each reason for an empty value a
+name, and test the loop that ends only if the value is there.
+
 ## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
 
 **Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent
