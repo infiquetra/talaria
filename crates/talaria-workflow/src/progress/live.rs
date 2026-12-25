@@ -1038,12 +1038,21 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
         }
         ProgressInput::ControlDone(id, outcome) => {
             if let Some((request, at_ms)) = state.pending_files.remove(&id) {
-                // The note only names who stopped the agent: the stop goes out either way.
-                if let (ControlRequest::AgentStop { key, .. }, false) =
-                    (&request, matches!(outcome, ControlOutcome::Published))
-                {
-                    let key = key.clone();
-                    effects.extend(noted(state, &key));
+                match (&request, &outcome) {
+                    // The agent would not run again, so its turn is not stopped for that.
+                    (
+                        ControlRequest::AgentStop { key, restart: true },
+                        ControlOutcome::Kept { .. },
+                    ) => {
+                        state.pending_agents.remove(key);
+                    }
+                    // The note only names who stopped the agent: the stop goes out either way.
+                    (ControlRequest::AgentStop { key, .. }, outcome)
+                        if *outcome != ControlOutcome::Published =>
+                    {
+                        effects.extend(noted(state, key));
+                    }
+                    _ => {}
                 }
                 match outcome {
                     ControlOutcome::Published => {
@@ -1093,7 +1102,9 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                             };
                         }
                     }
-                    ControlOutcome::Refused { reason } => state.refuse(reason),
+                    ControlOutcome::Refused { reason } | ControlOutcome::Kept { reason } => {
+                        state.refuse(reason);
+                    }
                 }
                 state.revision += 1;
             }

@@ -1,5 +1,6 @@
 #![cfg(all(unix, feature = "fake-gateway"))]
 
+use super::swarm_journal::SWARM;
 use crate::support::harness::{launch, manifest, result, rule, source};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -98,7 +99,10 @@ impl AdmissionGate for StopGate {
         Box::pin(async { GateDecision::Proceed(GatePermit::noop()) })
     }
     fn budget(&self) -> BudgetSnapshot {
-        BudgetSnapshot::default()
+        BudgetSnapshot {
+            tokens_total: Some(1_000_000),
+            ..BudgetSnapshot::default()
+        }
     }
     fn budget_stop(&self) -> Option<String> {
         (matches!(self.stop, Some(Stop::Budget)) && self.settled.load(Ordering::SeqCst))
@@ -311,6 +315,48 @@ async fn a_failed_or_unusable_reply_replays_with_its_report_after_worktree_remov
         );
         assert_eq!(gateway.stats().admissions, 2);
     }
+}
+
+/// The goal of a swarm can hold a recovered report, so a resume hands out all of it and not the
+/// bare failure.
+#[tokio::test]
+async fn a_swarm_keeps_the_recovered_report_it_was_built_on() {
+    let script = source(&format!(
+        "{}
+        const goal = `Explain ${{JSON.stringify(review)}}.`;
+        const out = await {};
+        return {{status: out.status, review}};",
+        SCRIPT.replace("return await", "const review = await"),
+        SWARM
+            .replace("await ", "")
+            .replace("goal: 'Find out why the footer is drawn twice.'", "goal")
+    ));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = RunDir::create(temp.path(), manifest(), &script).unwrap();
+    let mut failure = rule("review", "worker failed", 0, None);
+    failure.outcome = FakeOutcome::Failed;
+    let done = json!({"plan": "None.", "questions": [], "pieces": [], "done": true, "answer": "It is line 17."});
+    let explained = rule("coordinator #1", &done.to_string(), 0, None);
+    let gateway = FakeGateway::new().with_script(vec![failure, explained]);
+    let mut resolver = Resolver {
+        root: dir.path().canonicalize().unwrap().join("worktrees"),
+        initial: None,
+        can_launch: true,
+    };
+    let first = execute(
+        &dir,
+        &script,
+        gateway.clone(),
+        resolver.clone(),
+        Some(REPORT),
+    )
+    .await;
+    assert_eq!(first["status"], "done", "{first}");
+    assert_eq!(first["review"]["recoveredReport"]["path"], FILE, "{first}");
+    resolver.can_launch = false;
+    let again = execute(&dir, &script, gateway.clone(), resolver, None).await;
+    assert_eq!(again, first);
+    assert_eq!(gateway.stats().admissions, 2);
 }
 
 #[tokio::test]

@@ -261,7 +261,9 @@ pub fn write_control(
     match outcome {
         ControlOutcome::Published => Ok(ControlWrite::Written),
         ControlOutcome::AlreadyRequested => Ok(ControlWrite::AlreadyRequested),
-        ControlOutcome::Refused { reason } => Err(io::Error::other(reason)),
+        ControlOutcome::Refused { reason } | ControlOutcome::Kept { reason } => {
+            Err(io::Error::other(reason))
+        }
         ControlOutcome::Removed => {
             Err(io::Error::other("control request was unexpectedly removed"))
         }
@@ -788,6 +790,7 @@ mod tests {
             prompt: "p".into(),
             schema: None,
             report_file: None,
+            swarm: None,
             tier: None,
             model: None,
             provider: None,
@@ -842,6 +845,7 @@ mod tests {
             prompt: "p".into(),
             schema: None,
             report_file: None,
+            swarm: None,
             tier: None,
             model: None,
             provider: None,
@@ -1511,6 +1515,7 @@ mod resume_order_tests {
             prompt: "p".into(),
             schema: None,
             report_file: None,
+            swarm: None,
             tier: None,
             model: None,
             provider: None,

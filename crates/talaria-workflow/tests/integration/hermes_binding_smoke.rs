@@ -35,6 +35,7 @@ fn request() -> AgentRequest {
         prompt: "Reply".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("probe".into()),
         provider: Some("custom".into()),

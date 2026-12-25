@@ -218,6 +218,7 @@ fn review_lines() -> Vec<RecordLine> {
                     prompt: "Review for correctness".to_string(),
                     schema: None,
                     report_file: None,
+                    swarm: None,
                     tier: None,
                     model: Some("minimax-m3.1-flash".to_string()),
                     provider: Some("ollama-cloud".to_string()),

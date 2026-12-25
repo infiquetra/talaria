@@ -65,6 +65,8 @@ struct WireState {
     reconnect_at: Option<String>,
     /// Every `session.resume` is refused, as for a session the gateway no longer has.
     refuse_resumes: bool,
+    /// Every `session.create` is refused, as by a gateway that takes no more sessions.
+    refuse_creates: bool,
     /// Subscriptions other clients hold, by session. A detach that names one takes it away.
     viewers: BTreeMap<String, BTreeSet<String>>,
     /// Final responses by a part of the prompt; a prompt with none of the parts answers `READY`.
@@ -124,6 +126,9 @@ impl CountingWireFactory {
     }
     fn refuse_resumes(&self) {
         self.inner.lock().unwrap().refuse_resumes = true;
+    }
+    fn refuse_creates(&self, refuse: bool) {
+        self.inner.lock().unwrap().refuse_creates = refuse;
     }
     /// Another client follows the session with a subscription of its own.
     fn attach_viewer(&self, session_id: &str, subscription_id: &str) {
@@ -287,6 +292,13 @@ impl Wire for CountingWire {
                     json!({"instance_id":"instance","profile_id":"fixture","authority_epoch":1,
                     "capabilities":["durable-admission-v1","event-replay-v1"],"session_create":{"sources":["tool"],
                     "parameters":["request_id","source","model","provider","reasoning","cwd","cwd_explicit","toolsets","skills","max_turns"]}})
+                }
+                "session.create" if state.refuse_creates => {
+                    return Err(WireError::Refused {
+                        code: 4001,
+                        message: "no more sessions".into(),
+                        data: json!({"reason":"session_limit"}),
+                    });
                 }
                 "session.create" => {
                     let request_id = params["request_id"].as_str().unwrap().to_owned();
@@ -3680,17 +3692,17 @@ fn init_repository(path: &Path) {
         );
     };
     run(&["init", "-b", "main"]);
+    // Its own settings, so that nothing here depends on how the person signs their commits.
+    for (name, value) in [
+        ("user.name", "fixture"),
+        ("user.email", "fixture"),
+        ("commit.gpgsign", "false"),
+    ] {
+        run(&["config", name, value]);
+    }
     fs::write(path.join("tracked"), "initial").unwrap();
     run(&["add", "tracked"]);
-    run(&[
-        "-c",
-        "user.name=fixture",
-        "-c",
-        "user.email=fixture",
-        "commit",
-        "-m",
-        "fixture",
-    ]);
+    run(&["commit", "-m", "fixture"]);
 }
 fn common_dir(path: &Path) -> PathBuf {
     let out = std::process::Command::new("git")
@@ -3867,4 +3879,490 @@ fn a_parked_isolated_agent_has_its_uncommitted_work_saved_and_named_when_it_park
         .unwrap();
     let reason = finish["outcome"]["reason"].as_str().unwrap();
     assert_eq!(reason.matches(&branch).count(), 1, "{reason}");
+}
+
+const SWARM: &str = "swarm({charter: {goal: 'Find the cause.', criteria: ['It is named.']}, roles: {coordinator: {tools: ['file'], ladder: [['first']]}, worker: {tools: ['file'], ladder: [['second']]}}})";
+
+fn swarm_piece(id: &str, worker: &str, brief: &str) -> Value {
+    json!({"piece": id, "worker": worker, "title": format!("Look at {id}"), "why": "It may be it.", "from": "goal",
+        "needs": [], "brief": brief, "done_when": "The cause is named."})
+}
+fn swarm_plan(pieces: Value, done: bool, answer: &str) -> String {
+    json!({"plan": "Look.", "questions": [], "pieces": pieces, "done": done, "answer": answer})
+        .to_string()
+}
+/// A gateway that takes no more sessions stops the swarm, not the work. The run ends with exit 1
+/// and the reason, whatever the script makes of the error, and a resume finishes it.
+#[test]
+fn a_swarm_turn_that_could_not_start_ends_the_run_and_a_resume_starts_it() {
+    for (body, caught) in [
+        (format!("return await {SWARM};"), false),
+        (
+            format!("try {{ return await {SWARM}; }} catch (e) {{ return 'caught ' + e.name; }}"),
+            true,
+        ),
+    ] {
+        let (h, request) = swarm_harness(&body);
+        h.wire.answer(
+            "Coordinator turn 1",
+            &swarm_plan(json!([swarm_piece("p1", "@one", "hold p1")]), false, ""),
+        );
+        h.wire
+            .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+        h.wire
+            .answer("You are @one", r#"{"summary":"Named.","not_done":[]}"#);
+        let worker = Worker::start(Start::New(request), services(&h.wire, true));
+        let folder = run_folder(&worker);
+        let held = || {
+            h.wire.frames().into_iter().find_map(|f| {
+                let text = f.params.get("text")?.as_str()?;
+                text.contains("You are @one").then(|| text.to_owned())
+            })
+        };
+        wait_for(|| held().is_some());
+        h.wire.refuse_creates(true);
+        h.wire.release(&held().unwrap());
+        let (exit, _) = worker.finish();
+        assert_eq!(exit.code, 1, "{:?}", exit.problems);
+        let outcome = outcome_file(&folder);
+        assert_eq!(outcome["outcome"], "failed", "{outcome}");
+        assert_eq!(outcome["error"]["name"], "AgentNotStartedError");
+        let message = outcome["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("coordinator #2") && message.contains("session_limit"),
+            "{message}"
+        );
+        assert!(message.contains("resume"), "{message}");
+        let result = if caught {
+            json!("caught AgentNotStartedError")
+        } else {
+            Value::Null
+        };
+        assert_eq!(outcome["result"], result, "{outcome}");
+
+        h.wire.refuse_creates(false);
+        let run = folder.file_name().unwrap().to_str().unwrap().to_owned();
+        let before = sessions(&h);
+        let (exit, _) =
+            Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true)).finish();
+        assert_eq!(exit.code, 0, "{:?}", exit.problems);
+        assert_eq!(outcome_file(&folder)["result"]["answer"], "Named.");
+        assert_eq!(sessions(&h), before + 1);
+    }
+}
+
+/// A resume checks the roles as the start does, also when the run was stopped before it got to
+/// its swarm. Nothing is started, written or taken away before that.
+#[test]
+fn a_resume_checks_the_roles_of_a_swarm_that_is_still_to_come() {
+    let (h, request) = swarm_harness(&format!(
+        "await agent('hold it', {{label:'before', tier:'first'}}); return await {SWARM};"
+    ));
+    h.wire.answer(
+        "Coordinator turn",
+        &swarm_plan(json!([]), true, "Nothing to do."),
+    );
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| h.wire.frames().iter().any(|f| f.method == "prompt.submit"));
+    worker.kill();
+    let run = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let (table, journal, begun) = (
+        fs::read_to_string(&h.staffing).unwrap(),
+        fs::read(folder.join("journal.jsonl")).unwrap(),
+        sessions(&h),
+    );
+    fs::write(
+        &h.staffing,
+        table.replace("[tiers.second]", "[tiers.third]"),
+    )
+    .unwrap();
+    let (exit, _) = Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 2, "{:?}", exit.problems);
+    assert!(
+        exit.problems.iter().any(|p| p.contains("tier 'second'")),
+        "{:?}",
+        exit.problems
+    );
+    assert_eq!(fs::read(folder.join("journal.jsonl")).unwrap(), journal);
+    assert_eq!(sessions(&h), begun);
+
+    fs::write(&h.staffing, table).unwrap();
+    h.wire.release("hold it");
+    let (exit, _) = Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+}
+
+/// The restart was asked for while the swarm was not open yet. By the time of the resume the
+/// swarm has its goal, so the request is refused out loud and does not wait there for good.
+#[test]
+fn a_restart_asked_for_before_the_swarm_opened_is_refused_by_the_resume() {
+    let (h, request) = swarm_harness(&format!(
+        "await agent('fakesaved', {{label:'before', tier:'first'}});
+        await agent('hold it', {{label:'between', tier:'first'}});
+        return await {SWARM};"
+    ));
+    h.wire.answer(
+        "Coordinator turn",
+        &swarm_plan(json!([]), true, "Nothing to do."),
+    );
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let held = |f: &Frame| {
+        let text = f.params.get("text").and_then(Value::as_str);
+        text.is_some_and(|text| text.contains("hold it"))
+    };
+    wait_for(|| h.wire.frames().iter().any(held));
+    let dir = RunDir::open(&folder).unwrap();
+    let asked = RunControl::request_restart(&dir, &key_for(&folder, "before"), 1);
+    assert_eq!(asked.unwrap(), ControlOutcome::Published);
+    h.wire.release("hold it");
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 5, "{:?}", exit.problems);
+
+    let run = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let begun = sessions(&h);
+    let (exit, _) = Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 5, "{:?}", exit.problems);
+    let refused = |p: &String| p.contains("agent before is not restarted") && p.contains("new run");
+    assert!(exit.problems.iter().any(refused), "{:?}", exit.problems);
+    assert!(RunControl::pending(&dir).restarts.is_empty());
+    assert_eq!(sessions(&h), begun);
+}
+
+/// A resume with an edited script was refused. The person goes on without naming a script, and gets
+/// the last one that the run went on with and not the one that was refused.
+#[test]
+fn a_script_that_was_refused_is_not_taken_over() {
+    let (h, request) = swarm_harness(&format!(
+        "await agent('look', {{label:'before', tier:'first'}});
+        const out = await {SWARM};
+        await agent('hold it', {{label:'last', tier:'first'}});
+        return out.status;"
+    ));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    let original = fs::read_to_string(&request.script).unwrap();
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let opened = || {
+        let opened = |r: &&Value| r["event"]["event"] == "swarm_opened";
+        records(&folder).iter().filter(opened).count()
+    };
+    let held = |f: &Frame| {
+        let text = f.params.get("text").and_then(Value::as_str);
+        text.is_some_and(|text| text.contains("hold it"))
+    };
+    wait_for(|| h.wire.frames().iter().any(held));
+    worker.kill();
+
+    let run = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let begun = sessions(&h);
+    let resume = |edit: Option<[&str; 2]>| {
+        let mut resume = h.resume(&run);
+        resume.script = edit.map(|[from, to]| {
+            let edited = h.root.join("edited.js");
+            assert!(original.contains(from));
+            fs::write(&edited, original.replace(from, to)).unwrap();
+            edited
+        });
+        Worker::start(Start::Resume(resume), services(&h.wire, true))
+    };
+    let worker = resume(Some(["return out.status;", "return 'edited';"]));
+    wait_for(|| opened() == 2);
+    worker.kill();
+    let (exit, _) = resume(Some(["agent('look'", "agent('look well'"])).finish();
+    let outcome = outcome_file(&folder);
+    assert_eq!(exit.code, 1, "{outcome}");
+    let message = outcome["error"]["message"].as_str().unwrap();
+    assert!(message.contains("without --script"), "{message}");
+    h.wire.release("hold it");
+    let (exit, events) = resume(None).finish();
+    let outcome = outcome_file(&folder);
+    assert_eq!(exit.code, 0, "{outcome}");
+    assert_eq!(outcome["result"], "edited", "{outcome}");
+    let said = diagnostics_of(&events);
+    let told = |text: &String| text.contains("goes on with the one before it");
+    assert!(said.iter().any(told), "{said:?}");
+    assert_eq!(sessions(&h), begun);
+}
+
+/// A harness whose folder is a git repository, because a swarm's agents work in worktrees.
+fn swarm_harness(body: &str) -> (Harness, RunRequest) {
+    let h = Harness::new(body);
+    let repo = h.root.join("source-repo");
+    init_repository(&repo);
+    let mut request = h.request();
+    request.cwd = repo.canonicalize().unwrap();
+    request.budget_tokens = Some(100_000);
+    (h, request)
+}
+fn sessions(h: &Harness) -> usize {
+    let frames = h.wire.frames();
+    frames
+        .iter()
+        .filter(|f| f.method == "session.create")
+        .count()
+}
+fn outcome_file(folder: &Path) -> Value {
+    serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn an_unknown_role_route_stops_before_any_session() {
+    let first = "await agent('one', {label:'one', tier:'first'});";
+    for (body, budget, told) in [
+        (
+            format!(
+                "{first} return await {};",
+                SWARM.replace("'second'", "'secnd'")
+            ),
+            true,
+            "tier 'secnd'",
+        ),
+        (
+            format!(
+                "{first} return await {};",
+                SWARM.replace("'first'", "'frist'")
+            ),
+            true,
+            "tier 'frist'",
+        ),
+        (
+            format!(
+                "{first} return `Found: ${{JSON.stringify(await {})}}`;",
+                SWARM.replace("'second'", "'thrid'")
+            ),
+            true,
+            "tier 'thrid'",
+        ),
+        (
+            format!("{first} return await {SWARM};"),
+            false,
+            "token budget",
+        ),
+        (
+            format!("return await {};", SWARM.replace("criteria", "criterias")),
+            true,
+            "criterias",
+        ),
+    ] {
+        let (h, mut request) = swarm_harness(&body);
+        if !budget {
+            request.budget_tokens = None;
+        }
+        let (exit, _) = Worker::start(Start::New(request), services(&h.wire, true)).finish();
+        assert_eq!(exit.code, 2, "{told}: {:?}", exit.problems);
+        assert!(
+            exit.problems.iter().any(|p| p.contains(told)),
+            "{told}: {:?}",
+            exit.problems
+        );
+        assert_eq!(sessions(&h), 0, "{told}: a session was opened");
+        assert!(!h.runs.exists(), "{told}: a run folder was made");
+    }
+}
+
+#[test]
+fn a_replaced_worker_does_not_make_the_run_exit_5() {
+    let (h, request) = swarm_harness(&format!("return await {SWARM};"));
+    h.wire.answer(
+        "Coordinator turn 1",
+        &swarm_plan(json!([swarm_piece("p1", "@first", "fakesaved")]), false, ""),
+    );
+    h.wire.answer(
+        "Coordinator turn 2",
+        &swarm_plan(
+            json!([swarm_piece("p2", "@second", "try again")]),
+            false,
+            "",
+        ),
+    );
+    h.wire.answer(
+        "Coordinator turn 3",
+        &swarm_plan(json!([]), true, "It is the resize path."),
+    );
+    h.wire.answer(
+        "You are @second",
+        r#"{"summary":"The resize path.","not_done":[]}"#,
+    );
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, events) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let finished = events
+        .iter()
+        .find(|e| e["event"] == "run_finished")
+        .unwrap();
+    assert_eq!(finished["result"]["status"], "done", "{finished}");
+    assert_eq!(
+        finished["result"]["pieces"][0]["outcome"], "failed",
+        "{finished}"
+    );
+    assert_eq!(
+        finished["result"]["pieces"][1]["outcome"], "completed",
+        "{finished}"
+    );
+    let outcome = outcome_file(&folder);
+    assert_eq!(outcome["outcome"], "completed", "{outcome}");
+    assert!(outcome.get("failed_agents").is_none(), "{outcome}");
+    // Resuming a finished run starts nothing. It writes a lost board again.
+    let board = fs::read(folder.join("board.jsonl")).unwrap();
+    let opened = sessions(&h);
+    let run = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let again = || {
+        Worker::start(Start::Resume(h.resume(&run)), services(&h.wire, true))
+            .finish()
+            .0
+    };
+    fs::remove_file(folder.join("board.jsonl")).unwrap();
+    assert_eq!(again().code, 0);
+    assert_eq!(fs::read(folder.join("board.jsonl")).unwrap(), board);
+    fs::write(folder.join("board.jsonl"), b"{}\n").unwrap();
+    let differs = again();
+    assert_eq!(differs.code, 2, "{:?}", differs.problems);
+    assert!(
+        differs.problems[0].contains("board.jsonl line 1"),
+        "{:?}",
+        differs.problems
+    );
+    assert_eq!(sessions(&h), opened);
+    // Every member worked in a folder of its own.
+    let created: Vec<_> = h
+        .wire
+        .frames()
+        .into_iter()
+        .filter(|f| f.method == "session.create")
+        .collect();
+    let folders: BTreeSet<_> = created
+        .iter()
+        .map(|f| f.params["cwd"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!((created.len(), folders.len()), (5, 5));
+    assert!(
+        folders.iter().all(|f| f.contains("/worktrees/")),
+        "{folders:?}"
+    );
+}
+
+#[test]
+fn a_stuck_swarm_and_a_failed_ordinary_agent_still_end_with_exit_5() {
+    let (h, request) = swarm_harness(&format!("return await {SWARM};"));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), false, ""));
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, events) = worker.finish();
+    assert_eq!(exit.code, 5, "{:?}", exit.problems);
+    let finished = events
+        .iter()
+        .find(|e| e["event"] == "run_finished")
+        .unwrap();
+    assert_eq!(finished["result"]["status"], "stuck", "{finished}");
+    let outcome = outcome_file(&folder);
+    assert_eq!(outcome["outcome"], "completed_with_failures", "{outcome}");
+    assert!(
+        outcome["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("the swarm is stuck: "),
+        "{outcome}"
+    );
+
+    let (h, request) = swarm_harness(&format!(
+        "await agent('fakesaved', {{label:'beside', tier:'first'}}); return await {SWARM};"
+    ));
+    h.wire.answer(
+        "Coordinator turn",
+        &swarm_plan(json!([]), true, "Nothing to do."),
+    );
+    let (exit, _) = Worker::start(Start::New(request), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 5, "{:?}", exit.problems);
+}
+
+#[test]
+fn a_workers_leftover_edits_are_listed_and_a_swarm_turn_is_not_restarted() {
+    let (h, request) = swarm_harness(&format!(
+        "await agent('fakesaved', {{label:'before', tier:'first'}});
+        const out = await {SWARM};
+        await agent('fakesaved again', {{label:'after', tier:'first'}});
+        return out;"
+    ));
+    h.wire.answer(
+        "Coordinator turn 1",
+        &swarm_plan(
+            json!([
+                swarm_piece("p1", "@one", "hold p1"),
+                swarm_piece("p2", "@two", "fakesaved")
+            ]),
+            false,
+            "",
+        ),
+    );
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    h.wire
+        .answer("You are @one", r#"{"summary":"Named.","not_done":[]}"#);
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let of_worker = || {
+        let submitted = h.wire.frames().into_iter().find(|f| {
+            f.method == "prompt.submit"
+                && f.params["text"].as_str().unwrap().contains("You are @one")
+        })?;
+        let session = submitted.params["session_id"]
+            .as_str()?
+            .strip_prefix("session-")?
+            .parse::<usize>()
+            .ok()?;
+        let created: Vec<_> = h
+            .wire
+            .frames()
+            .into_iter()
+            .filter(|f| f.method == "session.create")
+            .collect();
+        Some((
+            PathBuf::from(created[session - 1].params["cwd"].as_str()?),
+            submitted.params["text"].as_str()?.to_owned(),
+        ))
+    };
+    wait_for(|| of_worker().is_some());
+    let (worktree, prompt) = of_worker().unwrap();
+    fs::write(worktree.join("notes.txt"), "x").unwrap();
+    h.wire.release(&prompt);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 5, "{:?}", exit.problems);
+    let outcome = outcome_file(&folder);
+    // The ordinary agent worked in the run's own folder, which is listed for another reason.
+    let listed: Vec<_> = outcome["leftover_edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["in_place"] != true)
+        .collect();
+    assert_eq!(listed.len(), 1, "{outcome}");
+    // This worker's reply only claims a branch, so none is reported.
+    assert_eq!(outcome["result"]["pieces"][1]["saved_branch"], Value::Null);
+    assert_eq!(listed[0]["path"], worktree.to_string_lossy().as_ref());
+
+    // Neither a swarm's turn nor an agent that ended before the swarm is asked for again by
+    // name, and "every failed agent" leaves both out.
+    use talaria_workflow::runner::agents::{RestartTarget, request_restart};
+    let run = folder.file_name().unwrap().to_str().unwrap();
+    for (agent, why) in [("@two p2", "its coordinator"), ("before", "a new run")] {
+        let error = request_restart(&h.runs, run, &RestartTarget::Agent(agent.into()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(agent) && error.contains(why), "{error}");
+    }
+    let asked = request_restart(&h.runs, run, &RestartTarget::AllFailed).unwrap();
+    let labels: Vec<_> = asked.requested.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["after"]);
+    assert!(asked.also_run_again.is_empty(), "{asked:?}");
+    let dir = RunDir::open(&folder).unwrap();
+    let refused = RunControl::request_restart(&dir, &key_for(&folder, "@two p2"), 1);
+    assert!(
+        matches!(refused, Ok(ControlOutcome::Kept { .. })),
+        "{refused:?}"
+    );
 }

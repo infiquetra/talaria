@@ -1,10 +1,11 @@
 //! An agent whose turn a stop request ended parks for the operator instead of failing, unless
 //! the stop was part of stopping the run.
 #![cfg(feature = "fake-gateway")]
+use super::swarm_journal::SmallPurse;
 use crate::support;
 use futures::future::BoxFuture;
 use serde_json::json;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use support::harness::*;
 use talaria_workflow::{
     engine::{AgentRequest, BudgetSnapshot, EngineEvent, RunOutcome},
@@ -457,22 +458,53 @@ fn finishes(harness: &Harness) -> Vec<(u32, &'static str, bool)> {
 async fn a_budget_stop_noted_before_a_crash_is_still_the_budgets_in_the_next_execution() {
     let (script, harness) = stop_noted_before_a_crash(StopSource::Budget).await;
     harness.gateway.release("hold");
-    // The next execution is not stopping the run, yet the stop stays the runner's.
+    harness
+        .gateway
+        .set_rules(vec![rule("slow", "second try", 10, None)]);
+    // The budget of the next execution is not used up, so the agent runs again at once.
     let run = harness.run(&script).await;
-    // The script sees the budget's error, as in the execution that sent the stop.
-    match &run.outcome {
-        RunOutcome::Failed { error } => assert_eq!(error.name, "BudgetExhaustedError"),
-        other => panic!("expected the budget's error: {other:?}"),
-    }
+    assert_eq!(result(run.outcome.clone()), json!("second try"));
     assert!(
         !run.notices
             .iter()
             .any(|n| matches!(n, JournalNotice::NeedsOperator { .. }))
     );
+    // The next execution is not stopping the run, yet the stop stays the budget's.
     assert_eq!(settled_source(&harness).as_deref(), Some("budget"));
+    let says = |e: &EngineEvent| matches!(e, EngineEvent::Log { message, .. } if message.contains("the budget was used up"));
+    let logged = harness.records().into_iter().any(|line| match line.record {
+        Record::Engine { event, .. } => event.is_some_and(|e| says(&e)),
+        _ => false,
+    });
+    assert!(logged);
     assert!(harness.dir.agent_stop(&key_of(&harness)).is_none());
-    // It ends the call stopped, so the next resume with a larger budget runs it again.
+    assert_eq!(
+        finishes(&harness),
+        vec![(0, "failed", true), (1, "completed", false)]
+    );
+    assert_eq!(harness.gateway.stats().sessions, 2);
+}
+
+/// It ends stopped, and the next resume with a larger budget runs it again.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_budget_stop_read_while_the_budget_is_used_up_ends_the_call_stopped() {
+    let (script, harness) = stop_noted_before_a_crash(StopSource::Budget).await;
+    harness.gateway.release("hold");
+    // It is used up once the call goes on.
+    let gate = SmallPurse("slow", Arc::default());
+    let run = harness.run_with(&script, gate).await;
+    // The script sees the budget's error, as in the execution that sent the stop.
+    match &run.outcome {
+        RunOutcome::Failed { error } => assert_eq!(error.name, "BudgetExhaustedError"),
+        other => panic!("expected the budget's error: {other:?}"),
+    }
+    assert_eq!(settled_source(&harness).as_deref(), Some("budget"));
     assert_eq!(finishes(&harness), vec![(0, "stopped", false)]);
+    harness
+        .gateway
+        .set_rules(vec![rule("slow", "second try", 10, None)]);
+    let run = harness.run(&script).await;
+    assert_eq!(result(run.outcome), json!("second try"));
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

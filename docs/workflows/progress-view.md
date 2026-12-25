@@ -49,7 +49,8 @@ create-new request files under `control/`; a request is not proof that a
 runner acted. Pause needs journal evidence; stop finishes only when the
 journal records the outcome. A warning after ten seconds says when no runner
 answered. Restart remains pending for the next resume. Completed and skipped
-work cannot be restarted from this view. Messages in the key-hint row last
+work cannot be restarted from this view, nor can a turn of a [swarm](swarms.md#resume) or an agent
+that ended before one opened; the view says so and leaves a running turn alone. Messages in the key-hint row last
 five seconds, then the hints return.
 
 Gateway events without a session, or for a session the run does not own, never

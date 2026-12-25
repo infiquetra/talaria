@@ -7,8 +7,9 @@ use std::{
 
 pub(crate) const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
 
-fn invalid_file(reason: &str) -> JournalError {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, reason).into()
+fn invalid_file(path: &Path, reason: &str) -> JournalError {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{name} {reason}")).into()
 }
 
 pub struct JournalReader;
@@ -20,25 +21,27 @@ pub(crate) fn read_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, JournalErr
     };
     read_file_bytes(&path, offset)
 }
-pub(super) fn read_file_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, JournalError> {
+pub(crate) fn read_file_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, JournalError> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file() || before.len() > MAX_JOURNAL_BYTES || offset > MAX_JOURNAL_BYTES {
         return Err(invalid_file(
-            "journal must be a regular file no larger than 64 MiB",
+            path,
+            "must be a regular file no larger than 64 MiB",
         ));
     }
     let mut file = crate::untrusted_file::open_read_only(path)?;
     let opened = file.metadata()?;
     if !opened.is_file() || opened.len() > MAX_JOURNAL_BYTES {
         return Err(invalid_file(
-            "journal must be a regular file no larger than 64 MiB",
+            path,
+            "must be a regular file no larger than 64 MiB",
         ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if opened.dev() != before.dev() || opened.ino() != before.ino() {
-            return Err(invalid_file("journal changed while it was opened"));
+            return Err(invalid_file(path, "changed while it was opened"));
         }
     }
     file.seek(SeekFrom::Start(offset))?;
@@ -46,7 +49,7 @@ pub(super) fn read_file_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, Journ
     file.take(MAX_JOURNAL_BYTES - offset + 1)
         .read_to_end(&mut bytes)?;
     if offset + bytes.len() as u64 > MAX_JOURNAL_BYTES {
-        return Err(invalid_file("journal exceeds 64 MiB"));
+        return Err(invalid_file(path, "exceeds 64 MiB"));
     }
     Ok(bytes)
 }

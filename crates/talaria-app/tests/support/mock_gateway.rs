@@ -2617,6 +2617,9 @@ pub struct Submission {
 struct SessionSide {
     accepts_hold_queue: bool,
     headless: Option<HeadlessScenario>,
+    /// How each turn ends, found by a part of its text. While this is set, a turn without an
+    /// entry is still running.
+    turn_answers: Option<Vec<(String, Result<String, String>)>>,
     profile_id: String,
     sources: Vec<String>,
     parameters: Vec<String>,
@@ -2744,6 +2747,7 @@ impl SessionSide {
         Self {
             accepts_hold_queue: false,
             headless: None,
+            turn_answers: None,
             profile_id: "fixture".to_owned(),
             sources: vec!["tui".to_owned(), "cli".to_owned()],
             parameters: [
@@ -4314,6 +4318,9 @@ fn plan_session_method(
 }
 
 fn headless_receipt(state: &State, params: &Value) -> Value {
+    if let Some(answers) = &state.sess.turn_answers {
+        return answered_receipt(state, answers, params);
+    }
     let stopped = matches!(
         state.sess.headless,
         Some(HeadlessScenario::StartedStop | HeadlessScenario::QueuedStop)
@@ -4334,6 +4341,48 @@ fn headless_receipt(state: &State, params: &Value) -> Value {
             "completed": !stopped && !failed, "failed": failed, "partial": false,
             "interrupted": stopped, "final_response": if stopped { "" } else { "5555" },
             "turn_exit_reason": if stopped { "interrupted" } else { "text_response(stop)" },
+            "input_tokens": 12, "output_tokens": 4, "total_tokens": 16, "api_calls": 1,
+        });
+    }
+    receipt
+}
+
+/// The receipt of a turn whose end the test decides.
+fn answered_receipt(
+    state: &State,
+    answers: &[(String, Result<String, String>)],
+    params: &Value,
+) -> Value {
+    let admission = params["admission_id"].as_str().unwrap_or_default();
+    let text = admission
+        .strip_prefix("adm-")
+        .and_then(|number| number.parse::<usize>().ok())
+        .and_then(|number| state.sess.submissions.get(number.checked_sub(1)?))
+        .map_or("", |submission| submission.text.as_str());
+    let answer = answers
+        .iter()
+        .find(|(part, _)| text.contains(part.as_str()));
+    let mut receipt = json!({
+        "admission_id": admission,
+        "ref": {"profile_id": state.sess.profile_id, "session_id": params["session_id"]},
+        "sequence": 1, "status": "started", "outcome": null, "authority_epoch": 1,
+        "execution_generation": state.sess.gens.get(params["session_id"].as_str().unwrap_or_default()),
+    });
+    let Some((_, answer)) = answer else {
+        return receipt;
+    };
+    receipt["status"] = json!("terminal");
+    receipt["outcome"] = json!(if answer.is_ok() {
+        "completed"
+    } else {
+        "failed"
+    });
+    if params["include_result"] == true {
+        receipt["result"] = json!({
+            "completed": answer.is_ok(), "failed": answer.is_err(),
+            "final_response": answer.as_deref().unwrap_or_default(),
+            "error": answer.as_ref().err(),
+            "turn_exit_reason": if answer.is_ok() { "text_response(stop)" } else { "error" },
             "input_tokens": 12, "output_tokens": 4, "total_tokens": 16, "api_calls": 1,
         });
     }
@@ -5123,6 +5172,21 @@ impl MockGateway {
                 Behavior::Refuse("receipt_unavailable".to_owned()),
             );
         }
+    }
+    /// Let every turn run until [`Self::end_turn`] says how it ends. The headless scenario stays
+    /// in charge of everything but the receipts.
+    pub fn hold_turns(&self) {
+        lock(&self.shared).sess.turn_answers = Some(Vec::new());
+    }
+
+    /// End each held turn whose text contains `part`, now or once it is submitted.
+    pub fn end_turn(&self, part: &str, answer: Result<&str, &str>) {
+        let answer = answer.map(str::to_owned).map_err(str::to_owned);
+        lock(&self.shared)
+            .sess
+            .turn_answers
+            .get_or_insert_default()
+            .push((part.to_owned(), answer));
     }
     /// The profile id the mock reports in `runtime.describe` and in the refs it builds. The
     /// default is `fixture`; a standalone gateway sets it from the ticket it accepted.

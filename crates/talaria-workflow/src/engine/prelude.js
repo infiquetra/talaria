@@ -164,6 +164,18 @@
         return promise;
       } catch (e) { return Promise.reject(e); }
     }
+    // Rust reads the options, because it runs the swarm and records them.
+    function swarm(options) {
+      try {
+        if (!plain(options)) bad("swarm(): expected an options object");
+        let text;
+        try { text = strictJSON(options); } catch (e) { bad(`swarm(): options are not plain JSON: ${e.message}`); }
+        const id = nextId++;
+        const promise = new Promise((resolve, reject) => pending.set(id, {resolve, reject}));
+        send({kind: "swarm", id, options: decode(text), phase: currentPhase, workflow_path: path});
+        return promise;
+      } catch (e) { return Promise.reject(e); }
+    }
     function parallel(thunks) {
       if (!Array.isArray(thunks)) return Promise.reject(error("WorkflowOptionError", "parallel(): expected an array"));
       if (thunks.length > config.max_items) return Promise.reject(error("ItemLimitError", `parallel(): ${thunks.length} items, the limit is ${config.max_items}`));
@@ -204,10 +216,11 @@
       }
       const id = nextId++;
       send({kind: "child_started", id, workflow_path: info.path, meta: info.meta, warnings: info.warnings});
-      const api = instance(info.path, arguments.length < 2 || childArgs === undefined ? undefined : decode(argText), true);
+      const {swarm: childSwarm, ...api} = instance(info.path, arguments.length < 2 || childArgs === undefined ? undefined : decode(argText), true);
       let ok = false;
       try {
-        const result = await fn(...Object.values(api));
+        // An outer parameter, so a child that has its own `swarm` still compiles.
+        const result = await fn(childSwarm)(...Object.values(api));
         let converted;
         try { converted = decode(strictJSON(result)); }
         catch (e) { throw attributed(error("WorkflowScriptError", `workflow \`${info.display}\` returned a value that is not JSON-serialisable: ${e.message}`), path); }
@@ -221,7 +234,7 @@
       return call("random", {path, key});
     }
     const cutShort = () => stoppedAtCap.map(entry => ({...entry}));
-    return {agent, parallel, pipeline, phase, log, args, budget, workflow, now: () => config.started_at_ms, random, cutShort};
+    return {agent, parallel, pipeline, phase, log, args, budget, workflow, now: () => config.started_at_ms, random, cutShort, swarm};
   }
   const api = instance([], config.has_args ? config.args : undefined, false);
   for (const [name, value] of Object.entries(api)) Object.defineProperty(globalThis, name, {value, writable: false, configurable: false});

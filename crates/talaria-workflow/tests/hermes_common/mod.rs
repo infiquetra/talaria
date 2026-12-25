@@ -28,6 +28,7 @@ pub fn request(prompt: &str) -> AgentRequest {
         prompt: prompt.into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("scripted-model".into()),
         provider: Some("scripted".into()),

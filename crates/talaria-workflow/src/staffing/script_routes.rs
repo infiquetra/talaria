@@ -20,14 +20,26 @@ enum Tok {
     Ident(String),
     Str(String),
     Punct(char),
-    /// A number, a template, a regular expression: anything that is not a name.
+    /// A template string, with the code in its `${}`.
+    Template(Vec<Tok>),
+    /// A number, a regular expression: anything that is not a name.
     Other,
 }
 
 fn lex(source: &str) -> Vec<(Tok, u32)> {
     let chars: Vec<char> = source.chars().collect();
+    lex_from(&chars, (0, 1), false).0
+}
+
+/// The tokens from this character and line on, and where they end: at the end of the script, or
+/// for the code of a template string at the brace that closes it.
+fn lex_from(
+    chars: &[char],
+    (mut i, mut line): (usize, u32),
+    in_template: bool,
+) -> (Vec<(Tok, u32)>, (usize, u32)) {
     let mut out: Vec<(Tok, u32)> = Vec::new();
-    let (mut i, mut line) = (0usize, 1u32);
+    let mut braces = 0usize;
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
@@ -71,27 +83,27 @@ fn lex(source: &str) -> Vec<(Tok, u32)> {
             }
             '`' => {
                 let start_line = line;
-                let mut depth = 0usize;
+                let mut code = Vec::new();
                 i += 1;
-                while i < chars.len() && (chars[i] != '`' || depth > 0) {
+                while i < chars.len() && chars[i] != '`' {
                     match chars[i] {
                         '\\' => i += 1,
                         '$' if chars.get(i + 1) == Some(&'{') => {
-                            depth += 1;
-                            i += 1;
+                            let (tokens, end) = lex_from(chars, (i + 2, line), true);
+                            code.extend(tokens.into_iter().map(|(token, _)| token));
+                            (i, line) = end;
                         }
-                        '}' if depth > 0 => depth -= 1,
                         '\n' => line += 1,
                         _ => {}
                     }
                     i += 1;
                 }
                 i += 1;
-                out.push((Tok::Other, start_line));
+                out.push((Tok::Template(code), start_line));
             }
             '/' if !matches!(
                 out.last().map(|t| &t.0),
-                Some(Tok::Str(_) | Tok::Other | Tok::Punct(')' | ']' | '}'))
+                Some(Tok::Str(_) | Tok::Template(_) | Tok::Other | Tok::Punct(')' | ']' | '}'))
             ) && !matches!(
                 out.last().map(|t| &t.0),
                 Some(Tok::Ident(w)) if !matches!(w.as_str(), "return" | "typeof" | "case" | "await" | "yield")
@@ -132,13 +144,19 @@ fn lex(source: &str) -> Vec<(Tok, u32)> {
                 }
                 out.push((Tok::Other, line));
             }
+            '}' if in_template && braces == 0 => break,
             c => {
+                match c {
+                    '{' => braces += 1,
+                    '}' => braces = braces.saturating_sub(1),
+                    _ => {}
+                }
                 out.push((Tok::Punct(c), line));
                 i += 1;
             }
         }
     }
-    out
+    (out, (i, line))
 }
 
 /// The lines where the script writes a `maxTurns` option key: `{maxTurns: 5}`, `, "maxTurns": 5`
@@ -160,6 +178,19 @@ pub fn max_turns_lines(source: &str) -> Vec<u32> {
         }
     }
     lines
+}
+
+/// Whether the script's code uses `name`, which a comment or a string that has the word does
+/// not. The code in a template string counts.
+pub(crate) fn uses_name(source: &str, name: &str) -> bool {
+    fn uses(token: &Tok, name: &str) -> bool {
+        match token {
+            Tok::Ident(word) => word == name,
+            Tok::Template(code) => code.iter().any(|token| uses(token, name)),
+            _ => false,
+        }
+    }
+    lex(source).iter().any(|(token, _)| uses(token, name))
 }
 
 #[derive(Default)]
@@ -391,6 +422,26 @@ mod tests {
             line,
             model: model.into(),
             provider: provider.into(),
+        }
+    }
+
+    #[test]
+    fn a_name_counts_only_where_the_code_uses_it() {
+        for source in [
+            "return await swarm({charter});",
+            "const start = swarm; start(options);",
+            "/* the swarm */ log('go');\nswarm /* now */ (options)",
+            "return `Found: ${JSON.stringify(await swarm({goal: `see ${file}`}))}`;",
+            "return `${list({all: true}, `x`)}, that's ${await swarm(options)}`;",
+        ] {
+            assert!(uses_name(source, "swarm"), "{source}");
+        }
+        for source in [
+            "// not a swarm(\nreturn 1;",
+            "/* swarm() */ log('a swarm() of bees'); log(\"swarm(\"); log(`swarm( ${name} swarm(`)",
+            "swarmed(); const swarms = 1;",
+        ] {
+            assert!(!uses_name(source, "swarm"), "{source}");
         }
     }
 

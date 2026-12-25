@@ -53,6 +53,20 @@ overwritten. Lines remaining at or above 1 MiB are refused. The backend fails su
 a guarded gateway operation. Missing blobs or size changes are corruption at open; loading a blob
 also verifies its hash. `engine_config` propagates a corrupt replay payload before the engine starts.
 
+A [swarm](swarms.md) adds two engine events, `swarm_opened` with the charter and `swarm_closed` with how it ended. If
+the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and
+`changes` holds the first reading and each that differs from the one before it, with how many readings came before.
+`answers` lists the journal lines of the answers that the script had by then, because an agent can have one on each
+route it was tried on.
+
+A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
+`piece`). The CallId of such a turn is a hash of that object, the workflow path, how many of the swarm's turns had ended
+before it, and its tier, toolsets and isolation. The prompt and the schema are not in it, so a brief can be worded anew.
+`agent_finished` has one more outcome for a turn, `not_started` with its reason: the gateway never took the prompt. The
+call's own `call_finished` is `failed` then. `board.jsonl` is written from these events, after their line is on disk,
+and is compared with them when the journal is opened. Without a swarm there is no such file and the journal's bytes are
+the same as before.
+
 The strict grammar for each key is:
 
 | Last record | Permitted successor in the same attempt |
@@ -85,6 +99,20 @@ still resolves to the stored key. A live backend call waits for its own current 
 `AgentStarted` to be synced before doing anything. Forward events in order with `forward_events`,
 await that task after `engine::run`, then call `finish` once. Missing forwarding aborts after 30 s.
 This barrier makes all deliveries on which a new call depends durable first.
+
+A swarm turn is replayed more strictly. A failure is retained if its last attempt has a `turn_admitted` or an operator's
+`fail`, and its launch is the one in its first intent, whatever the tiers resolve to now. Any other failure runs again,
+on the route that its tier has now. Every execution must hand a swarm its turns in the recorded order; one that does
+not is corruption, and so is a session whose recorded turn is another one. A line that would break this order is refused
+before it is written, and the run ends.
+
+The ordinary calls whose outcome the script had when a swarm opened are kept as well, failures included and whatever
+their tiers resolve to now. Each keeps the answer that the swarm's opening names, not its newest one.
+`request_restart_keys` leaves all these keys untouched. A run that never opened a swarm has none of them.
+
+With a swarm, the sequence of deliveries is not simply the latest one. Up to the opening of the last swarm it is that of
+the first execution that opened it. After that, the latest execution that opened as many swarms counts. So a resume that
+was refused or killed early changes nothing.
 
 The key hashes canonical JSON containing the engine CallId and resolved profile, model, provider,
 effort, toolsets, skills, max turns and isolation. Labels, phases and cwd do not affect the key.
@@ -150,6 +178,8 @@ interrupts sessions.
 The `journal_resume` example supports `run`, `resume`, `stats`, `restart-gateway` and `resolve`.
 It uses only a persistent fake gateway. Build it with `--features mock,fake-gateway`. Give `run`
 `--runs DIR --gateway-state FILE --script PATH`; optionally `--hold LABEL --on-unknown wait|fail`.
+`--answers FILE` says how agents answer: a JSON array of `{"label":"...","answer":...}`, where `answer` is text or JSON,
+with optional `delay_ms` (1,000 by default) and `failed`. A resume keeps the answers unless it is given new ones.
 `resume` adds `--run ID`. `resolve` takes `--runs DIR --run ID --key KEY --attempt N`, optional
 `--episode E`, and `--as fail|rerun|abort`. JSON events go to stdout and errors to stderr. Exit
 codes are 0 completed, 1 failed/corrupt, 3 aborted, 4 interrupted while parked, 5 locked, 64 usage.

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -23,9 +23,13 @@ use super::{
     types::{Backend, failure},
     *,
 };
+use crate::swarm::{
+    charter::Charter,
+    state::{Action, Swarm},
+};
 
 pub(super) const ROOT_PREFIX: &str = "(async function () {\"use strict\";";
-const CHILD_PREFIX: &str = "(async function (agent, parallel, pipeline, phase, log, args, budget, workflow, now, random, cutShort) {\"use strict\";";
+const CHILD_PREFIX: &str = "(swarm => async function (agent, parallel, pipeline, phase, log, args, budget, workflow, now, random, cutShort) {\"use strict\";";
 
 struct NoModules(Arc<AtomicBool>);
 impl Resolver for NoModules {
@@ -57,15 +61,44 @@ fn compile<'js>(
     ctx.eval_with_options(source, options)
 }
 
+/// What the script reads of its budget.
+#[derive(Default)]
+struct Readings {
+    /// Since the last swarm opened.
+    made: BudgetReadings,
+    /// The recorded swarm that has still to open again, and what was read before it. Until all are
+    /// open the script is handed that, because what it asks for can depend on it.
+    recorded: Option<(u32, BudgetReadings)>,
+}
 struct Bridge {
     messages: mpsc::UnboundedSender<Value>,
     backend: Backend,
     resolver: Arc<dyn WorkflowResolver>,
     seed: u64,
-    stopped: Arc<AtomicBool>,
+    readings: Arc<Mutex<Readings>>,
+    /// Why the run ends at once, also in the middle of a script that never waits.
+    stopped: Arc<OnceLock<RunOutcome>>,
     turn: Arc<Mutex<Instant>>,
 }
 impl Bridge {
+    fn budget(&self) -> Result<BudgetSnapshot, RunOutcome> {
+        let real = self.backend.budget();
+        if !valid_budget(real) {
+            return Err(failure("Error", "backend budget snapshot is invalid"));
+        }
+        let Ok(mut readings) = self.readings.lock() else {
+            return Ok(real);
+        };
+        let read = match &readings.recorded {
+            Some((swarm, before)) => before.at(readings.made.reads).ok_or_else(|| {
+                let what = "the script reads the budget where the recorded run did not";
+                edited(what, *swarm)
+            })?,
+            None => real,
+        };
+        readings.made.push(read);
+        Ok(read)
+    }
     fn call(&self, op: &str, text: &str) -> String {
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
@@ -77,14 +110,11 @@ impl Bridge {
                 "null".into()
             }
             "budget" => {
-                let b = self.backend.budget();
-                if !valid_budget(b) {
-                    self.stopped.store(true, Ordering::Relaxed);
-                    let _ = self.messages.send(
-                        json!({"kind":"fatal", "message":"backend budget snapshot is invalid"}),
-                    );
-                }
-                json!({"tokens_total":b.tokens_total,"tokens_spent":b.tokens_spent,"money_total":b.money_total,"money_spent":b.money_spent}).to_string()
+                let read = self.budget().unwrap_or_else(|outcome| {
+                    let _ = self.stopped.set(outcome);
+                    BudgetSnapshot::default()
+                });
+                json!(read).to_string()
             }
             "random" => {
                 let path = strings(&value["path"]).join("/");
@@ -136,6 +166,17 @@ impl Bridge {
             }
         }
     }
+}
+
+/// The script does something else than the recorded run before it has opened all its swarms. What
+/// those were asked would no longer be what the journal has.
+fn edited(what: &str, swarm: u32) -> RunOutcome {
+    failure(
+        "SwarmReplayError",
+        format!(
+            "{what}, and swarm {swarm} has still to open again. What a run did before its last swarm opened cannot be changed, so nothing was started or paid for: undo that change, or start a new run. A resume without --script goes on with the last script that was not refused"
+        ),
+    )
 }
 
 fn valid_budget(b: BudgetSnapshot) -> bool {
@@ -192,11 +233,36 @@ fn identity(request: &AgentRequest) -> String {
     hex::encode(Sha256::digest(canonical(&value).as_bytes()))
 }
 
+/// The identity of a swarm's turn: which turn it is, on which route, and how many of the swarm's
+/// turns had ended when it started. The words of its brief are left out: a version of Talaria
+/// that words briefs differently must still find every turn that an earlier one paid for.
+pub(crate) fn turn_id(request: &AgentRequest, ended: u32) -> CallId {
+    let turn = json!({"v":1,"workflow_path":request.workflow_path,"swarm":request.swarm,"ended":ended,
+        "tier":request.tier,"toolsets":request.toolsets,"isolation":request.isolation});
+    CallId {
+        digest: hex::encode(Sha256::digest(canonical(&turn).as_bytes())),
+        occurrence: 0,
+    }
+}
+
+/// Why something cannot start: the name and the message of the error the script gets.
+type Refusal = (&'static str, String);
+
 struct Pending {
+    /// The promise that waits for this call. A swarm's turns have none: the swarm takes them.
     id: u64,
     request: AgentRequest,
     future: Option<BoxFuture<'static, AgentOutcome>>,
     ready: Option<AgentOutcome>,
+}
+/// The swarm that is open. The promise of its `swarm()` call is `id`.
+struct OpenSwarm {
+    id: u64,
+    number: u32,
+    phase: Option<String>,
+    rules: Swarm,
+    /// Why no more of its turns can start. What runs is still delivered, then the call rejects.
+    broke: Option<Refusal>,
 }
 struct State<'a> {
     config: &'a EngineConfig,
@@ -204,15 +270,32 @@ struct State<'a> {
     events: &'a mpsc::UnboundedSender<EngineEvent>,
     pending: Vec<Option<Pending>>,
     arrivals: VecDeque<usize>,
-    rejections: VecDeque<Value>,
+    /// Answers for the script that belong to no agent call.
+    replies: VecDeque<Value>,
     occurrences: HashMap<String, u32>,
     replay: HashMap<CallId, AgentOutcome>,
     replay_index: usize,
     ordered_replay: bool,
+    /// Where each kept answer stands in the replay log. Only a run that has opened a swarm has
+    /// this, because the swarm's goal can hold answers in the order they came.
+    recorded: HashMap<CallId, usize>,
+    /// Agents that an earlier execution started and that have no kept answer. They start once every
+    /// recorded swarm is open again, so an edited script is refused before anything is paid.
+    later: Vec<(u64, AgentRequest)>,
+    readings: Arc<Mutex<Readings>>,
     count: u32,
     completion_seq: u64,
     stall_warned: bool,
     children: Vec<(u64, Vec<String>)>,
+    swarm: Option<OpenSwarm>,
+    /// Swarms opened so far.
+    swarms: u32,
+    /// Recorded swarm deliveries handed out so far.
+    swarm_index: usize,
+    /// Why the run opens no more swarms.
+    no_swarms: Option<Refusal>,
+    /// Why the budget kept an agent from work in this execution.
+    over_budget: Option<String>,
     fatal: Option<RunOutcome>,
 }
 impl<'a> State<'a> {
@@ -220,14 +303,21 @@ impl<'a> State<'a> {
         let _ = self.events.send(event);
     }
     fn reject(&mut self, id: u64, name: &str, message: String) {
-        self.rejections
+        self.replies
             .push_back(json!({"id":id,"error":{"name":name,"message":message}}));
     }
     fn message(&mut self, value: Value, stopping: bool) {
+        let stopping = stopping || self.fatal.is_some();
         let id = value["id"].as_u64().unwrap_or_default();
         let path = strings(&value["workflow_path"]);
         match value["kind"].as_str() {
             Some("agent") if !stopping => self.agent(id, value["request"].clone()),
+            Some("swarm") if !stopping => {
+                let phase = value["phase"].as_str().map(str::to_owned);
+                if let Err((name, message)) = self.open_swarm(id, &value["options"], phase, path) {
+                    self.reject(id, name, message);
+                }
+            }
             Some("phase") => self.emit(EngineEvent::Phase {
                 title: value["title"].as_str().unwrap_or_default().into(),
                 workflow_path: path,
@@ -254,12 +344,6 @@ impl<'a> State<'a> {
                         ok: value["ok"].as_bool().unwrap_or(false),
                     });
                 }
-            }
-            Some("fatal") => {
-                self.fatal = Some(failure(
-                    "Error",
-                    value["message"].as_str().unwrap_or_default(),
-                ))
             }
             _ => {}
         }
@@ -288,29 +372,57 @@ impl<'a> State<'a> {
                 workflow_path: request.workflow_path.clone(),
             });
         }
-        if self.count >= self.config.max_agents {
-            self.reject(
-                id,
-                "AgentLimitError",
-                format!(
-                    "the run has started {} agents, the limit",
-                    self.config.max_agents
-                ),
-            );
-            return;
-        }
         let digest = identity(&request);
         let occurrence = self.occurrences.get(&digest).copied().unwrap_or_default();
         request.call_id = CallId {
             digest: digest.clone(),
             occurrence,
         };
+        match self.start(id, request) {
+            Ok(()) => {
+                self.occurrences.insert(digest, occurrence + 1);
+            }
+            Err((name, message)) => self.reject(id, name, message),
+        }
+    }
+    /// Start a call, or hand out its recorded outcome, unless the run may start no more agents.
+    fn start(&mut self, id: u64, request: AgentRequest) -> Result<(), Refusal> {
+        let known = &self.config.swarm_replay.known;
+        // A swarm goes on from how its recorded turns end, so agents that an edited script starts
+        // beside it cannot use up their places.
+        let has_place = request.swarm.is_some() && known.contains(&request.call_id);
+        if self.count >= self.config.max_agents && !has_place {
+            let limit = self.config.max_agents;
+            return Err((
+                "AgentLimitError",
+                format!("the run has started {limit} agents, the limit"),
+            ));
+        }
+        if !self.replay.contains_key(&request.call_id) && self.next_swarm().is_some() {
+            if known.contains(&request.call_id) {
+                self.count += 1;
+                self.later.push((id, request));
+            } else {
+                self.edited(format!(
+                    "agent '{}' is not in the recorded run",
+                    request.label
+                ));
+            }
+            return Ok(());
+        }
+        self.begin(id, request)?;
+        self.count += 1;
+        Ok(())
+    }
+    /// Start a call that has its place under the agent limit, or hand out its recorded outcome.
+    fn begin(&mut self, id: u64, request: AgentRequest) -> Result<(), Refusal> {
         let replayed = self.replay.contains_key(&request.call_id);
         if !replayed {
             let budget = self.backend.budget();
             if !valid_budget(budget) {
-                self.fatal = Some(failure("Error", "backend budget snapshot is invalid"));
-                return;
+                let message = "backend budget snapshot is invalid";
+                self.fatal = Some(failure("Error", message));
+                return Err(("Error", message.into()));
             }
             if let Some(reason) = exhausted(&budget) {
                 // A refused call never starts, so it is reported here or nowhere.
@@ -320,12 +432,10 @@ impl<'a> State<'a> {
                     workflow_path: request.workflow_path.clone(),
                     reason: reason.clone(),
                 });
-                self.reject(id, "BudgetExhaustedError", reason);
-                return;
+                self.over_budget.get_or_insert_with(|| reason.clone());
+                return Err(("BudgetExhaustedError", reason));
             }
         }
-        self.occurrences.insert(digest, occurrence + 1);
-        self.count += 1;
         self.emit(EngineEvent::AgentStarted {
             request: request.clone(),
             replayed,
@@ -337,15 +447,205 @@ impl<'a> State<'a> {
             Some(self.backend.run_agent(request.clone()))
         };
         let index = self.pending.len();
+        // An outcome with a recorded place waits for its turn.
+        let arrived =
+            replayed && !self.ordered_replay && !self.recorded.contains_key(&request.call_id);
         self.pending.push(Some(Pending {
             id,
             request,
             future,
             ready,
         }));
-        if replayed && !self.ordered_replay {
+        if arrived {
             self.arrivals.push_back(index);
         }
+        Ok(())
+    }
+    fn open_swarm(
+        &mut self,
+        id: u64,
+        options: &Value,
+        phase: Option<String>,
+        workflow_path: Vec<String>,
+    ) -> Result<(), Refusal> {
+        let charter = Charter::parse(options).map_err(|why| ("WorkflowOptionError", why))?;
+        if self.swarm.is_some() {
+            let why = "swarm(): a run works on one swarm at a time; await the first one before you start another";
+            return Err(("WorkflowOptionError", why.into()));
+        }
+        if let Some(refusal) = &self.no_swarms {
+            return Err(refusal.clone());
+        }
+        let number = self.swarms + 1;
+        match self.config.swarm_replay.opened.get(self.swarms as usize) {
+            Some(known) if known.workflow_path == workflow_path && known.charter == charter => {}
+            Some(_) => {
+                self.edited(format!(
+                    "the charter of swarm {number} no longer matches the recorded run"
+                ));
+                return Ok(());
+            }
+            None => {
+                // An agent the budget refused or stopped runs on a resume with a larger budget,
+                // so no swarm may open on what is known without its answer, also when the budget
+                // was raised since.
+                let kept_from_work = self.over_budget.clone();
+                if let Some(reason) = kept_from_work.or_else(|| exhausted(&self.backend.budget())) {
+                    self.emit(EngineEvent::AgentRefused {
+                        label: "coordinator #1".into(),
+                        phase,
+                        workflow_path,
+                        reason: reason.clone(),
+                    });
+                    return Err(("BudgetExhaustedError", reason));
+                }
+                if let Err(why) = self.backend.admit_swarm(&charter.routes()) {
+                    // This swarm may open on a resume, and then another one cannot be in its place.
+                    let later = format!(
+                        "swarm(): an earlier swarm was refused ({why}), so no other swarm opens in this execution; put that right and resume the run"
+                    );
+                    self.no_swarms = Some(("WorkflowOptionError", later));
+                    return Err(("WorkflowOptionError", format!("swarm(): {why}")));
+                }
+            }
+        }
+        self.swarms = number;
+        let recorded = (self.next_swarm()).map(|next| (number + 1, next.budget.clone()));
+        let readings = self.readings.lock().map(|mut readings| {
+            let made = Readings {
+                recorded,
+                ..Readings::default()
+            };
+            std::mem::replace(&mut *readings, made).made
+        });
+        self.emit(EngineEvent::SwarmOpened {
+            swarm: number,
+            workflow_path: workflow_path.clone(),
+            charter: charter.clone(),
+            budget: readings.unwrap_or_default(),
+            answers: Vec::new(),
+        });
+        let (rules, actions) = Swarm::open(number, workflow_path, charter);
+        self.swarm = Some(OpenSwarm {
+            id,
+            number,
+            phase,
+            rules,
+            broke: None,
+        });
+        if self.next_swarm().is_none() {
+            for (id, request) in std::mem::take(&mut self.later) {
+                if let Err((name, message)) = self.begin(id, request) {
+                    self.count -= 1;
+                    self.reject(id, name, message);
+                }
+            }
+        }
+        self.act(actions);
+        Ok(())
+    }
+    /// The recorded swarm that has still to open again.
+    fn next_swarm(&self) -> Option<&'a RecordedSwarm> {
+        self.config.swarm_replay.opened.get(self.swarms as usize)
+    }
+    fn edited(&mut self, what: String) {
+        self.fatal = Some(edited(&what, self.swarms + 1));
+    }
+    /// This version of Talaria makes something else of a swarm than what was recorded, so its paid
+    /// turns could not be found again. End the run.
+    fn mismatch(&mut self, what: String) {
+        self.fatal = Some(failure(
+            "SwarmReplayError",
+            format!(
+                "{what} no longer matches the recorded run, so the swarm did not go on; resume with the script, the arguments and the Talaria version that started the run, or start a new run"
+            ),
+        ));
+    }
+    /// A turn of the open swarm ended: let the rules decide what happens next.
+    fn swarm_turn_ended(&mut self, session: u32, label: &str, outcome: &AgentOutcome) {
+        let Some(open) = &mut self.swarm else { return };
+        let refusal = match outcome {
+            AgentOutcome::Stopped { reason } => ("BudgetExhaustedError", reason.clone()),
+            AgentOutcome::NotStarted { reason } => (NOT_STARTED, not_started(label, reason)),
+            _ => {
+                let actions = open.rules.update(session, outcome);
+                return self.act(actions);
+            }
+        };
+        open.broke.get_or_insert(refusal);
+        self.act(Vec::new());
+    }
+    fn act(&mut self, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                // The board is written from the journal, not from here.
+                Action::Post { .. } => {}
+                Action::Start(mut request) => {
+                    let Some(open) = &self.swarm else { return };
+                    // A recorded turn is paid for, so it is still handed out in its place.
+                    if open.broke.is_some() && !self.replay.contains_key(&request.call_id) {
+                        continue;
+                    }
+                    request.phase.clone_from(&open.phase);
+                    if let Err(refusal) = self.start(open.id, *request)
+                        && let Some(open) = &mut self.swarm
+                    {
+                        open.broke.get_or_insert(refusal);
+                    }
+                }
+                Action::Close(closed) => {
+                    let Some(open) = self.swarm.take() else {
+                        return;
+                    };
+                    self.emit(EngineEvent::SwarmClosed {
+                        swarm: open.number,
+                        outcome: closed.outcome,
+                        reason: closed.reason,
+                    });
+                    self.replies
+                        .push_back(json!({"id":open.id,"value":closed.result}));
+                }
+            }
+        }
+        // A swarm that may start nothing more rejects as soon as its running turns have ended.
+        let drained = !self
+            .pending
+            .iter()
+            .flatten()
+            .any(|p| p.request.swarm.is_some());
+        if drained
+            && let Some(open) = self.swarm.take_if(|open| open.broke.is_some())
+            && let Some((name, message)) = open.broke
+        {
+            self.reject(open.id, name, message.clone());
+            self.no_swarms = Some((name, message));
+        }
+    }
+    /// The kept answer that was recorded first, among those the script has asked for.
+    fn first_kept(&self) -> Option<usize> {
+        let place = |(index, pending): (usize, &Option<Pending>)| {
+            let call = &pending.as_ref()?.request.call_id;
+            Some((*self.recorded.get(call)?, index))
+        };
+        let kept = self.pending.iter().enumerate().filter_map(place);
+        kept.min().map(|(_, index)| index)
+    }
+    /// The end of the run, which no kept answer may hold up.
+    fn aborted(&mut self) -> Option<usize> {
+        if self.recorded.is_empty() {
+            return None;
+        }
+        let aborts = |index: &usize| {
+            let ready = self.pending[*index].as_ref().and_then(|p| p.ready.as_ref());
+            matches!(ready, Some(AgentOutcome::Abort { .. }))
+        };
+        let at = self.arrivals.iter().position(aborts)?;
+        self.arrivals.remove(at)
+    }
+    fn waiting(&self, call: &CallId) -> Option<usize> {
+        self.pending
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|p| p.request.call_id == *call))
     }
     fn poll_live(&mut self, cx: &mut Context<'_>) -> bool {
         let mut progress = false;
@@ -362,12 +662,13 @@ impl<'a> State<'a> {
         }
         progress
     }
-    fn next(&mut self) -> Option<Result<Value, RunOutcome>> {
-        if let Some(value) = self.rejections.pop_front() {
-            return Some(Ok(value));
+    /// Hand out the next outcome: `Some(None)` when a swarm took it and the script gets nothing.
+    fn next(&mut self) -> Option<Result<Option<Value>, RunOutcome>> {
+        if let Some(value) = self.replies.pop_front() {
+            return Some(Ok(Some(value)));
         }
-        let mut index = None;
-        if self.ordered_replay {
+        let mut index = self.aborted();
+        if index.is_none() && self.ordered_replay {
             let entries = self
                 .config
                 .replay
@@ -375,10 +676,7 @@ impl<'a> State<'a> {
                 .map(|r| r.entries.as_slice())
                 .unwrap_or_default();
             if let Some(entry) = entries.get(self.replay_index) {
-                index = self.pending.iter().position(|p| {
-                    p.as_ref()
-                        .is_some_and(|p| p.request.call_id == entry.call_id)
-                });
+                index = self.waiting(&entry.call_id);
                 if index.is_some() {
                     self.replay_index += 1;
                 } else {
@@ -387,9 +685,11 @@ impl<'a> State<'a> {
                     });
                     self.ordered_replay = false;
                     for (i, p) in self.pending.iter().enumerate() {
-                        if p.as_ref()
-                            .is_some_and(|p| p.ready.is_some() && p.future.is_none())
-                            && !self.arrivals.contains(&i)
+                        if p.as_ref().is_some_and(|p| {
+                            p.ready.is_some()
+                                && p.future.is_none()
+                                && !self.recorded.contains_key(&p.request.call_id)
+                        }) && !self.arrivals.contains(&i)
                         {
                             self.arrivals.push_back(i);
                         }
@@ -399,7 +699,19 @@ impl<'a> State<'a> {
                 self.ordered_replay = false;
             }
         }
-        let index = index.or_else(|| self.arrivals.pop_front())?;
+        if index.is_none() && !self.ordered_replay {
+            index = self.first_kept().or_else(|| self.arrivals.pop_front());
+        }
+        if index.is_none()
+            && let Some((_, request)) = self.later.first()
+        {
+            let label = &request.label;
+            self.edited(format!(
+                "the script waits for agent '{label}', which has no recorded answer"
+            ));
+            return Some(Ok(None));
+        }
+        let index = index?;
         let pending = self.pending.get_mut(index)?.take()?;
         let outcome = pending.ready?;
         if let AgentOutcome::Abort { reason } = outcome {
@@ -410,6 +722,29 @@ impl<'a> State<'a> {
             });
             return Some(Err(RunOutcome::Aborted { reason }));
         }
+        // Asked before anything is written: a journal with another order could not be resumed.
+        if pending.request.swarm.is_some()
+            && !matches!(
+                outcome,
+                AgentOutcome::Stopped { .. } | AgentOutcome::NotStarted { .. }
+            )
+            && let Some(recorded) = self.config.swarm_replay.delivered.get(self.swarm_index)
+        {
+            if recorded.call_id != pending.request.call_id {
+                self.pending[index] = Some(Pending {
+                    ready: None,
+                    ..pending
+                });
+                self.mismatch("the order of a swarm's turns".into());
+                return Some(Ok(None));
+            }
+            self.swarm_index += 1;
+        }
+        let turn = pending.request.swarm.as_ref();
+        let taken = turn.map(|turn| {
+            let label = pending.request.label.clone();
+            (turn.session, label, outcome.clone())
+        });
         let original_reply = |value| {
             if pending.request.report_file.is_some() {
                 json!({"value": value, "recoveredReport": null})
@@ -439,6 +774,9 @@ impl<'a> State<'a> {
                 json!({"value": value, "recoveredReport": {"path": report.path, "reason": reason}}),
             ),
             AgentOutcome::Skipped => (OutcomeKind::Skipped, Value::Null),
+            AgentOutcome::NotStarted { reason } => {
+                (OutcomeKind::NotStarted { reason }, Value::Null)
+            }
             AgentOutcome::Stopped { reason } => (OutcomeKind::Stopped { reason }, Value::Null),
             AgentOutcome::Abort { .. } => unreachable!(),
         };
@@ -455,13 +793,21 @@ impl<'a> State<'a> {
             }
             _ => json!({"id":pending.id,"value":value}),
         };
+        if let OutcomeKind::Stopped { reason } = &kind {
+            self.over_budget.get_or_insert_with(|| reason.clone());
+        }
+        let call_id = pending.request.call_id;
         self.emit(EngineEvent::AgentFinished {
-            call_id: pending.request.call_id,
+            call_id: call_id.clone(),
             completion_seq: Some(self.completion_seq),
             outcome: kind,
         });
         self.completion_seq += 1;
-        Some(Ok(delivery))
+        let Some((session, label, outcome)) = taken else {
+            return Some(Ok(Some(delivery)));
+        };
+        self.swarm_turn_ended(session, &label, &outcome);
+        Some(Ok(None))
     }
     fn finish(&mut self, outcome: &RunOutcome, imported: bool) {
         let aborted = matches!(outcome, RunOutcome::Aborted { .. }) || imported;
@@ -565,7 +911,7 @@ fn interruption(
     cancel: &CancellationToken,
     imported: &AtomicBool,
     expired: &AtomicBool,
-    stopped: &AtomicBool,
+    stopped: &OnceLock<RunOutcome>,
     slice: std::time::Duration,
 ) -> Option<RunOutcome> {
     if cancel.is_cancelled() {
@@ -579,8 +925,8 @@ fn interruption(
             "modules are not available in workflow scripts",
         ));
     }
-    if stopped.load(Ordering::Relaxed) {
-        return Some(failure("Error", "backend budget snapshot is invalid"));
+    if let Some(outcome) = stopped.get() {
+        return Some(outcome.clone());
     }
     if expired.load(Ordering::Relaxed) {
         return Some(failure(
@@ -640,19 +986,29 @@ pub async fn run(
         events: &events,
         pending: Vec::new(),
         arrivals: VecDeque::new(),
-        rejections: VecDeque::new(),
+        replies: VecDeque::new(),
         occurrences: HashMap::new(),
         replay: config
             .replay
             .as_ref()
-            .map(|r| {
-                r.entries
-                    .iter()
-                    .map(|e| (e.call_id.clone(), e.outcome.clone()))
-                    .collect()
-            })
-            .unwrap_or_default(),
+            .map(|r| r.entries.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .chain(&config.swarm_replay.delivered)
+            .map(|e| (e.call_id.clone(), e.outcome.clone()))
+            .collect(),
         replay_index: 0,
+        recorded: config
+            .replay
+            .as_ref()
+            .filter(|_| !config.swarm_replay.opened.is_empty())
+            .map(|log| log.entries.iter().enumerate())
+            .into_iter()
+            .flatten()
+            .map(|(place, entry)| (entry.call_id.clone(), place))
+            .collect(),
+        later: Vec::new(),
+        readings: Arc::default(),
         ordered_replay: config
             .replay
             .as_ref()
@@ -661,6 +1017,11 @@ pub async fn run(
         completion_seq: 0,
         stall_warned: false,
         children: Vec::new(),
+        swarm: None,
+        swarms: 0,
+        swarm_index: 0,
+        no_swarms: None,
+        over_budget: None,
         fatal: None,
     };
     let outcome = execute(&parsed, &config, backend, resolver, &cancel, &mut state).await;
@@ -685,7 +1046,7 @@ async fn execute(
     runtime.set_max_stack_size(config.max_stack_bytes).await;
     let imported = Arc::new(AtomicBool::new(false));
     let expired = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::new(OnceLock::new());
     let turn = Arc::new(Mutex::new(Instant::now()));
     let (interrupt_cancel, interrupt_import, interrupt_expired, interrupt_stop, interrupt_turn) = (
         cancel.clone(),
@@ -704,7 +1065,7 @@ async fn execute(
             timeout
                 || interrupt_cancel.is_cancelled()
                 || interrupt_import.load(Ordering::Relaxed)
-                || interrupt_stop.load(Ordering::Relaxed)
+                || interrupt_stop.get().is_some()
         })))
         .await;
     runtime
@@ -715,11 +1076,15 @@ async fn execute(
         Err(e) => return failure("Error", e.to_string()),
     };
     let (messages, mut receiver) = mpsc::unbounded_channel();
+    if let (Some(first), Ok(mut readings)) = (state.next_swarm(), state.readings.lock()) {
+        readings.recorded = Some((1, first.budget.clone()));
+    }
     let bridge = Bridge {
         messages,
         backend,
         resolver,
         seed: config.seed,
+        readings: state.readings.clone(),
         stopped: stopped.clone(),
         turn: turn.clone(),
     };
@@ -752,7 +1117,7 @@ async fn execute(
                 message,
                 cancel.is_cancelled()
                     || imported.load(Ordering::Relaxed)
-                    || stopped.load(Ordering::Relaxed),
+                    || stopped.get().is_some(),
             );
         }
         if cancel.is_cancelled() {
@@ -766,7 +1131,7 @@ async fn execute(
                 "modules are not available in workflow scripts",
             );
         }
-        if let Some(fatal) = state.fatal.take() {
+        if let Some(fatal) = stopped.get().cloned().or_else(|| state.fatal.take()) {
             return fatal;
         }
         if expired.load(Ordering::Relaxed) || turn.lock().is_ok_and(|t| t.elapsed() > slice) {
@@ -849,6 +1214,7 @@ async fn execute(
             if let Ok(mut start) = turn.lock() {
                 *start = Instant::now();
             }
+            let Some(delivery) = delivery else { continue };
             let result = context
                 .with(|ctx| {
                     let result = (|| {

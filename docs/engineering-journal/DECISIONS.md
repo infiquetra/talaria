@@ -94,6 +94,53 @@ the last 42 merged changes of only Markdown files would have used.
 
 ## 2026-12-24
 
+### A swarm's turns follow from the journal, and replay more strictly than other calls
+
+**Decision.** The rules of a [swarm](../workflows/swarms.md) are one pure function: the state and one
+finished turn go in, the next actions come out
+([`state.rs`](../../crates/talaria-workflow/src/swarm/state.rs)). The engine and `board.jsonl` both
+use it, and only the journal's order of finished turns decides. On a resume a swarm gets its
+recorded turns in the recorded order, even after an ordinary call has diverged. Beyond that:
+
+- A failed turn stays failed, and a turn keeps the launch it was started with.
+- An ordinary agent that ended before a swarm opened keeps its outcome, a failure included.
+- What a run did before its last swarm opened is fixed, the order of the answers included. Until all
+  its swarms are open again, a call that the journal does not have ends the resume, and no agent
+  starts. What comes after the last swarm can be edited as in every other script.
+- What a script read of its budget before that is fixed too. `swarm_opened` keeps the readings, and a
+  resume hands them out again. The real budget still decides whether an agent may start.
+- After a swarm was refused for its route or for want of a budget, no other one opens in that
+  execution. It would be recorded in the place of the first, which may open on the next resume.
+- A turn whose prompt the gateway never took is not an answer, unless an operator marks it as failed.
+  It ends the swarm the way a used-up budget does, and the next resume runs it.
+- A turn is found by what decides it: swarm, session, member, piece, tier, tools, isolation and how
+  many turns had ended before it. The words of its brief do not count.
+
+**Rationale.** A coordinator's next brief holds everything it has read, and the swarm's goal can hold
+what an earlier agent answered. Another answer or order would change what every later turn is asked,
+so each of them would be paid for again. A turn that nobody answered must not become part of that
+history: three refusals by the gateway in a row used to end a swarm for good. An edited agent in front
+of an open swarm leads to another goal nearly every time, and a resume that ends before it pays for
+that agent is easier to foresee than one that ends after it. Ordinary calls do not have this problem,
+so their rules are unchanged, and a run without a swarm writes the same journal bytes.
+
+**Consequence.** Briefs can be worded better without stopping the resume of unfinished runs. A change
+to the rules does stop it, as soon as a recorded session would belong to another member or piece, start
+at another moment or never start. A line of the board that would read differently stops it too, until
+`board.jsonl` is deleted.
+
+**Rejected.** Reading the board on a resume: it would be a second record that can disagree with the
+journal. Running a failed turn again, as for other calls: the coordinator has already acted on the
+failure. Going on with an agent that was edited in front of an open swarm, as long as the goal stays
+the same: whether it does can depend on which answer comes first, so every rule for the order needed
+one more exception, and the person learned the result after paying. Letting a script read the real
+budget at all times: a script that asks for one more agent when less is left could never be resumed,
+although nobody edited it. Handing over a turn that never started as failed: the coordinator would
+plan around an outage that is over by the next resume.
+
+**Revisit when.** A swarm needs facts that no agent reports, such as a join or a check. They need
+journal lines of their own.
+
 ### The coverage build reuses main's objects too
 
 **Decision.** The Linux test parts restore the instrumented build with its record of sources, as the

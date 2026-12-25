@@ -72,6 +72,7 @@ async fn demonstrate() -> Result<(), Box<dyn std::error::Error>> {
         prompt: "Reply with one short word.".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("scripted-model".into()),
         provider: Some("scripted".into()),

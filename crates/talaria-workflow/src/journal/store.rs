@@ -1,6 +1,7 @@
 use super::{
     replay::{CallHistory, Index},
     run_dir::{ResolutionFile, private_file},
+    swarm::Board,
     *,
 };
 use crate::engine::{CallId, EngineConfig, EngineEvent, RunOutcomeKind};
@@ -19,6 +20,7 @@ pub struct RunJournal {
     writer: testing::Writer,
     hivecode: Option<Mutex<hivecode::EvidenceWriter>>,
     index: Arc<Mutex<Index>>,
+    board: Arc<Mutex<Board>>,
     changed: watch::Sender<u64>,
     notices: broadcast::Sender<JournalNotice>,
     _lock: Arc<File>,
@@ -62,6 +64,7 @@ impl RunJournal {
             {
                 return Err(corrupt(1, "run id differs from manifest"));
             }
+            let board = Board::restore(input.path(), &index)?;
             let hash = input.store_script(&source)?;
             let mut file = private_file(&path, false)?;
             if offset < bytes.len() as u64 {
@@ -70,11 +73,18 @@ impl RunJournal {
             }
             file.seek(SeekFrom::End(0))?;
             let hivecode = hivecode::EvidenceWriter::new(input.manifest(), &hash, &proofs);
-            Ok((Arc::new(lock), file, index, hash, hivecode, warnings))
+            Ok((
+                Arc::new(lock),
+                file,
+                (index, board),
+                hash,
+                hivecode,
+                warnings,
+            ))
         })
         .await
         .map_err(io_error)??;
-        let (lock, file, index, hash, hivecode, mut warnings) = opened;
+        let (lock, file, (index, board), hash, hivecode, mut warnings) = opened;
         let next_seq = index.records.len() as u64 + 1;
         let resumed = next_seq > 1;
         let resume_count = index.execution + u32::from(resumed);
@@ -140,6 +150,7 @@ impl RunJournal {
             writer,
             hivecode: hivecode.map(Mutex::new),
             index,
+            board: Arc::new(Mutex::new(board)),
             changed,
             notices,
             _lock: lock,
@@ -203,6 +214,18 @@ impl RunJournal {
         for key in keys {
             let history = self.history(key)?;
             let Some(last) = history.last() else { continue };
+            // A swarm keeps its turns, and what ended before it opened, as they are.
+            if let Some((call, ..)) = history.intent()
+                && self
+                    .index
+                    .lock()
+                    .map_err(io_error)?
+                    .swarms
+                    .kept(call)
+                    .is_some()
+            {
+                continue;
+            }
             // A kept finish, and a turn that completed, are not run again: the resume keeps
             // the reply, so a restart would pay for it twice.
             if matches!(
@@ -296,12 +319,39 @@ impl RunJournal {
             .config(&self.dir, resolver)
     }
     pub async fn record_engine_event(&self, e: &EngineEvent) -> Result<(), JournalError> {
+        let mut event = e.clone();
+        if let EngineEvent::SwarmOpened { answers, .. } = &mut event {
+            *answers = self.index.lock().map_err(io_error)?.answers();
+        }
         self.append(Record::Engine {
-            event: Some(e.clone()),
+            event: Some(event),
             event_ref: None,
         })
+        .await?;
+        if matches!(
+            e,
+            EngineEvent::SwarmOpened { .. } | EngineEvent::AgentFinished { .. }
+        ) && self.index.lock().map_err(io_error)?.swarms.any()
+        {
+            self.post_board().await?;
+        }
+        Ok(())
+    }
+    /// Bring the board up to the journal. The journal line is on disk by now, so a kill here
+    /// only leaves lines that the next open adds.
+    async fn post_board(&self) -> Result<(), JournalError> {
+        let (board, index) = (self.board.clone(), self.index.clone());
+        let dir = self.dir.path().to_owned();
+        let posted = tokio::task::spawn_blocking(move || {
+            board.lock().map_err(io_error)?.catch_up(&dir, &index)
+        })
         .await
-        .map(|_| ())
+        .map_err(io_error)
+        .flatten();
+        if let Err(error) = &posted {
+            self.fail(error.to_string());
+        }
+        posted
     }
     pub fn forward_events(
         self: &Arc<Self>,
@@ -311,7 +361,11 @@ impl RunJournal {
         let journal = self.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                journal.record_engine_event(&event).await?;
+                if let Err(error) = journal.record_engine_event(&event).await {
+                    // Calls wait for their start to be written, and now nothing more will be.
+                    journal.fail(error.to_string());
+                    return Err(error);
+                }
             }
             Ok(())
         })
@@ -368,6 +422,12 @@ impl RunJournal {
         self.append_inner(record).await
     }
     async fn append_inner(&self, mut record: Record) -> Result<u64, JournalError> {
+        if let Record::Engine {
+            event: Some(event), ..
+        } = &record
+        {
+            self.index.lock().map_err(io_error)?.swarms.admits(event)?;
+        }
         let proof = if let Some(hivecode) = &self.hivecode
             && matches!(
                 record,
@@ -433,6 +493,17 @@ impl RunJournal {
             .get(key)
             .cloned()
             .unwrap_or_default())
+    }
+    pub(crate) fn swarm_launch(
+        &self,
+        call: &CallId,
+    ) -> Result<Option<ResolvedLaunch>, JournalError> {
+        self.check()?;
+        Ok(self.index.lock().map_err(io_error)?.swarm_launch(call))
+    }
+    pub(crate) fn turn_answered(&self, call: &CallId) -> Result<bool, JournalError> {
+        self.check()?;
+        Ok(self.index.lock().map_err(io_error)?.turn_answered(call))
     }
     pub(crate) fn execution(&self) -> u32 {
         self.index.lock().map(|i| i.execution).unwrap_or_default()
@@ -612,6 +683,10 @@ impl RunJournal {
 }
 impl Drop for RunJournal {
     fn drop(&mut self) {
+        // The next writer may own the board as soon as the lock below is free.
+        if let Ok(mut board) = self.board.lock() {
+            board.closed = true;
+        }
         if let Ok(mut task) = self.poll.lock()
             && let Some(task) = task.take()
         {

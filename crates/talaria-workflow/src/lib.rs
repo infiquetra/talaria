@@ -15,6 +15,7 @@ pub mod runner;
 pub mod schedule;
 pub mod script_check;
 pub mod staffing;
+pub mod swarm;
 pub mod tokens;
 mod untrusted_file;
 
