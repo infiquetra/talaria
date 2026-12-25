@@ -97,6 +97,7 @@ impl BackgroundService {
             }
             BackgroundEffect::StartBackground { request, text } => {
                 let params = SideAgentParams {
+                    attachments: None,
                     profile: None,
                     session_id: session_id.as_str().to_string(),
                     text,

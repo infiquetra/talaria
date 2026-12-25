@@ -116,6 +116,7 @@ fn admission(id: &str, text: &str, status: &str, seq: i64) -> CanonicalPendingAd
 fn ack(status: CanonicalCorrectionAckStatus, delivered: Option<bool>) -> Event {
     Event::SteerResult(CanonicalCorrectionResult::CorrectionAck(
         CanonicalCorrectionAck {
+            submission_id: None,
             authority_epoch: 3,
             delivered,
             execution_generation: 1,

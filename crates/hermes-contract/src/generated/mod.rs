@@ -1,4 +1,4 @@
-// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
+// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
 pub mod events;
 pub mod methods;
 pub mod native;

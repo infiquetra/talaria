@@ -514,6 +514,7 @@ fn start_matches_by_admission_not_arrival() {
 fn accepted_steer_closes_segment() {
     let mut state = running();
     let ack = CanonicalCorrectionResult::CorrectionAck(CanonicalCorrectionAck {
+        submission_id: None,
         authority_epoch: 3,
         delivered: None,
         execution_generation: 1,

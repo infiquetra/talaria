@@ -166,6 +166,42 @@ fn shared_names_have_distinct_parameter_types() {
     );
 }
 
+/// The list of requests that decode by name is written by hand, and the compiler does not miss an
+/// entry: a request left out would be handled as one from an unknown Hermes.
+#[test]
+fn every_server_request_of_the_contract_is_known_by_name() {
+    let document: Json =
+        serde_json::from_str(include_str!("../../vendor/gateway-contract.openrpc.json"))
+            .expect("vendored contract");
+    let unknown: Vec<&str> = document["x-server-requests"]
+        .as_array()
+        .expect("server requests")
+        .iter()
+        .filter_map(|request| {
+            let schema = &document["components"]["schemas"]
+                [schema_name(&request["params"][0]["schema"]).as_str()];
+            Some((request["name"].as_str()?, schema["required"].clone()))
+        })
+        .filter_map(|(name, required)| {
+            // Every required key is there with a value of no declared type: a known request
+            // refuses it, and an unknown one keeps anything.
+            let params: serde_json::Map<String, Json> = required
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .map(|key| (key.to_owned(), json!([[]])))
+                .collect();
+            let frame = ServerRequestFrame::from_request(
+                &json!({"jsonrpc": "2.0", "id": "1", "method": name, "params": params}),
+            );
+            matches!(frame, Ok(frame) if matches!(frame.request, ServerRequest::Unknown(_)))
+                .then_some(name)
+        })
+        .collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
+}
+
 #[test]
 fn server_request_names_and_unknown_method() {
     assert_eq!(

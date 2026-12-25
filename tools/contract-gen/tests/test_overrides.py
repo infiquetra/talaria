@@ -66,6 +66,8 @@ class ModelContractTests(unittest.TestCase):
     pub include_unconfigured: bool,
     #[serde(default)]
     pub refresh: bool,
+    #[serde(default)]
+    pub picker_usage: bool,
 }
 pub struct OtherParams {
     #[serde(default)]
@@ -74,7 +76,7 @@ pub struct OtherParams {
 """
         result = contract_gen.postprocess_schemas_rs(text)
         expected = text.replace(
-            "#[serde(default)]", '#[serde(default, skip_serializing_if = "::std::ops::Not::not")]', 2
+            "#[serde(default)]", '#[serde(default, skip_serializing_if = "::std::ops::Not::not")]', 3
         )
         self.assertEqual(result, expected)
 

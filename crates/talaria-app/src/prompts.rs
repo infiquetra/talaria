@@ -622,6 +622,7 @@ fn approval_params(key: &PromptKey, choice: String) -> approval_respond::Params 
         execution_generation: key.execution_generation,
         prompt_id: key.prompt_id.clone(),
         choice,
+        include: None,
         profile: None,
     }
 }
@@ -711,6 +712,7 @@ fn request_method(request: &ContractRequest) -> &'static str {
         ContractRequest::DeviceExec(_) => "device.exec",
         ContractRequest::DeviceRelease(_) => "device.release",
         ContractRequest::DisplayInstallSudo(_) => "display.install.sudo",
+        ContractRequest::PluginRequest(_) => "plugin.request",
         ContractRequest::PreviewAct(_) => "preview.act",
         ContractRequest::PreviewRead(_) => "preview.read",
         ContractRequest::Secret(_) => "secret",

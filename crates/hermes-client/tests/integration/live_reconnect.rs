@@ -466,6 +466,7 @@ async fn next(rx: &mut mpsc::Receiver<LinkEvent>, deadline: Instant, what: &str)
 
 async fn create_session(client: &Client, cwd: &Path) -> CanonicalSnapshot {
     let params = CanonicalCreateParams {
+        cols: None,
         cwd: Some(cwd.to_string_lossy().into_owned()),
         model: Some(MODEL.to_string()),
         provider: Some(PROVIDER.to_string()),
@@ -521,6 +522,7 @@ async fn submit(
 /// The consumer's own detach; the link never sends one.
 async fn detach(client: &Client, session: &str, subscription_id: &str) {
     let params = SessionDetachParams {
+        reset_to_session_id: None,
         end_reason: None,
         session_id: session.to_string(),
         subscription_id: subscription_id.to_string(),

@@ -192,3 +192,30 @@ fn catalogue_refresh_is_omitted_until_requested() {
         json!({"explicit_only": true})
     );
 }
+
+/// A gateway refuses a parameter it does not know, so an unset one that a newer release added
+/// must stay off the wire. `picker` arrived with Hermes 1.0, the others with 1.1.
+#[test]
+fn parameters_newer_than_the_oldest_gateway_stay_off_the_wire_until_set() {
+    use hermes_contract::schemas::{CanonicalListParams, ModelOptionsParams, VoiceTtsParams};
+    use serde_json::json;
+    let submit = serde_json::to_value(prompt_submit_params("session", "hello", "sub-1")).unwrap();
+    let options: ModelOptionsParams = serde_json::from_value(json!({})).unwrap();
+    let tts: VoiceTtsParams = serde_json::from_value(json!({"text": "hello"})).unwrap();
+    for (value, key) in [
+        (submit, "observe_computer"),
+        (
+            serde_json::to_value(CanonicalListParams::default()).unwrap(),
+            "picker",
+        ),
+        (serde_json::to_value(options).unwrap(), "picker_usage"),
+        (serde_json::to_value(tts).unwrap(), "stop"),
+    ] {
+        assert!(value.get(key).is_none(), "{key} is sent unset: {value}");
+    }
+    let asked: ModelOptionsParams = serde_json::from_value(json!({"picker_usage": true})).unwrap();
+    assert_eq!(
+        serde_json::to_value(asked).unwrap()["picker_usage"],
+        json!(true)
+    );
+}

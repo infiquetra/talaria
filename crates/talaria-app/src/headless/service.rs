@@ -1002,6 +1002,7 @@ fn request_kind(request: &hermes_contract::server_requests::ServerRequest) -> &s
         ServerRequest::DeviceExec(_) => names::device_exec::NAME,
         ServerRequest::DeviceRelease(_) => names::device_release::NAME,
         ServerRequest::DisplayInstallSudo(_) => names::display_install_sudo::NAME,
+        ServerRequest::PluginRequest(_) => names::plugin_request::NAME,
         ServerRequest::PreviewAct(_) => names::preview_act::NAME,
         ServerRequest::PreviewRead(_) => names::preview_read::NAME,
         ServerRequest::Secret(_) => names::secret::NAME,

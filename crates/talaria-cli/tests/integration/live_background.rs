@@ -193,6 +193,7 @@ async fn live_bg_result_arrives() {
         .client
         .call_with::<hermes_contract::methods::legacy::prompt_background::Marker>(
             SideAgentParams {
+                attachments: None,
                 profile: None,
                 session_id: link.session_id.clone(),
                 text: BG_OK.to_string(),
@@ -236,6 +237,7 @@ async fn live_bg_session_listed_report() {
         .client
         .call_with::<hermes_contract::methods::legacy::prompt_background::Marker>(
             SideAgentParams {
+                attachments: None,
                 profile: None,
                 session_id: link.session_id.clone(),
                 text: BG_OK.to_string(),
@@ -411,6 +413,7 @@ async fn live_bg_approval_report() {
         .client
         .call_with::<hermes_contract::methods::legacy::prompt_background::Marker>(
             SideAgentParams {
+                attachments: None,
                 profile: None,
                 session_id: link.session_id.clone(),
                 text: APPROVAL_PROMPT.to_string(),

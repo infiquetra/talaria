@@ -91,6 +91,31 @@ fn reload(session: Option<&str>, unavailable: bool) -> ReloadMcpResult {
     serde_json::from_value(value).unwrap()
 }
 
+/// Hermes 1.1 words the question for its own prompt, which takes a typed command. Talaria's card
+/// takes a key, so it asks in its own words.
+#[test]
+fn the_question_never_tells_you_to_type_a_hermes_command() {
+    let now = Instant::now();
+    let mut state = McpState::default();
+    open(&mut state, now, Some("session-example"), true);
+    let reply = serde_json::json!({
+        "status": "confirm_required",
+        "message": "/reload mcp invalidates the prompt cache. Reply `/reload mcp now` to proceed, or `/reload mcp always` to silence this prompt."
+    });
+    update(
+        &mut state,
+        McpInput::Reloaded(Ok(serde_json::from_value(reply).unwrap())),
+        now,
+    );
+    let text = text(&state, now);
+    assert!(!text.contains("/reload mcp"), "{text}");
+    assert!(
+        text.contains("Reloading MCP refreshes every chat of this profile."),
+        "{text}"
+    );
+    assert!(text.contains("y apply · n cancel"), "{text}");
+}
+
 #[test]
 fn apply_asks_then_confirms() {
     let now = Instant::now();

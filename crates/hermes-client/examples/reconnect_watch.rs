@@ -74,6 +74,7 @@ async fn main() {
         Some(id) => resume(&client, id).await,
         None => {
             let params = CanonicalCreateParams {
+                cols: None,
                 cwd: Some(scratch.path().to_string_lossy().into_owned()),
                 model: args.model.clone(),
                 provider: args.provider.clone(),

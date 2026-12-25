@@ -43,7 +43,10 @@ impl QueueService {
                 admission_id,
             } => {
                 let params = PromptCancelParams {
-                    admission_id: admission_id.0.clone(),
+                    admission_ids: None,
+                    input_id: None,
+                    input_ids: None,
+                    admission_id: Some(admission_id.0.clone()),
                     session_id: session_id.as_str().to_string(),
                 };
                 let reply = self.client.call::<prompt_cancel::Marker>(params).await;
@@ -67,6 +70,8 @@ impl QueueService {
                     submission_id: submission_id.0.clone(),
                     text,
                     title_preview: None,
+                    reply_to: None,
+                    surface: None,
                 };
                 let reply = self
                     .client
@@ -95,6 +100,8 @@ impl QueueService {
                 text,
             } => {
                 let params = CanonicalCorrectionParams {
+                    attachments: None,
+                    voice_aside: None,
                     execution_generation,
                     profile: None,
                     session_id: session_id.as_str().to_string(),

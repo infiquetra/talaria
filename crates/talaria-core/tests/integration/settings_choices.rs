@@ -252,9 +252,19 @@ fn spec_values_match_the_pinned_hermes_source() {
     }
 }
 
+/// Lists that Hermes has fixed since, with the release that did. An older gateway that Talaria
+/// supports still sends the wrong list, so the replacement stays until that release is the oldest.
+const FIXED_IN: &[(&str, (u64, u64, u64))] = &[("context.engine", (1, 0, 3))];
+
 #[test]
 fn replace_specs_still_differ_from_the_schema() {
     let proof = proof();
+    for (key, release) in FIXED_IN {
+        assert!(
+            hermes_contract::pinned::OLDEST_SUPPORTED < *release,
+            "every supported Hermes sends the right list for {key}; drop the replacement"
+        );
+    }
     for spec in choice_specs()
         .iter()
         .filter(|spec| spec.schema == SchemaList::Replace)
@@ -265,6 +275,9 @@ fn replace_specs_still_differ_from_the_schema() {
             .iter()
             .find(|entry| entry["key"] == spec.key)
             .unwrap_or_else(|| panic!("{} replaces a schema list that is not there", spec.key));
+        if FIXED_IN.iter().any(|(key, _)| *key == spec.key) {
+            continue;
+        }
         assert_ne!(
             strings(&schema["options"]),
             spec_set(spec.key),

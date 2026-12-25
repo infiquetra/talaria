@@ -4325,6 +4325,7 @@ fn server_request_name(request: &ContractRequest) -> &'static str {
         ContractRequest::Approval(_) => "approval",
         ContractRequest::Clarify(_) => "clarify",
         ContractRequest::DisplayInstallSudo(_) => "display.install.sudo",
+        ContractRequest::PluginRequest(_) => "plugin.request",
         ContractRequest::PreviewAct(_) => "preview.act",
         ContractRequest::PreviewRead(_) => "preview.read",
         ContractRequest::Secret(_) => "secret",

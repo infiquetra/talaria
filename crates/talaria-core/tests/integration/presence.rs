@@ -29,7 +29,7 @@ fn viewed_sessions_keep_foreground_first_and_cap_unique_valid_ids() {
         .collect();
     assert_eq!(sessions(&report), expected);
     assert_eq!(report.basis, Basis::Page);
-    assert!(!report.can_alert);
+    assert_eq!(report.can_alert, Some(false));
     assert!(!report.away);
     assert_eq!(report.idle_seconds, 0.0);
 
@@ -57,13 +57,13 @@ fn view_changes_and_clearing_bypass_the_key_interval() {
         .view(Duration::from_secs(2), Some("first"), ["second"], true)
         .unwrap();
     assert_eq!(sessions(&viewed), ["first", "second"]);
-    assert!(viewed.can_alert);
+    assert_eq!(viewed.can_alert, Some(true));
 
     let changed = tracker
         .view(Duration::from_secs(3), Some("second"), ["first"], false)
         .unwrap();
     assert_eq!(sessions(&changed), ["second", "first"]);
-    assert!(!changed.can_alert);
+    assert_eq!(changed.can_alert, Some(false));
     assert!(
         tracker
             .view(Duration::from_secs(4), Some("second"), ["first"], false)
@@ -74,6 +74,10 @@ fn view_changes_and_clearing_bypass_the_key_interval() {
         .view(Duration::from_secs(5), None, [], true)
         .expect("Hermes must learn that the terminal stopped viewing both sessions");
     assert!(cleared.sessions.is_empty());
+    assert_eq!(
+        cleared.can_alert, None,
+        "an empty report with this field would claim that the person is here"
+    );
     assert!(
         tracker
             .view(Duration::from_secs(6), None, [], true)
@@ -118,7 +122,7 @@ fn suspend_and_resume_report_immediately() {
         .set_away(Duration::from_secs(2), true, false)
         .unwrap();
     assert!(away.away);
-    assert!(!away.can_alert);
+    assert_eq!(away.can_alert, Some(false));
     assert_eq!(sessions(&away), ["viewed"]);
     assert_eq!(away.idle_seconds, 1.0);
     assert!(
@@ -137,7 +141,7 @@ fn suspend_and_resume_report_immediately() {
         .set_away(Duration::from_secs(37), false, true)
         .unwrap();
     assert!(!awake.away);
-    assert!(awake.can_alert);
+    assert_eq!(awake.can_alert, Some(true));
     assert_eq!(awake.idle_seconds, 0.0);
     assert_eq!(sessions(&awake), ["another"]);
     assert!(tracker.key(Duration::from_secs(38), true).is_none());

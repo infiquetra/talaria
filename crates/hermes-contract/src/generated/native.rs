@@ -1,4 +1,4 @@
-// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
+// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
 pub trait NativeMethod: crate::method::Method {}
 impl NativeMethod for crate::methods::canonical::a2a_forward::Marker {}
 impl NativeMethod for crate::methods::canonical::approval_respond::Marker {}
@@ -20,6 +20,7 @@ impl NativeMethod for crate::methods::canonical::groups_attachment_download::Mar
 impl NativeMethod for crate::methods::canonical::groups_attachment_upload::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_create::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_discard::Marker {}
+impl NativeMethod for crate::methods::canonical::groups_list_all::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_invite::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_register::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_revoke::Marker {}
@@ -30,7 +31,10 @@ impl NativeMethod for crate::methods::canonical::inbox_read::Marker {}
 impl NativeMethod for crate::methods::canonical::kanban_run::Marker {}
 impl NativeMethod for crate::methods::canonical::profiles_list::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_cancel::Marker {}
+impl NativeMethod for crate::methods::canonical::prompt_history_add::Marker {}
+impl NativeMethod for crate::methods::canonical::prompt_history_list::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_receipt::Marker {}
+impl NativeMethod for crate::methods::canonical::prompt_recheck_detached_hold::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_replace_queued::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_resolve_unknown::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_resume_queue::Marker {}
@@ -61,6 +65,7 @@ impl NativeMethod for crate::methods::canonical::worker_persist::Marker {}
 impl NativeMethod for crate::methods::canonical::worker_register::Marker {}
 impl NativeMethod for crate::methods::legacy::approval_pending::Marker {}
 impl NativeMethod for crate::methods::legacy::approval_received::Marker {}
+impl NativeMethod for crate::methods::legacy::approval_save_rule::Marker {}
 impl NativeMethod for crate::methods::legacy::billing_auto_reload::Marker {}
 impl NativeMethod for crate::methods::legacy::billing_charge::Marker {}
 impl NativeMethod for crate::methods::legacy::billing_charge_status::Marker {}
@@ -157,6 +162,8 @@ impl NativeMethod for crate::methods::legacy::mcp_servers_remove::Marker {}
 impl NativeMethod for crate::methods::legacy::mcp_servers_set_api_key::Marker {}
 impl NativeMethod for crate::methods::legacy::mcp_servers_status::Marker {}
 impl NativeMethod for crate::methods::legacy::mcp_servers_test::Marker {}
+impl NativeMethod for crate::methods::legacy::media_attach::Marker {}
+impl NativeMethod for crate::methods::legacy::media_attach_bytes::Marker {}
 impl NativeMethod for crate::methods::legacy::message_react::Marker {}
 impl NativeMethod for crate::methods::legacy::model_disconnect::Marker {}
 impl NativeMethod for crate::methods::legacy::model_options::Marker {}
@@ -208,11 +215,14 @@ impl NativeMethod for crate::methods::legacy::projects_project_sessions::Marker 
 impl NativeMethod for crate::methods::legacy::projects_record_repos::Marker {}
 impl NativeMethod for crate::methods::legacy::projects_remove_folder::Marker {}
 impl NativeMethod for crate::methods::legacy::projects_set_active::Marker {}
+impl NativeMethod for crate::methods::legacy::projects_set_agents::Marker {}
 impl NativeMethod for crate::methods::legacy::projects_set_primary::Marker {}
 impl NativeMethod for crate::methods::legacy::projects_tree::Marker {}
 impl NativeMethod for crate::methods::legacy::projects_update::Marker {}
 impl NativeMethod for crate::methods::legacy::prompt_background::Marker {}
 impl NativeMethod for crate::methods::legacy::prompt_btw::Marker {}
+impl NativeMethod for crate::methods::legacy::provider_auth_refresh::Marker {}
+impl NativeMethod for crate::methods::legacy::provider_auth_status::Marker {}
 impl NativeMethod for crate::methods::legacy::reload_env::Marker {}
 impl NativeMethod for crate::methods::legacy::reload_mcp::Marker {}
 impl NativeMethod for crate::methods::legacy::request_answer::Marker {}

@@ -2348,6 +2348,34 @@ fn known_but_unmodelled_events_are_silent() {
     assert!(effects.is_empty());
 }
 
+/// Hermes 1.1 sends these to every terminal client; before the contract named them, the first of
+/// each kind drew a notice that Talaria does not recognise it.
+#[test]
+fn events_new_in_hermes_1_1_are_silent() {
+    let (state, effects) = run(vec![
+        ev(
+            1,
+            "prompt.suggestion",
+            json!({"text": "now run the tests", "turn_id": "turn-1"}),
+        ),
+        ev(
+            2,
+            "provider.auth.changed",
+            json!({
+                "checked_at": 1.0,
+                "cli_command": "hermes auth",
+                "provider": "nous",
+                "provider_label": "Nous",
+                "status": "stale"
+            }),
+        ),
+        ev(3, "model_catalog.changed", json!({})),
+    ]);
+    assert!(state.cells().is_empty(), "{:?}", state.cells());
+    assert!(state.unknown_event_types().is_empty());
+    assert!(effects.is_empty());
+}
+
 /// The list the workflow view also reads: every event on it is silent here, so the two cannot
 /// disagree about what Hermes is expected to send.
 #[test]

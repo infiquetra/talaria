@@ -30,7 +30,7 @@ Fallback eligibility assumes the full interactive grant and follows the recorded
 `config-choices --hermes-checkout <clone> [--check]` writes or checks
 `config-choices.json`, the proof behind the value lists `/config` offers for keys the
 gateway schema types as plain text. Each recipe in `CONFIG_CHOICE_SOURCES` names where the
-recorded source states a set: a module constant, the literals in one function, the comment at
+recorded source states a set: a module constant, the literals in one function or class, the comment at
 a `DEFAULT_CONFIG` key or anchor, or the desktop app's suggestion list. A missing name or
 value fails. The file also records every schema `_select`. The checkout must match PINNED;
 the Rust parity test in `crates/talaria-core/tests/integration/settings_choices.rs` reads
@@ -59,6 +59,8 @@ whose parameter models forbid unknown keys (and for `model.options` flags):
 `ModelOptionsParams.include_unconfigured` and `ModelOptionsParams.refresh`
 (omitted when `false`), `ClientCapabilitiesParams.device` (omitted when
 `Device::Null` via `crate::overrides::is_device_null`),
-`McpServersTestParams.refresh` (omitted when `false`), and
-`CanonicalSubmitParams.hermes_launched` (omitted when `false`). A missing or
+`McpServersTestParams.refresh`, `CanonicalSubmitParams.hermes_launched`,
+`CanonicalSubmitParams.observe_computer`, `CanonicalListParams.picker`,
+`ModelOptionsParams.picker_usage` and
+`VoiceTtsParams.stop` (each omitted when `false`). A missing or
 reshaped site fails generation rather than silently emitting the key.

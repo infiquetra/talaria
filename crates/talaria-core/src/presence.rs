@@ -107,6 +107,9 @@ impl PresenceTracker {
     fn report(&mut self, now: Duration, can_alert: bool) -> ClientActivityParams {
         let last_activity = *self.last_activity.get_or_insert(now);
         self.last_report = self.last_report.max(Some(now));
+        // With no session in view the report withdraws presence. Hermes 1.1 reads an empty list
+        // with this field as "the person is at this computer", so only a view carries it.
+        let can_alert = (!self.sessions.is_empty()).then_some(can_alert);
         ClientActivityParams {
             sessions: self.sessions.clone(),
             basis: Basis::Page,

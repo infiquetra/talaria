@@ -1,4 +1,5 @@
-// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
+// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
+#![allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum ServerRequest {
     Approval(crate::schemas::ApprovalRequestParams),
@@ -8,6 +9,7 @@ pub enum ServerRequest {
     DeviceExec(crate::schemas::DeviceExecRequestParams),
     DeviceRelease(crate::schemas::DeviceReleaseRequestParams),
     DisplayInstallSudo(crate::schemas::DisplayInstallSudoParams),
+    PluginRequest(crate::schemas::PluginRequestParams),
     PreviewAct(crate::schemas::PreviewActRequestParams),
     PreviewRead(crate::schemas::ReadRangeRequestParams),
     Secret(crate::schemas::SecretRequestParams),
@@ -37,6 +39,7 @@ pub const REQUIRED_FIELDS: &[(&str, &[&str])] = &[
     ),
     ("device.release", &["device_id", "grant", "session_id"]),
     ("display.install.sudo", &["profile_key", "session_id"]),
+    ("plugin.request", &["name", "plugin", "session_id"]),
     ("preview.act", &["action", "session_id"]),
     ("preview.read", &["session_id"]),
     ("secret", &["env_var", "prompt", "session_id"]),
@@ -124,6 +127,17 @@ pub mod display_install_sudo {
     pub const NAME: &str = "display.install.sudo";
     pub type Params = crate::schemas::DisplayInstallSudoParams;
     pub type Result = crate::schemas::ValueResult;
+    pub struct Marker;
+    impl crate::method::Method for Marker {
+        const NAME: &'static str = NAME;
+        type Params = Params;
+        type Result = Result;
+    }
+}
+pub mod plugin_request {
+    pub const NAME: &str = "plugin.request";
+    pub type Params = crate::schemas::PluginRequestParams;
+    pub type Result = crate::schemas::PluginRequestResult;
     pub struct Marker;
     impl crate::method::Method for Marker {
         const NAME: &'static str = NAME;

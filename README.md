@@ -9,7 +9,7 @@ alongside each reply. Hermes keeps your session when you close the terminal.
 Talaria supports a range of Hermes versions. Run `talaria doctor` to check your connection.
 
 <!-- hermes-compat:start -->
-hermes: tested against v1.0.0 (2e0157dd)
+hermes: tested against v1.1.1 (4f198968)
 [docs/compatibility.md](docs/compatibility.md)
 <!-- hermes-compat:end -->
 

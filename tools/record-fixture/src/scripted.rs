@@ -1641,6 +1641,7 @@ async fn background_work(run: &mut Run<'_>) -> Step {
     let task = run
         .native::<native::prompt_background::Marker>(
             native::prompt_background::Params {
+                attachments: None,
                 session_id: run.session_id.clone(),
                 text: "Reply with exactly: bg-ok".into(),
                 profile: None,

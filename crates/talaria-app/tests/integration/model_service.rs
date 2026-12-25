@@ -680,6 +680,7 @@ async fn options_naming_another_profile_are_refused_like_hermes() {
     gateway.set_model_options(catalogue.clone(), catalogue);
     gateway.set_connection_profile("fixture");
     let params = |profile: Option<&str>| ModelOptionsParams {
+        picker_usage: false,
         explicit_only: true,
         include_unconfigured: true,
         refresh: false,

@@ -59,6 +59,7 @@ async fn resume(client: &Client, session: &str) -> CanonicalSnapshot {
 
 async fn detach(client: &Client, session: &str, subscription_id: &str) {
     let params = SessionDetachParams {
+        reset_to_session_id: None,
         end_reason: None,
         session_id: session.to_string(),
         subscription_id: subscription_id.to_string(),
@@ -106,6 +107,7 @@ async fn waiting_sudo_request_survives_a_reconnect() {
     let cwd = tempfile::tempdir().expect("temporary folder");
     let client = link.client();
     let create_params = CanonicalCreateParams {
+        cols: None,
         cwd: Some(cwd.path().to_string_lossy().into_owned()),
         model: Some(MODEL.to_string()),
         provider: Some(PROVIDER.to_string()),

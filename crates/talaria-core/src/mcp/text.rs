@@ -254,11 +254,13 @@ fn card_view(state: &McpState, c: &Card, now: Instant) -> CardView {
             vec![match stage {
                 ApplyStage::Asking => "Asking Hermes…".into(),
                 ApplyStage::Applying => "Reloading MCP servers… (up to 2 minutes)".into(),
-                ApplyStage::Confirm(message) => message.clone(),
+                // The reply's own text tells the reader to type a Hermes command, which this card
+                // does not take.
+                ApplyStage::Confirm => "Reloading MCP refreshes every chat of this profile.".into(),
             }],
             vec![],
             match stage {
-                ApplyStage::Confirm(_) => "y apply · n cancel",
+                ApplyStage::Confirm => "y apply · n cancel",
                 _ => "",
             },
         ),

@@ -208,6 +208,7 @@ pub(crate) async fn load_options_with(
     options: CallOptions,
 ) -> Result<(ModelOptionsResult, Value), CallError> {
     let params = serde_json::to_value(ModelOptionsParams {
+        picker_usage: false,
         explicit_only: true,
         include_unconfigured,
         refresh,

@@ -57,6 +57,7 @@ class MethodTests(unittest.TestCase):
                 "groups.attachment.download",
                 "groups.attachment.upload",
                 "groups.discard",
+                "groups.list_all",
             ],
         )
 

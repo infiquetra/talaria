@@ -251,17 +251,22 @@ async fn live_reload_gate_has_no_side_effects() {
     let before_status = call(&live.client, "mcp.servers.status", json!({})).await;
     let before_revision = call(&live.client, "config.get", json!({"key": "mtime"})).await;
     let gate = call(&live.client, "reload.mcp", json!({})).await;
+    // Talaria shows the text Hermes sends, so its wording may change between releases.
     assert!(
-        gate == json!({"status": "confirm_required", "message": "Reloading MCP refreshes every chat of this profile."}),
-        "reload requires confirmation"
+        gate["status"] == "confirm_required"
+            && gate["message"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty()),
+        "reload requires confirmation: {gate}"
     );
-    // This is the only reload request with an unknown key. The pinned canonical
-    // handler rejects it before reconciliation or changing the confirmation policy.
+    // This is the only reload request with an unknown key. The canonical handler rejects it
+    // before reconciliation. Never send `always` here: Hermes 1.1 accepts it and stores in the
+    // profile that reloads need no confirmation any more.
     let refusal = live
         .client
         .call_raw(
             "reload.mcp",
-            json!({"always": true}),
+            json!({"talaria_unknown_key": true}),
             CallOptions {
                 timeout: Some(Duration::from_secs(5)),
             },
@@ -269,7 +274,7 @@ async fn live_reload_gate_has_no_side_effects() {
         .await;
     assert!(
         matches!(refusal, Err(CallError::Rpc(error)) if error.code == 4001 && error.reason.as_deref() == Some("invalid_params")),
-        "always is refused as invalid parameters"
+        "an unknown key is refused as invalid parameters"
     );
     let after_list = call(&live.client, "mcp.servers.list", json!({})).await;
     let after_status = call(&live.client, "mcp.servers.status", json!({})).await;

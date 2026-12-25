@@ -8,6 +8,9 @@ polling schedule. They use the last `[[release]]` entry in
 `crates/hermes-contract/compat.toml`; the Talaria version and compatibility floor
 remain unchanged.
 
+A released Talaria keeps its row. When the last entry names a version that is already released,
+first append an entry for the next version with the same values.
+
 ```sh
 python3 tools/contract-gen/contract_gen.py bump --tag <tag>
 python3 tools/contract-gen/contract_gen.py tested --tag <tag>
