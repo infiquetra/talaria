@@ -310,7 +310,7 @@ jobs:
           set -euo pipefail
           export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
           eval "$(cargo llvm-cov show-env --sh)"
-          cargo test --workspace --no-run --message-format=json |
+          cargo test --workspace --no-run --message-format=json-render-diagnostics |
             python3 -I tools/ci/drop_stale_binaries.py "$CARGO_TARGET_DIR/debug"
           sh tools/ci/check-parts.sh 3
           cargo nextest run --workspace -E 'not test(=native_method::legacy_session_compress_is_not_a_native_method)' --partition slice:${{ matrix.part }}/3

@@ -1,6 +1,6 @@
 """Remove restored programs that the current build did not confirm.
 
-Usage: cargo test --workspace --no-run --message-format=json | drop_stale_binaries.py <debug directory>
+Usage: cargo test --workspace --no-run --message-format=json-render-diagnostics | drop_stale_binaries.py <debug directory>
 
 The coverage report reads every program under the build directory. A restored directory can
 hold a program whose test target was deleted, or a variant that only some test builds for

@@ -217,7 +217,7 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
     // A restored build can hold programs from older sources. They go once the build has said
     // which ones are current, and before anything measures.
     let stale = linux.find(
-        "cargo test --workspace --no-run --message-format=json |\n            \
+        "cargo test --workspace --no-run --message-format=json-render-diagnostics |\n            \
          python3 -I tools/ci/drop_stale_binaries.py \"$CARGO_TARGET_DIR/debug\"\n",
     );
     assert!(environment < stale && stale < linux.find("sh tools/ci/check-parts.sh"));
