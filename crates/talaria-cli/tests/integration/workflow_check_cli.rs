@@ -315,3 +315,48 @@ fn cwd_lets_check_find_a_nested_script_like_run_does() {
         String::from_utf8_lossy(&with.stdout)
     );
 }
+
+#[test]
+fn a_check_of_the_joined_work_is_one_visible_line() {
+    use serde_json::json;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("routes.plan.json");
+    let path = file.to_str().unwrap();
+    let check = |command: Option<&str>, args: &[&str]| {
+        let mut plan = json!({"name":"routes","description":"Add routes","nodes":[
+            {"id":"login","title":"Login","prompt":"Add the login route","expected_result":"A commit",
+             "depends_on":[],"model":"m","provider":"p","effort":"low","toolsets":["file"]}
+        ]});
+        if let Some(command) = command {
+            plan["check"] = json!(command);
+        }
+        fs::write(path, plan.to_string()).unwrap();
+        let out = talaria(&[&["workflow", "check", path], args].concat(), t.path());
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, shown) = check(None, &[]);
+    assert_eq!(code, Some(0), "{shown}");
+    let none = "No check: the work is joined, and nothing tests it.\nPlan revision ";
+    assert!(shown.contains(none), "{shown}");
+    // A program reads the command as it is, and a person sees what is unusual in it.
+    let odd = "cargo test\u{202e} --all";
+    let (code, shown) = check(Some(odd), &[]);
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(
+        shown.starts_with("warning (check): the check has characters"),
+        "{shown}"
+    );
+    assert!(shown.contains("\n  cargo test‹U+202E› --all\n"), "{shown}");
+    let (_, json) = check(Some(odd), &["--json"]);
+    let report: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["plan_check"], odd);
+    for bad in ["a\nb", "", "a\u{1b}[2J"] {
+        let (code, shown) = check(Some(bad), &[]);
+        assert_eq!(code, Some(2), "{shown}");
+        assert!(
+            shown.contains("the check must be one line without control characters"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Plan revision"), "{shown}");
+    }
+}

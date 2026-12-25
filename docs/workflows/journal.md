@@ -28,6 +28,8 @@ append has passed `sync_data`. Concurrent requests share syncs. Any write failur
 | `call_attention` | key, attempt, episode, cause, turn, admission_id, execution_generation, detail | One unresolved operator question. |
 | `call_resolved` | key, attempt, episode, resolution, source | Durable answer before any resolution RPC. |
 | `call_finished` | key, attempt, outcome, turns | Durable result before returning to the engine. |
+| `host_started` | key, episode, swarm, cause, reason | A [swarm](swarms.md#when-it-goes-in-circles) asks the person. Nothing follows for the key but its answer. |
+| `host_finished` | key, episode, resolution, source | The answer: `rerun`, `fail` or `abort`. After `abort`, which only ended an execution, the next one asks again with the next episode. |
 | `run_finished` | outcome, summary | Final counts for encountered keys; closes this execution. |
 
 Call outcomes are tagged objects: `{"kind":"completed","value":...}` (or `value_ref`),
@@ -38,7 +40,8 @@ before it starts has no key; it is an `agent_refused` engine event with label, p
 workflow_path and reason. The `run_finished` summary adds `refused` (this execution's
 refusals) and `stopped` when either is non-zero, and its outcome is `budget_exhausted` when the
 script returned after any refusal or stop. Its outcome is `completed_with_failures` when the script
-returned and at least one agent failed (and the budget refused or stopped none). A call that
+returned and at least one agent failed (and the budget refused or stopped none), or when the
+work of a Hyper plan was not joined completely or did not pass its check. A call that
 Hermes stopped at its step cap finishes as `completed` with a `cut_short` object (`steps` and
 `limit`) in its `call_finished` outcome, and an `agent_finished` event of kind `cut_short`; its
 reply is kept, so a resume reuses it.
@@ -53,8 +56,13 @@ overwritten. Lines remaining at or above 1 MiB are refused. The backend fails su
 a guarded gateway operation. Missing blobs or size changes are corruption at open; loading a blob
 also verifies its hash. `engine_config` propagates a corrupt replay payload before the engine starts.
 
-A [swarm](swarms.md) adds four engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
-`swarm_paused` with what it had when the budget ended it, and `swarm_budget` when a resume gave the run another budget.
+The end of an approved Hyper plan adds the engine event `work_join`, whose `step` is `joining` with the number of
+assignments or `checking`. It is for whoever watches the run: the join keeps its own record under `joins/`, and a
+resume reads that and not this event. Older versions of Talaria cannot read a journal that has it.
+
+A [swarm](swarms.md) adds five engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
+`swarm_paused` with what it had when the budget ended it, `swarm_budget` when a resume gave the run
+another budget, and `swarm_answered` when the swarm was told what the person decided.
 `left` in `swarm_opened` and `swarm_budget`, and `budget` in the `agent_finished` of a swarm's turn, hold what the
 budget read at that moment. The swarm goes on by these numbers, so a replay hands out the recorded ones. If
 the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and

@@ -21,6 +21,7 @@ fn hyper_chooser_keeps_choices_and_hints_together_in_a_bounded_inline_card() {
     let plan = HivecodePlan {
         name: "check-parser".into(),
         description: "Assess parser compatibility".into(),
+        check: None,
         nodes: Vec::new(),
     };
     for (width, height) in [(136, 38), (80, 24), (60, 8), (32, 5)] {
@@ -530,6 +531,7 @@ fn graph_follows_recorded_child_and_phase_edges_and_opens_the_selected_session()
                         name: "Security review".into(),
                         description: "Review branch changes".into(),
                         when_to_use: None,
+                        check: None,
                         phases: Vec::new(),
                     },
                     warnings: Vec::new(),
@@ -790,6 +792,7 @@ fn the_run_list_reads_token_counts_in_thousands_and_millions() {
         money_spent_usd: None,
         run_dir: "/runs/example".into(),
         warning: None,
+        work_join: None,
         attention: Default::default(),
     };
     for (tokens, cache, unknown, shown) in [
@@ -833,6 +836,7 @@ fn the_run_list_words_a_status_with_underscores_as_plain_words() {
         money_spent_usd: None,
         run_dir: "/runs/example".into(),
         warning: None,
+        work_join: None,
         attention: Default::default(),
     };
     let text = talaria_tui::workflow_view::picker_row(&row);
@@ -1144,6 +1148,40 @@ fn a_plain_completed_run_lists_nothing_above_its_rows() {
         "{screen}"
     );
     assert!(screen.contains("✓ completed"), "{screen}");
+}
+
+#[test]
+fn a_run_that_joins_its_work_is_still_running_and_says_what_it_does() {
+    use talaria_workflow::engine::WorkJoin;
+    let steps = [
+        (
+            WorkJoin::Joining { assignments: 5 },
+            "joining the work of 5 assignments",
+        ),
+        (WorkJoin::Checking, "running the check"),
+    ];
+    for (step, words) in steps {
+        let mut lines = mixed_lines(RunOutcomeKind::Completed);
+        lines.last_mut().unwrap().record = Record::Engine {
+            event: Some(EngineEvent::WorkJoin { step }),
+            event_ref: None,
+        };
+        let mut state = ProgressState::new(RunProgress::from_records(&manifest(), &lines));
+        state.connected = true;
+        for (cols, rows) in [(140, 28), (80, 24), (48, 16)] {
+            let screen = paint(&state, cols, rows);
+            assert!(
+                screen.contains(words),
+                "{words:?} at {cols}x{rows}\n{screen}"
+            );
+            for over in ["Finished in", "completed"] {
+                assert!(
+                    !screen.contains(over),
+                    "{over:?} at {cols}x{rows}\n{screen}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -34,6 +34,12 @@ use talaria_workflow::{
 };
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
+#[path = "hyper_joined_work.rs"]
+mod hyper_joined_work;
+
+/// What an agent does in its working folder before it answers.
+type Work = Arc<dyn Fn(&Path) + Send + Sync>;
+
 #[derive(Clone, Debug)]
 struct Frame {
     method: String,
@@ -71,9 +77,12 @@ struct WireState {
     viewers: BTreeMap<String, BTreeSet<String>>,
     /// Final responses by a part of the prompt; a prompt with none of the parts answers `READY`.
     answers: Vec<(String, String)>,
+    /// What agents do, by a part of the prompt.
+    works: Vec<(String, Work)>,
 }
 #[derive(Clone)]
 struct Session {
+    cwd: String,
     model: String,
     provider: String,
     prompt: String,
@@ -101,6 +110,11 @@ impl CountingWireFactory {
     fn answer(&self, part: &str, text: &str) {
         let mut state = self.inner.lock().unwrap();
         state.answers.push((part.into(), text.into()));
+    }
+    /// The agent whose prompt contains `part` does `work` in its folder and then answers.
+    fn work(&self, part: &str, work: impl Fn(&Path) + Send + Sync + 'static) {
+        let mut state = self.inner.lock().unwrap();
+        state.works.push((part.into(), Arc::new(work)));
     }
     fn unconfirmed(&self) {
         self.inner.lock().unwrap().unconfirmed = true;
@@ -307,6 +321,7 @@ impl Wire for CountingWire {
                     } else {
                         let id = format!("session-{}", state.sessions.len() + 1);
                         let session = Session {
+                            cwd: params["cwd"].as_str().unwrap_or_default().into(),
                             model: params["model"].as_str().unwrap_or("scripted-model").into(),
                             provider: params["provider"].as_str().unwrap_or("scripted").into(),
                             prompt: String::new(),
@@ -374,7 +389,12 @@ impl Wire for CountingWire {
                         .iter()
                         .find(|(part, _)| text.contains(part.as_str()))
                         .map(|(_, answer)| answer.clone());
+                    let work = state.works.iter().find(|(part, _)| text.contains(part));
+                    let work = work.map(|(_, work)| work.clone());
                     let session = state.sessions.get_mut(id).unwrap();
+                    if let Some(work) = work {
+                        work(Path::new(&session.cwd));
+                    }
                     session.prompt = text.into();
                     session.answer = answer;
                     session.status = if session.prompt.contains("queued") {

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     runner::CallEnding,
-    worktree::{ALL_REFS, AgentTree, Step, holder, rev_list},
+    worktree::{ALL_REFS, AgentTree, Step, holder, older_than, rev_list},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -435,8 +435,13 @@ impl<'a> Claims<'a> {
     }
 
     /// The commits an agent's folder had checked out that have no place in the plan, by the
-    /// branch or the commit it had there. No log shows them being made.
-    pub fn looked_at(&self, tree: &AgentTree) -> Result<Vec<(String, Vec<String>)>, String> {
+    /// branch or the commit it had there. No log shows them being made. The last part says whether
+    /// some are from after `began`, in seconds since 1970, and so can be work of the run.
+    pub fn looked_at(
+        &self,
+        tree: &AgentTree,
+        began: i64,
+    ) -> Result<Vec<(String, Vec<String>, bool)>, String> {
         let seen = tree.steps.iter().rev().filter(|(s, _)| *s == Step::Seen);
         let seen: Vec<&str> = seen.map(|(_, id)| id.as_str()).collect();
         // What another agent started from has a place only if it was counted there.
@@ -450,10 +455,12 @@ impl<'a> Claims<'a> {
                 continue;
             }
             let there = rev_list(self.repo, &[id], &start)?;
-            let there = ids(&there).filter_map(|id| missing.take(id)).collect();
+            let there: Vec<String> = ids(&there).filter_map(|id| missing.take(id)).collect();
+            let old = older_than(self.repo, began, &[id], &start)?;
+            let new = there.iter().any(|id| !old.contains(id));
             let which = holder(self.repo, id, &[], &self.saved)?
                 .map_or_else(|| format!("commit {id}"), |name| format!("branch {name}"));
-            looked.push((which, there));
+            looked.push((which, there, new));
         }
         Ok(looked)
     }

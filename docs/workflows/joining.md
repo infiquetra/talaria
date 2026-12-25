@@ -9,6 +9,9 @@ talaria workflow join <run-id>                          # the plan; changes noth
 talaria workflow join <run-id> --check 'cargo test'     # one branch that passed this check
 ```
 
+An approved [Hyper plan](hyper.md#the-work-at-the-end-on-one-branch) does the second one by itself
+when its last assignment is done.
+
 Look at the plan first. It changes no branch, folder or file of the run or the repository, with
 [two small exceptions](#what-it-writes) inside Git's own data. Neither form starts an agent or
 contacts Hermes. To take over a single branch instead,

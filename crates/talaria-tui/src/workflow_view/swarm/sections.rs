@@ -1,7 +1,7 @@
 //! What the page of a card and the inspector beside the map both say.
 use super::{
     Paint,
-    facts::{Facts, Halt, tokens},
+    facts::{Facts, Halt, capital, tokens},
 };
 use crate::history::word_wrapped;
 use ratatui::{
@@ -174,7 +174,7 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
 
 /// What the swarm wants the person to decide.
 pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
-    text.say(&ask.reason, text.paint.theme.warning);
+    text.say(&capital(&ask.reason), text.paint.theme.warning);
     if !ask.held.is_empty() {
         text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
     }

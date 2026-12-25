@@ -34,7 +34,7 @@ const fix = await swarm({
     verifier: { tools: ['file', 'terminal'], ladder: [['strong-b', 'strong']] },
   },
   verifier: { checks: { quick: 'cargo test -p talaria-tui', all: 'cargo test --workspace' } },
-  budget: { held_back: 0.15, at_once: 4, turns: 60, stall: 2, wait_minutes: 10 },
+  budget: { held_back: 0.15, at_once: 4, turns: 60, stall: 4, wait_minutes: 10 },
 });
 ```
 
@@ -168,10 +168,12 @@ Raising only the effort inside a session may be worth adding later.
 
 ### When it gets stuck
 
-A coordinator turn made progress if one of its pieces landed, turned a failing check into a passing one, or closed a
-question for the first time. When all its pieces have ended without that, the stall count goes up by one. Progress
-sets it back to zero. Above the limit (`stall`, 2 unless you change it) there is one replanning turn, which must
-choose something else. If the count runs out again, the swarm asks you.
+A round made progress if a piece landed, a failing check turned into a passing one, a question was closed for the first
+time, or a criterion was named as met for the first time. The criteria count because the coordinator of a real audit
+opened no question in three good rounds; by the questions alone it could never have made progress. A round is over when
+the coordinator has read the results of all its pieces. Progress sets the count back to zero. After half of the `stall`
+rounds (4 unless you change it) the coordinator is told to choose another way, in the turn that it takes anyway. After
+all of them the swarm asks you. So the number in the file is the one in the sentence that you approve.
 
 You answer a question from a swarm like a parked call, with Alt+A or `talaria workflow resolve`: `rerun` allows
 another try, `fail` ends the swarm with what it has (exit 5), `abort` stops the run (exit 3). Waiting costs nothing
@@ -200,7 +202,7 @@ writes it. Each line has `v`, `n` (line number), `swarm`, `after` (the journal d
 | `type` | Other fields | Name in #1064 |
 | --- | --- | --- |
 | `opened` | `charter`, `revision`, `base` commit | |
-| `planned` | `turn`, `plan`, `questions` (id, text, open or closed), `replan` | `ProgressTick` |
+| `planned` | `turn`, `plan`, `questions` (id, text, open or closed), `met`, `replan` | `ProgressTick` |
 | `piece` | `piece`, `title`, `why`, `from` (piece, question or goal), `needs` (pieces whose results it gets), `brief`, `done_when`, `checks`, `writes`, `step` | `TaskAnnounced`, `LeaseAwarded` |
 | `started` | `piece`, `worker`, `try`, `call` (the journal key), `base` commit | |
 | `route` | `piece` or `role`, `from`, `to` (step, model, provider, effort), `kind` (start, up, sideways, you), `reason` | |
@@ -433,7 +435,7 @@ out.
 (`turns`, `held_back`). The second has the stall count, replanning and questions to you, with the first use of
 `host_started` and `host_finished` (`stall`).
 - Files: `swarm/state.rs`; `engine/{types,runtime}.rs`; `journal/{record,replay}.rs`; `runner/{execute,runs}.rs`;
-  `docs/workflows/runner.md`.
+  `docs/workflows/runner.md`; new `swarm/{funds,progress}.rs`.
 - Tests: `progress_ledger_stall_counter_triggers_replan_at_two_and_parks_on_repeat`,
   `budget_ceiling_stops_active_swarm_seats_and_exits_code_4`, `the_held_back_share_is_left_for_the_verifier`,
   `an_open_question_is_asked_once_across_a_resume`.

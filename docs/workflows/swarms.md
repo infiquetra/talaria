@@ -40,6 +40,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
 | `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
+| `budget.stall` | After how many [rounds without progress](#when-it-goes-in-circles) the swarm asks you: 1 to 50, 4 if you leave it out |
 
 Any other setting is refused by name. So are a second step and a fallback in a ladder.
 
@@ -148,6 +149,30 @@ The coordinator is told in each turn how many turns and tokens are left, what a 
 more fit. With a money budget it is told the same of the money.
 
 Nothing limits how long a worker may take, so one that never answers holds the swarm open. Stop that agent, or the run.
+
+## When it goes in circles
+
+A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
+round before. Four workers that end one after another make one round. A round made progress if
+
+- a question was closed for the first time, and work had ended since it was opened, or
+- the coordinator named a criterion as met for the first time, in `met`.
+
+That is the coordinator's own word, and it is told so in every brief. Closing a question again, or taking a criterion
+back and naming it again, is no progress. A swarm that opens no question at all gets on by its criteria.
+
+After half of the `stall` rounds without progress the coordinator is told to close what is answered, to name what is
+met, or to choose another way. After all of them the swarm asks you. New pieces wait; what runs goes on. The run is shown
+as `parked`, and waiting costs nothing and has no time limit. Answer with Alt+A or with the command that the run prints:
+
+| Answer | Effect |
+| --- | --- |
+| `rerun` | The waiting pieces start, and the count begins again |
+| `fail` | The swarm is stuck, exit 5. You get its plan, its questions and every result so far |
+| `abort` | The run ends, exit 3. That is no answer, so a resume asks again |
+
+With `--on-unknown fail` the swarm ends as with `fail`, without asking. It does not ask either when only a final turn is
+left, because no more work could start.
 
 ## When the budget or the turns run out
 
@@ -307,15 +332,17 @@ cargo run -p talaria-tui --example swarm_view -- RUN_FOLDER  # one of your own r
 Like the journal it is private: it holds briefs and results.
 
 Each line has `v` (1), `n` (its number), `swarm` (which swarm of the run), `after` (the agent call whose end caused it,
-as `call_id.digest` in the journal, or `null`), `by` (`runner` or a member) and `type`:
+as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a member) and `type`:
 
 | `type` | Other fields |
 | --- | --- |
 | `opened` | `charter` |
-| `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, and `answer` from a final turn that was not done |
+| `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when` |
 | `started` | `piece`, `worker`, `try`, `call` |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, and `saved_branch` if there is one |
+| `asked` | `key`, `cause` (`stalled`), `reason`, and `held` with the pieces that wait |
+| `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` |
 | `closed` | `outcome`, `reason`, `answer` |
 
 A line has no time of its own. It happened when the call in `after` ended. What a larger budget started on a resume has
@@ -355,8 +382,11 @@ The journal alone decides. The board is compared with it before a run goes on: m
 line is written again. If a complete line differs, the run is not resumed. Delete `board.jsonl` and it is written again,
 byte for byte.
 
+A question is asked once. If the run was killed while it waited, a resume waits for the same answer and prints the command
+again. An answer that you gave in the meantime counts.
+
 What the budget read at the end of each turn is in the journal, and a resume tells the swarm the same numbers again. If
 you give it another budget, the coordinator hears of it after everything that was recorded. A swarm that began before
-Talaria had `turns` and `held_back` goes on without them.
+Talaria had `turns`, `held_back` and `stall` goes on without them.
 
 A run with a swarm cannot be read by an older Talaria.

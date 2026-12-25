@@ -374,7 +374,7 @@ impl Planner {
         let session_id = Value::String(owner.session_id.clone());
         let target = path_argument(&path);
         let instruction = format!(
-            "{mode} Publish the plan only to {target} with top-level session_id {session_id} alongside name, description, and nodes. Write the complete JSON to a temporary file in the same directory and rename it to the target before ending the turn. In chat, summarize the assignments, dependencies, staffing and estimated cost. Wait for the operator's explicit approval of a path and SHA-256 revision before using workflow run <plan-path> --plan-revision <sha256>."
+            "{mode} Publish the plan only to {target} with top-level session_id {session_id} alongside name, description, and nodes, and check when one shell command can test the joined work in a fresh checkout. Leave check out when there is none. Write the complete JSON to a temporary file in the same directory and rename it to the target before ending the turn. In chat, summarize the assignments, dependencies, staffing and estimated cost. Wait for the operator's explicit approval of a path and SHA-256 revision before using workflow run <plan-path> --plan-revision <sha256>."
         );
         *text = with_plan_instruction(text, &instruction);
         self.drafts.insert(
@@ -810,7 +810,7 @@ impl Review {
         };
         let mut lines = vec![title];
         if self.editor.dirty {
-            lines.push("Estimates include unsaved planner edits.".into());
+            lines.push("Estimates and the check include unsaved planner edits.".into());
         }
         lines.extend(self.editor.cost_lines());
         let shared = plan.shared_files();
@@ -826,6 +826,7 @@ impl Review {
                 shared.len() - SHARED_FILES_IN_CHAT
             ));
         }
+        lines.extend(plan.check_notice(false).lines());
         lines.extend([saved, hint.to_owned()]);
         Reply::Chat(lines)
     }
@@ -1106,6 +1107,7 @@ fn import_plan(
         HivecodePlan {
             name: "imported-plan".into(),
             description: "Plan imported from Markdown".into(),
+            check: None,
             nodes: vec![PlanNode {
                 id: "assignment-1".into(),
                 title: "Imported assignment".into(),

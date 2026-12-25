@@ -5,6 +5,18 @@ use serde_json::{Map, Value};
 use super::{ParsedScript, PhaseMeta, ScriptError, WorkflowMeta, scan};
 
 pub fn parse_script(source: &str) -> Result<ParsedScript, ScriptError> {
+    let mut parsed = parse_plan_script(source)?;
+    // Nobody approved a command that a script brings by itself.
+    if parsed.meta.check.take().is_some() {
+        parsed
+            .warnings
+            .push("unknown meta key `check` ignored".into());
+    }
+    Ok(parsed)
+}
+
+/// Parse the script of an approved Hyper plan, which can name the check of its joined work.
+pub(crate) fn parse_plan_script(source: &str) -> Result<ParsedScript, ScriptError> {
     let mut p = Parser {
         text: source.chars().collect(),
         pos: 0,
@@ -395,11 +407,12 @@ fn fields(value: Value) -> Result<(WorkflowMeta, Vec<String>), ScriptError> {
     }
     let description = string_field(object, "description", "description", true)?.unwrap_or_default();
     let when_to_use = string_field(object, "whenToUse", "whenToUse", false)?;
+    let check = object.get("check").and_then(Value::as_str);
     let mut warnings = Vec::new();
-    for key in object
-        .keys()
-        .filter(|k| !["name", "description", "whenToUse", "phases"].contains(&k.as_str()))
-    {
+    for key in object.keys().filter(|k| {
+        !["name", "description", "whenToUse", "phases"].contains(&k.as_str())
+            && (*k != "check" || check.is_none())
+    }) {
         warnings.push(format!("unknown meta key `{key}` ignored"));
     }
     let mut phases = Vec::new();
@@ -439,6 +452,7 @@ fn fields(value: Value) -> Result<(WorkflowMeta, Vec<String>), ScriptError> {
             description,
             when_to_use,
             phases,
+            check: check.map(str::to_owned),
         },
         warnings,
     ))

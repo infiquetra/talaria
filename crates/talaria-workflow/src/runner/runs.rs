@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
+    engine::WorkJoin,
     journal::{JournalError, JournalReader, Manifest, RecordLine, START_LOCK, start_lock_held},
     tokens::{CacheTracker, recover_stored_cache},
 };
@@ -156,9 +157,21 @@ pub struct RunSummary {
     pub money_spent_usd: Option<f64>,
     pub run_dir: String,
     pub warning: Option<String>,
+    /// What a running run does with the work of its agents, after the last one.
+    #[serde(skip)]
+    pub work_join: Option<WorkJoin>,
     /// What a finished run left for its reader to look at.
     #[serde(flatten)]
     pub attention: RunAttention,
+}
+impl RunSummary {
+    /// What the run is at, in the words of a view.
+    pub fn at(&self) -> String {
+        match &self.work_join {
+            Some(step) => step.describe(),
+            None => self.status.as_str().into(),
+        }
+    }
 }
 
 /// What the gateway reported a run's calls cost, with actual and estimated amounts kept apart.
@@ -433,6 +446,7 @@ pub(crate) fn probe_lock(dir: &Path) -> io::Result<LockProbe> {
 pub(crate) struct Fold {
     pub terminal: Option<String>,
     pub latest_script: Option<String>,
+    pub work_join: Option<WorkJoin>,
     pub summary: Option<Value>,
     pub finished: u32,
     pub total: u32,
@@ -484,11 +498,15 @@ impl Fold {
                 "run_started" | "run_resumed" => {
                     folded.terminal = None;
                     folded.summary = None;
+                    folded.work_join = None;
                     folded.latest_script = record["script_sha256"].as_str().map(str::to_owned);
                 }
                 "run_finished" => {
                     folded.terminal = record["outcome"].as_str().map(str::to_owned);
                     folded.summary = Some(record["summary"].clone());
+                }
+                "engine" if record["event"]["event"] == "work_join" => {
+                    folded.work_join = serde_json::from_value(record["event"]["step"].clone()).ok();
                 }
                 "call_attention" | "host_started" => {
                     parked.insert(key.to_owned());
@@ -626,6 +644,7 @@ fn unreadable(path: &Path, id: &str, warning: String) -> RunSummary {
         money_spent_usd: None,
         run_dir: path.to_string_lossy().into_owned(),
         warning: Some(warning),
+        work_join: None,
         attention: RunAttention::default(),
     }
 }
@@ -743,6 +762,7 @@ fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunC
         money_spent_usd: fold.money,
         run_dir: path.to_string_lossy().into_owned(),
         warning: None,
+        work_join: fold.work_join.filter(|_| status == RunStatus::Running),
         attention: if status.is_finished() {
             RunAttention::read(path, &records, fold.latest_script.as_deref())
         } else {

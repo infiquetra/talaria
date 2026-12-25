@@ -282,6 +282,36 @@ fn the_goal_shows_how_far_a_swarm_got() {
     }
 }
 
+/// A swarm that goes in circles waits for the person, and the view says so everywhere.
+#[test]
+fn a_swarm_that_asks_is_named_like_an_agent_that_does() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    charter.stall = Some(1);
+    let mut told = Teller::open("circles", charter);
+    let hands_out = |id: &str| {
+        let piece = json!([{"piece": id, "worker": "@heron", "title": "Look", "from": "goal",
+            "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}]);
+        story::plans("Look.", json!([]), piece)
+    };
+    told.end(1.0, "coordinator #1", 1_000, hands_out("p1"));
+    told.end(2.0, "@heron p1", 1_000, story::found("Not here."));
+    told.end(3.0, "coordinator #2", 1_000, hands_out("p2"));
+    let told = told.stop();
+    for (width, height) in SIZES {
+        let mut seat = Seat::first(&told, "coordinator #2", width, height);
+        assert!(notice(&seat).starts_with("The coordinator needs you"));
+        seat.go(Focus::Coordinator);
+        seat.press(Enter);
+        let rows = page(&seat);
+        let at = row(&rows, "Needs you");
+        let said = rows[at + 1..].join(" ");
+        assert!(
+            said.contains("The swarm made no progress in 1 round"),
+            "{said}"
+        );
+    }
+}
+
 /// The footer has one row. An id that is cut there is no use to anybody.
 #[test]
 fn a_command_that_does_not_fit_is_not_cut() {

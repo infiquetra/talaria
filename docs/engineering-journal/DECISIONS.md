@@ -44,6 +44,23 @@ others would run into the line of another piece, or do not all fit, the map show
 
 **Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
 
+### A swarm asks after rounds without progress, and the criteria count
+
+**Decision.** Progress is a question closed or a criterion named as met, each for the first time, and only after work has
+ended since it was known ([`progress.rs`](../../crates/talaria-workflow/src/swarm/progress.rs)). `stall` is the number of
+rounds after which the person is asked; the coordinator is told at half of it. The question is a pair of journal lines,
+`host_started` and `host_finished`, and is answered like a parked call.
+
+**Rationale.** In two real runs, one coordinator closed its only question in its last turn, and one opened none in three
+good rounds. So a round has to hold all results of a batch, and questions alone are not enough. The note needs no turn
+of its own. The new pieces of the last reply are held back, so the person sees them before they cost anything.
+
+**Rejected.** A second model that judges progress: it would cost a turn each round. Counting the coordinator's turns: four
+workers that end one by one would look like four rounds. A question at the turn limit: an answer cannot carry the higher
+number yet.
+
+**Revisit when.** Pieces land or checks run in a swarm, or coordinators name criteria as met too easily.
+
 ### A swarm goes by recorded budget figures, and has no budget of its own
 
 **Decision.** The engine reads the run's budget when a swarm opens and when each of its turns ends, and writes the
@@ -97,6 +114,30 @@ a live test that would have turned a confirmation off in the operator's profile.
 that name proves nothing about them. A patched or mocked gateway: the point is what Hermes really does.
 
 **Revisit when.** The live checks need an answer that a rule cannot work out from the conversation.
+
+### An approved Hyper run joins its own work
+
+**Decision.** When the last assignment of an approved plan is done, the runner joins the assignments' commits
+with the code of `workflow join` and runs the plan's `check` on the result. The command is part of the plan and
+goes into the script's `meta.check`, so the approved revision and the hash of the stored script cover it. A run
+that had completed becomes `completed_with_failures`, exit code 5, when the check fails or work is missing from
+the branch. A run that failed or ran out of budget joins too and keeps its outcome. A run that was stopped does
+not. Reused answers of an older run are not joined: their work is named with its branch.
+
+**Rationale.** A plan with five assignments left five branches and a second command to know. Nobody is there to
+ask when a detached run ends, so the command is approved with the plan, and the approval says so in the same
+words everywhere. Enter does not approve a command that the window cannot show whole.
+
+**Rejected.** Reading the command from `manifest.args`: the stored script has a hash that is checked, the
+arguments have none. An outcome of its own for a failed check: scripts and older versions know the present
+names, and exit code 5 already means "look at it". Marking the assignments as failed: they did their work, and
+a restart would pay for it again. A time limit for the check: Talaria cannot know how long tests take, and a
+stop ends it.
+
+**Costs.** Older versions refuse a plan with a `check`, and cannot read a journal with the new `work_join` event.
+
+**Revisit when.** A failed check should find the work that breaks it. The place is marked in
+`runner/joined_work.rs`.
 
 ### The team of a swarm takes the place of the list of agents
 
