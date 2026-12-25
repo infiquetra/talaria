@@ -374,8 +374,18 @@ pub fn responses(id: i64) -> Vec<Value> {
         .filter(|message| message.get("method").is_none() && message["id"] == id)
         .collect()
 }
+/// A moment in which something that must not happen would show. For something that must happen,
+/// use [`eventually`].
 pub async fn settle() {
     tokio::time::sleep(Duration::from_millis(150)).await;
+}
+/// Wait until `happened` holds. The agent is another process, so it may read late.
+pub async fn eventually(what: &str, happened: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !happened() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 pub fn process_alive() -> bool {
     let pid = std::fs::read_to_string(root().join("pid")).expect("agent pid");
