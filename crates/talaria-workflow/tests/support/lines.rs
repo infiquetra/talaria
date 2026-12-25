@@ -581,6 +581,7 @@ pub fn execution_lines() -> Vec<RecordLine> {
             Record::RunResumed {
                 script_sha256: SCRIPT_SHA.to_string(),
                 resume_count: 1,
+                budget_tokens: None,
             },
         ),
         attempt_intent(2_100, KEY_FAILED, 1),

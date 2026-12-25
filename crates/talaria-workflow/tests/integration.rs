@@ -202,6 +202,8 @@ mod swarm;
 mod swarm_answers;
 #[path = "integration/swarm_budget.rs"]
 mod swarm_budget;
+#[path = "integration/swarm_charter_file.rs"]
+mod swarm_charter_file;
 #[path = "integration/swarm_edges.rs"]
 mod swarm_edges;
 #[path = "integration/swarm_journal.rs"]

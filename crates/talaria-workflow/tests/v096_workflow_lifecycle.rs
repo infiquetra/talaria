@@ -305,6 +305,7 @@ async fn stop_run(
     let request = RunRequest {
         script: source,
         approved_plan: None,
+        approved_charter: None,
         args: Value::Null,
         profile: "fixture".into(),
         session_model: None,

@@ -136,6 +136,9 @@ records! {
     RunResumed {
         script_sha256: String,
         resume_count: u32,
+        /// The token budget given to this resume, when a charter had approved another number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget_tokens: Option<u64>,
     },
     Engine {
         #[serde(default, skip_serializing_if = "Option::is_none")]
