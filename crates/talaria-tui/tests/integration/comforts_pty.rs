@@ -81,9 +81,20 @@ fn reacquire_probe_keeps_input_before_and_after_its_reply() {
     let writer = demo.writer.as_mut().unwrap();
     writer.write_all(b"hel\x1b[?62;22clo").unwrap();
     writer.flush().unwrap();
-    thread::sleep(Duration::from_millis(200));
+    // An Enter that is read together with the text is part of a paste and adds a line.
+    assert!(
+        demo.wait_until(Duration::from_secs(20), |output| {
+            // The letters can be drawn one at a time, so look at the screen they make up.
+            let mut screen = vt100::Parser::new(24, 120, 0);
+            screen.process(output);
+            screen.screen().contents().contains("> hello")
+        }),
+        "the text was not drawn: {}",
+        demo.snapshot()
+    );
+    thread::sleep(Duration::from_millis(250));
     assert!(demo.write(&[ENTER]));
-    demo.wait_until(Duration::from_secs(2), |output| {
+    demo.wait_until(Duration::from_secs(20), |output| {
         String::from_utf8_lossy(output).contains("SUBMITTED text=\"hello\"")
     });
     let output = demo.snapshot();
