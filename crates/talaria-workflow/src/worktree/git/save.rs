@@ -80,7 +80,7 @@ pub struct SavedWork {
     /// inside the folder, of which the snapshot has at most the id of a commit, or a changed file
     /// outside a sparse checkout. They are not in the snapshot and stay in the folder.
     pub skipped: Vec<String>,
-    /// Why the snapshot may lack more than that, in git's words.
+    /// What could not be told about the snapshot, each a clause that ends in git's words.
     pub doubts: Vec<String>,
 }
 
@@ -91,6 +91,8 @@ const SKIPPED_IN_NOTE: usize = 5;
 /// How many lines of what git said a doubt repeats; the rest are counted.
 const LINES_IN_DOUBT: usize = 8;
 
+/// Lists every new file, and a repository inside the folder as one path with a slash at the end.
+const NEW_FILES: [&str; 4] = ["ls-files", "-z", "--others", "--exclude-standard"];
 /// Lists the index: `<mode> <id> <stage>`, a tab and the path, in the order of the paths.
 const INDEX: [&str; 3] = ["ls-files", "-z", "--stage"];
 
@@ -107,9 +109,10 @@ impl SavedWork {
                 listed(&self.skipped, SKIPPED_IN_NOTE, ", ")
             )
         });
-        let doubts = (!self.doubts.is_empty())
-            .then(|| format!("the save may be incomplete: {}", self.doubts.join("; ")));
-        let clauses: Vec<String> = skipped.into_iter().chain(doubts).collect();
+        let clauses: Vec<String> = skipped
+            .into_iter()
+            .chain(self.doubts.iter().cloned())
+            .collect();
         (!clauses.is_empty()).then(|| clauses.join("; "))
     }
 
@@ -234,22 +237,18 @@ fn unreadable_paths(stderr: &str) -> Vec<String> {
 }
 
 /// The new build output in `folder`, which a save leaves out: folders, at any depth, in which
-/// neither the folder's index nor its HEAD has a file. Paths are as git prints them. When git
-/// cannot tell, nothing is left out.
-fn build_output(folder: &Folder) -> Vec<Vec<u8>> {
-    let new_paths = |more: &[&str]| {
-        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard"];
-        args.extend(more);
-        folder.entries(&args, &[]).unwrap_or_default()
-    };
+/// neither the folder's index nor its HEAD has a file. Paths are as git prints them, in order, and
+/// none is inside another.
+fn build_output(folder: &Folder) -> Result<Vec<Vec<u8>>, String> {
     // Named once, with a slash at the end, and not file by file.
-    let mut folders = new_paths(&["--directory", "--with-tree=HEAD"]);
+    let whole = [&NEW_FILES[..], &["--directory", "--with-tree=HEAD"]].concat();
+    let mut folders = folder.entries(&whole, &[])?;
     folders.retain(|path| path.ends_with(b"/"));
     if folders.is_empty() {
-        return folders;
+        return Ok(folders);
     }
     let mut judged: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
-    for file in new_paths(&[]) {
+    for file in folder.entries(&NEW_FILES, &[])? {
         let Some(new) = folders.iter().find(|new| file.starts_with(new)) else {
             continue;
         };
@@ -264,7 +263,7 @@ fn build_output(folder: &Folder) -> Vec<Vec<u8>> {
         }
     }
     judged.retain(|_, left_out| *left_out);
-    judged.into_keys().collect()
+    Ok(judged.into_keys().collect())
 }
 
 /// The paths among the entries of [`INDEX`] that are a commit in another repository.
@@ -407,7 +406,7 @@ fn snapshot(
         let updated = folder.run(&args, &env, &repositories.join(&0))?;
         if !updated.status.success() {
             work.doubts.push(format!(
-                "new commits in its submodules may be missing: {}",
+                "new commits in its submodules may not be saved: {}",
                 failure(&updated)
             ));
         }
@@ -431,7 +430,7 @@ fn snapshot(
         Ok(forced) => added.extend(forced),
         // The rest is saved all the same.
         Err(error) => work.doubts.push(format!(
-            "staged files that git ignores may be missing: {error}"
+            "staged files that git ignores may not be saved: {error}"
         )),
     }
     for added in added {
@@ -443,13 +442,17 @@ fn snapshot(
                 .filter(|line| !line.starts_with("hint:"))
                 .map(str::to_owned)
                 .collect();
-            work.doubts.push(listed(&lines, LINES_IN_DOUBT, " "));
+            let lines = listed(&lines, LINES_IN_DOUBT, " ");
+            work.doubts
+                .push(format!("the save may be incomplete: {lines}"));
         }
         work.skip(unreadable);
     }
     match passed_over(folder, &env) {
         Ok(paths) => work.skip(paths),
-        Err(error) => work.doubts.push(error),
+        Err(error) => work
+            .doubts
+            .push(format!("the save may be incomplete: {error}")),
     }
     // A partial clone can lack the object of a file that is not on disk.
     let write = ["write-tree", "--missing-ok"].map(OsStr::new);
@@ -508,8 +511,12 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
         ],
         &[],
     )?);
-    let build_output = build_output(folder);
     let mut work = SavedWork::default();
+    let build_output = build_output(folder).unwrap_or_else(|error| {
+        work.doubts
+            .push(format!("new build output may be saved too: {error}"));
+        Vec::new()
+    });
     let tree = snapshot(folder, &index, &head, &build_output, &mut work);
     let _ = fs::remove_file(&index);
     let _ = fs::remove_file(index.with_extension("index.lock"));
@@ -535,7 +542,7 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
     }
     if !work.doubts.is_empty() {
         message.push_str(&format!(
-            "\n\nThis commit may be incomplete: {}",
+            "\n\nNot certain about this commit: {}",
             work.doubts.join("; ")
         ));
     }

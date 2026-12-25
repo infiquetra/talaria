@@ -701,8 +701,9 @@ mod tests {
         assert!(said.contains("; a copy is saved on branch "), "{said}");
         // What the agent had staged is not known.
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("agent builder"), "{problems:?}");
-        assert!(problems[0].contains("may be incomplete"), "{problems:?}");
+        for part in ["agent builder", "staged files", "build output may be saved"] {
+            assert!(problems[0].contains(part), "{part}: {problems:?}");
+        }
     }
 
     // Other systems refuse a name that is not UTF-8.
