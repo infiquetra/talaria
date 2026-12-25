@@ -6,6 +6,7 @@ use super::{
 };
 use crate::engine::{CallId, EngineConfig, EngineEvent, RunOutcomeKind};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{Seek, SeekFrom},
     sync::{Arc, Mutex},
@@ -504,6 +505,10 @@ impl RunJournal {
     pub(crate) fn turn_answered(&self, call: &CallId) -> Result<bool, JournalError> {
         self.check()?;
         Ok(self.index.lock().map_err(io_error)?.turn_answered(call))
+    }
+    pub(crate) fn swarm_turns(&self) -> Result<BTreeMap<CallId, bool>, JournalError> {
+        self.check()?;
+        Ok(self.index.lock().map_err(io_error)?.swarm_turns())
     }
     pub(crate) fn execution(&self) -> u32 {
         self.index.lock().map(|i| i.execution).unwrap_or_default()

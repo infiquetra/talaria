@@ -14,6 +14,7 @@ mod manage;
 mod merge;
 mod save;
 mod unseen;
+mod untouched;
 pub(crate) use join::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
 pub use join::{Commit, FolderContents};
 pub use manage::{
@@ -26,6 +27,7 @@ pub(crate) use merge::{
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
+pub(crate) use untouched::UNTOUCHED;
 
 /// One provider owns a run's provenance and serialises its local Git operations.
 pub struct GitWorktrees {

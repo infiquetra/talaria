@@ -308,9 +308,29 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 // The outcome is recorded; the caller's scheduler permit is already dropped.
                 let _ = self.route_busy(key).await;
             }
+            let removal = self.removal(key).await;
             self.detach_session(key).await;
+            if let Some(removal) = removal {
+                // The end of the run says what stays, and why.
+                let _ = tokio::task::spawn_blocking(removal).await;
+            }
         }
         finished
+    }
+    /// What removes the worktree of a swarm's turn that is over, if nobody changed anything in
+    /// it. There is none when somebody else may have gone on in the turn's session. That is
+    /// asked before the port forgets the session, and so it is the only time.
+    async fn removal(&self, key: &str) -> Option<impl FnOnce() + Send + 'static> {
+        let worktrees = self.resolver.worktrees()?;
+        let history = self.journal.history(key).ok()?;
+        let call = history.intent()?.0.clone();
+        if !*self.journal.swarm_turns().ok()?.get(&call)? {
+            return None;
+        }
+        let others = self.others_seen(&history).await;
+        others
+            .is_ok_and(|others| others.is_empty())
+            .then_some(move || drop(worktrees.remove_untouched(&call)))
     }
     /// When a call that ran in its own worktree ends badly (cut short, failed or stopped) and
     /// leaves uncommitted changes there, save them to a new branch before the outcome is
@@ -1713,32 +1733,40 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     /// A reply to use for the call must come after them: one of them may be a reply to a
     /// message a person typed before the stop.
     async fn seen_elsewhere(&self, h: &CallHistory) -> Vec<String> {
-        let (Some(session), Some((_, launch, _, label))) = (h.session(), h.intent()) else {
+        let Some((_, _, _, label)) = h.intent() else {
             return Vec::new();
+        };
+        match self.others_seen(h).await {
+            Ok(others) => others,
+            Err(why) => {
+                self.note(format!(
+                    "runner: agent {label}: {why}; a use-reply answer may take a reply that came before the stop"
+                ))
+                .await;
+                Vec::new()
+            }
+        }
+    }
+    /// The admissions of other clients the port has seen on a call's session, or why that
+    /// cannot be told.
+    async fn others_seen(&self, h: &CallHistory) -> Result<Vec<String>, String> {
+        let (Some(session), Some((_, launch, _, _))) = (h.session(), h.intent()) else {
+            return Ok(Vec::new());
         };
         let own = h.known_admissions();
         let seen = tokio::time::timeout(
             Duration::from_secs(15),
             self.port
                 .seen_admissions(launch.profile.clone(), session.clone()),
-        )
-        .await;
-        match seen {
-            Ok(Ok(seen)) => seen.into_iter().filter(|id| !own.contains(id)).collect(),
-            Ok(Err(e)) => {
-                self.note(format!(
-                    "runner: agent {label}: could not read which turns already ran on session {session} ({e}); a use-reply answer may take a reply that came before the stop"
-                ))
-                .await;
-                Vec::new()
-            }
-            Err(_) => {
-                self.note(format!(
-                    "runner: agent {label}: no answer within 15 seconds when reading which turns already ran on session {session}; a use-reply answer may take a reply that came before the stop"
-                ))
-                .await;
-                Vec::new()
-            }
+        );
+        match seen.await {
+            Ok(Ok(seen)) => Ok(seen.into_iter().filter(|id| !own.contains(id)).collect()),
+            Ok(Err(e)) => Err(format!(
+                "could not read which turns already ran on session {session} ({e})"
+            )),
+            Err(_) => Err(format!(
+                "no answer within 15 seconds when reading which turns already ran on session {session}"
+            )),
         }
     }
     /// Follow a stopped parked call's session, so that a reply typed into it while the call

@@ -9,6 +9,7 @@ use talaria_workflow::{
     engine::{
         self, AgentOutcome, AgentRequest, EngineEvent, MapResolver, RunOutcome, RunOutcomeKind,
     },
+    hermes::WorktreeProvider,
     journal::{
         AdmissionGate, JournalReader, JournaledBackend, LaunchResolver, NewManifest, NextStep,
         NoGate, OnUnknown, RecordLine, ResolvedLaunch, RetryPolicy, RunDir, RunJournal,
@@ -62,6 +63,8 @@ pub struct TestResolver {
     /// Tiers the staffing table does not have.
     pub broken: BTreeSet<String>,
     pub cwd: Option<String>,
+    /// Gives an isolated agent its folder.
+    pub worktrees: Option<Arc<dyn WorktreeProvider>>,
 }
 impl LaunchResolver for TestResolver {
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
@@ -84,7 +87,17 @@ impl LaunchResolver for TestResolver {
         result.max_turns = request.max_turns;
         result.isolation = request.isolation;
         result.cwd = self.cwd.clone();
+        if let Some(worktrees) = self
+            .worktrees
+            .as_ref()
+            .filter(|_| request.isolation.is_some())
+        {
+            result.cwd = Some(worktrees.worktree_for(request)?.to_str().unwrap().into());
+        }
         Ok(result)
+    }
+    fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
+        self.worktrees.clone()
     }
 }
 #[derive(Clone)]

@@ -1,5 +1,8 @@
 //! Narrow, transport-independent ports implemented by the Hermes binding.
-use crate::engine::{AgentOutcome, AgentRequest, BudgetSnapshot, Effort, Isolation};
+use crate::{
+    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, Effort, Isolation},
+    hermes::WorktreeProvider,
+};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -254,6 +257,10 @@ pub enum NextStep {
 pub const MAX_TURNS_PER_CALL: u32 = 2;
 pub trait LaunchResolver: Send + Sync + 'static {
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String>;
+    /// What gives agents a worktree of their own, if anything does.
+    fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
+        None
+    }
 }
 pub trait AdmissionGate: Send + Sync + 'static {
     fn acquire(

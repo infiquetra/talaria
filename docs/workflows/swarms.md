@@ -77,7 +77,9 @@ same worker a new piece that needs this result. New results are cut only if they
 worker, the results it needs come first in the same way, and its own earlier reports give way.
 
 Each member works in its own copy of the project. The briefs ask everyone to name files by their path inside the
-project, because a full path would lead a worker into someone else's copy.
+project, because a full path would lead a worker into someone else's copy. A copy that a member did not change is
+removed when its turn ends, and at no other time. The others stay, and the run names them at its end
+([Worktrees that a swarm removes](worktrees.md#worktrees-that-a-swarm-removes)).
 
 If a worker fails, the coordinator is told why and decides what to do.
 

@@ -1,7 +1,7 @@
 use super::StaffingResolver;
 use crate::{
     engine::AgentRequest,
-    hermes::{ExplicitLaunch, HermesPort, SchemaTurnPolicy},
+    hermes::{ExplicitLaunch, HermesPort, SchemaTurnPolicy, WorktreeProvider},
     journal::{JournaledBackend, LaunchResolver, ResolvedLaunch, RetryPolicy, RunJournal},
     schedule::Scheduler,
 };
@@ -24,6 +24,9 @@ impl StaffedLaunch {
     }
 }
 impl LaunchResolver for StaffedLaunch {
+    fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
+        self.explicit.worktrees()
+    }
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
         let r = self.resolver.route(request).map_err(|e| e.0)?;
         if let Some(t) = r.ignored_tier

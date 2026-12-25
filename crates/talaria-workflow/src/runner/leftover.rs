@@ -128,11 +128,13 @@ pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
 /// folder, named by the journal's records, are inspected with git: an agent can write repository
 /// configuration, so no other folder is trusted with a git command. A folder agents ran in
 /// without isolation is listed once, with those that ended badly, and no git command runs in it.
-/// Nothing is deleted.
+/// Nothing is deleted. `stays` says why a folder without uncommitted changes is still there, when
+/// that is worth a note. For one that is gone it may put the folder back first.
 pub(crate) fn leftover_folders(
     records: &[RecordLine],
     run_dir: &Path,
     run_id: &str,
+    stays: &mut dyn FnMut(&CallId) -> Option<String>,
 ) -> (Vec<LeftoverFolder>, Vec<String>) {
     let mut found = Vec::new();
     let mut problems = Vec::new();
@@ -155,16 +157,21 @@ pub(crate) fn leftover_folders(
         }
     }
     let run = GitWorktrees::of_run(run_dir);
+    let mut staying: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (path, call) in last {
         let place = Path::new(path);
-        if place
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
-        {
-            // Talaria deletes the record when it removes a folder and its branch for a person.
+        let gone = || {
+            place
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        let missing = gone().then(|| stays(call.call_id)).flatten();
+        if gone() {
+            // Talaria deletes the record when it removes a folder and its branch.
             if place.with_extension("json").exists() {
+                let why = missing.map_or_else(String::new, |why| format!(" ({why})"));
                 problems.push(format!(
-                    "runner: the working folder of agent {} is gone, and nothing was saved from it now: {path}",
+                    "runner: the working folder of agent {} is gone, and nothing was saved from it now: {path}{why}",
                     call.label
                 ));
             }
@@ -183,6 +190,9 @@ pub(crate) fn leftover_folders(
                 .as_ref()
                 .is_ok_and(|folder| !submodules_hold_more(folder))
         {
+            if let Some(why) = stays(call.call_id) {
+                staying.entry(why).or_default().push(call.label);
+            }
             continue;
         }
         let branch = crate::worktree::saved_branch_name(
@@ -234,6 +244,15 @@ pub(crate) fn leftover_folders(
             in_place: false,
         });
     }
+    if !staying.is_empty() {
+        let staying = staying
+            .iter()
+            .map(|(why, agents)| format!("{} ({why})", agents.join(", ")));
+        problems.push(format!(
+            "runner: working folders that stay: {}",
+            staying.collect::<Vec<_>>().join("; ")
+        ));
+    }
     let mut in_place: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for call in calls.iter().filter(|c| !c.isolated && c.ending.badly()) {
         if let Some(path) = call.cwd.filter(|path| !inside(path)) {
@@ -267,7 +286,7 @@ fn status_command(folder: &Path) -> Result<Command, String> {
 }
 
 /// How many entries `git status` reports, or `None` when it cannot tell.
-fn changed_files(folder: &Path) -> Option<usize> {
+pub(crate) fn changed_files(folder: &Path) -> Option<usize> {
     let mut child = status_command(folder).ok()?.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -342,6 +361,14 @@ mod tests {
     use crate::journal::ResolvedLaunch;
     use std::{ffi::OsStr, path::PathBuf};
 
+    /// What a run without a swarm leaves.
+    fn leftover_folders(
+        records: &[RecordLine],
+        run_dir: &Path,
+        run_id: &str,
+    ) -> (Vec<LeftoverFolder>, Vec<String>) {
+        super::leftover_folders(records, run_dir, run_id, &mut |_| None)
+    }
     fn intent(cwd: &Path) -> RecordLine {
         call(cwd, 'k', "a", None)
     }
@@ -815,6 +842,70 @@ mod tests {
         // Talaria deletes its record with a worktree that a person removes.
         std::fs::remove_file(tree.with_extension("json")).unwrap();
         assert!(leftover_folders(&records, &run, "run1").1.is_empty());
+    }
+
+    #[test]
+    fn what_stays_of_a_swarm_is_said_in_one_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, _) = isolated(temp.path());
+        let provider = GitWorktrees::of_run(&run).unwrap();
+        let mut records = Vec::new();
+        let mut folder = |id: char, label: &str| {
+            let digest = id.to_string().repeat(64);
+            let tree = provider.for_call(&digest, 0).unwrap();
+            records.push(call(&tree, id, label, Some(Isolation::Worktree)));
+            records.push(finished(id, completed()));
+            tree
+        };
+        for (id, label) in [('a', "gone"), ('b', "one"), ('c', "two"), ('d', "three")] {
+            folder(id, label);
+        }
+        std::fs::write(folder('f', "changed").join("notes.txt"), "x").unwrap();
+        let mut why = |call: &CallId| match &call.digest[..1] {
+            "a" => None,
+            "d" => Some("a stash".to_owned()),
+            _ => Some("a commit".to_owned()),
+        };
+        let (found, problems) = super::leftover_folders(&records, &run, "run1", &mut why);
+        let line = "runner: working folders that stay: one, two (a commit); three (a stash)";
+        assert_eq!(problems, [line]);
+        // What is uncommitted is saved and listed as for every agent, and not said twice.
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].saved_branch.is_some());
+        // Without one that stays there is no line.
+        let (_, problems) = super::leftover_folders(&records, &run, "run1", &mut |_| None);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// A removal that was killed can have set the folder aside. It is put back first, and what
+    /// was written into it since is saved.
+    #[test]
+    fn a_folder_that_is_put_back_is_looked_at() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        let records = [
+            call(&tree, 'e', "builder", Some(Isolation::Worktree)),
+            finished('e', completed()),
+        ];
+        std::fs::write(tree.join("notes.txt"), "x").unwrap();
+        let aside = temp.path().join("aside");
+        std::fs::rename(&tree, &aside).unwrap();
+        let mut cannot = |_: &CallId| Some("it is still aside".to_owned());
+        let (found, problems) = super::leftover_folders(&records, &run, "run1", &mut cannot);
+        assert!(found.is_empty() && problems.len() == 1, "{problems:?}");
+        assert!(problems[0].contains("of agent builder is gone"));
+        assert!(
+            problems[0].ends_with(" (it is still aside)"),
+            "{problems:?}"
+        );
+        let mut put_back = |_: &CallId| {
+            std::fs::rename(&aside, &tree).unwrap();
+            Some("changed".to_owned())
+        };
+        let (found, problems) = super::leftover_folders(&records, &run, "run1", &mut put_back);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found[0].changed_files, 1);
+        assert!(found[0].saved_branch.is_some());
     }
 
     #[test]

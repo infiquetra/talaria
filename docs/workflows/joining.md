@@ -256,7 +256,8 @@ plan. A join of it is refused unless you give `--accept-incomplete`. The reasons
   agent had checked out. Commits listed under such an agent may be another agent's.
 - A rebase or merge that stopped in the folder still keeps uncommitted changes aside
   (`--autostash`). The plan names the commit that holds them.
-- An isolated agent has no worktree left, for example after `talaria workflow worktrees remove`.
+- An isolated agent has no worktree left, for example after `talaria workflow worktrees remove`. One
+  that a swarm removed because nobody had changed anything in it does not count.
 - A folder or branch of the run has no usable worktree record.
 - `git status` printed a warning, for example about a folder it may not open. A warning that Git
   prints in every command, such as one about an outdated setting, does not count.

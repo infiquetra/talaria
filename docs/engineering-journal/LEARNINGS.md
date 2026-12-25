@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — After a kill, put back what a removal set aside instead of finishing the removal
+
+**Evidence.** The first version of the removal of a swarm's unchanged worktrees wrote its mark before it looked at
+the folder, and the end of every run finished what a kill had left. A review showed three losses. A kill right
+after the mark made `workflow join` say that an agent with a commit had none. A person who went on in a session
+after the kill had the folder deleted under them. A folder moved away with `mv` lost Git's data of it, and with
+that a commit on no branch. `after_a_kill_nothing_is_deleted_and_the_folder_is_put_back` and
+`work_done_after_a_kill_is_kept` in the [removal's tests](../../crates/talaria-workflow/src/worktree/git/untouched.rs)
+failed on that version.
+
+**Mechanism.** Who else uses a folder, and what is in it, is known at one moment. A mark keeps that answer and not
+the fact, so whoever acts on it later acts on something that may no longer be true.
+
+**Generalizable rule.** Delete only at the moment when you know that you may. Write the mark that others believe
+after the last step. After a kill restore, name what cannot be restored, and leave the deleting to a person.
+
 ## 2026-12-25 — `git status` says nothing of much that the removal of a worktree deletes
 
 **Evidence.** With Git 2.43, each of these left `git status` empty, and `workflow worktrees prune` and `remove`

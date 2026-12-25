@@ -7,6 +7,7 @@
 use super::{
     join::new_warning,
     unseen::{loose_commits, unseen},
+    untouched::{BEGUN, begin, trace},
     *,
 };
 use serde::Serialize;
@@ -659,7 +660,7 @@ struct BranchPlan {
 
 /// Which worktrees a removal takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rule {
+pub(super) enum Rule {
     /// Clean folders whose work the source checkout's HEAD contains.
     Safe,
     /// Everything inside the run's worktrees folder.
@@ -667,11 +668,20 @@ enum Rule {
     /// As `Safe`, and only a folder that still has its recorded branch checked out, so the
     /// one branch a removal deletes is the branch the run made for that worktree.
     OwnBranch,
+    /// As `OwnBranch`, and only a folder without any trace of work.
+    Untouched,
+}
+
+impl Rule {
+    /// Whether the folder has to be on its own branch, and is looked at again out of reach.
+    fn careful(self) -> bool {
+        matches!(self, Self::OwnBranch | Self::Untouched)
+    }
 }
 
 /// Where a prune is with the removal of one folder. A test changes the folder at that point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Moment {
+pub(crate) enum Moment {
     /// Every check has passed and the folder is about to be removed.
     Judged,
     /// The folder has been moved out of reach and examined again there.
@@ -688,7 +698,7 @@ enum SetAside {
 
 /// Where a prune keeps a worktree's folder while it removes it: beside the folder, under a name
 /// no worktree has.
-fn aside(folder: &Path) -> PathBuf {
+pub(super) fn aside(folder: &Path) -> PathBuf {
     let mut name = OsString::from(".");
     name.push(folder.file_name().unwrap_or_default());
     name.push(".removing");
@@ -1097,7 +1107,12 @@ impl GitWorktrees {
 
     /// Look at one worktree. The second value is false when its path leaves this run's
     /// worktrees folder; such a path is never examined with git and never touched.
-    fn examine(&self, repo: &Path, root: &Path, side: &Sidecar) -> (WorktreeReport, bool) {
+    pub(super) fn examine(
+        &self,
+        repo: &Path,
+        root: &Path,
+        side: &Sidecar,
+    ) -> (WorktreeReport, bool) {
         let call = side.call();
         let expected = root.join(&call);
         let resolved = self.path(&call);
@@ -1671,7 +1686,8 @@ impl GitWorktrees {
             .into_iter()
             .map(|(file, side)| {
                 let mut reasons = veto(&repo, &side.branch);
-                reasons.extend(Self::put_back(&repo, &root.join(side.call()), dry_run));
+                let folder = root.join(side.call());
+                reasons.extend(self.put_back(&repo, &folder, &side.branch, dry_run));
                 // Examined after the caller's checks, so the folder is judged as it is right
                 // before its removal.
                 let (report, contained) = self.examine(&repo, &root, &side);
@@ -1692,7 +1708,7 @@ impl GitWorktrees {
             .collect())
     }
 
-    fn settle(
+    pub(super) fn settle(
         &self,
         repo: &Path,
         sidecar: &Path,
@@ -1732,7 +1748,7 @@ impl GitWorktrees {
                 return entry(report, CleanupAction::Kept, reasons, Vec::new());
             }
             switched = !force && !self.owns_folder(&report.path, repo, &report.branch);
-            if switched && rule == Rule::OwnBranch {
+            if switched && rule.careful() {
                 reasons.push(match &report.folder_branch {
                     Some(branch) => format!(
                         "the folder has branch {branch} checked out, not the branch the run made for it"
@@ -1791,6 +1807,9 @@ impl GitWorktrees {
         if report.folder_exists {
             hidden = unseen(&report.path);
             reasons.extend(hidden.iter().cloned());
+        }
+        if rule == Rule::Untouched && reasons.is_empty() {
+            reasons.extend(trace(&report.path, &report, &report.ignored_details));
         }
         let mut discarded = Vec::new();
         if force {
@@ -1877,8 +1896,8 @@ impl GitWorktrees {
         }
         observe(Moment::Judged, &report.path);
         let mut gone = None;
-        if rule == Rule::OwnBranch && report.folder_exists {
-            match Self::remove_set_aside(repo, &report, observe) {
+        if rule.careful() && report.folder_exists {
+            match Self::remove_set_aside(repo, &report, rule, observe) {
                 Ok(SetAside::Removed(with_it)) => {
                     discarded = with_it;
                     gone = Some(WorktreeReport {
@@ -1904,9 +1923,15 @@ impl GitWorktrees {
         }
     }
 
-    /// Put back a folder that a prune set aside and did not finish with, so that it is judged
+    /// Put back a folder that a removal set aside and did not finish with, so that it is judged
     /// where its record expects it. A reason is returned when the folder stays set aside.
-    fn put_back(repo: &Path, folder: &Path, dry_run: bool) -> Option<String> {
+    pub(super) fn put_back(
+        &self,
+        repo: &Path,
+        folder: &Path,
+        branch: &str,
+        dry_run: bool,
+    ) -> Option<String> {
         let held = aside(folder);
         if !present(&held) {
             return None;
@@ -1921,17 +1946,22 @@ impl GitWorktrees {
         if present(folder) {
             return Some(format!("{left}, and another folder now has its place"));
         }
-        checked(
-            repo,
-            &[
-                "worktree".as_ref(),
-                "move".as_ref(),
-                held.as_os_str(),
-                folder.as_os_str(),
-            ],
-        )
-        .err()
-        .map(|e| format!("{left}, and it cannot be moved back: {e}"))
+        if !self.owns_folder(&held, repo, branch) {
+            return Some(format!(
+                "{left}, and it is not a worktree on {branch} any more"
+            ));
+        }
+        let worktree = |args: &[&OsStr]| checked(repo, &[&["worktree".as_ref()], args].concat());
+        // Git can have been killed before it noted where it had moved the folder.
+        let moved = worktree(&["repair".as_ref(), held.as_os_str()])
+            .and_then(|_| worktree(&["move".as_ref(), held.as_os_str(), folder.as_os_str()]));
+        match moved {
+            Ok(_) => {
+                let _ = fs::remove_file(folder.with_extension(BEGUN));
+                None
+            }
+            Err(e) => Some(format!("{left}, and it cannot be moved back: {e}")),
+        }
     }
 
     /// Remove a folder a prune judged clean, without deleting anything that was not looked at.
@@ -1944,6 +1974,7 @@ impl GitWorktrees {
     fn remove_set_aside(
         repo: &Path,
         report: &WorktreeReport,
+        rule: Rule,
         observe: &mut dyn FnMut(Moment, &Path),
     ) -> Result<SetAside, String> {
         let held = aside(&report.path);
@@ -1967,7 +1998,10 @@ impl GitWorktrees {
         move_to(&report.path, &held)
             .map_err(|e| format!("cannot set the folder aside to remove it: {e}"))?;
         let back = |why: String| match move_to(&held, &report.path) {
-            Ok(_) => why,
+            Ok(_) => {
+                let _ = fs::remove_file(report.path.with_extension(BEGUN));
+                why
+            }
             Err(e) => format!(
                 "{why}; the folder could not be moved back and is now at {}: {e}",
                 held.display()
@@ -1995,6 +2029,9 @@ impl GitWorktrees {
                     ));
                 }
                 changes.extend(unseen(&held));
+                if rule == Rule::Untouched {
+                    changes.extend(trace(&held, report, &status.ignored));
+                }
                 build_output
             }
             Err(error) => {
@@ -2015,6 +2052,9 @@ impl GitWorktrees {
             };
         }
         let with_it = goes_too(&held, build_output);
+        if rule == Rule::Untouched {
+            begin(&report.path, &held).map_err(&back)?;
+        }
         observe(Moment::SetAside, &held);
         let removed = checked(
             repo,

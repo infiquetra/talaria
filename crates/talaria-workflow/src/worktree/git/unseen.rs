@@ -66,7 +66,7 @@ pub(super) fn unseen(folder: &Path) -> Vec<String> {
 }
 
 /// The files Git was told to overlook changes to, and those a sparse checkout leaves out.
-fn overlooked(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn overlooked(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let files = checked(folder, &["ls-files", "-v", "-z"].map(OsStr::new))?;
     let marked = |file: &&[u8]| {
         file.first()

@@ -212,6 +212,8 @@ mod swarm_order;
 mod swarm_random;
 #[path = "integration/swarm_rules.rs"]
 mod swarm_rules;
+#[path = "integration/swarm_worktrees.rs"]
+mod swarm_worktrees;
 #[path = "integration/worktree_isolation.rs"]
 mod worktree_isolation;
 #[path = "integration/worktree_recovery.rs"]

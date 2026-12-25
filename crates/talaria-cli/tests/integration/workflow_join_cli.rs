@@ -9,7 +9,11 @@ use std::{
     process::{Command, Output},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use talaria_workflow::worktree::{GitWorktrees, save_agent_worktree};
+use talaria_workflow::{
+    engine::CallId,
+    hermes::WorktreeProvider,
+    worktree::{GitWorktrees, save_agent_worktree},
+};
 
 pub(crate) const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
@@ -819,6 +823,9 @@ fn an_agent_whose_worktree_and_record_are_gone_is_named() {
     commit(&gone.tree, "a.txt", "on its own branch");
     run.complete(&gone);
     run.end("completed");
+    // A swarm that was killed while it removed the folder leaves this. It says nothing of what
+    // became of the folder since.
+    fs::write(gone.tree.with_extension("deleting"), "").unwrap();
     GitWorktrees::new(run.dir.clone(), run.repo.clone(), RUN.into())
         .remove(&gone.tree, true)
         .unwrap();
@@ -829,6 +836,31 @@ fn an_agent_whose_worktree_and_record_are_gone_is_named() {
             "1 agent has no worktree left in this run, so what it committed is not known: gone"
         ])
     );
+}
+
+/// A swarm removes the folders in which nobody changed anything.
+#[test]
+fn an_agent_whose_worktree_went_because_it_was_untouched_is_not_missed() {
+    let mut run = Run::new();
+    let quiet = run.agent("quiet");
+    let worker = run.agent("worker");
+    let work = commit(&worker.tree, "a.txt", "work");
+    run.complete(&quiet);
+    run.complete(&worker);
+    run.end("completed");
+    let name = quiet.tree.file_name().unwrap().to_str().unwrap();
+    let call = CallId {
+        digest: name.strip_suffix("-0").unwrap().to_owned(),
+        occurrence: 0,
+    };
+    GitWorktrees::new(run.dir.clone(), run.repo.clone(), RUN.into())
+        .remove_untouched(&call)
+        .unwrap();
+    assert!(!quiet.tree.exists());
+    let plan = run.plan();
+    assert_eq!(commits(of(&plan, "worker"), "join"), [work]);
+    assert_eq!(plan["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["notes"], json!([]));
 }
 
 #[test]
