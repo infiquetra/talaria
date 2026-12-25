@@ -211,8 +211,7 @@ fn registered_folders(kept: &Path) -> Result<Vec<(PathBuf, String)>, String> {
 /// The name Git keeps the data of `folder` under, as the folder itself tells it. This finds the
 /// data of a folder that was moved without Git's knowledge.
 fn name_in_folder(kept: &Path, folder: &Path) -> Option<String> {
-    let args: [&OsStr; 2] = ["rev-parse".as_ref(), "--absolute-git-dir".as_ref()];
-    let data = path_output(&checked(folder, &args).ok()?).ok()?;
+    let data = git_data(folder).ok()?;
     (data.parent() == Some(kept))
         .then(|| data.file_name()?.to_str().map(str::to_owned))
         .flatten()
@@ -578,7 +577,9 @@ fn find_work(
     let gap = if let Some(name) = name {
         (tree.branch, tree.tip) = checked_out(repo, name)?;
         let data = shared.kept.join(name);
-        tree.problems.extend(set_aside(&data));
+        let set_aside = set_aside(&data).into_iter();
+        tree.problems
+            .extend(set_aside.map(|what| format!("{what}, and this plan does not show them")));
         tree.stopped_rebase = stopped_rebase(&data);
         let log = data.join("logs/HEAD");
         let text = if log.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
@@ -632,7 +633,7 @@ fn stopped_rebase(data: &Path) -> Option<String> {
 
 /// What to say of uncommitted changes that a rebase or merge took out of the folder and has not
 /// put back. `data` is what Git keeps for the folder.
-fn set_aside(data: &Path) -> Vec<String> {
+pub(super) fn set_aside(data: &Path) -> Vec<String> {
     [
         "rebase-merge/autostash",
         "rebase-apply/autostash",
@@ -645,15 +646,16 @@ fn set_aside(data: &Path) -> Vec<String> {
         let id = fs::read_to_string(file).unwrap_or_default();
         let id = Some(id.trim()).filter(|id| valid_commit(id));
         let place = id.map_or_else(String::new, |id| format!(" in commit {id}"));
-        format!("a rebase or merge that stopped in its folder set uncommitted changes aside{place}, and this plan does not show them")
+        format!("a rebase or merge that stopped in its folder set uncommitted changes aside{place}")
     })
     .collect()
 }
 
 /// Look for repositories in `start`, a path in an agent's `folder`, and in what is below it. Git
-/// says nothing of one that lies deeper in a new or an ignored folder. Links are not followed.
-/// `left` is how many entries may still be looked at.
-fn repositories(
+/// says nothing of one that lies deeper in a new or an ignored folder, or around tracked files.
+/// Links are not followed, and an empty `start` leaves out the folder itself. `left` is how many
+/// entries may still be looked at.
+pub(super) fn repositories(
     folder: &Path,
     start: PathBuf,
     left: &mut usize,
@@ -666,7 +668,8 @@ fn repositories(
             .map_err(|e| format!("cannot look into {}: {e}", inside.display()))?;
         let holds = |name: &str| entries.iter().any(|entry| entry.file_name() == name);
         // One without a checkout has these three in the folder itself.
-        if holds(".git") || ["HEAD", "objects", "refs"].into_iter().all(holds) {
+        let repository = holds(".git") || ["HEAD", "objects", "refs"].into_iter().all(holds);
+        if repository && !inside.as_os_str().is_empty() {
             found.push(format!("{}/", inside.display()));
             continue;
         }
@@ -681,6 +684,16 @@ fn repositories(
         );
     }
     Ok(())
+}
+
+/// A warning that only `status` gave, and not the other command in the same folder. Git can have
+/// something to say of its settings in every command. What only `status` says is about the folder.
+pub(super) fn new_warning(status: &Output, other: &Output) -> Option<String> {
+    let always = String::from_utf8_lossy(&other.stderr);
+    let said = String::from_utf8_lossy(&status.stderr);
+    let mut said = said.lines();
+    said.find(|line| !always.lines().any(|other| other == *line))
+        .map(str::to_owned)
 }
 
 /// Sort what `git status` reports in an agent's folder, and name the repositories inside it. A
@@ -701,14 +714,7 @@ fn contents(folder: &Path, tree: &mut AgentTree) -> Result<(), String> {
         ],
     )?;
     let tracked = look(folder, &["ls-files", "--stage", "-z"])?;
-    // Git can have something to say of its settings in every command. What only `status` says is
-    // about the folder.
-    let always = String::from_utf8_lossy(&tracked.stderr);
-    let said = String::from_utf8_lossy(&status.stderr);
-    let mut new = said
-        .lines()
-        .filter(|line| !always.lines().any(|other| other == *line));
-    if let Some(warning) = new.next().filter(|_| status.status.success()) {
+    if let Some(warning) = new_warning(&status, &tracked).filter(|_| status.status.success()) {
         tree.problems.push(format!(
             "git status could not look at everything in its folder: {warning}"
         ));

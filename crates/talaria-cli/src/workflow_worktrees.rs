@@ -504,6 +504,10 @@ fn kept_summary(entries: &[CleanupEntry], force: bool) -> Option<String> {
         if row.ignored_entries > row.ignored_build_output {
             add("ignored files that are not verified build output");
         }
+        let hidden = ["git status", "in it: ", "not finished", "only this folder"];
+        if hidden.iter().any(|part| said.contains(part)) {
+            add("work that git status does not show");
+        }
         if row.problem.is_some() || said.contains("cannot compare") {
             add("folders that could not be examined completely");
         }
@@ -1094,6 +1098,19 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("uncommitted changes"), "{text}");
+        // So is a change that Git was told to overlook.
+        git(&dirty, &["update-index", "--assume-unchanged", "note.txt"]);
+        fs::write(dirty.join("note.txt"), "changed").unwrap();
+        let entries = runner::worktrees::clean_up(&run, false, true)
+            .unwrap()
+            .entries;
+        let text = remove_text(RUN, RunStatus::Completed, &entries, false, true);
+        assert!(
+            text.contains(
+                "commits the source checkout lacks or work that git status does not show;"
+            ),
+            "{text}"
+        );
         // With --force nothing is kept, so there is no closing sentence about kept worktrees.
         let entries = runner::worktrees::clean_up(&run, true, true)
             .unwrap()
