@@ -464,6 +464,7 @@ CONFIG_CHOICE_SOURCES = [
     {"key": "browser.engine", "kind": "comment", "values": ["auto", "lightpanda"]},
     {"key": "code_execution.mode", "kind": "comment", "values": ["project", "strict"]},
     {"key": "compression.codex_app_server_auto", "kind": "comment", "values": ["native", "hermes", "off"]},
+    {"key": "compression.codex_responses_native", "kind": "comment", "values": ["auto", "true", "false"]},
     {"key": "compression.tail_mode", "kind": "comment", "values": ["lean", "legacy"]},
     {"key": "computer_use.capture_after_mode", "kind": "comment", "values": ["som", "ax", "vision"]},
     {"key": "computer_use.no_overlay", "kind": "comment", "values": ["true", "false"]},

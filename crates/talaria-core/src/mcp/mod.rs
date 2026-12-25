@@ -495,6 +495,8 @@ fn error_text(state: &McpState, name: &str, method: &str, error: &Failure, write
         Failure::Unknown | Failure::BadReply => "no answer from Hermes".into(),
         Failure::NotSent(reason) => format!("Not sent: {}.", short(reason)),
         Failure::Rpc { code: 4064, .. } => format!("{name} is no longer configured."),
+        // A managed install or an administrator's pin answers 409 too, and only the detail says so.
+        Failure::Http { status: 409, detail: Some(detail) } if !detail.trim().is_empty() => format!("Hermes refused: {}", short(detail)),
         Failure::Rpc { code: 4090, .. } | Failure::Http { status: 409, .. } => plugin_text(state, name),
         Failure::Rpc { code: 5024, message, .. } => format!("Hermes could not do that: {}", short(message)),
         Failure::Rpc { message, .. } => format!("Hermes refused: {}", short(message)),

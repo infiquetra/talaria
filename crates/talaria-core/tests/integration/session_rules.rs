@@ -4261,3 +4261,81 @@ fn reasoning_sealed_behind_an_unfinished_read_keeps_its_form_when_the_turn_ends(
         .collect();
     assert_eq!(after, sealed);
 }
+
+fn schedule_card(jobs: Value, description: &str) -> Event {
+    ev(
+        1,
+        "approval.request",
+        json!({
+            "prompt_id": "schedule-1",
+            "execution_generation": 1,
+            "command": "<cronjob_manage> (schedule \"one\")",
+            "description": description,
+            "choices": ["once", "deny"],
+            "kind": "schedule",
+            "jobs": jobs
+        }),
+    )
+}
+
+fn answer(state: &mut SessionState, value: &str) -> Vec<Effect> {
+    let key = prompts(state)[0].key.clone();
+    update(
+        state,
+        Event::AnswerApproval {
+            key,
+            choice: value.to_owned(),
+        },
+    )
+}
+
+/// Hermes 1.1 asks about all jobs of a turn on one card and refuses an allow that names none.
+#[test]
+fn allowing_a_card_with_several_jobs_names_all_of_them() {
+    let two = json!([{"index": 1, "name": "one"}, {"index": 2, "name": "two"}]);
+    for (choice, include) in [("once", Some(vec![1, 2])), ("deny", None)] {
+        let (mut state, _) = run(vec![schedule_card(two.clone(), "Schedule these 2 jobs:")]);
+        let shown = prompts(&state)[0].description.clone().unwrap_or_default();
+        assert_eq!(
+            shown,
+            "All 2 jobs or none: \"one\", \"two\". To keep only some, deny and tell Hermes \
+             which.\nSchedule these 2 jobs:"
+        );
+        let effects = answer(&mut state, choice);
+        assert!(
+            matches!(&effects[0], Effect::RespondApproval { include: got, .. } if *got == include),
+            "{choice}: {effects:?}"
+        );
+    }
+}
+
+/// A text that is too long is cut at its end, so the number and the names stay.
+#[test]
+fn a_long_card_keeps_the_number_and_the_names_of_its_jobs() {
+    let jobs: Vec<Value> = (1..=8)
+        .map(|index| json!({"index": index, "name": format!("job {index}\n{}", "x".repeat(40))}))
+        .collect();
+    let (mut state, _) = run(vec![schedule_card(json!(jobs), &"y".repeat(20_000))]);
+    let shown = prompts(&state)[0].description.clone().unwrap_or_default();
+    assert!(
+        shown.starts_with("All 8 jobs or none: \"job 1 xxx"),
+        "{shown}"
+    );
+    assert!(shown.contains("\"job 8 xxx"), "{shown}");
+    assert!(shown.ends_with("(truncated)"), "{shown}");
+    let effects = answer(&mut state, "once");
+    assert!(matches!(
+        &effects[0],
+        Effect::RespondApproval { include: Some(got), .. } if *got == (1..=8).collect::<Vec<_>>()
+    ));
+}
+
+#[test]
+fn a_single_job_card_names_no_job() {
+    let (mut state, _) = run(vec![schedule_card(Value::Null, "Schedule one job")]);
+    let effects = answer(&mut state, "once");
+    assert!(matches!(
+        &effects[0],
+        Effect::RespondApproval { include: None, .. }
+    ));
+}

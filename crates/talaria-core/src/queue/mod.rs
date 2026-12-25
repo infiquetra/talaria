@@ -70,6 +70,9 @@ pub struct QueuedRow {
     pub sequence: i64,
     /// Generation stored on the row. Null when the gateway sent null.
     pub execution_generation: Option<i64>,
+    /// The display kind of a row nobody typed: a result Hermes queued for the agent, or a prompt
+    /// its sender keeps out of the conversation. `None` for a typed prompt.
+    pub display_kind: Option<&'static str>,
 }
 
 /// A row as the screen shows it: a routed prompt shows what the person typed.
@@ -648,7 +651,29 @@ impl QueuedRow {
             steering: wire.steering.unwrap_or(false),
             sequence: wire.sequence,
             execution_generation: wire.execution_generation,
+            display_kind: if wire.display_kind.is_some() {
+                Some("hidden")
+            } else if wire.automation == Some(true) {
+                Some(automation_kind(&wire.text))
+            } else {
+                None
+            },
         }
+    }
+}
+
+/// The display kind Hermes would give a turn of its own that carries this text. A queue row only
+/// says that Hermes wrote it, so the kind is read from the first line. The wording is in Hermes's
+/// `gateway/run_notifications.py` and `agent/completion_notices/rendering.py`; other text gets the
+/// general kind.
+fn automation_kind(text: &str) -> &'static str {
+    let first = text.trim_start().lines().next().unwrap_or_default();
+    if first.starts_with("[ASYNC DELEGATION") {
+        "async_delegation_complete"
+    } else if first.starts_with("[IMPORTANT:") && first.contains("ackground process") {
+        "process_complete"
+    } else {
+        "internal_notification"
     }
 }
 

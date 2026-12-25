@@ -147,6 +147,7 @@ async fn approval_fixture_sends_recorded_respond() {
         Effect::RespondApproval {
             key: effect_key,
             choice,
+            ..
         } => {
             assert_eq!(effect_key, &key);
             assert_eq!(choice, "once");

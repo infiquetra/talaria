@@ -156,6 +156,8 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     super::cell::mark_unanswered_reasoning(&mut state.cells[..finished]);
     state.turn_start = state.cells.len();
     for prompt in snapshot.prompts {
+        let (description, jobs) =
+            super::prompts::with_listed_jobs(prompt.description, &prompt.jobs.unwrap_or_default());
         let cell = PromptCell {
             id: state.next_id(),
             key: PromptKey {
@@ -168,7 +170,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                 CanonicalPendingPromptKind::Clarify => PromptKind::Clarify,
             },
             command: prompt.command,
-            description: prompt.description,
+            description,
             question: prompt.question,
             choices: prompt.choices,
             multi_select: prompt.multi_select.unwrap_or(false),
@@ -177,6 +179,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                 .timeout_s
                 .and_then(|value| Value::from(value).as_f64()),
             state: PromptState::Open,
+            jobs,
             sealed: false,
         };
         super::prompts::insert(&mut state, cell);
@@ -205,6 +208,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
             edit: None,
             timeout_s: None,
             state: PromptState::Open,
+            jobs: Vec::new(),
             sealed: false,
         };
         super::prompts::insert(&mut state, cell);

@@ -484,9 +484,13 @@ impl PromptService {
                     _ => failed(),
                 };
             }
-            Effect::RespondApproval { key, choice } => {
+            Effect::RespondApproval {
+                key,
+                choice,
+                include,
+            } => {
                 let result = client
-                    .call::<approval_respond::Marker>(approval_params(&key, choice))
+                    .call::<approval_respond::Marker>(approval_params(&key, choice, include))
                     .await;
                 (key, result)
             }
@@ -589,7 +593,7 @@ impl PromptService {
             self.answered_prompts.insert(prompt.key.clone());
             self.notes.remove(&prompt.key);
             let client = client.clone();
-            let params = approval_params(&prompt.key, "deny".to_owned());
+            let params = approval_params(&prompt.key, "deny".to_owned(), None);
             calls.spawn(async move {
                 client
                     .call::<approval_respond::Marker>(params)
@@ -616,13 +620,17 @@ impl PromptService {
     }
 }
 
-fn approval_params(key: &PromptKey, choice: String) -> approval_respond::Params {
+fn approval_params(
+    key: &PromptKey,
+    choice: String,
+    include: Option<Vec<i64>>,
+) -> approval_respond::Params {
     approval_respond::Params {
         session_id: key.session_id.as_str().to_owned(),
         execution_generation: key.execution_generation,
         prompt_id: key.prompt_id.clone(),
         choice,
-        include: None,
+        include,
         profile: None,
     }
 }

@@ -783,6 +783,7 @@ fn approval_digit_matches_sidecar_first_option() {
             edit: None,
             timeout_s: None,
             state: PromptState::Open,
+            jobs: Vec::new(),
             sealed: false,
         };
         let record = SeatSidecarRecord::build(

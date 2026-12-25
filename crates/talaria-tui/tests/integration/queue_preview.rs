@@ -22,6 +22,7 @@ impl Callbacks for TitleGrab {
 
 fn row(id: &str, text: &str, seq: i64) -> QueuedRow {
     QueuedRow {
+        display_kind: None,
         admission_id: AdmissionId(id.to_string()),
         input_id: SubmissionId(format!("in-{id}")),
         text: text.to_string(),

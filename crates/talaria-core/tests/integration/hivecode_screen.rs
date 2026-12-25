@@ -94,6 +94,7 @@ fn routed(text: &str, display: &str, id: &str) -> Event {
 
 fn queued(id: &str, text: &str, seq: i64) -> QueuedRow {
     QueuedRow {
+        display_kind: None,
         admission_id: AdmissionId(id.to_owned()),
         input_id: SubmissionId(format!("in-{id}")),
         text: text.to_owned(),

@@ -4439,6 +4439,7 @@ async fn refused_note_follow_up_offers_the_draft() {
                 Effect::RespondApproval {
                     key: key.clone(),
                     choice: String::from("once"),
+                    include: None,
                 },
             )
             .await;

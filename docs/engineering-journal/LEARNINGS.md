@@ -62,6 +62,16 @@ apart.
 **Generalizable rule.** When one exit code covers "unsupported" and "refused", probe for the feature first, check that
 the program works at all before you believe "missing", and stop on every other failure.
 
+## 2026-12-25 — One turn can answer several queue entries, and only the first is announced
+
+**Evidence.** Stock Hermes v1.1.1 ran a prompt and a finished background command as one turn. Talaria drew the
+second as "You", with text meant only for the model. v1.0.0 runs two turns.
+
+**Mechanism.** Only the first entry of a shared turn gets a `message.start`. The rest are drawn from their queue
+rows, and Talaria had dropped the field that says who wrote a row.
+
+**Generalizable rule.** Keep the author of a queued entry with the entry. Do not learn it from the turn's start.
+
 ## 2026-12-25 — A short time limit in a test measures the machine unless it names its opposite
 
 **Evidence.** Nearly every test with a clock limit of about a second or less ran 40 to 100 times beside 80
@@ -104,6 +114,15 @@ one waiting for the answer holds that last sender.
 
 **Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
 lost while the other side is on its way out.
+
+## 2026-12-25 — An answer to a grouped request must name what it answers
+
+**Evidence.** Stock Hermes v1.1.1 puts several scheduled jobs on one card and refused `once` without the jobs'
+names (`invalid_params`). v1.0.0 asks nothing and saves them.
+
+**Mechanism.** The names are in the request, and Talaria kept only its text.
+
+**Generalizable rule.** Keep the identifiers a request carries, even when the screen does not show them.
 
 ## 2026-12-25 — `core.hooksPath=/dev/null` does not stop every Git hook
 

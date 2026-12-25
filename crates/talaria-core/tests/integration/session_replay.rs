@@ -243,7 +243,7 @@ fn approval_fixture_registers_answers_and_settles() {
         .find(|effect| matches!(effect, Effect::RespondApproval { .. }))
         .expect("RespondApproval");
     match effect {
-        Effect::RespondApproval { key, choice } => {
+        Effect::RespondApproval { key, choice, .. } => {
             assert_eq!(
                 key.session_id.as_str(),
                 recorded.params["session_id"].as_str().unwrap()

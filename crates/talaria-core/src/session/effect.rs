@@ -31,12 +31,14 @@ pub enum Effect {
         /// Only a person's Stop of the foreground turn requests a hold.
         hold_queue: bool,
     },
-    /// `approval.respond` with exactly the four canonical keys.
+    /// `approval.respond` with the four canonical keys, and `include` for a card that lists jobs.
     RespondApproval {
         /// Prompt key.
         key: PromptKey,
         /// Offered choice.
         choice: String,
+        /// The listed jobs to keep. `None` for a denial and for a card without jobs.
+        include: Option<Vec<i64>>,
     },
     /// Answer an outstanding connection operation.
     RespondConnection {

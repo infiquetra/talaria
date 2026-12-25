@@ -125,6 +125,7 @@ fn approval_card_digits_enter_esc_wire_values_and_guard_are_unchanged() {
         edit: None,
         timeout_s: Some(120.0),
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
 
