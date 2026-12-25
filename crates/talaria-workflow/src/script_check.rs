@@ -61,7 +61,8 @@ pub struct CheckOptions {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Finding {
-    /// `input`, `meta`, `import`, `syntax`, `option`, `route`, `probe`, or `files` for a Hyper plan.
+    /// `input`, `meta`, `import`, `syntax`, `option`, `route`, `probe`, or `files` or `check` for a
+    /// Hyper plan.
     pub kind: &'static str,
     pub message: String,
     pub line: Option<u32>,
@@ -93,6 +94,9 @@ pub struct CheckReport {
     /// Hash of the exact draft that passed the plan check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_revision: Option<String>,
+    /// The command that plan runs on the joined work, as it would run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_check: Option<String>,
     /// Hash of the exact swarm charter that passed the check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub charter_revision: Option<String>,
@@ -113,6 +117,7 @@ impl CheckReport {
         Self {
             version: 1,
             plan_revision: None,
+            plan_check: None,
             charter_revision: None,
             ok: false,
             name: None,

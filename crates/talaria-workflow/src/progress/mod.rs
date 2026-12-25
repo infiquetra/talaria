@@ -200,6 +200,7 @@ impl RunProgress {
                     self.run.previous_execution = Some(self.run.state);
                 }
                 self.run.state = RunState::Running;
+                self.run.work_join = None;
                 self.run.script_status = None;
                 self.run.finished_at_ms = None;
                 self.run.refused = 0;
@@ -226,6 +227,7 @@ impl RunProgress {
                     "aborted" => RunState::Aborted,
                     _ => RunState::Failed,
                 };
+                self.run.work_join = None;
                 self.run.finished_at_ms = Some(line.at_ms);
                 return;
             }
@@ -483,6 +485,9 @@ impl RunProgress {
             }
             "phase" => {
                 self.phase(&path, &string(event, "title"));
+            }
+            "work_join" => {
+                self.run.work_join = serde_json::from_value(event["step"].clone()).ok();
             }
             "log" => {
                 self.run.logs.push_back(string(event, "message"));

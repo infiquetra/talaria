@@ -38,7 +38,8 @@ before it starts has no key; it is an `agent_refused` engine event with label, p
 workflow_path and reason. The `run_finished` summary adds `refused` (this execution's
 refusals) and `stopped` when either is non-zero, and its outcome is `budget_exhausted` when the
 script returned after any refusal or stop. Its outcome is `completed_with_failures` when the script
-returned and at least one agent failed (and the budget refused or stopped none). A call that
+returned and at least one agent failed (and the budget refused or stopped none), or when the
+work of a Hyper plan was not joined completely or did not pass its check. A call that
 Hermes stopped at its step cap finishes as `completed` with a `cut_short` object (`steps` and
 `limit`) in its `call_finished` outcome, and an `agent_finished` event of kind `cut_short`; its
 reply is kept, so a resume reuses it.
@@ -52,6 +53,10 @@ blob is synced and linked into place before its referencing record. Existing blo
 overwritten. Lines remaining at or above 1 MiB are refused. The backend fails such a call before
 a guarded gateway operation. Missing blobs or size changes are corruption at open; loading a blob
 also verifies its hash. `engine_config` propagates a corrupt replay payload before the engine starts.
+
+The end of an approved Hyper plan adds the engine event `work_join`, whose `step` is `joining` with the number of
+assignments or `checking`. It is for whoever watches the run: the join keeps its own record under `joins/`, and a
+resume reads that and not this event. Older versions of Talaria cannot read a journal that has it.
 
 A [swarm](swarms.md) adds two engine events, `swarm_opened` with the charter and `swarm_closed` with how it ended. If
 the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and

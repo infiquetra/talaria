@@ -78,6 +78,30 @@ that name proves nothing about them. A patched or mocked gateway: the point is w
 
 **Revisit when.** The live checks need an answer that a rule cannot work out from the conversation.
 
+### An approved Hyper run joins its own work
+
+**Decision.** When the last assignment of an approved plan is done, the runner joins the assignments' commits
+with the code of `workflow join` and runs the plan's `check` on the result. The command is part of the plan and
+goes into the script's `meta.check`, so the approved revision and the hash of the stored script cover it. A run
+that had completed becomes `completed_with_failures`, exit code 5, when the check fails or work is missing from
+the branch. A run that failed or ran out of budget joins too and keeps its outcome. A run that was stopped does
+not. Reused answers of an older run are not joined: their work is named with its branch.
+
+**Rationale.** A plan with five assignments left five branches and a second command to know. Nobody is there to
+ask when a detached run ends, so the command is approved with the plan, and the approval says so in the same
+words everywhere. Enter does not approve a command that the window cannot show whole.
+
+**Rejected.** Reading the command from `manifest.args`: the stored script has a hash that is checked, the
+arguments have none. An outcome of its own for a failed check: scripts and older versions know the present
+names, and exit code 5 already means "look at it". Marking the assignments as failed: they did their work, and
+a restart would pay for it again. A time limit for the check: Talaria cannot know how long tests take, and a
+stop ends it.
+
+**Costs.** Older versions refuse a plan with a `check`, and cannot read a journal with the new `work_join` event.
+
+**Revisit when.** A failed check should find the work that breaks it. The place is marked in
+`runner/joined_work.rs`.
+
 ### The team of a swarm takes the place of the list of agents
 
 **Decision.** A run with a swarm has the tabs Swarm, Map, Team and Board. The list of agents, which every other run
