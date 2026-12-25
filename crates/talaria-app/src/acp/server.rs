@@ -19,6 +19,7 @@ use hermes_client::{Client, Inbound, InboundEvent, Responder};
 use hermes_contract::schemas::ClarifyRequestParams;
 use hermes_contract::server_requests::ServerRequest as ContractRequest;
 use serde_json::{Map, Value, json};
+use talaria_core::session::{PromptCell, PromptKind};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -45,6 +46,12 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Bound on remembered settled server-request ids so late editor replies stay silent.
 const MAX_SETTLED_IDS: usize = 256;
+
+/// The time limit here for what waited before the editor came: none that matters.
+const HERMES_DECIDES: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// Bound on remembered approvals and questions, so loading a session never asks one again.
+const MAX_ASKED: usize = 256;
 
 /// A receipt can settle a turn before the same admission's events arrive in replay.
 const MAX_SETTLED_ADMISSIONS: usize = 64;
@@ -474,6 +481,9 @@ struct PendingPermission {
     deadline: Instant,
     settled: Arc<AtomicBool>,
     cancel_timer: Option<oneshot::Sender<()>>,
+    /// It waited before this editor opened the session. Hermes ends it, or another viewer
+    /// answers it; the editor going away must not.
+    waiting_before: bool,
 }
 
 struct PendingElicitation {
@@ -491,6 +501,9 @@ struct PendingClarifyEvent {
     deadline: Instant,
     settled: Arc<AtomicBool>,
     cancel_timer: Option<oneshot::Sender<()>>,
+    /// It waited before this editor opened the session. Hermes ends it, or another viewer
+    /// answers it; the editor going away must not.
+    waiting_before: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -602,6 +615,7 @@ where
         pending_permissions: Vec::new(),
         pending_elicitations: Vec::new(),
         pending_clarify_events: Vec::new(),
+        asked: VecDeque::new(),
         settled_rpc_ids: VecDeque::new(),
         settled_rpc_set: HashSet::new(),
         next_server_rpc_id: 1,
@@ -823,6 +837,8 @@ struct Bridge {
     pending_permissions: Vec<PendingPermission>,
     pending_elicitations: Vec<PendingElicitation>,
     pending_clarify_events: Vec<PendingClarifyEvent>,
+    /// The session and id of the last approvals and questions this editor has been given.
+    asked: VecDeque<(String, String)>,
     settled_rpc_ids: VecDeque<String>,
     settled_rpc_set: HashSet<String>,
     next_server_rpc_id: u64,
@@ -999,10 +1015,11 @@ impl Bridge {
         let mut cleanup = JoinSet::new();
         for mut perm in now_pending {
             let _ = perm.cancel_timer.take();
-            if perm
-                .settled
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+            if !perm.waiting_before
+                && perm
+                    .settled
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
             {
                 let client = self.client.clone();
                 cleanup.spawn(async move {
@@ -1020,10 +1037,11 @@ impl Bridge {
         let open_clarify_events = std::mem::take(&mut self.pending_clarify_events);
         for mut pending in open_clarify_events {
             let _ = pending.cancel_timer.take();
-            if pending
-                .settled
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+            if !pending.waiting_before
+                && pending
+                    .settled
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
             {
                 let client = self.client.clone();
                 cleanup.spawn(async move {
@@ -2045,6 +2063,7 @@ impl Bridge {
                     }),
                 )
                 .await?;
+                self.ask_waiting(&sid).await?;
                 if drive_after {
                     self.drive_turn(&sid).await?;
                 }
@@ -2056,6 +2075,74 @@ impl Bridge {
                     .await
             }
         }
+    }
+
+    fn remember_asked(&mut self, session_id: &str, prompt_id: &str) {
+        if self.asked.len() >= MAX_ASKED {
+            self.asked.pop_front();
+        }
+        self.asked
+            .push_back((session_id.to_owned(), prompt_id.to_owned()));
+    }
+
+    /// Ask what was already waiting for an answer when the session was opened.
+    ///
+    /// None of it is this editor's to end: it stays open when nobody answers here, until Hermes
+    /// ends it by its own time limit.
+    async fn ask_waiting(&mut self, session_id: &str) -> std::io::Result<()> {
+        let Some(session) = self.sessions.get(session_id) else {
+            return Ok(());
+        };
+        let waiting: Vec<PromptCell> = session
+            .opened
+            .state
+            .open_prompts()
+            .filter(|prompt| {
+                !self
+                    .asked
+                    .iter()
+                    .any(|(session, id)| session == session_id && *id == prompt.key.prompt_id)
+            })
+            .cloned()
+            .collect();
+        for prompt in waiting {
+            let mut payload = json!({
+                "prompt_id": prompt.key.prompt_id,
+                "execution_generation": prompt.key.execution_generation,
+                "choices": prompt.choices,
+                "multi_select": prompt.multi_select,
+            });
+            for (name, value) in [
+                ("command", prompt.command.map(Value::from)),
+                ("description", prompt.description.map(Value::from)),
+                ("question", prompt.question.map(Value::from)),
+            ] {
+                if let Some(value) = value {
+                    payload[name] = value;
+                }
+            }
+            match prompt.kind {
+                PromptKind::Approval => {
+                    self.handle_approval_event(session_id, &Value::Null, &payload, true)
+                        .await?;
+                }
+                PromptKind::Clarify if self.caps.form_elicitation => {
+                    self.handle_clarify_event(session_id, &Value::Null, &payload, true)
+                        .await?;
+                }
+                PromptKind::Clarify => {
+                    // Another viewer may be about to answer it, so it is not skipped here.
+                    self.remember_asked(session_id, &prompt.key.prompt_id);
+                    let question = payload["question"].as_str().unwrap_or("a question");
+                    let notice = format!(
+                        "Hermes waits for an answer to a question that this editor cannot show: {question} Answer it in the terminal with `talaria attach`."
+                    );
+                    self.send_notice(session_id, &notice).await?;
+                }
+                PromptKind::ServerRequest => {}
+            }
+        }
+        Ok(())
     }
 
     /// Hand over what came for the session while it was being opened. When no session is being
@@ -2078,12 +2165,12 @@ impl Bridge {
                         let payload = &event.raw["payload"];
                         match event_kind(event) {
                             "approval.request" => {
-                                self.handle_approval_event(&session_id, &event.raw, payload)
+                                self.handle_approval_event(&session_id, &event.raw, payload, false)
                                     .await?;
                                 continue;
                             }
                             "clarify.request" => {
-                                self.handle_clarify_event(&session_id, &event.raw, payload)
+                                self.handle_clarify_event(&session_id, &event.raw, payload, false)
                                     .await?;
                                 continue;
                             }
@@ -3125,10 +3212,12 @@ impl Bridge {
                 self.send_update(session_id, update).await?;
             }
             "approval.request" => {
-                self.handle_approval_event(session_id, raw, payload).await?;
+                self.handle_approval_event(session_id, raw, payload, false)
+                    .await?;
             }
             "clarify.request" => {
-                self.handle_clarify_event(session_id, raw, payload).await?;
+                self.handle_clarify_event(session_id, raw, payload, false)
+                    .await?;
             }
             "message.complete" => {
                 let event_submission = payload
@@ -3229,6 +3318,7 @@ impl Bridge {
         session_id: &str,
         raw: &Value,
         payload: &Value,
+        waiting_before: bool,
     ) -> std::io::Result<()> {
         let Some(prompt_id) = payload
             .get("prompt_id")
@@ -3245,6 +3335,7 @@ impl Bridge {
         {
             return Ok(());
         }
+        self.remember_asked(session_id, &prompt_id);
         let execution_generation = payload
             .get("execution_generation")
             .and_then(Value::as_i64)
@@ -3287,7 +3378,12 @@ impl Bridge {
             .filter(|secs| secs.is_finite() && *secs > 0.0)
             .map(|secs| Duration::from_secs_f64(secs.clamp(0.05, 300.0)))
             .unwrap_or(DEFAULT_PERMISSION_TIMEOUT);
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now()
+            + if waiting_before {
+                HERMES_DECIDES
+            } else {
+                timeout
+            };
         let settled = Arc::new(AtomicBool::new(false));
         let (cancel_tx, cancel_rx) = oneshot::channel();
 
@@ -3312,6 +3408,7 @@ impl Bridge {
             deadline,
             settled,
             cancel_timer: Some(cancel_tx),
+            waiting_before,
         });
 
         self.write_frame(&json!({
@@ -3332,6 +3429,7 @@ impl Bridge {
         session_id: &str,
         raw: &Value,
         payload: &Value,
+        waiting_before: bool,
     ) -> std::io::Result<()> {
         let Some(prompt_id) = payload
             .get("prompt_id")
@@ -3348,6 +3446,7 @@ impl Bridge {
         {
             return Ok(());
         }
+        self.remember_asked(session_id, &prompt_id);
         let execution_generation = payload
             .get("execution_generation")
             .and_then(Value::as_i64)
@@ -3406,7 +3505,12 @@ impl Bridge {
             .filter(|secs| secs.is_finite() && *secs > 0.0)
             .map(|secs| Duration::from_secs_f64(secs.clamp(0.05, 300.0)))
             .unwrap_or(DEFAULT_PERMISSION_TIMEOUT);
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now()
+            + if waiting_before {
+                HERMES_DECIDES
+            } else {
+                timeout
+            };
         let settled = Arc::new(AtomicBool::new(false));
         let (cancel_tx, cancel_rx) = oneshot::channel();
 
@@ -3431,6 +3535,7 @@ impl Bridge {
             deadline,
             settled,
             cancel_timer: Some(cancel_tx),
+            waiting_before,
         });
 
         self.write_frame(&json!({
