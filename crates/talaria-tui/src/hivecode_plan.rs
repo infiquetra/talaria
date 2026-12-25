@@ -13,7 +13,7 @@ use talaria_app::hivecode_plan::{
     BatchScope, Checklist, Confirmation, Editor, Field, Mode, PlanGraph, Surface, View,
 };
 use talaria_core::text::sanitize;
-use talaria_workflow::hivecode_plan::HivecodePlan;
+use talaria_workflow::hivecode_plan::{HivecodePlan, SharedFile};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -385,18 +385,16 @@ fn draw_confirmation(
                 buf,
             );
             put(area, 2, "SHA-256 revision", theme.muted, buf);
-            for (row, part) in view
-                .revision
-                .as_bytes()
-                .chunks(usize::from(area.width))
-                .enumerate()
-            {
+            let revision = view.revision.as_bytes().chunks(usize::from(area.width));
+            let after_revision = 3 + revision.len() as u16;
+            for (row, part) in revision.enumerate() {
                 if let Ok(part) = std::str::from_utf8(part)
                     && row + 4 < usize::from(area.height)
                 {
                     put(area, row as u16 + 3, part, theme.normal, buf);
                 }
             }
+            draw_shared_files(view.editor.shared_files(), area, after_revision, buf, theme);
             "Enter Approve · Esc Back"
         }
         Confirmation::RemoveAssignment => {
@@ -412,6 +410,130 @@ fn draw_confirmation(
         }
     };
     put_hints(area, area.height - 1, hint, theme, styles, buf);
+}
+
+/// Files that assignments may both change at the same time, below the revision. It is a warning:
+/// Enter still approves. As rows run out, the advice goes first, then the blank row; the last
+/// resort is one line in the dialog's first row, which is free.
+fn draw_shared_files(
+    shared: &[SharedFile],
+    area: Rect,
+    after_revision: u16,
+    buf: &mut Buffer,
+    theme: &WorkflowTheme,
+) {
+    let Some(first) = shared.first() else {
+        return;
+    };
+    let entries: Vec<Vec<String>> = shared
+        .iter()
+        .take(usize::from(area.height))
+        .map(|entry| {
+            let one = format!("  {} · {}", entry.file, entry.who());
+            if display_width(&one) <= usize::from(area.width) {
+                vec![one]
+            } else {
+                vec![
+                    format!("  {}", tail(&entry.file, area.width.saturating_sub(2))),
+                    format!("    {}", entry.who()),
+                ]
+            }
+        })
+        .collect();
+    let free = usize::from((area.height - 1).saturating_sub(after_revision));
+    let needed = 1 + entries[0].len() + usize::from(shared.len() > 1);
+    if free < needed {
+        put(
+            area,
+            0,
+            &shared_file_line(first, shared.len(), area.width),
+            theme.warning,
+            buf,
+        );
+        return;
+    }
+    let blank = usize::from(free > needed);
+    let advice = usize::from(free > needed + 1);
+    let mut row = after_revision + blank as u16;
+    let mut line = |text: &str, style| {
+        put(area, row, text, style, buf);
+        row += 1;
+    };
+    let files = match shared.len() {
+        1 => "a file".to_owned(),
+        count => format!("{count} files"),
+    };
+    let headings = [
+        format!("Warning: {files} may be changed by assignments that run at the same time"),
+        format!("Warning: {files} may be changed at the same time"),
+        format!("Warning: {files} may clash"),
+    ];
+    let heading = fit(&headings.each_ref().map(String::as_str), area.width);
+    line(heading, theme.warning);
+    let mut left = free - blank - 1 - advice;
+    let mut shown = 0;
+    for entry in &entries {
+        // Keep a row for the count unless this is the last file.
+        let count = usize::from(shown + 1 < shared.len());
+        if entry.len() + count > left {
+            break;
+        }
+        for text in entry {
+            line(text, theme.normal);
+        }
+        left -= entry.len();
+        shown += 1;
+    }
+    if shown < shared.len() {
+        line(&format!("  … {} more", shared.len() - shown), theme.muted);
+    }
+    if advice > 0 {
+        let long = "Esc goes back, where one can be made to wait for the other.";
+        line(
+            fit(&[long, "Esc goes back to change it."], area.width),
+            theme.muted,
+        );
+    }
+}
+
+/// The warning in one line. A narrow one drops the start of the path, then the assignments.
+fn shared_file_line(first: &SharedFile, count: usize, width: u16) -> String {
+    const SHORTEST_PATH: u16 = 20;
+    let more = if count > 1 {
+        format!(" +{}", count - 1)
+    } else {
+        String::new()
+    };
+    let who = format!(" · {}{more}", first.who());
+    let room = |rest: &str| {
+        let taken = display_width("Warning: ") + display_width(rest);
+        width.saturating_sub(u16::try_from(taken).unwrap_or(u16::MAX))
+    };
+    let whole = display_width(&sanitize(&first.file)) <= usize::from(room(&who));
+    let rest = if whole || room(&who) >= SHORTEST_PATH {
+        who
+    } else {
+        more
+    };
+    format!("Warning: {}{rest}", tail(&first.file, room(&rest)))
+}
+
+/// The end of a path, which holds the file name, behind an ellipsis when it is too long.
+fn tail(path: &str, width: u16) -> String {
+    // Measured as drawn: control characters take a visible stand-in.
+    let path = sanitize(path);
+    let width = usize::from(width);
+    if display_width(&path) <= width {
+        return path.into_owned();
+    }
+    let mut kept = "";
+    for (at, _) in path.grapheme_indices(true).rev() {
+        if display_width(&path[at..]) + 1 > width {
+            break;
+        }
+        kept = &path[at..];
+    }
+    format!("…{kept}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1647,5 +1769,126 @@ mod tests {
             }
             press(&mut editor, InputCode::Down);
         }
+    }
+
+    /// Assignments that all add to the same files with nothing to order them.
+    fn approval(files: &[&str]) -> Editor {
+        let nodes = ["login", "logout"]
+            .into_iter()
+            .map(|id| PlanNode {
+                prompt: format!("Files to change: {}", files.join(", ")),
+                ..node(id, id, ("m", "p"), &[])
+            })
+            .collect();
+        let mut editor = Editor::new(HivecodePlan {
+            name: "routes".into(),
+            description: "Add routes".into(),
+            nodes,
+        });
+        editor.key(InputKey {
+            code: InputCode::Char('a'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+            super_key: false,
+            other: false,
+        });
+        assert_eq!(editor.confirmation(), Some(Confirmation::Approve));
+        editor
+    }
+
+    /// The approval as it is drawn, with a revision of the real length.
+    fn approval_rows(editor: &Editor, width: u16, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = Buffer::empty(area);
+        draw(
+            &Surface::Edit(View {
+                editor,
+                revision: &"0123456789abcdef".repeat(4),
+                busy: false,
+            }),
+            area,
+            &mut buffer,
+            // Plain styles: the words carry the warning without any colour.
+            &ViewStyles::default(),
+        );
+        rows(&buffer)
+            .iter()
+            .map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_approval_names_files_that_parallel_assignments_may_both_change() {
+        let shown = approval_rows(&approval(&["src/routes.rs"]), 80, 24);
+        assert_eq!(
+            shown[2..9],
+            [
+                "Approve this saved revision for one run?",
+                "SHA-256 revision",
+                &"0123456789abcdef".repeat(4),
+                "",
+                "Warning: a file may be changed by assignments that run at the same time",
+                "src/routes.rs · login and logout",
+                "Esc goes back, where one can be made to wait for the other.",
+            ]
+        );
+        assert_eq!(shown[22], "Enter Approve · Esc Back");
+    }
+
+    #[test]
+    fn the_approval_names_a_shared_file_at_every_size() {
+        let names: Vec<String> = (0..40).map(|n| format!("src/part_{n:02}.rs")).collect();
+        let many: Vec<&str> = names.iter().map(String::as_str).collect();
+        let long = ["packages/some-long-package-name/src/components/navigation/routes.rs"];
+        for (files, name) in [
+            (&["src/routes.rs"][..], "routes.rs"),
+            (&many[..], "part_00.rs"),
+            (&many[..2], "part_00.rs"),
+            (&long, "routes.rs"),
+        ] {
+            let editor = approval(files);
+            for width in [32, 40, 60, 80, 120] {
+                for height in 8..=40 {
+                    let all = approval_rows(&editor, width, height).join("\n");
+                    for text in ["Warning: ", name, "Approve this saved", "Enter Approve"] {
+                        assert!(all.contains(text), "{text} at {width}x{height}\n{all}");
+                    }
+                    if width >= 80 && files.len() < 40 {
+                        assert!(all.contains("login and logout"), "{width}x{height}\n{all}");
+                    }
+                    // Whatever is not named is counted.
+                    let named = (0..files.len())
+                        .filter(|n| files.len() > 1 && all.contains(&format!("part_{n:02}")))
+                        .count();
+                    if files.len() > 1 && named < files.len() {
+                        let left = files.len() - named;
+                        assert!(
+                            all.contains(&format!("… {left} more"))
+                                || all.contains(&format!("+{left}")),
+                            "{width}x{height}\n{all}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_file_stops_no_approval_and_a_plan_without_one_shows_no_warning() {
+        let enter = InputKey {
+            code: InputCode::Enter,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            super_key: false,
+            other: false,
+        };
+        assert!(matches!(
+            approval(&["src/routes.rs"]).key(enter),
+            talaria_app::hivecode_plan::Decision::Approve
+        ));
+        let clean = approval_rows(&approval(&["none"]), 80, 24).join("\n");
+        assert!(!clean.contains("Warning"), "{clean}");
     }
 }

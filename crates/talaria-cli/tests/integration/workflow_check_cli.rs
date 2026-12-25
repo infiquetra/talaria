@@ -73,6 +73,53 @@ fn hivecode_plan_checks_all_nodes_and_refuses_changed_or_unapproved_drafts() {
 }
 
 #[test]
+fn a_plan_whose_parallel_assignments_share_a_file_passes_with_a_warning() {
+    use serde_json::json;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("routes.plan.json");
+    let path = file.to_str().unwrap();
+    let node = |id: &str, after: &[&str]| {
+        json!({"id":id,"title":id,"prompt":format!("Add the {id} route to src/routes.rs."),
+            "expected_result":"A commit","depends_on":after,"model":"m","provider":"p",
+            "effort":"low","toolsets":["file"]})
+    };
+    let mut plan = json!({"name":"routes","description":"Add routes",
+        "nodes":[node("login", &[]), node("logout", &[])]});
+    let text = plan.to_string();
+    fs::write(path, &text).unwrap();
+    let check = talaria(&["workflow", "check", path, "--json"], t.path());
+    assert_eq!(check.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["errors"], json!([]));
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(report["warnings"][0]["kind"], "files");
+    assert_eq!(
+        report["plan_revision"],
+        talaria_workflow::hivecode_plan::revision(text.as_bytes())
+    );
+    let check = talaria(&["workflow", "check", path], t.path());
+    assert_eq!(check.status.code(), Some(0));
+    let shown = String::from_utf8(check.stdout).unwrap();
+    assert!(
+        shown.starts_with(
+            "warning (files): src/routes.rs: login and logout may change it at the same time. "
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("ok: routes is acceptable (1 warning)"),
+        "{shown}"
+    );
+
+    plan["nodes"][1] = node("logout", &["login"]);
+    fs::write(path, plan.to_string()).unwrap();
+    let check = talaria(&["workflow", "check", path, "--json"], t.path());
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["warnings"], json!([]), "{report}");
+}
+
+#[test]
 fn every_workflow_subcommand_has_a_help_line() {
     let command = talaria_cli::workflow::WorkflowArgs::command();
     for sub in command.get_subcommands().filter(|s| s.get_name() != "help") {
