@@ -111,7 +111,8 @@ A stuck swarm ends the run with exit 5. A failed worker does not: the coordinato
 Two things end a swarm early. It starts no more turns, lets the running ones finish and throws an error that says why. A
 resume then goes on where it stopped:
 
-- **The budget is used up:** `BudgetExhaustedError`, exit 4.
+- **The budget is used up:** `BudgetExhaustedError`, exit 4. The output then ends with the command that goes on, and says
+  where the board is.
 - **A turn could not be started:** `AgentNotStartedError`, exit 1. The gateway never took its prompt, for example because
   it refused the session, its queue was full or the provider is out of credit.
 

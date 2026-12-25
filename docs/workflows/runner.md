@@ -80,7 +80,7 @@ before the script; the script's literal metadata is parsed before staffing or ga
 money budgets must be finite positive amounts in US dollars.
 
 Preflight loads staffing, applies command-line budget overrides, fetches the roster, reports
-all tier-check problems and warnings, and computes the cost estimate. A missing staffing file
+all tier-check problems and warnings, and prints the estimated cost. A missing staffing file
 means an empty table. No run folder exists until preflight succeeds. Unpriced work has unknown
 cost, rather than a zero estimate.
 
@@ -494,8 +494,9 @@ uncommitted work was saved, which for a finished agent is in `leftover_edits` on
 there, and nothing was saved.
 
 Foreground output names the run folder, shows phases, logs, agents, and scheduler events,
-then prints the result. `--json` emits compact JSON lines and one final `run_finished`
-object. That object has exactly one of `result`, `error`, or `reason`, together with token
+then prints the result. A run that ended for its budget says last how to go on: the `resume` command, what its number
+means and, if it had a [swarm](swarms.md), where the board is. With `--json` these lines go to standard error. `--json`
+emits compact JSON lines and one final `run_finished` object. That object has exactly one of `result`, `error`, or `reason`, together with token
 and money spend (`spend.tokens` leaves out cache reads, with `spend.cache_read_tokens` and
 `spend.cache_unknown_turns` beside it); a `budget_exhausted` object has both `result` and `reason`, plus the
 journal's finish `summary` with its `refused` and `stopped` counts. A `completed_with_failures` object

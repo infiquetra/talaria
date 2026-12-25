@@ -271,7 +271,10 @@ async fn preflight(
     if refused {
         return Err(2);
     }
-    output.diagnostic(estimate_run_cost(&table, &roster, budget.tokens).to_string());
+    output.diagnostic(format!(
+        "Estimated cost: {}",
+        estimate_run_cost(&table, &roster, budget.tokens)
+    ));
     warn_harmful_settings(services, profile, output).await;
     let snapshot = roster.snapshot_with(&table, &budget);
     Ok(Preflight {
@@ -1134,11 +1137,6 @@ fn replay_finished(dir: &RunDir, fold: Fold, outcome: &str, code: i32, output: &
             None
         }
     };
-    if outcome == "budget_exhausted" {
-        output.diagnostic(
-            "this run's budget ran out; to continue it, resume with a larger --budget-tokens or --budget-usd",
-        );
-    }
     (output.out)(&RunnerEvent::Finished {
         run_id: dir.run_id().as_str().into(),
         outcome: outcome.into(),

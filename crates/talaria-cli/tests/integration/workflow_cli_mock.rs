@@ -1424,6 +1424,92 @@ fn budget_exhausted_run_reports_its_reason_and_exit_code() {
         "{}",
         text(&out.stdout)
     );
+    // The last thing on the screen is how to go on, with a command that works as printed. The
+    // stored result says the same.
+    let shown = text(&out.stdout);
+    let id = shown.strip_prefix("run ").unwrap().split(' ').next().unwrap();
+    let how = format!(
+        "To go on: talaria workflow resume --runs-dir {} {id} --budget-tokens N, with N above 10. N is for the whole run, and finished agents are not paid for again.",
+        runs.canonicalize().unwrap().display()
+    );
+    assert_eq!(shown.lines().last(), Some(how.as_str()));
+    let again = |json: bool| {
+        let mut cmd = command(temp.path(), "foreground-wire.json");
+        cmd.args(["workflow", "result", id, "--runs-dir"]).arg(&runs);
+        output(if json { cmd.arg("--json") } else { &mut cmd })
+    };
+    let replay = again(false);
+    assert_eq!(text(&replay.stdout), shown[..].replacen(&between(&shown), "", 1));
+    assert_eq!(text(&replay.stderr), "");
+    // Programs read the standard output, so there it is not.
+    let replay = again(true);
+    assert!(!text(&replay.stdout).contains("To go on"), "{}", text(&replay.stdout));
+    assert_eq!(text(&replay.stderr), format!("{how}\n"));
+}
+
+/// What a live run prints between its first line and how it ended: its agents.
+fn between(shown: &str) -> String {
+    let from = shown.find('\n').unwrap() + 1;
+    shown[from..shown.find("Budget exhausted: ").unwrap()].to_owned()
+}
+
+/// A swarm that ran out of budget returned nothing, but its board holds all it found.
+#[test]
+fn a_swarm_without_budget_says_how_to_go_on_and_where_its_board_is() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs = temp.path().join("runs");
+    let shown = |number: u32, reason: &str, board: bool| {
+        let id = folders::id(number);
+        let used = json!({"total_tokens": 61, "session_cost": {"cost_status": "actual", "estimated_cost_usd": 0.5, "actual_cost_usd": 0.5}});
+        let records = [
+            folders::started(&id),
+            folders::intent(&"a".repeat(32)),
+            folders::settled(&"a".repeat(32), 0, used),
+            folders::call_finished(&"a".repeat(32), "completed"),
+            folders::finished("budget_exhausted"),
+        ];
+        let dir = folders::folder(&runs, &id, i64::from(number), &records);
+        let ended = json!({"v": 1, "outcome": "budget_exhausted", "reason": reason, "finished_at_ms": 1,
+            "summary": {"completed": 1, "refused": 0, "stopped": 2}});
+        fs::write(dir.join("outcome.json"), ended.to_string()).unwrap();
+        if board {
+            fs::write(dir.join("board.jsonl"), "").unwrap();
+        }
+        let mut cmd = command(temp.path(), "foreground-wire.json");
+        let out = output(cmd.args(["workflow", "result", &id, "--runs-dir"]).arg(&runs));
+        assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let swarm = shown(1, "token budget exhausted (spent 61 of 60)", true);
+    let mut lines = swarm.lines().skip(1);
+    assert_eq!(
+        lines.next(),
+        Some("Budget exhausted: token budget exhausted (spent 61 of 60). Agents refused: 0, stopped: 2.")
+    );
+    assert_eq!(lines.next(), Some("There is no result yet."));
+    let how = lines.next().unwrap();
+    assert!(how.contains(" --budget-tokens N, with N above 61."), "{how}");
+    let board = runs.canonicalize().unwrap().join(folders::id(1)).join("board.jsonl");
+    let where_it_is = format!("What its swarm found so far is in {}", board.display());
+    assert_eq!(lines.next(), Some(where_it_is.as_str()));
+    assert_eq!(lines.next(), None);
+
+    let money = shown(2, "money budget exhausted (spent 0.5 of 0.4)", false);
+    assert!(money.contains(" --budget-usd N, with N above 0.5."), "{money}");
+    assert!(!money.contains("board.jsonl"), "{money}");
+}
+
+/// The estimate was once the word "unknown" on a line of its own.
+#[test]
+fn a_run_names_the_estimate_it_prints() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cmd = command(temp.path(), "foreground-wire.json");
+    let out = output(
+        cmd.args(["workflow", "run", "--profile", "fixture", "--budget-tokens", "10", "--runs-dir"])
+            .arg(temp.path().join("runs"))
+            .arg(fixture("scripts/budget.js")),
+    );
+    assert_eq!(text(&out.stderr).lines().next(), Some("Estimated cost: unknown"));
 }
 
 fn run_finished(stdout: &[u8]) -> Value {
@@ -1636,7 +1722,7 @@ fn a_failed_agent_ends_the_run_completed_with_failures_and_is_listed_first() {
             .arg(&id),
     );
     assert_eq!(replay.status.code(), Some(5), "{}", text(&replay.stderr));
-    assert!(!text(&replay.stderr).contains("budget ran out"), "{}", text(&replay.stderr));
+    assert!(!text(&replay.stderr).contains("To go on"), "{}", text(&replay.stderr));
     let again = run_finished(&replay.stdout);
     assert_eq!(again["outcome"], "completed_with_failures");
     assert_eq!(again["failed_agents"], finished["failed_agents"]);
