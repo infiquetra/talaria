@@ -431,8 +431,15 @@ impl ProgressState {
     fn repair_selection(&mut self) {
         let visible = self.visible_nodes();
         let keys: HashSet<_> = visible.iter().map(|n| n.key.clone()).collect();
+        let mut seen = HashSet::new();
         while !keys.contains(&self.selection) {
-            self.selection = self.parent(&self.selection);
+            self.selection = match &self.selection {
+                // Subagents that name each other as parents never lead to their agent.
+                NodeKey::Subagent { key, id } if !seen.insert(id.clone()) => {
+                    NodeKey::Agent(key.clone())
+                }
+                selection => self.parent(selection),
+            };
         }
         // The run row is drawn as the header, so it is never left selected while rows exist.
         if self.selection == NodeKey::Run

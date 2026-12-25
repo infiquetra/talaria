@@ -40,7 +40,7 @@ BUILD_PATHS = {
 }
 
 # Roles whose build directory is saved again each day, with a record of its sources.
-DAILY_ROLES = {"native-debug", "checks-debug"}
+DAILY_ROLES = {"native-debug", "checks-debug", "coverage-debug"}
 
 # trybuild compiles its scratch crate, and hermes-client under it, in a directory of its own.
 # It is safe to reuse only beside a record of sources, so only a daily role may have one. The
