@@ -13,7 +13,7 @@ use super::{
     state::{Action, PieceOutcome, Question, Swarm},
 };
 use crate::{
-    engine::{AgentOutcome, CallId},
+    engine::{AgentOutcome, BudgetSnapshot, CallId},
     journal::{JournalError, read_board_bytes},
 };
 
@@ -50,6 +50,9 @@ pub enum Post {
         /// Why the turn could not be used. Then nothing else in the swarm has changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
+        /// How far the swarm got, from a final turn that could not say that the work is done.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
     },
     Piece {
         piece: String,
@@ -124,6 +127,8 @@ pub(crate) struct Written {
 pub(crate) struct Ledger {
     swarm: Option<(u32, Swarm)>,
     lines: u64,
+    /// The call of the last delivery.
+    last: Option<String>,
 }
 
 impl Ledger {
@@ -132,10 +137,23 @@ impl Ledger {
         number: u32,
         workflow_path: Vec<String>,
         charter: Charter,
+        left: Option<BudgetSnapshot>,
     ) -> Result<Written, JournalError> {
-        let (swarm, actions) = Swarm::open(number, workflow_path, charter);
+        let (swarm, actions) = Swarm::open_with(number, workflow_path, charter, left);
         self.swarm = Some((number, swarm));
-        self.write(number, None, actions)
+        self.last = None;
+        self.write(number, actions)
+    }
+
+    /// The person gave the run another budget. What follows has the time of the last delivery.
+    pub fn budget(&mut self, left: BudgetSnapshot) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal changes the budget of a swarm, and none is open".into(),
+            ));
+        };
+        let (number, actions) = (*number, swarm.change_budget(left));
+        self.write(number, actions)
     }
 
     pub fn ended(
@@ -143,9 +161,13 @@ impl Ledger {
         turn: &SwarmTurn,
         call: &CallId,
         outcome: &AgentOutcome,
+        left: Option<BudgetSnapshot>,
     ) -> Result<Written, JournalError> {
         let actions = match &mut self.swarm {
-            Some((number, swarm)) if *number == turn.swarm => swarm.update(turn.session, outcome),
+            Some((number, swarm)) if *number == turn.swarm => {
+                swarm.read_budget(left);
+                swarm.update(turn.session, outcome)
+            }
             _ => {
                 return Err(JournalError::Swarm(format!(
                     "the journal ends a turn of swarm {}, which is not open",
@@ -153,15 +175,11 @@ impl Ledger {
                 )));
             }
         };
-        self.write(turn.swarm, Some(call), actions)
+        self.last = Some(call.digest.clone());
+        self.write(turn.swarm, actions)
     }
 
-    fn write(
-        &mut self,
-        swarm: u32,
-        after: Option<&CallId>,
-        actions: Vec<Action>,
-    ) -> Result<Written, JournalError> {
+    fn write(&mut self, swarm: u32, actions: Vec<Action>) -> Result<Written, JournalError> {
         let mut written = Written::default();
         for action in actions {
             match action {
@@ -171,7 +189,7 @@ impl Ledger {
                         v: 1,
                         n: self.lines,
                         swarm,
-                        after: after.map(|call| call.digest.clone()),
+                        after: self.last.clone(),
                         by,
                         post,
                     };

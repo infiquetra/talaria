@@ -340,7 +340,9 @@ impl RunJournal {
         .await?;
         if matches!(
             e,
-            EngineEvent::SwarmOpened { .. } | EngineEvent::AgentFinished { .. }
+            EngineEvent::SwarmOpened { .. }
+                | EngineEvent::SwarmBudget { .. }
+                | EngineEvent::AgentFinished { .. }
         ) && self.index.lock().map_err(io_error)?.swarms.any()
         {
             self.post_board().await?;

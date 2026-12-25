@@ -8,8 +8,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use super::{
-    SESSIONS, head, shorten,
-    state::{ANSWER_LIMIT, LINE_LIMIT, Piece, PieceOutcome, Remark, Swarm, TEXT_LIMIT},
+    head, shorten,
+    state::{ANSWER_LIMIT, Final, LINE_LIMIT, Piece, PieceOutcome, Remark, Swarm, TEXT_LIMIT},
 };
 
 /// How many characters of results fit into one brief. A turn remembers nothing, so a result it
@@ -146,7 +146,7 @@ pub(super) fn reply_schema() -> Value {
                 }
             },
             "done": {"type": "boolean", "description": "true only when every criterion is met."},
-            "answer": text(&format!("With done: what was found, for the person who asked. The answer comes first and the evidence after it. The first {ANSWER_LIMIT} characters are kept. Otherwise empty."))
+            "answer": text(&format!("With done, and in your final turn: what was found, for the person who asked. The answer comes first and the evidence after it. The first {ANSWER_LIMIT} characters are kept. Otherwise empty."))
         },
         "required": ["plan", "questions", "pieces", "done", "answer"]
     })
@@ -212,11 +212,31 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
     if !swarm.plan.is_empty() {
         section(&mut out, "Your last plan", &quoted(&swarm.plan, TEXT_LIMIT));
     }
+    if swarm.refilled && !swarm.answer.is_empty() {
+        section(
+            &mut out,
+            "Your answer when the budget was used up",
+            &quoted(&swarm.answer, ANSWER_LIMIT),
+        );
+    }
     let mut now = format!(
-        "Coordinator turn {}. Sessions left, yours included: {}.\n",
+        "Coordinator turn {}. Turns left, yours included: {} of {}.\n",
         swarm.rounds,
-        SESSIONS + 1 - swarm.sessions,
+        swarm.charter.most_turns() + 1 - swarm.sessions,
+        swarm.charter.most_turns(),
     );
+    // How many turns the charter allows before the final one, unless this is it.
+    let before_final = (swarm.last.is_none()).then(|| swarm.charter.most_turns() - swarm.sessions);
+    if let Some(funds) = &swarm.funds {
+        now.push_str(&funds.told(swarm.ended, before_final));
+    }
+    if swarm.refilled {
+        now.push_str("The person changed the budget to these numbers.");
+        now.push_str(match swarm.last {
+            None => " Go on with what is open.\n",
+            Some(_) => "\n",
+        });
+    }
     for piece in swarm.pieces.iter().filter(|p| p.result.is_none()) {
         card(&mut now, swarm, piece);
     }
@@ -231,6 +251,20 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
             Remark::NotDoneYet => "You said done while work was still running, waiting or unread, so the swarm went on. The rest of your reply counts. Say it again when nothing is left.".into(),
         };
         section(&mut out, "About your last turn", &remark);
+    }
+    let why = match swarm.last {
+        None => None,
+        Some(Final::Turns) => Some("no turns are left after it"),
+        Some(Final::Budget) => Some("what is left of the budget was kept for it"),
+    };
+    if let Some(why) = why {
+        section(
+            &mut out,
+            "This is your final turn",
+            &format!(
+                "It is the final one because {why}. No new piece starts. Write into `answer` the best answer that the results allow, and say what is still open. Do that also if not every criterion is met; then leave `done` false."
+            ),
+        );
     }
     section(
         &mut out,

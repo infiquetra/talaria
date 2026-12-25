@@ -11,14 +11,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    SESSIONS, SwarmOutcome, SwarmTurn,
+    SwarmOutcome, SwarmTurn,
     board::Post,
     brief::{self, Order, Reply},
     charter::Charter,
-    clip, shorten,
+    clip,
+    funds::Funds,
+    shorten,
 };
 use crate::{
-    engine::{AgentOutcome, AgentRequest, CallId, Isolation, turn_id},
+    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CallId, Isolation, turn_id},
     worktree::{own_saved_branch_in, saved_branch_in},
 };
 
@@ -112,6 +114,15 @@ pub(super) enum Remark {
     NotDoneYet,
 }
 
+/// Why a turn of the coordinator is its final one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Final {
+    /// The charter allows no more turns.
+    Turns,
+    /// What is left of the budget was kept for it.
+    Budget,
+}
+
 #[derive(Clone, Debug)]
 enum Seat {
     Coordinator,
@@ -129,7 +140,17 @@ pub struct Swarm {
     pub(super) sessions: u32,
     pub(super) rounds: u32,
     /// Turns that have ended.
-    ended: u32,
+    pub(super) ended: u32,
+    /// What may still be spent. A swarm that was recorded without it does not know.
+    pub(super) funds: Option<Funds>,
+    /// The coordinator's current turn is its final one.
+    pub(super) last: Option<Final>,
+    /// The budget was used up. Nothing starts until it is changed.
+    paused: Option<String>,
+    /// The budget was changed and no coordinator turn has made use of that yet.
+    pub(super) refilled: bool,
+    /// The coordinator's current turn was told so.
+    told: bool,
     pub(super) plan: String,
     pub(super) questions: Vec<Question>,
     pub(super) pieces: Vec<Piece>,
@@ -140,7 +161,7 @@ pub struct Swarm {
     wake: bool,
     /// The results the coordinator's current turn was given as new.
     reading: Vec<usize>,
-    answer: String,
+    pub(super) answer: String,
     ending: Option<(SwarmOutcome, String)>,
     closed: bool,
 }
@@ -148,6 +169,17 @@ pub struct Swarm {
 impl Swarm {
     /// Open swarm `number` of a run, called from the workflow at `workflow_path`.
     pub fn open(number: u32, workflow_path: Vec<String>, charter: Charter) -> (Self, Vec<Action>) {
+        Self::open_with(number, workflow_path, charter, None)
+    }
+
+    /// Open a swarm that knows what it may spend.
+    pub fn open_with(
+        number: u32,
+        workflow_path: Vec<String>,
+        charter: Charter,
+        left: Option<BudgetSnapshot>,
+    ) -> (Self, Vec<Action>) {
+        let funds = left.zip(charter.held_back);
         let mut swarm = Self {
             number,
             workflow_path,
@@ -155,6 +187,11 @@ impl Swarm {
             sessions: 0,
             rounds: 0,
             ended: 0,
+            funds: funds.map(|(left, share)| Funds::new(left, share)),
+            last: None,
+            paused: None,
+            refilled: false,
+            told: false,
             plan: String::new(),
             questions: Vec::new(),
             pieces: Vec::new(),
@@ -175,6 +212,49 @@ impl Swarm {
         )];
         swarm.go_on(&mut actions);
         (swarm, actions)
+    }
+
+    /// What the budget reads when the turn ended that [`Swarm::update`] is told next.
+    pub fn read_budget(&mut self, left: Option<BudgetSnapshot>) {
+        if let (Some(funds), Some(left)) = (&mut self.funds, left) {
+            funds.read(left);
+        }
+    }
+
+    /// Whether the swarm has to be told of this budget with [`Swarm::change_budget`]: another one
+    /// was given, or there is room again in the same one. Tokens that a killed turn had streamed
+    /// and never settled are not in the journal, so a resume can read less than the end of the run.
+    pub fn has_other_budget(&self, left: &BudgetSnapshot) -> bool {
+        let Some(funds) = self.funds.as_ref().filter(|_| !self.closed) else {
+            return false;
+        };
+        let has_room = self.paused.is_some() && funds.has_room_again(left);
+        funds.differs(left) || has_room
+    }
+
+    /// The person gave the run another budget.
+    pub fn change_budget(&mut self, left: BudgetSnapshot) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if let (Some(funds), Some(share)) = (&mut self.funds, self.charter.held_back) {
+            funds.change(left, share);
+            // Also if the turn that works now was told of an earlier change.
+            (self.refilled, self.told) = (true, false);
+            if self.paused.take().is_some() {
+                self.wake = true;
+            }
+            self.go_on(&mut actions);
+        }
+        actions
+    }
+
+    /// Why the swarm can only go on with a larger budget, once nothing runs any more.
+    pub fn paused(&self) -> Option<&str> {
+        self.paused.as_deref().filter(|_| self.running.is_empty())
+    }
+
+    /// What the swarm has so far, in the form in which [`Closed`] gives its end.
+    pub fn so_far(&self, reason: &str) -> Value {
+        self.result("paused", reason)
     }
 
     /// One turn ended. A session that is not running changes nothing.
@@ -209,6 +289,7 @@ impl Swarm {
         let (refused, new) = match taken {
             Ok(new) => {
                 self.misses = 0;
+                self.refilled &= !self.told;
                 (None, new)
             }
             Err(why) => {
@@ -228,6 +309,19 @@ impl Swarm {
                 (Some(why), 0)
             }
         };
+        let last = self.last.take();
+        match last {
+            Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
+            Some(Final::Budget) if self.ending.is_none() => {
+                // Paused, unless the budget was raised while this turn worked.
+                self.paused = self.funds.as_ref().and_then(Funds::low);
+                self.wake = true;
+            }
+            _ => {}
+        }
+        let is_over = matches!(self.ending, Some((SwarmOutcome::Done, _)));
+        let is_final = last.is_some() && !is_over && refused.is_none();
+        let answer = (is_final && !self.answer.is_empty()).then(|| self.answer.clone());
         actions.push(post(
             COORDINATOR,
             Post::Planned {
@@ -235,6 +329,7 @@ impl Swarm {
                 plan: self.plan.clone(),
                 questions: self.questions.clone(),
                 refused,
+                answer,
             },
         ));
         let first = self.pieces.len() - new;
@@ -258,45 +353,24 @@ impl Swarm {
     /// Take over a coordinator's reply, all of it or nothing, and return how many pieces it
     /// added. The error is what the coordinator is told in its next brief.
     fn take(&mut self, reply: Reply) -> Result<usize, String> {
-        let mut questions = self.questions.clone();
-        for asked in &reply.questions {
-            let id = name(&asked.id, "a question")?;
-            if self.pieces.iter().any(|p| p.id == id) {
-                return Err(format!(
-                    "{id} is already the name of a piece, so no question can have it"
-                ));
-            }
-            match questions.iter_mut().find(|q| q.id == id) {
-                Some(known) => {
-                    known.open = asked.open;
-                    if !asked.text.trim().is_empty() {
-                        known.text = clip(asked.text.trim(), LINE_LIMIT);
-                    }
-                }
-                None if asked.text.trim().is_empty() => {
-                    return Err(format!("question {id} is new and has no text"));
-                }
-                None => questions.push(Question {
-                    id,
-                    text: clip(asked.text.trim(), LINE_LIMIT),
-                    open: asked.open,
-                }),
-            }
+        let questions = self.asked(&reply);
+        if self.last.is_some() {
+            return Ok(self.take_final(&reply, questions));
         }
-        if questions.len() > QUESTIONS {
-            return Err(format!("a swarm keeps at most {QUESTIONS} questions"));
-        }
+        let questions = questions?;
         let mut pieces: Vec<Piece> = Vec::new();
         for order in &reply.pieces {
             let piece = self.piece(order, &questions, &pieces)?;
             pieces.push(piece);
         }
         let waiting = self.pieces.iter().filter(|p| p.call.is_none()).count();
-        let left = (SESSIONS - 1).saturating_sub(self.sessions) as usize;
+        let most = self.charter.most_turns();
+        let left = (most - 1).saturating_sub(self.sessions) as usize;
         if !pieces.is_empty() && waiting + pieces.len() > left {
             return Err(format!(
-                "you handed out {} pieces, and with {waiting} still waiting only {left} worker sessions are left of {SESSIONS}",
-                pieces.len()
+                "you handed out {} pieces, and with {waiting} still waiting only {left} worker {} are left of {most}",
+                pieces.len(),
+                self.turns()
             ));
         }
         let busy = !self.running.is_empty()
@@ -328,6 +402,62 @@ impl Swarm {
             self.end(SwarmOutcome::Done, "the coordinator gave its answer".into());
         }
         Ok(new)
+    }
+
+    /// The questions as they stand after this reply.
+    fn asked(&self, reply: &Reply) -> Result<Vec<Question>, String> {
+        let mut questions = self.questions.clone();
+        for asked in &reply.questions {
+            let id = name(&asked.id, "a question")?;
+            if self.pieces.iter().any(|p| p.id == id) {
+                return Err(format!(
+                    "{id} is already the name of a piece, so no question can have it"
+                ));
+            }
+            match questions.iter_mut().find(|q| q.id == id) {
+                Some(known) => {
+                    known.open = asked.open;
+                    if !asked.text.trim().is_empty() {
+                        known.text = clip(asked.text.trim(), LINE_LIMIT);
+                    }
+                }
+                None if asked.text.trim().is_empty() => {
+                    return Err(format!("question {id} is new and has no text"));
+                }
+                None => questions.push(Question {
+                    id,
+                    text: clip(asked.text.trim(), LINE_LIMIT),
+                    open: asked.open,
+                }),
+            }
+        }
+        if questions.len() > QUESTIONS {
+            return Err(format!("a swarm keeps at most {QUESTIONS} questions"));
+        }
+        Ok(questions)
+    }
+
+    /// The final turn always counts: whatever it could not finish is still worth reading. Pieces
+    /// it hands out could not start.
+    fn take_final(&mut self, reply: &Reply, questions: Result<Vec<Question>, String>) -> usize {
+        self.plan = clip(reply.plan.trim(), TEXT_LIMIT);
+        // An answer from before the budget was raised is better than none.
+        let answered = !reply.answer.trim().is_empty();
+        if answered {
+            self.answer = clip(reply.answer.trim(), ANSWER_LIMIT);
+        }
+        self.remark = None;
+        let Ok(questions) = questions else { return 0 };
+        self.questions = questions;
+        if reply.done && answered && self.questions.iter().all(|q| !q.open) {
+            self.end(SwarmOutcome::Done, "the coordinator gave its answer".into());
+        }
+        0
+    }
+
+    /// An older Talaria said sessions. What it recorded has to come out the same again.
+    fn turns(&self) -> &'static str {
+        self.charter.turns.map_or("sessions", |_| "turns")
     }
 
     fn piece(&self, order: &Order, questions: &[Question], new: &[Piece]) -> Result<Piece, String> {
@@ -451,15 +581,23 @@ impl Swarm {
         self.wake = true;
     }
 
-    /// Start whatever can start now, or close. Afterwards something runs or the swarm is closed.
+    fn out_of_turns(&self) -> String {
+        let most = self.charter.most_turns();
+        let but = if self.answer.is_empty() {
+            "without an answer"
+        } else {
+            "before the work was done; the answer says how far it got"
+        };
+        format!("the swarm used all of its {most} {} {but}", self.turns())
+    }
+
+    /// Start whatever can start now, or close. Afterwards something runs, or the swarm is closed
+    /// or paused.
     fn go_on(&mut self, actions: &mut Vec<Action>) {
         if self.ending.is_none() {
             self.fill_seats(actions);
-            if self.running.is_empty() {
-                self.end(
-                    SwarmOutcome::Stuck,
-                    format!("the swarm used all of its {SESSIONS} sessions without an answer"),
-                );
+            if self.running.is_empty() && self.paused.is_none() {
+                self.end(SwarmOutcome::Stuck, self.out_of_turns());
             }
         }
         if let Some((outcome, reason)) = &self.ending
@@ -478,24 +616,47 @@ impl Swarm {
             actions.push(Action::Close(Closed {
                 outcome: *outcome,
                 reason: reason.clone(),
-                result: self.result(*outcome, reason),
+                result: self.result(outcome, reason),
             }));
         }
     }
 
     fn fill_seats(&mut self, actions: &mut Vec<Action>) {
         let seats = self.charter.at_once as usize;
+        let most = self.charter.most_turns();
+        // A final turn was told that nothing starts beside it, also if the budget was raised since.
+        if self.paused.is_some() || self.last.is_some() {
+            return;
+        }
+        let low = self.funds.as_ref().and_then(Funds::low);
+        if low.is_some() {
+            if !self.running.is_empty() {
+                return;
+            }
+            self.paused = self.funds.as_ref().and_then(Funds::used_up);
+            if self.paused.is_some() {
+                return;
+            }
+            // It says what the swarm found, also if it has nothing new to read.
+            self.wake = true;
+        }
         let coordinating = self
             .running
             .values()
             .any(|seat| matches!(seat, Seat::Coordinator));
         // The last session has to read everything, so it waits until nothing runs.
         let its_turn =
-            self.sessions + 1 < SESSIONS || (self.sessions < SESSIONS && self.running.is_empty());
+            self.sessions + 1 < most || (self.sessions < most && self.running.is_empty());
         if self.wake && !coordinating && self.running.len() < seats && its_turn {
             self.wake = false;
             self.rounds += 1;
             self.sessions += 1;
+            // A swarm that was recorded without this limit had no final turn of this kind.
+            // After the last of the turns no budget helps, so that is the reason to name.
+            self.last = (self.charter.turns == Some(self.sessions))
+                .then_some(Final::Turns)
+                .or(low.as_ref().map(|_| Final::Budget));
+            self.told = self.refilled;
             let role = &self.charter.roles.coordinator;
             let mut request = role.request(
                 format!("coordinator #{}", self.rounds),
@@ -512,8 +673,8 @@ impl Swarm {
             self.running.insert(self.sessions, Seat::Coordinator);
         }
         for index in 0..self.pieces.len() {
-            // The last session is the coordinator's, so that what was found is read.
-            if self.running.len() >= seats || self.sessions + 1 >= SESSIONS {
+            // The last turn is the coordinator's, so that what was found is read.
+            if low.is_some() || self.running.len() >= seats || self.sessions + 1 >= most {
                 return;
             }
             if !self.ready(index) {
@@ -601,7 +762,7 @@ impl Swarm {
         }
     }
 
-    fn result(&self, outcome: SwarmOutcome, reason: &str) -> Value {
+    fn result(&self, status: impl Serialize, reason: &str) -> Value {
         let pieces: Vec<Value> = self
             .pieces
             .iter()
@@ -619,7 +780,7 @@ impl Swarm {
             })
             .collect();
         json!({
-            "status": outcome,
+            "status": status,
             "reason": reason,
             "answer": self.answer,
             "plan": self.plan,

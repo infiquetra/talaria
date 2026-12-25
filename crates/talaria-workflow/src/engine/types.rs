@@ -107,6 +107,10 @@ pub struct SwarmReplay {
     pub opened: Vec<RecordedSwarm>,
     /// Every turn that ended, in the order the swarms took them.
     pub delivered: Vec<ReplayEntry>,
+    /// What the budget read at each of these ends.
+    pub budgets: Vec<Option<BudgetSnapshot>>,
+    /// Each change of the budget, with the swarm it was for and how many turns had ended before it.
+    pub changes: Vec<(u32, usize, BudgetSnapshot)>,
     /// Every call that was started. Until all swarms are open again, a call that is not among them
     /// is an edit of what the last swarm was built on.
     pub known: HashSet<CallId>,
@@ -117,6 +121,7 @@ pub struct RecordedSwarm {
     pub workflow_path: Vec<String>,
     pub charter: Charter,
     pub budget: BudgetReadings,
+    pub left: Option<BudgetSnapshot>,
 }
 
 pub trait AgentBackend: Send + Sync + 'static {
@@ -314,8 +319,8 @@ impl BudgetReadings {
     }
 }
 /// How the reasons of [`exhausted`] start.
-const NO_TOKENS: &str = "token budget exhausted";
-const NO_MONEY: &str = "money budget exhausted";
+pub(crate) const NO_TOKENS: &str = "token budget exhausted";
+pub(crate) const NO_MONEY: &str = "money budget exhausted";
 
 /// Why a budget refuses new work, naming what was spent; `None` while work may continue.
 pub fn exhausted(b: &BudgetSnapshot) -> Option<String> {
@@ -433,6 +438,9 @@ pub enum EngineEvent {
         call_id: CallId,
         completion_seq: Option<u64>,
         outcome: OutcomeKind,
+        /// What the budget read when a turn of a swarm ended: the swarm goes on by it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<BudgetSnapshot>,
     },
     ChildStarted {
         workflow_path: Vec<String>,
@@ -458,6 +466,21 @@ pub enum EngineEvent {
         /// in, because an agent can have an answer on each route it was tried on.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answers: Vec<u64>,
+        /// What the swarm starts with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<BudgetSnapshot>,
+    },
+    /// The run has another budget than the open swarm last knew, because a resume was given one.
+    SwarmBudget {
+        swarm: u32,
+        left: BudgetSnapshot,
+    },
+    /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
+    SwarmPaused {
+        swarm: u32,
+        reason: String,
+        /// What it has so far, as [`EngineEvent::SwarmClosed`] would have given it to the script.
+        result: Value,
     },
     /// The swarm ended and the script got its result.
     SwarmClosed {

@@ -7,12 +7,14 @@
 pub mod board;
 mod brief;
 pub mod charter;
+mod funds;
 pub mod state;
 
 use serde::{Deserialize, Serialize};
 
-/// The most sessions one swarm may start. The last one is kept for the coordinator.
-pub const SESSIONS: u32 = 60;
+/// How many turns a swarm may take unless its charter says otherwise. The last one is kept for the
+/// coordinator.
+pub const TURNS: u32 = 60;
 
 /// Which turn of a swarm an agent call is. It is part of the call's identity, so two turns never
 /// share a call, however alike their briefs are.

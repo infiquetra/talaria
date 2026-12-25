@@ -141,6 +141,8 @@ pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
 pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
     let no_answer = "Why it has no answer";
     let warning = text.paint.theme.warning;
+    let so_far = facts.answer_so_far();
+    let no_answer = so_far.map_or(no_answer, |_| "Why it was not finished");
     match &facts.board.ended {
         Some(ended) if ended.outcome == SwarmOutcome::Done => {
             text.section("Answer");
@@ -158,6 +160,15 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
                 way_on(&halt, text);
             }
         }
+    }
+    let is_over = facts.board.ended.as_ref().map(|ended| ended.outcome);
+    if let Some(answer) = so_far
+        && is_over != Some(SwarmOutcome::Done)
+        && (is_over.is_some() || facts.halt().is_some())
+        && !facts.state.swarm.looks_back()
+    {
+        text.section("The answer so far");
+        text.plain(answer);
     }
 }
 

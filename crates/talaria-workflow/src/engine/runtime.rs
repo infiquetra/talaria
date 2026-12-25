@@ -296,6 +296,8 @@ struct State<'a> {
     swarms: u32,
     /// Recorded swarm deliveries handed out so far.
     swarm_index: usize,
+    /// Recorded changes of the budget handed out so far.
+    change_index: usize,
     /// Why the run opens no more swarms.
     no_swarms: Option<Refusal>,
     /// Why the budget kept an agent from work in this execution.
@@ -472,7 +474,7 @@ impl<'a> State<'a> {
         phase: Option<String>,
         workflow_path: Vec<String>,
     ) -> Result<(), Refusal> {
-        let charter = Charter::parse(options).map_err(|why| ("WorkflowOptionError", why))?;
+        let mut charter = Charter::parse(options).map_err(|why| ("WorkflowOptionError", why))?;
         if self.swarm.is_some() {
             let why = "swarm(): a run works on one swarm at a time; await the first one before you start another";
             return Err(("WorkflowOptionError", why.into()));
@@ -481,7 +483,15 @@ impl<'a> State<'a> {
             return Err(refusal.clone());
         }
         let number = self.swarms + 1;
-        match self.config.swarm_replay.opened.get(self.swarms as usize) {
+        let known = self.config.swarm_replay.opened.get(self.swarms as usize);
+        if let Some(known) = known {
+            charter = charter.as_recorded(&known.charter);
+        }
+        let left = match known {
+            Some(known) => known.left,
+            None => self.budget_now(),
+        };
+        match known {
             Some(known) if known.workflow_path == workflow_path && known.charter == charter => {}
             Some(_) => {
                 self.edited(format!(
@@ -528,8 +538,9 @@ impl<'a> State<'a> {
             charter: charter.clone(),
             budget: readings.unwrap_or_default(),
             answers: Vec::new(),
+            left,
         });
-        let (rules, actions) = Swarm::open(number, workflow_path, charter);
+        let (rules, mut actions) = Swarm::open_with(number, workflow_path, charter, left);
         self.swarm = Some(OpenSwarm {
             id,
             number,
@@ -545,8 +556,45 @@ impl<'a> State<'a> {
                 }
             }
         }
+        actions.extend(self.budget_changes());
         self.act(actions);
         Ok(())
+    }
+    /// What the budget reads now, for the record.
+    fn budget_now(&self) -> Option<BudgetSnapshot> {
+        Some(self.backend.budget()).filter(|budget| valid_budget(*budget))
+    }
+    /// Tell the open swarm of each budget that was changed at this place of the recorded run. Past
+    /// its end, this resume can have been given another one.
+    fn budget_changes(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let replay = &self.config.swarm_replay;
+        while let Some((swarm, place, left)) = replay.changes.get(self.change_index)
+            && (*swarm, *place) == (self.swarms, self.swarm_index)
+        {
+            self.change_index += 1;
+            actions.extend(self.change_budget(*left));
+        }
+        let at_the_end = self.change_index == replay.changes.len()
+            && self.swarm_index == replay.delivered.len()
+            && self.next_swarm().is_none();
+        if at_the_end
+            && let Some(left) = self.budget_now()
+            && let Some(open) = &self.swarm
+            && open.rules.has_other_budget(&left)
+        {
+            actions.extend(self.change_budget(left));
+        }
+        actions
+    }
+    fn change_budget(&mut self, left: BudgetSnapshot) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.change_budget(left);
+        self.emit(EngineEvent::SwarmBudget { swarm, left });
+        actions
     }
     /// The recorded swarm that has still to open again.
     fn next_swarm(&self) -> Option<&'a RecordedSwarm> {
@@ -566,13 +614,21 @@ impl<'a> State<'a> {
         ));
     }
     /// A turn of the open swarm ended: let the rules decide what happens next.
-    fn swarm_turn_ended(&mut self, session: u32, label: &str, outcome: &AgentOutcome) {
+    fn swarm_turn_ended(
+        &mut self,
+        session: u32,
+        label: &str,
+        outcome: &AgentOutcome,
+        left: Option<BudgetSnapshot>,
+    ) {
         let Some(open) = &mut self.swarm else { return };
         let refusal = match outcome {
             AgentOutcome::Stopped { reason } => ("BudgetExhaustedError", reason.clone()),
             AgentOutcome::NotStarted { reason } => (NOT_STARTED, not_started(label, reason)),
             _ => {
-                let actions = open.rules.update(session, outcome);
+                open.rules.read_budget(left);
+                let mut actions = open.rules.update(session, outcome);
+                actions.extend(self.budget_changes());
                 return self.act(actions);
             }
         };
@@ -618,9 +674,23 @@ impl<'a> State<'a> {
             .flatten()
             .any(|p| p.request.swarm.is_some());
         if drained
+            && let Some(open) = &mut self.swarm
+            && open.broke.is_none()
+            && let Some(reason) = open.rules.paused()
+        {
+            open.broke = Some(("BudgetExhaustedError", reason.to_owned()));
+        }
+        if drained
             && let Some(open) = self.swarm.take_if(|open| open.broke.is_some())
             && let Some((name, message)) = open.broke
         {
+            if name == "BudgetExhaustedError" {
+                self.emit(EngineEvent::SwarmPaused {
+                    swarm: open.number,
+                    reason: message.clone(),
+                    result: open.rules.so_far(&message),
+                });
+            }
             self.reject(open.id, name, message.clone());
             self.no_swarms = Some((name, message));
         }
@@ -726,6 +796,13 @@ impl<'a> State<'a> {
             });
             return Some(Err(RunOutcome::Aborted { reason }));
         }
+        let mut left = None;
+        if pending.request.swarm.is_some() {
+            left = match self.config.swarm_replay.budgets.get(self.swarm_index) {
+                Some(recorded) => *recorded,
+                None => self.budget_now(),
+            };
+        }
         // Asked before anything is written: a journal with another order could not be resumed.
         if pending.request.swarm.is_some()
             && !matches!(
@@ -805,12 +882,13 @@ impl<'a> State<'a> {
             call_id: call_id.clone(),
             completion_seq: Some(self.completion_seq),
             outcome: kind,
+            budget: left,
         });
         self.completion_seq += 1;
         let Some((session, label, outcome)) = taken else {
             return Some(Ok(Some(delivery)));
         };
-        self.swarm_turn_ended(session, &label, &outcome);
+        self.swarm_turn_ended(session, &label, &outcome, left);
         Some(Ok(None))
     }
     fn finish(&mut self, outcome: &RunOutcome, imported: bool) {
@@ -825,6 +903,7 @@ impl<'a> State<'a> {
                     } else {
                         OutcomeKind::Abandoned
                     },
+                    budget: None,
                 });
             }
         }
@@ -1024,6 +1103,7 @@ pub async fn run(
         swarm: None,
         swarms: 0,
         swarm_index: 0,
+        change_index: 0,
         no_swarms: None,
         over_budget: None,
         fatal: None,
