@@ -1,8 +1,9 @@
 """Run Talaria's live checks against stock Hermes at a release, with a scripted model behind it.
 
 Everything the lab starts lives in one folder per release: the Hermes source at the tag, its
-Python environment, a home folder of its own and the logs. No real credential goes in and the
-gateway has no way out to the network. A lab pass is feedback for a developer. It is not release
+Python environment, a home folder of its own and the logs. No real credential goes in, and the
+gateway gets a proxy address that leads nowhere. That stops every request that honours the proxy
+setting. It does not stop a direct connection. A lab pass is feedback for a developer. It is not release
 evidence and never an operator check.
 """
 
@@ -181,7 +182,8 @@ class Lab:
             raise LabError("{} is not an unchanged Hermes {}; delete it and start again".format(self.source, self.tag))
 
     def gateway_env(self) -> Dict[str, str]:
-        """A clean environment. The proxy address answers nothing, so nothing gets out."""
+        """A clean environment. Nothing answers at the proxy address, so a request that honours the
+        setting fails. A direct connection is not stopped."""
         return {
             "HOME": str(self.home), "HERMES_HOME": str(self.hermes_home),
             "PATH": os.pathsep.join([str(self.venv / "bin"), "/usr/local/bin", "/usr/bin", "/bin"]),

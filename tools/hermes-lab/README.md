@@ -43,7 +43,8 @@ that release's folder. The path must be short, because Hermes and Herdr put sock
 - The gateway gets a clean environment, a home folder of its own and a dummy key. The checks get
   the caller's environment without keys, tokens or home folder.
 - `OLLAMA_BASE_URL`, a documented Hermes setting, points the provider the live tests name at the
-  scripted model on loopback. The proxy setting leads nowhere, so no request reaches a real provider.
+  scripted model on loopback. The proxy setting leads nowhere, which stops every request that honours it.
+  It does not stop a direct connection. The dummy key is what keeps a real provider from answering.
 - Herdr runs as a server of its own in the lab's home folder.
 
 ## The scripted model
