@@ -410,6 +410,8 @@ fn run(cli: &Cli) -> Result<u8, String> {
 
     // The tests answer every read at once from a script, so there is nothing to wait for.
     let clock: Box<dyn Clock> = if std::env::var("SMOKE_TEST_CLOCK").as_deref() == Ok("manual") {
+        // A run that waits for nothing is no evidence of a release.
+        println!("clock: manual, for tests only");
         Box::new(ManualClock::new())
     } else {
         Box::new(SystemClock::new())
