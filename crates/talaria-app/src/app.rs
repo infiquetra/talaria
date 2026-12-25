@@ -6475,7 +6475,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::AttachmentTick(now) => {
             let Some(opened) = &state.opened else {
-                state.attachments.mention.close();
+                state.attachments.drop_deadlines();
                 return vec![AppEffect::Redraw];
             };
             let effects = state
@@ -31914,6 +31914,7 @@ mod hivecode_visibility_tests {
         let effects = dispatched(&mut state, "fix the parser");
         let input = sent_id(&effects);
         state.opened.as_mut().unwrap().state.queue.rows = vec![talaria_core::queue::QueuedRow {
+            display_kind: None,
             admission_id: talaria_core::queue::AdmissionId("admission-1".into()),
             input_id: talaria_core::queue::SubmissionId(input),
             text: expanded("fix the parser"),
@@ -32016,6 +32017,7 @@ mod hivecode_visibility_tests {
             inputs.push(sent_id(&dispatched(&mut state, "fix the parser")));
         }
         let row = |admission: &str, input: &str, sequence: i64| talaria_core::queue::QueuedRow {
+            display_kind: None,
             admission_id: talaria_core::queue::AdmissionId(admission.into()),
             input_id: talaria_core::queue::SubmissionId(input.into()),
             text: expanded("fix the parser"),
@@ -32482,6 +32484,7 @@ mod hivecode_visibility_tests {
             |typed: &str| format!("{}\nSession model: model-c on provider-a", reminder(typed));
         assert_eq!(sent(&effects), [line("add a docs test")]);
         state.opened.as_mut().unwrap().state.queue.rows = vec![talaria_core::queue::QueuedRow {
+            display_kind: None,
             admission_id: talaria_core::queue::AdmissionId("admission-1".into()),
             input_id: talaria_core::queue::SubmissionId(sent_id(&effects)),
             text: line("add a docs test"),
@@ -32616,6 +32619,7 @@ mod hivecode_visibility_tests {
         let second = enter(&mut state, "fix the tokenizer");
         assert!(loads_skill(&second), "{second:?}");
         state.opened.as_mut().unwrap().state.queue.rows = vec![talaria_core::queue::QueuedRow {
+            display_kind: None,
             admission_id: talaria_core::queue::AdmissionId("admission-1".into()),
             input_id: talaria_core::queue::SubmissionId("input-1".into()),
             text: expanded("fix the parser"),

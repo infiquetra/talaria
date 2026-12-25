@@ -43,6 +43,7 @@ fn sub(name: &str) -> SubmissionId {
 
 fn queued(id: &str, text: &str, seq: i64) -> QueuedRow {
     QueuedRow {
+        display_kind: None,
         admission_id: aid(id),
         input_id: sub(&format!("in-{id}")),
         text: text.to_string(),

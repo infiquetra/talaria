@@ -223,6 +223,16 @@
    ]
   },
   {
+   "key": "compression.codex_responses_native",
+   "kind": "comment",
+   "file": "hermes_cli/config_defaults.py",
+   "values": [
+    "auto",
+    "true",
+    "false"
+   ]
+  },
+  {
    "key": "compression.tail_mode",
    "kind": "comment",
    "file": "hermes_cli/config_defaults.py",

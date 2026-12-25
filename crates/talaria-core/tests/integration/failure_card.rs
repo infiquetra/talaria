@@ -285,6 +285,7 @@ fn a_gateway_queue_row_blocks_resend_even_after_it_leaves() {
     use talaria_core::queue::{AdmissionId, Controls, QueuedRow, RowStatus};
     let mut state = running();
     state.queue.rows.push(QueuedRow {
+        display_kind: None,
         admission_id: AdmissionId("a".into()),
         input_id: SubmissionId("i".into()),
         text: "next".into(),

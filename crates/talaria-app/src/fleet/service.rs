@@ -1022,6 +1022,9 @@ impl FleetTask {
         self.live.clear();
         self.probes.clear();
         self.deferred.clear();
+        // A new connection reads every listing afresh.
+        self.coalesce_at = None;
+        self.trailing.clear();
         // The next connection may reach a newer gateway, so each is asked afresh.
         self.picker_refused = false;
         self.picker_retry.clear();
@@ -1633,8 +1636,14 @@ impl FleetTask {
         (self.cfg.cold_poll / count).max(Duration::from_millis(1))
     }
 
+    /// When `timers` has to run next. Without a connection it only moves the three polls, so
+    /// nothing else may be counted then: a time that is past and stays past would wake the task
+    /// again at once, for as long as the gateway is gone.
     fn next_wake(&self) -> Instant {
         let mut wake = self.next_hot.min(self.next_cold).min(self.next_backstop);
+        if self.tag.is_none() {
+            return wake;
+        }
         if let Some(at) = self.coalesce_at {
             wake = wake.min(at);
         }
@@ -1880,5 +1889,105 @@ mod tests {
         assert_eq!(read[0].choices, vec!["once".to_string()]);
         assert_eq!(read[1].prompt_id, None);
         assert!(approvals_of(&json!({})).is_empty());
+    }
+
+    fn task() -> FleetTask {
+        let (sender, commands) = mpsc::unbounded_channel();
+        let scope = SideScope::ProfileOnly {
+            profile: "default".into(),
+            why: String::new(),
+        };
+        let hub = Hub {
+            state: Mutex::new(Published {
+                registry: FleetRegistry::new(),
+                link: FleetLinkState::Connecting,
+                scope: scope.clone(),
+                service_diagnostics: Vec::new(),
+                runs: FleetRuns::default(),
+                order: QueueOrder::default(),
+                snapshot: Arc::new(FleetSnapshot {
+                    version: 0,
+                    scope,
+                    link: FleetLinkState::Connecting,
+                    profiles: Vec::new(),
+                    rows: Vec::new(),
+                    runs: Vec::new(),
+                    queue: Vec::new(),
+                    counts: FleetCounts::default(),
+                    diagnostics: Vec::new(),
+                    as_of: 0.0,
+                }),
+                core_version: 0,
+            }),
+            notify: Arc::new(|_| {}),
+            commands: sender,
+        };
+        FleetTask::new(
+            Arc::new(hub),
+            PathBuf::new(),
+            "default".into(),
+            FleetConfig::default(),
+            commands,
+        )
+    }
+
+    /// Everything a connection can leave waiting, all of it due already.
+    fn leave_work_due(task: &mut FleetTask, due: Instant) {
+        let key = RowKey {
+            profile: "default".into(),
+            session_id: "s1".into(),
+        };
+        task.coalesce_at = Some(due);
+        task.trailing.insert("default".into(), due);
+        task.deferred.insert(key.clone(), due);
+        task.probes.insert(
+            key,
+            Probe {
+                id: 1,
+                deadline: due,
+            },
+        );
+        task.gate = Some(Gate {
+            waiting: HashSet::new(),
+            until: due,
+        });
+        task.next_hot = due;
+        task.next_cold = due;
+        task.next_backstop = due;
+    }
+
+    /// `serve` sleeps until `next_wake` and then runs `timers`. If a time in the past is still
+    /// counted after that, it never sleeps again and takes a whole core until the gateway is back.
+    #[test]
+    fn a_lost_connection_leaves_no_timer_in_the_past() {
+        let mut task = task();
+        task.tag = Some((1, 1));
+        leave_work_due(&mut task, Instant::now());
+        task.lost("the link ended");
+        task.timers();
+        assert!(task.next_wake() > Instant::now());
+    }
+
+    /// The same for whatever is noted down only after the connection is gone: without a
+    /// connection only the timers that `timers` moves are counted.
+    #[test]
+    fn without_a_connection_only_the_moving_timers_wake_the_task() {
+        let mut task = task();
+        task.lost("the link ended");
+        leave_work_due(&mut task, Instant::now());
+        task.timers();
+        assert!(task.next_wake() > Instant::now());
+    }
+
+    #[test]
+    fn a_connection_counts_what_waits_and_works_it_off() {
+        let mut task = task();
+        task.tag = Some((1, 1));
+        let due = Instant::now();
+        task.coalesce_at = Some(due);
+        task.trailing.insert("default".into(), due);
+        assert!(task.next_wake() <= due);
+        task.timers();
+        assert!(task.next_wake() > Instant::now());
     }
 }
