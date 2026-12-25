@@ -134,6 +134,7 @@ fn meta() -> WorkflowMeta {
         name: "review-branch".to_string(),
         description: "Review a branch.".to_string(),
         when_to_use: None,
+        check: None,
         phases: ["plan", "build", "check"]
             .into_iter()
             .map(|title| PhaseMeta {
@@ -404,6 +405,7 @@ pub fn nested_lines() -> Vec<RecordLine> {
                     name: "child".to_string(),
                     description: "Nested scan.".to_string(),
                     when_to_use: None,
+                    check: None,
                     phases: vec![PhaseMeta {
                         title: "scan".to_string(),
                         detail: None,

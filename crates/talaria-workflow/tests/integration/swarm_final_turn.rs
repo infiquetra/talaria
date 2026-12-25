@@ -651,3 +651,28 @@ fn every_change_of_the_budget_is_told() {
     assert!(brief.contains("## This is your final turn"), "{brief}");
     assert!(!brief.contains("Go on with what is open"), "{brief}");
 }
+
+/// Without `float_roundtrip` this number comes back from JSON one step off. A resume would take the
+/// charter for an edited one, and the budget for another.
+#[test]
+fn numbers_come_back_from_the_journal_as_they_were() {
+    let awkward = 0.119_351_547_271_483_45;
+    let left = BudgetSnapshot {
+        money_spent: awkward,
+        ..tokens(1000, 0)
+    };
+    let charter = charter(json!({"held_back": awkward}));
+    let opened = Record::Engine {
+        event: Some(EngineEvent::SwarmOpened {
+            swarm: 1,
+            workflow_path: vec![],
+            charter,
+            budget: Default::default(),
+            answers: vec![],
+            left: Some(left),
+        }),
+        event_ref: None,
+    };
+    let line = serde_json::to_string(&opened).unwrap();
+    assert_eq!(serde_json::from_str::<Record>(&line).unwrap(), opened);
+}

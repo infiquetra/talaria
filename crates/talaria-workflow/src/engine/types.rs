@@ -28,6 +28,9 @@ pub struct WorkflowMeta {
     pub description: String,
     pub when_to_use: Option<String>,
     pub phases: Vec<PhaseMeta>,
+    /// The command an approved Hyper plan runs on its joined work. No other script has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -485,9 +488,32 @@ pub enum EngineEvent {
         outcome: SwarmOutcome,
         reason: String,
     },
+    /// The agents are done, and an approved Hyper run joins their work.
+    WorkJoin {
+        step: WorkJoin,
+    },
     Finished {
         outcome: RunOutcomeKind,
     },
+}
+/// What a run does with the work of its agents after the last one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkJoin {
+    Joining { assignments: usize },
+    Checking,
+}
+impl WorkJoin {
+    /// What a view says in the place of "running".
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Joining { assignments: 1 } => "joining the work of 1 assignment".into(),
+            Self::Joining { assignments } => {
+                format!("joining the work of {assignments} assignments")
+            }
+            Self::Checking => "running the check".into(),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
