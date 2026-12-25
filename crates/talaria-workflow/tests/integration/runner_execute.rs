@@ -4284,6 +4284,66 @@ fn a_stuck_swarm_and_a_failed_ordinary_agent_still_end_with_exit_5() {
     assert_eq!(exit.code, 5, "{:?}", exit.problems);
 }
 
+/// Every turn costs 10 tokens. Of 50 the last 20 are held back, so the third turn is the last that
+/// can hand out work, and the fourth is the final one.
+#[test]
+fn a_swarm_on_a_small_budget_ends_with_its_answer_so_far_and_goes_on_with_a_larger_one() {
+    let swarm = SWARM.replacen("({", "({budget: {held_back: 0.4}, ", 1);
+    let (h, mut request) = swarm_harness(&format!("return await {swarm};"));
+    let hands_out = |id| swarm_plan(json!([swarm_piece(id, "@one", "look")]), false, "");
+    for (turn, answer) in [
+        ("Coordinator turn 1", hands_out("p1")),
+        ("Coordinator turn 2", hands_out("p2")),
+        (
+            "Coordinator turn 3",
+            swarm_plan(json!([]), false, "Not the layout."),
+        ),
+        ("Coordinator turn", swarm_plan(json!([]), true, "Named.")),
+        (
+            "You are @one",
+            r#"{"summary":"Not here.","not_done":[]}"#.into(),
+        ),
+    ] {
+        h.wire.answer(turn, &answer);
+    }
+    request.budget_tokens = Some(50);
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, events) = worker.finish();
+    assert_eq!(exit.code, 4, "{:?}", exit.problems);
+    let finished = events.iter().find(|e| e["event"] == "run_finished");
+    let result = &finished.unwrap()["result"];
+    assert_eq!(result["status"], "paused", "{result}");
+    assert_eq!(result["answer"], "Not the layout.");
+    assert_eq!(result["pieces"][1]["outcome"], Value::Null, "{result}");
+    let outcome = outcome_file(&folder);
+    assert_eq!(&outcome["result"], result);
+    assert_eq!(
+        outcome["reason"],
+        "token budget exhausted (spent 40 of 50; the rest is kept for the final answer)"
+    );
+    let prompts = || {
+        let frames = h.wire.frames().into_iter();
+        let sent = frames.filter(|f| f.method == "prompt.submit");
+        sent.map(|f| f.params["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prompts().len(), 4);
+
+    let target = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let mut resume = h.resume(&target);
+    resume.budget_tokens = Some(500);
+    let (exit, events) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let finished = events.iter().find(|e| e["event"] == "run_finished");
+    assert_eq!(finished.unwrap()["result"]["answer"], "Named.");
+    // The piece that had to wait, and the coordinator.
+    let new = prompts().split_off(4);
+    assert!(new.iter().any(|p| p.contains("You are @one")), "{new:#?}");
+    let told = "Tokens left: 460 of 500; the last 184 are for your final turn.";
+    assert!(new.iter().any(|p| p.contains(told)), "{new:#?}");
+}
+
 #[test]
 fn a_workers_leftover_edits_are_listed_and_a_swarm_turn_is_not_restarted() {
     let (h, request) = swarm_harness(&format!(

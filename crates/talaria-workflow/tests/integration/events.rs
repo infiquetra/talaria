@@ -35,7 +35,7 @@ async fn events_arrive_in_order() {
         };
         assert_eq!(request.prompt, prompt);
         assert!(
-            matches!(&events[finish], EngineEvent::AgentFinished {call_id,completion_seq:Some(n),outcome:OutcomeKind::Completed} if *call_id == request.call_id && *n == seq)
+            matches!(&events[finish], EngineEvent::AgentFinished {call_id,completion_seq:Some(n),outcome:OutcomeKind::Completed, ..} if *call_id == request.call_id && *n == seq)
         );
     }
     assert!(matches!(
@@ -83,6 +83,7 @@ fn event_json_goldens() {
             call_id: id(0),
             completion_seq: Some(3),
             outcome: OutcomeKind::Completed,
+            budget: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(1),
@@ -90,21 +91,25 @@ fn event_json_goldens() {
             outcome: OutcomeKind::Failed {
                 reason: "provider error".into(),
             },
+            budget: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(2),
             completion_seq: Some(5),
             outcome: OutcomeKind::Skipped,
+            budget: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(3),
             completion_seq: None,
             outcome: OutcomeKind::Aborted,
+            budget: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(4),
             completion_seq: None,
             outcome: OutcomeKind::Abandoned,
+            budget: None,
         },
         EngineEvent::ChildFinished {
             workflow_path: vec!["name:child@0123456789ab".into()],

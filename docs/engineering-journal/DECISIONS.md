@@ -44,6 +44,26 @@ others would run into the line of another piece, or do not all fit, the map show
 
 **Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
 
+### A swarm goes by recorded budget figures, and has no budget of its own
+
+**Decision.** The engine reads the run's budget when a swarm opens and when each of its turns ends, and writes the
+figures into the same journal line. The rules decide by them alone: what the coordinator is told, when only the
+held-back share is left, and when the swarm is paused
+([`funds.rs`](../../crates/talaria-workflow/src/swarm/funds.rs)). A resume with another budget records that as an event
+of its own, after everything that was recorded before.
+
+**Rationale.** A live reading would give a resume other actions, and paid turns would not be found again. A second line
+for the figures could be lost in a kill between the two. The share is taken from what is left when the budget is set, so
+that every larger budget gives room for work.
+
+**A paused swarm is not closed.** Its final answer is shown and the run ends with exit 4, as for any used-up budget.
+Closing it would fix its result, and a larger budget could no longer go on.
+
+**Rejected.** `tokens` and `usd` for the swarm beside those of the run: whoever approves a charter would see two numbers
+that mean almost the same. A share that no running worker can touch: it would mean stopping paid work early.
+
+**Revisit when.** A script wants to save budget for a phase after its swarm.
+
 ### A charter file is a script with one swarm, and names every route
 
 **Decision.** A `.charter.json` becomes a script with one `swarm()` call that holds the whole charter. The run stores

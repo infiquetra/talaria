@@ -10,7 +10,7 @@ use talaria_workflow::{
         swarm_view::{Focus, Spend, Tab},
     },
     schedule::BudgetKind,
-    swarm::SwarmOutcome,
+    swarm::{SwarmOutcome, TURNS, charter::Charter},
 };
 
 pub(super) struct Facts<'a> {
@@ -229,6 +229,11 @@ impl<'a> Facts<'a> {
     /// How many turns the swarm started, the coordinator's included.
     pub(super) fn turns(&self) -> usize {
         self.state.swarm.turns(&self.state.progress).count()
+    }
+
+    pub(super) fn most_turns(&self) -> usize {
+        let charter = self.board.charter.as_ref();
+        charter.map_or(TURNS, Charter::most_turns) as usize
     }
 
     /// The pieces this one waits for.

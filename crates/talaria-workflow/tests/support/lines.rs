@@ -493,6 +493,7 @@ pub fn state_lines() -> Vec<RecordLine> {
             call_id: call_id(KEY_ENDED),
             completion_seq: None,
             outcome: OutcomeKind::Aborted,
+            budget: None,
         },
     ));
     rows.push(intent(

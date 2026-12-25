@@ -203,6 +203,7 @@ impl Board {
                 plan,
                 questions,
                 refused,
+                ..
             } => self.rounds.push(Round {
                 call: line.after.clone(),
                 plan: plan.clone(),

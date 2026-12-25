@@ -136,7 +136,7 @@ fn a_person_sees_the_routes_and_limits_with_the_revision() {
         "done when: The cause is named.",
         "coordinator: scripted-model on scripted, effort high · tools file",
         "worker: scripted-model on scripted, effort low · tools file, terminal",
-        "limits: 100000 tokens, 2 agents at the same time",
+        "limits: 100000 tokens (the last 15000 for the final answer), 60 turns, 2 agents at the same time",
     ] {
         assert!(told.lines().any(|seen| seen == line), "{line}\n{told}");
     }
@@ -208,4 +208,26 @@ fn an_approved_charter_runs_detached_after_the_file_and_the_tiers_are_gone() {
         manifest["approval_policy"]["charter"],
         json!({"revision": revision, "tokens": 100_000})
     );
+}
+
+/// Out of turns is no reason to keep back what was found.
+#[test]
+fn a_charter_that_runs_out_of_turns_shows_its_answer_so_far() {
+    let mut charter = charter();
+    charter["budget"]["turns"] = json!(2);
+    charter["budget"]["held_back"] = json!(0);
+    let draft = Draft::new(&charter);
+    let told = transcript(&draft.check(&[]));
+    let limits = "limits: 100000 tokens, 2 turns, 2 agents at the same time";
+    assert!(told.lines().any(|line| line == limits), "{told}");
+    let revision = draft.revision();
+    let gateway = &draft.place.gateway;
+    gateway.end_turn("Coordinator turn 1", Err("the model stopped answering"));
+    let answer = plan(&[], false, "Not the layout.");
+    gateway.end_turn("Coordinator turn 2", Ok(answer.as_str()));
+    let ended = draft.run(&["--charter-revision", &revision]);
+    assert_eq!(ended.status.code(), Some(5), "{}", transcript(&ended));
+    let shown = String::from_utf8(ended.stdout).unwrap();
+    let told = "the swarm used all of its 2 turns before the work was done; the answer says how far it got.\nThe answer so far:\nNot the layout.\nResult:\n";
+    assert!(shown.contains(told), "{shown}");
 }

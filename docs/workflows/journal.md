@@ -53,7 +53,10 @@ overwritten. Lines remaining at or above 1 MiB are refused. The backend fails su
 a guarded gateway operation. Missing blobs or size changes are corruption at open; loading a blob
 also verifies its hash. `engine_config` propagates a corrupt replay payload before the engine starts.
 
-A [swarm](swarms.md) adds two engine events, `swarm_opened` with the charter and `swarm_closed` with how it ended. If
+A [swarm](swarms.md) adds four engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
+`swarm_paused` with what it had when the budget ended it, and `swarm_budget` when a resume gave the run another budget.
+`left` in `swarm_opened` and `swarm_budget`, and `budget` in the `agent_finished` of a swarm's turn, hold what the
+budget read at that moment. The swarm goes on by these numbers, so a replay hands out the recorded ones. If
 the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and
 `changes` holds the first reading and each that differs from the one before it, with how many readings came before.
 `answers` lists the journal lines of the answers that the script had by then, because an agent can have one on each
