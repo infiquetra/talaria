@@ -191,7 +191,6 @@ fn agent_names(plan: &JoinPlan) -> Vec<String> {
     raw_names(plan).iter().map(|name| safe(name)).collect()
 }
 
-/// Why a source's commits are saved, as it stands behind the agent's name.
 /// One row or more for `commits` of an agent: who they go by, with `why` behind the name, and
 /// the commits. Those another agent made that did not complete, and those whose maker no log
 /// shows, have rows of their own.
