@@ -61,6 +61,7 @@ fn prompt(kind: PromptKind, id: &str, choices: &[&str]) -> PromptCell {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     }
 }

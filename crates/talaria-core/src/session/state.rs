@@ -194,8 +194,6 @@ pub struct SessionState {
     pub(crate) prompts: HashMap<PromptKey, usize>,
     /// Prompts currently `Open` or `Answering`. Admission stops at 64.
     pub(crate) open_prompt_count: usize,
-    /// The jobs an open schedule card lists. Allowing it has to name them.
-    pub(crate) prompt_jobs: HashMap<PromptKey, Vec<i64>>,
     /// Settled prompt keys, oldest first. Length is the settled count.
     pub(crate) settled_order: VecDeque<PromptKey>,
     /// Native-scrollback cells already handed to the terminal, in current cell order.
@@ -331,7 +329,6 @@ impl SessionState {
             tools: HashMap::new(),
             prompts: HashMap::new(),
             open_prompt_count: 0,
-            prompt_jobs: HashMap::new(),
             settled_order: VecDeque::new(),
             commit_cursor: 0,
             submissions: VecDeque::new(),
@@ -825,7 +822,6 @@ impl SessionState {
             }
         }
         self.open_prompt_count = 0;
-        self.prompt_jobs.clear();
         self.notice(
             NoticeKind::System,
             "Hermes unloaded this idle session. Your history and draft are kept; send a message to resume it."

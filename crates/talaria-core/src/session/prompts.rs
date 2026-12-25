@@ -91,6 +91,7 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         }
         _ => return Vec::new(),
     };
+    let mut include = None;
     let refusal = match prompt_mut(state, key) {
         None => Some(AnswerRefusal::NoSuchPrompt),
         Some(prompt) if prompt.kind != kind => Some(AnswerRefusal::WrongKind),
@@ -100,6 +101,7 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         }
         Some(prompt) => {
             prompt.state = PromptState::Answering(value.clone());
+            include = named_jobs(&prompt.jobs, value);
             None
         }
     };
@@ -112,11 +114,7 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         Effect::RespondApproval {
             key: key.clone(),
             choice: value.clone(),
-            include: state
-                .prompt_jobs
-                .get(key)
-                .filter(|_| value != "deny")
-                .cloned(),
+            include,
         }
     } else {
         Effect::RespondClarify {
@@ -248,11 +246,8 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
             note_left_open(state, &key);
         }
     } else if !state.prompts.contains_key(&key) {
-        let jobs = serde_json::from_value::<Option<Vec<ApprovalJob>>>(payload["jobs"].clone())
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        insert_with_jobs(
+        let (description, jobs) = with_jobs(string(payload, "description"), &payload["jobs"]);
+        insert(
             state,
             PromptCell {
                 id: state.next_id(),
@@ -263,7 +258,7 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                     PromptKind::Clarify
                 },
                 command: string(payload, "command"),
-                description: string(payload, "description"),
+                description,
                 question: string(payload, "question"),
                 choices: bounded_choices(payload.get("choices")),
                 multi_select: payload["multi_select"].as_bool().unwrap_or(false),
@@ -272,44 +267,62 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                     .then(|| Value::Object(serde_json::Map::new())),
                 timeout_s: payload["timeout_s"].as_f64(),
                 state: PromptState::Open,
+                jobs,
                 sealed: false,
             },
-            &jobs,
         );
     }
 }
 
-/// Insert a schedule card that asks about several jobs at once. The card shows no boxes to tick,
-/// so allowing it keeps every job it lists, and it says so. Hermes refuses an allow that names no
-/// job. Jobs that do not all fit on the card are not named: nobody can allow what was not shown.
-pub(crate) fn insert_with_jobs(
-    state: &mut SessionState,
-    mut cell: PromptCell,
+/// The text and the job numbers of a schedule card that asks about several jobs at once. `jobs`
+/// is the list Hermes sent with the request; without one the description is unchanged.
+///
+/// Talaria offers no boxes to tick, so an allow keeps every job. The text says that first, with
+/// the number and the names, because a card that is short of room cuts from the end.
+#[must_use]
+pub fn with_jobs(description: Option<String>, jobs: &Value) -> (Option<String>, Vec<i64>) {
+    let jobs = serde_json::from_value::<Option<Vec<ApprovalJob>>>(jobs.clone())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    with_listed_jobs(description, &jobs)
+}
+
+pub(crate) fn with_listed_jobs(
+    description: Option<String>,
     jobs: &[ApprovalJob],
-) {
-    let key = cell.key.clone();
-    let mut named = Vec::new();
-    if !jobs.is_empty() && !state.prompts.contains_key(&key) {
-        let listed = cell.description.take().unwrap_or_default();
-        let all = format!(
-            "{listed}\nAllowing keeps all {} jobs. To keep only some, deny and tell Hermes which.",
-            jobs.len()
-        );
-        if all.len() <= MAX_PROMPT_TEXT {
-            named = jobs.iter().map(|job| job.index).collect();
-            cell.description = Some(all);
-        } else {
-            cell.description = Some(format!(
-                "These {} jobs do not fit on this card, so only a denial works here. Ask Hermes to \
-                 propose fewer at a time.\n{listed}",
-                jobs.len()
-            ));
-        }
+) -> (Option<String>, Vec<i64>) {
+    if jobs.is_empty() {
+        return (description, Vec::new());
     }
-    insert(state, cell);
-    if !named.is_empty() && state.prompts.contains_key(&key) {
-        state.prompt_jobs.insert(key, named);
+    let names: Vec<String> = jobs
+        .iter()
+        .map(|job| format!("\"{}\"", short_name(&job.name)))
+        .collect();
+    let text = format!(
+        "All {} jobs or none: {}. To keep only some, deny and tell Hermes which.\n{}",
+        jobs.len(),
+        names.join(", "),
+        description.unwrap_or_default()
+    );
+    (Some(text), jobs.iter().map(|job| job.index).collect())
+}
+
+/// The jobs an answer to a schedule card has to name: all of them, and none for a denial.
+#[must_use]
+pub fn named_jobs(jobs: &[i64], choice: &str) -> Option<Vec<i64>> {
+    (choice != "deny" && !jobs.is_empty()).then(|| jobs.to_vec())
+}
+
+/// A job's name on one line, at most 32 characters of it.
+fn short_name(name: &str) -> String {
+    let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 32 {
+        return line;
     }
+    let mut cut: String = line.chars().take(31).collect();
+    cut.push('…');
+    cut
 }
 
 pub(crate) fn insert(state: &mut SessionState, mut cell: PromptCell) {
@@ -340,7 +353,6 @@ const PROMPT_TEXT_SUFFIX: &str = "… (truncated)";
 
 fn note_left_open(state: &mut SessionState, key: &PromptKey) {
     state.open_prompt_count = state.open_prompt_count.saturating_sub(1);
-    state.prompt_jobs.remove(key);
     state.settled_order.push_back(key.clone());
     prune_settled(state);
 }

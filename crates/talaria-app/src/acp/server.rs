@@ -19,6 +19,7 @@ use hermes_client::{Client, Inbound, InboundEvent, Responder};
 use hermes_contract::schemas::ClarifyRequestParams;
 use hermes_contract::server_requests::ServerRequest as ContractRequest;
 use serde_json::{Map, Value, json};
+use talaria_core::session::prompts::{named_jobs, with_jobs};
 use talaria_core::session::{PromptCell, PromptKind};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -478,6 +479,8 @@ struct PendingPermission {
     prompt_id: String,
     execution_generation: i64,
     valid_choices: Vec<String>,
+    /// The jobs of a schedule card that asks about several. An allow has to name them.
+    jobs: Vec<i64>,
     deadline: Instant,
     settled: Arc<AtomicBool>,
     cancel_timer: Option<oneshot::Sender<()>>,
@@ -1029,6 +1032,7 @@ impl Bridge {
                         perm.execution_generation,
                         &perm.prompt_id,
                         "deny",
+                        None,
                     )
                     .await;
                 });
@@ -1803,6 +1807,7 @@ impl Bridge {
                         pending.execution_generation,
                         &pending.prompt_id,
                         &choice,
+                        named_jobs(&pending.jobs, &choice),
                     )
                     .await;
                     JobReply::Ignored
@@ -1891,6 +1896,7 @@ impl Bridge {
                         perm.execution_generation,
                         &perm.prompt_id,
                         "deny",
+                        None,
                     )
                     .await;
                     JobReply::Ignored
@@ -2123,7 +2129,7 @@ impl Bridge {
             }
             match prompt.kind {
                 PromptKind::Approval => {
-                    self.handle_approval_event(session_id, &Value::Null, &payload, true)
+                    self.ask_permission(session_id, &Value::Null, &payload, prompt.jobs, true)
                         .await?;
                 }
                 PromptKind::Clarify if self.caps.form_elicitation => {
@@ -2165,7 +2171,7 @@ impl Bridge {
                         let payload = &event.raw["payload"];
                         match event_kind(event) {
                             "approval.request" => {
-                                self.handle_approval_event(&session_id, &event.raw, payload, false)
+                                self.handle_approval_event(&session_id, &event.raw, payload)
                                     .await?;
                                 continue;
                             }
@@ -3212,8 +3218,7 @@ impl Bridge {
                 self.send_update(session_id, update).await?;
             }
             "approval.request" => {
-                self.handle_approval_event(session_id, raw, payload, false)
-                    .await?;
+                self.handle_approval_event(session_id, raw, payload).await?;
             }
             "clarify.request" => {
                 self.handle_clarify_event(session_id, raw, payload, false)
@@ -3313,11 +3318,33 @@ impl Bridge {
         Ok(())
     }
 
+    /// Ask the editor about an approval as Hermes sent it.
     async fn handle_approval_event(
         &mut self,
         session_id: &str,
         raw: &Value,
         payload: &Value,
+    ) -> std::io::Result<()> {
+        let description = payload["description"].as_str().map(str::to_owned);
+        let (description, jobs) = with_jobs(description, &payload["jobs"]);
+        if jobs.is_empty() {
+            return self
+                .ask_permission(session_id, raw, payload, jobs, false)
+                .await;
+        }
+        let mut payload = payload.clone();
+        payload["description"] = json!(description);
+        self.ask_permission(session_id, raw, &payload, jobs, false)
+            .await
+    }
+
+    /// `jobs` are those the description already names.
+    async fn ask_permission(
+        &mut self,
+        session_id: &str,
+        raw: &Value,
+        payload: &Value,
+        jobs: Vec<i64>,
         waiting_before: bool,
     ) -> std::io::Result<()> {
         let Some(prompt_id) = payload
@@ -3405,6 +3432,7 @@ impl Bridge {
             prompt_id,
             execution_generation,
             valid_choices,
+            jobs,
             deadline,
             settled,
             cancel_timer: Some(cancel_tx),
@@ -3891,6 +3919,7 @@ fn spawn_permission_deadline_watcher(
                         execution_generation,
                         &prompt_id,
                         "deny",
+                        None,
                     )
                     .await;
                 }
@@ -3952,16 +3981,22 @@ async fn send_approval_decision(
     execution_generation: i64,
     prompt_id: &str,
     choice: &str,
+    include: Option<Vec<i64>>,
 ) -> Result<Value, CallError> {
+    let mut params = json!({
+        "session_id": session_id,
+        "execution_generation": execution_generation,
+        "prompt_id": prompt_id,
+        "choice": choice,
+    });
+    // An older Hermes refuses the key, and only a card with several jobs needs it.
+    if let Some(include) = include {
+        params["include"] = json!(include);
+    }
     client
         .call_raw(
             "approval.respond",
-            json!({
-                "session_id": session_id,
-                "execution_generation": execution_generation,
-                "prompt_id": prompt_id,
-                "choice": choice,
-            }),
+            params,
             CallOptions {
                 timeout: Some(Duration::from_secs(300)),
             },

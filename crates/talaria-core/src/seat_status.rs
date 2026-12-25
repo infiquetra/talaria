@@ -227,6 +227,7 @@ pub struct SeatFocus {
 /// 2. Live masked authentication request (`sudo`, `secret`, `vault.code`, `vault.unlock_prompt`)
 /// 3. Open session prompt (`approval`, `clarify`, or answerable recovered server request)
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // One is alive at a time.
 pub enum SeatActiveCard {
     /// Outstanding `connection.request` operation.
     Connection(ConnectionCard),
@@ -706,6 +707,7 @@ mod tests {
             edit: Some(json!({"value": secret})),
             timeout_s: None,
             state: PromptState::Answering(secret.into()),
+            jobs: Vec::new(),
             sealed: false,
         };
         let record = SeatSidecarRecord::build(
@@ -764,6 +766,7 @@ mod tests {
             edit: None,
             timeout_s: None,
             state: PromptState::Open,
+            jobs: Vec::new(),
             sealed: false,
         };
         let record = SeatSidecarRecord::build(

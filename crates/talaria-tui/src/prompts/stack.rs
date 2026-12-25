@@ -2151,8 +2151,20 @@ impl PromptSection<'_> {
                 };
                 let mut block = Vec::new();
                 match *wire {
+                    // The smallest card has no room for the text, so the choices name the number.
+                    "once" if !cell.jobs.is_empty() => block.push(
+                        Line::from(format!("{prefix}Allow once, all {} jobs", cell.jobs.len()))
+                            .style(style),
+                    ),
                     "once" => block.push(Line::from(format!("{prefix}Allow once")).style(style)),
                     "deny" => block.push(Line::from(format!("{prefix}Deny")).style(style)),
+                    "session" if !cell.jobs.is_empty() => block.push(
+                        Line::from(format!(
+                            "{prefix}Allow this session, all {} jobs",
+                            cell.jobs.len()
+                        ))
+                        .style(style),
+                    ),
                     "session" => block.push(
                         Line::from(approval::format_compact_session_line(
                             cell.description.as_deref(),
@@ -2328,32 +2340,33 @@ impl PromptSection<'_> {
                 edit_rows = single.rows;
             }
         }
-        if remaining > 0
-            && let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty())
-        {
+        // The command of a card with several jobs names only the first of them, so its text, which
+        // starts with the number, gets the room first.
+        let several = !cell.jobs.is_empty();
+        for describe in [several, !several] {
+            let (text, rows) = if describe {
+                (cell.description.as_deref(), &mut desc_rows)
+            } else {
+                (cell.command.as_deref(), &mut command_rows)
+            };
+            let Some(text) = text.filter(|text| remaining > 0 && !text.is_empty()) else {
+                continue;
+            };
             let mut single = CardLines {
                 rows: Vec::new(),
                 width,
                 views: &self.views,
             };
-            single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
-                append_approval_command(rows, command, width);
-            });
+            if describe {
+                single.capped(t::DIALOG_TEXT, text);
+            } else {
+                single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
+                    append_approval_command(rows, text, width);
+                });
+            }
             single.rows.truncate(remaining);
             remaining -= single.rows.len();
-            command_rows = single.rows;
-        }
-        if remaining > 0
-            && let Some(description) = cell.description.as_deref().filter(|s| !s.is_empty())
-        {
-            let mut single = CardLines {
-                rows: Vec::new(),
-                width,
-                views: &self.views,
-            };
-            single.capped(t::DIALOG_TEXT, description);
-            single.rows.truncate(remaining);
-            desc_rows = single.rows;
+            *rows = single.rows;
         }
 
         let mut out = Vec::with_capacity(budget);
@@ -2367,6 +2380,11 @@ impl PromptSection<'_> {
         }
         out.extend(input_rows);
         out.truncate(budget);
+        // Nobody may allow several jobs without seeing how many they are.
+        let count = format!("ll {} jobs", cell.jobs.len());
+        if several && !out.iter().any(|line| line.to_string().contains(&count)) {
+            stack.approval_confirm_blocked.set(true);
+        }
         Some(out)
     }
 }

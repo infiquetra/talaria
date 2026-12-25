@@ -351,6 +351,7 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
             edit: None,
             timeout_s: None,
             state: PromptState::Open,
+            jobs: Vec::new(),
             sealed: false,
         };
         let mut stack = talaria_tui::prompts::PromptStack::new();

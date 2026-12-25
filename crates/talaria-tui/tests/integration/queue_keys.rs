@@ -186,6 +186,7 @@ fn approval_card_blocks_selection() {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
     let now = Instant::now();

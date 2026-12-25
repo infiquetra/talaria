@@ -38,6 +38,7 @@ fn approval(command: &str, description: &str) -> PromptCell {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     }
 }
@@ -55,6 +56,7 @@ fn clarify(question: &str, choices: &[&str]) -> PromptCell {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     }
 }
