@@ -1,0 +1,24 @@
+┌ Swarm run · approvals-twice ─────────────────────────────────────────────────┐
+│✓ Finished · 4m40s  3/3 done                                       344.8k/2.0M│
+│ Swarm  Map [Team] Board                               Round ◂ 0 1 2 3 [End] ▸│
+│All three pieces are in and agree; I verified the cited lines myself. No riva…│
+│┌ Team ──────────────────────────────────────────────────────────────────────┐│
+││  Member       State   Piece                                         Tokens ││
+││> Coordinator  ✓ done  Gave the answer                               121.0k ││
+││  4 turns · gpt-6-sol on openai-codex · high                          $0.54 ││
+││                                                                            ││
+││  @tracer      ✓ done  Trace deferred-vs-direct approvals race        52.8k ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · medium    no price ││
+││                                                                            ││
+││  @skeptic     ✓ done  Check Schedule again/finish and rival bypa…    82.5k ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · medium    no price ││
+││                                                                            ││
+││  @chronicler  ✓ done  Confirm FetchApprovals sources and timing …    88.5k ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · medium    no price ││
+││                                                                            ││
+││                                                                            ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│                                                                              │
+│↑↓ Move · Enter Open · [ Back a round · o Session                             │
+│v Result · Tab Board · Esc Close                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

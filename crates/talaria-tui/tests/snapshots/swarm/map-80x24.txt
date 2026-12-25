@@ -1,6 +1,6 @@
 ┌ Swarm run · shutdown-hang ───────────────────────────────────────────────────┐
 │◐ Round 4 · 11m48s  3/5 done · 2 working                           380.0k/2.0M│
-│ Swarm [Map] Agents                                      Round ◂ 0 1 2 3 [4] ▸│
+│ Swarm [Map] Team  Board                                 Round ◂ 0 1 2 3 [4] ▸│
 │The pool is ruled out. The trace decides what comes next.                     │
 │┌ Branch map ───────────────────────────────────┐ ┌ Inspector ───────────────┐│
 ││   Round 1                 Round 3             │ │ Trace what the queue is  ││
@@ -14,11 +14,11 @@
 ││                                               │ │ Provider  ollama-cloud   ││
 ││ ┌─ Check the conn… ┐                          │ │ Effort    medium         ││
 ││ ┤ ✓ done           │                          │ │ Spend     not reported   ││
-││ └─ @plover ────────┘                          │ │                          ││
-││                                               │ │ … Enter shows all        ││
-││↓ more branches  ·  ← earlier                  │ │                          ││
+││ └─ @plover ────────┘                          │ │ Pieces    2 of 2         ││
+││                                               │ │           141.0k in all  ││
+││↓ more branches  ·  ← earlier                  │ │ … Enter shows all        ││
 │└───────────────────────────────────────────────┘ └──────────────────────────┘│
 │                                                                              │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
-│p Pause · X Stop · i Hide inspector · Tab Agents · Esc Close                  │
+│p Pause · X Stop · i Hide inspector · Tab Team · Esc Close                    │
 └──────────────────────────────────────────────────────────────────────────────┘

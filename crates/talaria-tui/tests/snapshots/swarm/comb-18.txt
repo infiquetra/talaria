@@ -2,7 +2,7 @@
 │ crowd                           │ Pieces  6/18 done                       │ Tokens  7.0k of 2.0M                     │
 │ ◐ Round 1                       │ ━━━━━━━━━───────────────────            │ ──────────────────────────────────────   │
 │ Elapsed 21m00s                  │ 1 needs you · 11 working                │ $0.00 of $5.00 · 6 unpriced              │
-│[Swarm] Map  Agents                                                                                Round ◂ Start [1] ▸│
+│[Swarm] Map  Team  Board                                                                           Round ◂ Start [1] ▸│
 │Coordinator  Everyone takes one part.                                                                                 │
 │┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
 ││                                                                            │ │ Check part 1 of the parser          ││

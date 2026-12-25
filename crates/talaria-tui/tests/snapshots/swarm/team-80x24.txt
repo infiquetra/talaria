@@ -1,0 +1,24 @@
+┌ Swarm run · shutdown-hang ───────────────────────────────────────────────────┐
+│◐ Round 8 · 55m00s  7/10 done · 1 needs you · 2 working · 1 more   892.0k/2.0M│
+│ Swarm  Map [Team] Board                         Round ◂ 0 1 2 3 4 5 6 7 [8] ▸│
+│The fast test holds in 38 of 38 runs, which is enough. Three pieces are still…│
+│┌ Team ──────────────────────────────────────────────────────────────────────┐│
+││  Member       State        Piece                                    Tokens ││
+││  @heron       ✓ done       Trace what the queue is waiting for      275.0k ││
+││  2 pieces, 2 turns · minimax-m3.1-flash on ollama-cloud · medium  no price ││
+││  @plover      ◐ working    Force the lost wake-up on purpose        118.0k ││
+││  2 pieces, 2 turns · minimax-m3.1-flash on ollama-cloud · medium  no price ││
+││  @kestrel     ✓ done       Look for the same mistake elsewhere      172.0k ││
+││  3 pieces, 3 turns · minimax-m3.1-flash on ollama-cloud · medium  no price ││
+││    round 1    ✓ done       Read what changed before the hangs be…    63.0k ││
+││>   round 6    ✓ done       Look for the same mistake elsewhere      109.0k ││
+││    round 7    ◐ working    Check the log writer                          – ││
+││  @curlew      ◒ cut short  Write a test that fails fast             189.0k ││
+││  2 pieces, 2 turns · minimax-m3.1-flash on ollama-cloud · medium  no price ││
+││  @dunlin      ● needs you  Check the retry timer                         – ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · medium             ││
+│└────────────────────────────────────────────────────────────────── 2–6 of 6 ┘│
+│● @dunlin needs you on “Check the retry timer” · a goes there                 │
+│↑↓ Move · Enter Open · [ Back a round · o Session                             │
+│p Pause · X Stop · Space Fold · Tab Board · Esc Back                          │
+└──────────────────────────────────────────────────────────────────────────────┘

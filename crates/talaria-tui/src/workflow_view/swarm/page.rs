@@ -34,7 +34,7 @@ pub(super) fn next(facts: &Facts<'_>, forward: bool) -> Focus {
     let mut order = pages(facts.board);
     let at = order
         .iter()
-        .position(|focus| *focus == facts.state.swarm.focus)
+        .position(|focus| focus == facts.focus())
         .unwrap_or(0);
     let step = if forward { 1 } else { order.len() - 1 };
     let next = (at + step) % order.len();
@@ -51,7 +51,7 @@ fn columns<'a>(body: Rect, facts: &Facts<'_>, paint: Paint<'a>) -> Vec<Text<'a>>
     } else {
         (body.width, body.width)
     };
-    let focus = &facts.state.swarm.focus;
+    let focus = facts.focus();
     let piece = match focus {
         Focus::Piece(id) => facts.board.piece(id),
         _ => None,
@@ -107,7 +107,7 @@ fn columns<'a>(body: Rect, facts: &Facts<'_>, paint: Paint<'a>) -> Vec<Text<'a>>
 
 /// How the card stands and which one it is. This stays when the page scrolls.
 fn head(inner: Rect, facts: &Facts<'_>, paint: Paint<'_>) -> Vec<Line<'static>> {
-    let focus = &facts.state.swarm.focus;
+    let focus = facts.focus();
     let row = facts.row(focus);
     let mut state = Span::styled(row.line(), paint.tone(row.tone));
     let Focus::Piece(id) = focus else {
@@ -167,7 +167,7 @@ pub(super) fn draw(
     if area.width < 5 || area.height < 3 {
         return false;
     }
-    let focus = &facts.state.swarm.focus;
+    let focus = facts.focus();
     let title = super::clean(facts.title(focus), area.width - 4);
     let title = Line::styled(format!(" {title} "), paint.heading());
     let inner = inside(area);
@@ -223,22 +223,8 @@ pub(super) fn draw(
 }
 
 fn questions(facts: &Facts<'_>, text: &mut Text<'_>) {
-    let Some(round) = facts.board.rounds.last() else {
-        return;
-    };
-    if round.questions.is_empty() {
-        return;
-    }
-    text.section("Questions");
-    for question in &round.questions {
-        let (mark, style) = if question.open {
-            ('?', text.paint.theme.normal)
-        } else {
-            ('✓', text.paint.theme.muted)
-        };
-        // The plans call it by its id.
-        let lead = format!("{mark} {}  ", question.id);
-        text.hang(&lead, &question.text, style);
+    if let Some(round) = facts.board.rounds.last() {
+        sections::questions(&round.questions, text);
     }
 }
 
@@ -286,7 +272,7 @@ fn earlier_rounds(facts: &Facts<'_>, text: &mut Text<'_>) {
 
 /// What a card runs on and what it used.
 fn route(facts: &Facts<'_>, text: &mut Text<'_>) {
-    let focus = &facts.state.swarm.focus;
+    let focus = facts.focus();
     text.section("Model and effort");
     let Some(agent) = facts.agent(focus) else {
         text.quiet(if facts.is_idle() {
@@ -314,11 +300,7 @@ fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     text.section("Result");
     match &piece.report {
         Some(report) => {
-            let style = match report.outcome {
-                PieceOutcome::Failed => text.paint.theme.warning,
-                _ => text.paint.theme.normal,
-            };
-            text.say(&report.summary, style);
+            sections::gave(report.outcome, &report.summary, text);
         }
         None => text.quiet(not_written(facts)),
     }
@@ -329,16 +311,7 @@ fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     let Some(report) = &piece.report else {
         return;
     };
-    if !report.not_done.is_empty() {
-        text.section("Not done");
-        for item in &report.not_done {
-            text.hang("· ", item, text.paint.theme.warning);
-        }
-    }
-    if let Some(branch) = &report.saved_branch {
-        text.section("Saved branch");
-        text.plain(branch);
-    }
+    sections::left_over(&report.not_done, report.saved_branch.as_deref(), text);
 }
 
 fn not_written(facts: &Facts<'_>) -> &'static str {

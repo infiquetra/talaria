@@ -19,6 +19,8 @@ mod stopwatch;
 mod support;
 #[path = "integration/swarm_comb.rs"]
 mod swarm_comb;
+#[path = "integration/swarm_lists.rs"]
+mod swarm_lists;
 #[path = "integration/swarm_long_texts.rs"]
 mod swarm_long_texts;
 #[path = "../../talaria-workflow/tests/support/swarm_story.rs"]

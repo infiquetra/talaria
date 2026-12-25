@@ -37,6 +37,31 @@ pub fn runs_dir(explicit: Option<&Path>) -> PathBuf {
         })
         .unwrap_or_else(|| configuration_dir().join("runs"))
 }
+/// ` --runs-dir <path>` for a command, when `runs_dir` is not the default runs folder, else nothing.
+pub fn runs_dir_flag(runs_dir: Option<&Path>) -> String {
+    let Some(used) = runs_dir.and_then(|dir| std::path::absolute(dir).ok()) else {
+        return String::new();
+    };
+    // The run's folder is reported in its resolved form, so compare resolved forms.
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let default = std::path::absolute(self::runs_dir(None));
+    if default.is_ok_and(|default| resolved(&default) == resolved(&used)) {
+        return String::new();
+    }
+    let text = used.to_string_lossy().replace('\n', "\\n");
+    let text = talaria_core::text::sanitize_with_options(
+        &text.replace('\r', "\\r"),
+        talaria_core::text::SanitizeOptions::CLI,
+        talaria_core::text::Replacement::Char('?'),
+    )
+    .into_owned();
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@%".contains(c);
+    if text.chars().all(is_plain) {
+        format!(" --runs-dir {text}")
+    } else {
+        format!(" --runs-dir '{}'", text.replace('\'', "'\\''"))
+    }
+}
 pub fn workflows_dir(explicit: Option<&Path>) -> PathBuf {
     explicit
         .filter(|p| !p.as_os_str().to_string_lossy().trim().is_empty())
