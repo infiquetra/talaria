@@ -599,9 +599,9 @@ impl<'a> State<'a> {
         // Every recorded turn was handed out again, and what comes now is new. This is before the
         // budget, which can start work at once.
         if self.is_past_the_record() && !std::mem::replace(&mut self.resumed, true) {
-            let is_recorded = self.swarms as usize == self.config.swarm_replay.opened.len();
+            // A swarm that this execution opened knows of no route yet.
             let rules = self.swarm.as_ref().map(|open| &open.rules);
-            if is_recorded && rules.is_some_and(Swarm::waits_for_a_person) {
+            if rules.is_some_and(Swarm::waits_for_a_person) {
                 self.resume_routes();
             }
         }
@@ -702,6 +702,9 @@ impl<'a> State<'a> {
             AgentOutcome::NotStarted { reason } => (NOT_STARTED, not_started(label, reason)),
             _ => {
                 open.rules.read_budget(left);
+                // Whoever resumed the run may have put this right as well, before anybody told the
+                // swarm.
+                self.resumed &= end.as_ref().is_none_or(|end| !end.earlier);
                 open.rules.read_end(end.map(|end| *end));
                 let mut actions = open.rules.update(session, outcome);
                 actions.extend(self.told());

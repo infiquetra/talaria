@@ -34,8 +34,7 @@ pub struct SwarmTurn {
     /// The piece a worker works on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<String>,
-    /// Its role has other routes for this work. So a turn that cannot start on this one is given
-    /// back.
+    /// Its role lists other routes too, so a turn that cannot start on this one can be given back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spare: Option<Spare>,
 }
@@ -43,7 +42,7 @@ pub struct SwarmTurn {
 impl SwarmTurn {
     /// Whether the turn is given back when its route is limited, and does not wait there.
     pub(crate) fn can_move(&self) -> bool {
-        self.spare == Some(Spare::Open)
+        self.spare == Some(Spare::Moves)
     }
 }
 

@@ -531,6 +531,10 @@ impl RunJournal {
         let history = index.calls.get(&key)?.clone();
         Some((key, history))
     }
+    /// The charter of the swarm with this number.
+    pub(crate) fn swarm_charter(&self, number: u32) -> Option<crate::swarm::charter::Charter> {
+        self.index.lock().ok()?.swarms.charter(number).cloned()
+    }
     pub(crate) fn execution(&self) -> u32 {
         self.index.lock().map(|i| i.execution).unwrap_or_default()
     }

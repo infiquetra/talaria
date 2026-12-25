@@ -42,6 +42,9 @@ const RESERVED: &[&str] = &[
 ];
 /// Coordinator turns in a row that failed or could not be used before the swarm is stuck.
 const MISSES: u32 = 3;
+/// Tries of one piece or one round. Nothing should come near it, but a clock that jumps and a queue
+/// that disagrees with it must not go on for ever.
+const MOST_TRIES: usize = 24;
 const QUESTIONS: usize = 100;
 const NAME_LIMIT: usize = 40;
 pub(super) const LINE_LIMIT: usize = 300;
@@ -432,7 +435,8 @@ impl Swarm {
         else {
             return false;
         };
-        if !self.closures.failed(on, end) || self.ending.is_some() {
+        let has_room = self.tries(seat).len() < MOST_TRIES;
+        if !self.closures.failed(on, end) || self.ending.is_some() || !has_room {
             return false;
         }
         // One that only had to wait has not failed there.

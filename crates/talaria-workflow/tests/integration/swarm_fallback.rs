@@ -1,17 +1,22 @@
 #![cfg(feature = "fake-gateway")]
 //! A provider that stops, and the swarm goes on with the next model its charter allows: which one,
 //! when it goes back, what the next try is told, and that a killed run chooses the same again.
-use super::swarm_journal::*;
+use super::{swarm_budget::Meter, swarm_journal::*};
 use crate::support::harness::*;
 use futures_util::future::BoxFuture;
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use talaria_workflow::{
     engine::{AgentOutcome, AgentRequest, BudgetSnapshot, EngineEvent},
     journal::{
         AdmissionGate, GateDecision, GateReason, Record, ResolvedLaunch, SettledTurn,
         fake_gateway::{FakeGateway, FakeOutcome, ScriptRule},
+    },
+    schedule::{Scheduler, SchedulerConfig},
+    staffing::{
+        FixtureRosterSource, PriceBook, RosterCache, RunBudget, StaffingTable, SystemClock,
+        format_timestamp,
     },
     swarm::{
         SwarmOutcome,
@@ -405,7 +410,7 @@ fn a_piece_waits_for_a_limited_model_that_it_has_not_tried() {
         play.on()
     );
     let turn = play.running("@q q (try 2)").swarm.as_ref().unwrap();
-    assert_eq!(turn.spare, Some(Spare::Closed));
+    assert_eq!(turn.spare, Some(Spare::Waits));
 }
 
 #[test]
@@ -468,12 +473,13 @@ proptest! {
                 prop_assert!(false, "it does not end");
                 break;
             };
-            now += wait;
+            // Now and then the clock is put right.
+            now = if new == 3 { wait } else { now + wait };
             let turn = play.running[pick as usize % play.running.len()].clone();
             let place = turn.swarm.clone().unwrap();
             let (outcome, end) = match CODES.get(code) {
                 Some(code) => {
-                    let given_back = flag && place.spare == Some(Spare::Open) && matches!(*code, "rate_limit" | "billing");
+                    let given_back = flag && place.spare == Some(Spare::Moves) && matches!(*code, "rate_limit" | "billing");
                     let end = TurnEnd { until_ms: (new % 2 == 0).then_some(now + wait), given_back, unpaid: flag, ..stopped(now, code) };
                     (AgentOutcome::Failed { reason: "x".into() }, end)
                 }
@@ -537,21 +543,22 @@ fn work_that_was_only_given_back_waits_for_the_first_model_that_opens() {
         until_ms: until,
         ..stopped(1, failure)
     };
-    assert_eq!(spare(&play), Some(Spare::Open));
+    assert_eq!(spare(&play), Some(Spare::Moves));
     play.fails("coordinator #1", given_back("rate_limit", Some(3 * HOUR)));
-    assert_eq!(spare(&play), Some(Spare::Open));
+    assert_eq!(spare(&play), Some(Spare::Moves));
     play.fails(
         "coordinator #1 (try 2)",
         given_back("rate_limit", Some(2 * HOUR)),
     );
-    // The last one open waits where it is.
     assert_eq!(play.on(), [("coordinator #1 (try 3)", "three")]);
-    assert_eq!(spare(&play), Some(Spare::Closed));
+    assert_eq!(spare(&play), Some(Spare::Moves));
     play.fails(
         "coordinator #1 (try 3)",
         given_back("rate_limit", Some(4 * HOUR)),
     );
+    // Now it is known which one opens first, and there it waits.
     assert_eq!(play.on(), [("coordinator #1 (try 4)", "two")]);
+    assert_eq!(spare(&play), Some(Spare::Waits));
     let brief = &play.running[0].prompt;
     assert!(!brief.contains("## What was begun before"), "{brief}");
 }
@@ -695,6 +702,23 @@ async fn a_resume_tries_again_what_a_person_may_have_put_right() {
     assert_eq!(on("@q q"), ["one"], "{models:?}");
 }
 
+/// The clock was ahead for one turn. A limit that ends before that time is a limit all the same.
+#[test]
+fn a_clock_that_was_wrong_for_a_while_closes_no_model_for_good() {
+    let mut play = Play::new(json!({"at_once": 1}));
+    play.plans("coordinator #1", &["p", "q"], 10 * HOUR);
+    let limited = TurnEnd {
+        until_ms: Some(2 * HOUR),
+        ..stopped(HOUR, "rate_limit")
+    };
+    play.fails("@p p", limited);
+    assert_eq!(play.on(), [("@p p (try 2)", "two")]);
+    play.reports("@p p (try 2)", HOUR + 1);
+    assert_eq!(play.on(), [("coordinator #2", "two")]);
+    play.says("coordinator #2", json!({"plan": "wait"}), 3 * HOUR);
+    assert_eq!(play.on(), [("@q q", "one")]);
+}
+
 /// Refuses to start anything on `one`, as a scheduler does whose provider is limited.
 #[derive(Clone)]
 struct Limited;
@@ -709,7 +733,7 @@ impl AdmissionGate for Limited {
             && request
                 .swarm
                 .as_ref()
-                .is_some_and(|turn| turn.spare == Some(Spare::Open))
+                .is_some_and(|turn| turn.spare == Some(Spare::Moves))
         {
             let until_ms = Some(4_000_000_000_000);
             return Box::pin(async move {
@@ -861,7 +885,7 @@ async fn a_model_that_cannot_be_used_does_not_keep_a_run_from_one_that_opens_aga
 
 /// Lets a turn start once and gives its restart back.
 #[derive(Clone, Default)]
-struct OnlyOnce(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+struct OnlyOnce(Arc<std::sync::atomic::AtomicUsize>);
 impl AdmissionGate for OnlyOnce {
     fn acquire(
         &self,
@@ -917,4 +941,294 @@ async fn a_paid_attempt_whose_restart_is_given_back_was_a_turn() {
     assert_eq!(ends.len(), 1);
     assert!(!ends[0].unpaid);
     assert!(ends[0].branch.is_some());
+}
+
+/// The sign-in failed, and then the budget ran low while a piece was still at work. Whoever puts
+/// both right and resumes the run wants the first model back, so the turn that the new budget
+/// starts at once is on that one already. A run that is killed after that does the same again.
+#[tokio::test(start_paused = true)]
+async fn a_new_budget_starts_work_on_a_model_that_the_resume_opened() {
+    let script = script();
+    let mut signed_out = rule("@p p", "no sign-in", 0, None);
+    signed_out.outcome = FakeOutcome::Failed;
+    signed_out.meta = json!({"failure_reason": "auth"});
+    let pieces = [piece("p", "@p", &[]), piece("q", "@q", &[])];
+    let rules = vec![
+        rule("coordinator #1", &plan(&pieces), 0, None),
+        signed_out,
+        rule("@p p (try 2)", &found("There."), 0, Some("slow")),
+        rule("@q q", &found("Also."), 0, Some("quick")),
+        rule("coordinator #2", &plan(&[]), 0, None),
+        rule("coordinator #3", &done("It is there."), 0, None),
+    ];
+    let gateway = |harness: &Harness| harness.gateway.clone();
+    let killed = async || {
+        let harness = swarm_run(&script, rules.clone());
+        // Every start costs 100. After four of them only the final turn may start.
+        let purse = Meter::new(420);
+        let release = async {
+            Ends::of(&harness.log).until("@p p").await;
+            until_recorded(&harness.dir, || {
+                asked(&harness).contains_key("@p p (try 2)")
+            })
+            .await;
+            harness.gateway.release("quick");
+        };
+        let until = Until::Ended("@q q", 1);
+        let run = drive_until(&harness, &script, until, gateway(&harness), purse.clone());
+        assert!(beside(release, run).await.is_none());
+        (harness, purse.raised_to(5_000))
+    };
+    let resumed = async |harness: &Harness, purse: Meter| {
+        let release = async {
+            Ends::of(&harness.log).until("coordinator #2").await;
+            harness.gateway.release("slow");
+        };
+        beside(release, harness.run_with(&script, purse)).await
+    };
+    let (harness, purse) = killed().await;
+    let before = harness.records().len();
+    let ran = resumed(&harness, purse).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    let models = models(&harness);
+    let on = |label: &str| models.iter().find(|(l, _)| l == label).unwrap().1.clone();
+    assert_eq!(
+        (on("@p p (try 2)"), on("coordinator #2")),
+        ("two".into(), "one".into())
+    );
+    let wanted = posts(&harness);
+    for kill in 1..harness.records().len() - before {
+        let (harness, purse) = killed().await;
+        let release = async {
+            Ends::of(&harness.log).until("coordinator #2").await;
+            harness.gateway.release("slow");
+        };
+        let run = drive_with(&harness, &script, kill, gateway(&harness), purse.clone());
+        if beside(release, run).await.is_none() {
+            let ran = resumed(&harness, purse).await;
+            assert_eq!(result(ran.outcome)["status"], "done", "{kill}");
+        }
+        assert_eq!(posts(&harness), wanted, "{kill}");
+    }
+}
+
+fn seconds() -> f64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs_f64()
+}
+fn without_tokens() -> Value {
+    json!({"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+}
+
+/// Some providers report no usage. Their answers count, or the turns of the charter mean nothing.
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_tokens_is_a_turn() {
+    let script = script().replace("}}})", "}}, budget: {turns: 4, stall: 50}})");
+    assert!(script.contains("turns: 4"));
+    let mut rules = Vec::new();
+    for turn in 1..=9 {
+        let id = format!("p{turn}");
+        let next = plan(&[piece(&id, "@w", &[])]);
+        rules.push(rule(&format!("coordinator #{turn}"), &next, 0, None));
+        rules.push(rule(&format!("@w {id}"), &found("There."), 0, None));
+    }
+    for rule in &mut rules {
+        rule.usage = without_tokens();
+    }
+    let harness = swarm_run(&script, rules);
+    let ran = harness.run_with(&script, Purse).await;
+    assert_eq!(result(ran.outcome)["status"], "stuck");
+    assert_eq!(harness.gateway.stats().sessions, 4);
+}
+
+/// Killed after a failure was recorded and before the swarm heard of it. By the time of the resume
+/// the limit is over, or the person has signed in again.
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_is_heard_of_after_the_resume_does_not_keep_the_model_closed() {
+    for (failure, resets_in) in [("rate_limit", Some(0.3)), ("auth", None)] {
+        let script = script();
+        let mut stops = rule("@p p", "it stopped", 0, None);
+        stops.model = Some("one".into());
+        stops.outcome = FakeOutcome::Failed;
+        stops.usage = without_tokens();
+        let rules = [
+            rule("coordinator #1", &plan(&[piece("p", "@p", &[])]), 0, None),
+            rule("@p p (try 2)", &found("There."), 0, None),
+            rule("coordinator #2", &plan(&[piece("q", "@q", &[])]), 0, None),
+            rule("@q q", &found("Also."), 0, None),
+            rule("coordinator #3", &done("It is there."), 0, None),
+        ];
+        let mut met = 0;
+        for kill in 10..25 {
+            stops.meta = json!({"failure_reason": failure});
+            if let Some(after) = resets_in {
+                stops.meta["failure_resets_at"] = json!(seconds() + after);
+            }
+            let rules = rules.iter().chain([&stops]).cloned().collect();
+            let harness = swarm_run(&script, rules);
+            assert!(drive(&harness, &script, kill).await.is_none());
+            let records = harness.records();
+            let count = |is: fn(&Record) -> bool| records.iter().filter(|l| is(&l.record)).count();
+            let finished = count(|r| matches!(r, Record::CallFinished { .. }));
+            let heard = ended(&harness)
+                .iter()
+                .filter(|label| *label != "swarm")
+                .count();
+            if (finished, heard) != (2, 1) {
+                continue;
+            }
+            met += 1;
+            std::thread::sleep(Duration::from_millis(400));
+            harness.run_with(&script, Purse).await;
+            let models = models(&harness);
+            let on = |label: &str| models.iter().find(|(l, _)| l == label).unwrap().1.clone();
+            assert_eq!(
+                (on("@p p (try 2)"), on("@q q")),
+                ("two".into(), "one".into()),
+                "{failure}"
+            );
+        }
+        assert!(met > 0, "{failure}");
+    }
+}
+
+/// Everybody was signed out. That is for a person to put right, and nothing is lost until then.
+#[tokio::test(start_paused = true)]
+async fn a_swarm_without_a_usable_model_goes_on_when_that_is_put_right() {
+    let role = "{tools: ['file'], ladder: [['bad', 'worse']]}";
+    let script = source(&format!(
+        "return await swarm({{charter: {{goal: 'g', criteria: ['c']}}, roles: {{coordinator: {role}, worker: {role}}}}})"
+    ));
+    for repaired in ["bad", "worse"] {
+        let label = match repaired {
+            "bad" => "coordinator #1",
+            _ => "coordinator #1 (try 2)",
+        };
+        // Killed before the first turn. A line that was under way can still be written after that,
+        // and a turn whose start is recorded keeps its model.
+        let mut harness = loop {
+            let harness = swarm_run(&script, vec![rule(label, &over(), 0, None)]);
+            assert!(drive(&harness, &script, 3).await.is_none());
+            if asked(&harness).is_empty() {
+                break harness;
+            }
+        };
+        let broken = &mut harness.resolver.broken;
+        broken.extend(["bad".into(), "worse".into()]);
+        let ran = harness.run_with(&script, Purse).await;
+        let told = format!("{:?}", ran.outcome);
+        assert!(told.contains("AgentNotStartedError"), "{told}");
+        harness.resolver.broken.remove(repaired);
+        let ran = harness.run_with(&script, Purse).await;
+        assert_eq!(result(ran.outcome)["status"], "done", "{repaired}");
+    }
+}
+fn over() -> String {
+    json!({"plan": "Named.", "done": true, "answer": "It is there."}).to_string()
+}
+
+// With the real queue, which waits in real time.
+
+fn catalogue(limits: [Option<f64>; 2]) -> Value {
+    let provider = |slug: &str, model: &str, limit: Option<f64>| {
+        let mut provider =
+            json!({"slug": slug, "name": slug, "authenticated": true, "models": [model]});
+        if let Some(at) = limit {
+            let at = time::OffsetDateTime::from_unix_timestamp_nanos((at * 1e9) as i128).unwrap();
+            provider["limit"] = json!({"scope": "account", "resets_at": format_timestamp(at)});
+        }
+        provider
+    };
+    json!({"model": "one", "provider": "a",
+        "providers": [provider("a", "one", limits[0]), provider("b", "two", limits[1])]})
+}
+async fn queue(harness: &Harness, catalogue: Value, cooldown: u64) -> Scheduler {
+    std::fs::write(records_path(&harness.dir), "").unwrap();
+    let clock = Arc::new(SystemClock);
+    let source = Arc::new(FixtureRosterSource::with_clock(clock.clone()));
+    for _ in 0..200 {
+        source.push("fixture", Ok(catalogue.clone()));
+    }
+    let often = Duration::from_millis(200);
+    let rosters = RosterCache::new(source, clock.clone(), often);
+    let roster = rosters.load("fixture").await.unwrap();
+    let table = StaffingTable::parse("[limits]\nmax_in_flight = 4").unwrap();
+    let prices = PriceBook::from_snapshot(&roster.snapshot_with(&table, &table.budget));
+    let budget = RunBudget {
+        tokens: Some(1_000_000),
+        money_usd: None,
+    };
+    let mut config = SchedulerConfig::from_table(&table, budget, "fixture", prices);
+    config.cooldown = Duration::from_secs(cooldown);
+    config.roster_min_interval = often;
+    let journal = records_path(&harness.dir);
+    let (queue, _) = Scheduler::start(config, rosters, journal, clock)
+        .await
+        .unwrap();
+    queue
+}
+
+#[tokio::test]
+async fn a_turn_waits_for_the_model_that_opens_first() {
+    let script = script();
+    let rules = ["", " (try 2)", " (try 3)"];
+    let rules = rules.map(|try_| rule(&format!("coordinator #1{try_}"), &over(), 0, None));
+    let harness = swarm_run(&script, rules.to_vec());
+    let limits = [Some(seconds() + 1.5), Some(seconds() + 60.0)];
+    let queue = queue(&harness, catalogue(limits), 60).await;
+    let ran = tokio::time::timeout(Duration::from_secs(20), harness.run_with(&script, queue));
+    assert_eq!(result(ran.await.unwrap().outcome)["status"], "done");
+    assert_eq!(models(&harness).pop().unwrap().1, "one");
+}
+
+/// Only the queue knows that the second model is out of credit.
+#[tokio::test]
+async fn a_model_out_of_credit_does_not_end_a_run_while_another_opens_soon() {
+    let script = script().replace(
+        "return await",
+        "await agent('x', {label: 'alone', model: 'two', provider: 'b'}); return await",
+    );
+    let mut alone = rule("alone", "no credit", 0, None);
+    alone.outcome = FakeOutcome::Failed;
+    alone.meta = json!({"failure_reason": "billing"});
+    let mut rules = vec![alone];
+    for try_ in ["", " (try 2)", " (try 3)"] {
+        rules.push(rule(&format!("coordinator #1{try_}"), &over(), 0, None));
+    }
+    let harness = swarm_run(&script, rules);
+    let queue = queue(&harness, catalogue([Some(seconds() + 2.0), None]), 60).await;
+    let ran = harness.run_with(&script, queue).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    assert_eq!(models(&harness).pop().unwrap().1, "one");
+}
+
+/// Hermes says that the limit ends in a second, and the queue waits longer than that.
+#[tokio::test]
+async fn a_short_limit_closes_a_model_only_until_the_queue_opens_it() {
+    let script = script().replace("}}})", "}}, budget: {at_once: 1, stall: 50}})");
+    let mut rules = Vec::new();
+    for round in 1..=9 {
+        for try_ in ["", " (try 2)", " (try 3)"] {
+            let id = format!("p{round}");
+            let next = match round {
+                9 => done("It is there."),
+                _ => plan(&[piece(&id, "@w", &[])]),
+            };
+            let label = format!("coordinator #{round}{try_}");
+            rules.push(rule(&label, &next, 300, None));
+            rules.push(rule(&format!("@w {id}{try_}"), &found("There."), 300, None));
+        }
+    }
+    let mut limited = rule("@w p1", "the limit is reached", 0, None);
+    limited.model = Some("one".into());
+    limited.outcome = FakeOutcome::Failed;
+    limited.meta = json!({"failure_reason": "rate_limit", "failure_resets_at": seconds() + 1.2});
+    rules.insert(0, limited);
+    let harness = swarm_run(&script, rules);
+    let queue = queue(&harness, catalogue([None, None]), 2).await;
+    let ran = harness.run_with(&script, queue).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    let models = models(&harness);
+    assert!(models.iter().any(|(_, model)| model == "two"));
+    assert_eq!(models.last().unwrap().1, "one", "{models:?}");
 }

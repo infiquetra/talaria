@@ -17,7 +17,7 @@ pub(crate) const OPEN_AGAIN: &str = "open_again";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TurnEnd {
-    /// When it ended, in milliseconds since 1970.
+    /// When it ended, in milliseconds since 1970, by the clock that every end is recorded with.
     pub at_ms: i64,
     /// Hermes' code for the failure, or one of Talaria's for a turn that never started.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,6 +31,10 @@ pub struct TurnEnd {
     /// It only waited for its route and was taken back. So it has not failed there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub given_back: bool,
+    /// It ended in an earlier execution, and only now the swarm hears of it. This is not recorded:
+    /// what follows from it is.
+    #[serde(skip)]
+    pub earlier: bool,
     /// The branch of its folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -118,15 +122,14 @@ pub(super) struct Closures {
     now_ms: i64,
 }
 
-/// The state of the other routes that a turn could take.
+/// What a turn does whose role lists other routes too, when its own keeps it waiting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Spare {
-    /// One is open, so a turn does not wait for its own.
-    Open,
-    /// The role lists others, and none is open for it. So it waits for its own, unless that one
-    /// cannot be used at all.
-    Closed,
+    /// Its route should be open. If not, it is given back, so that the swarm hears of it.
+    Moves,
+    /// The swarm knows that every route is closed and that this one is the best to wait for.
+    Waits,
 }
 
 /// The route that a turn takes.
@@ -139,9 +142,9 @@ pub(super) struct Choice {
 }
 
 impl Closures {
-    /// A turn ended at this time. A clock can be set back, and then the later time counts.
+    /// A turn ended at this time. If the clock was wrong for a while, the next turn puts it right.
     pub fn now(&mut self, at_ms: i64) {
-        self.now_ms = self.now_ms.max(at_ms);
+        self.now_ms = at_ms;
     }
 
     /// A turn failed on this route. Whether another route could do better.
@@ -152,8 +155,13 @@ impl Closures {
         };
         if closes != Closes::Nothing {
             let known = self.closed.iter().find(|closed| closed.route == *route);
-            let known = known.and_then(|closed| closed.until_ms);
-            let until_ms = end.until_ms.or(known).filter(|until| *until > self.now_ms);
+            let known = known.filter(|closed| self.is_closed(closed));
+            let until_ms = match (known.map(|closed| closed.until_ms), end.until_ms) {
+                (Some(known), None) => known,
+                // The queue only knows how long it waits. What Hermes said counts for longer.
+                (Some(known), Some(until)) if end.given_back => known.map(|k| k.max(until)),
+                (_, until) => until,
+            };
             self.closed.retain(|closed| closed.route != *route);
             self.closed.push(Closed {
                 route: route.clone(),
@@ -179,8 +187,13 @@ impl Closures {
             ) => provider == its && (closed.provider || model == other),
             (one, other) => one == other,
         };
-        let is_closed = |closed: &&Closed| closed.until_ms.is_none_or(|until| until > self.now_ms);
-        self.closed.iter().filter(is_closed).find(covers)
+        let mut closed = self.closed.iter().filter(|closed| self.is_closed(closed));
+        closed.find(covers)
+    }
+
+    /// A limit that ended in the past keeps nobody.
+    fn is_closed(&self, closed: &Closed) -> bool {
+        closed.until_ms.is_none_or(|until| until > self.now_ms)
     }
 
     /// Why a route is closed, and until when if that is known.
@@ -191,14 +204,20 @@ impl Closures {
 
     /// The first open route of the list that this work has not failed on.
     pub fn open(&self, routes: &[Route], failed: &[usize]) -> Option<Choice> {
-        let left = (0..routes.len()).filter(|at| !failed.contains(at));
-        let mut open = left.filter(|at| self.closed(&routes[*at]).is_none());
-        let route = open.next()?;
-        let spare = match open.next() {
-            Some(_) => Some(Spare::Open),
-            None => (routes.len() > 1).then_some(Spare::Closed),
+        let left: Vec<usize> = (0..routes.len())
+            .filter(|at| !failed.contains(at))
+            .collect();
+        let is_open = |at: &&usize| self.closed(&routes[**at]).is_none();
+        let route = *left.iter().find(is_open)?;
+        // With nowhere else to go it can as well wait there.
+        let spare = match left.len() {
+            1 => Spare::Waits,
+            _ => Spare::Moves,
         };
-        Some(Choice { route, spare })
+        Some(Choice {
+            route,
+            spare: (routes.len() > 1).then_some(spare),
+        })
     }
 
     /// The route to take when none is open. One whose limit has no known end may be open already;
@@ -214,7 +233,7 @@ impl Closures {
         };
         let left = (0..routes.len()).filter(|at| !failed.contains(at));
         let route = left.min_by_key(rank)?;
-        let spare = (routes.len() > 1).then_some(Spare::Closed);
+        let spare = (routes.len() > 1).then_some(Spare::Waits);
         Some(Choice { route, spare })
     }
 

@@ -188,6 +188,12 @@ impl SwarmLog {
     pub fn key(&self, call: &CallId) -> Option<&String> {
         self.keys.get(call)
     }
+    pub fn charter(&self, number: u32) -> Option<&Charter> {
+        self.items.iter().find_map(|item| match item {
+            Item::Opened { swarm, charter, .. } if *swarm == number => Some(charter),
+            _ => None,
+        })
+    }
     /// What this event adds to the sequence of openings and deliveries.
     fn item(&self, event: &EngineEvent) -> Option<Item> {
         match event {
