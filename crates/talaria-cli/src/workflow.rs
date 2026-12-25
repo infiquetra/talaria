@@ -1133,16 +1133,26 @@ impl Renderer {
                         spend,
                     });
                 } else {
+                    let result = match serde_json::to_string_pretty(result) {
+                        Ok(text) if !result.is_null() => {
+                            format!("Result:\n{}", safe_multiline(&text))
+                        }
+                        _ => "There is no result yet.".into(),
+                    };
                     self.text(&format!(
-                        "Budget exhausted: {}. Agents refused: {}, stopped: {}.\n{attention}Result:\n{}\n",
+                        "Budget exhausted: {}. Agents refused: {}, stopped: {}.\n{attention}{result}\n",
                         safe(reason),
                         saved["summary"]["refused"].as_u64().unwrap_or(0),
                         saved["summary"]["stopped"].as_u64().unwrap_or(0),
-                        safe_multiline(
-                            &serde_json::to_string_pretty(result)
-                                .unwrap_or_else(|_| "null".into()),
-                        )
                     ));
+                }
+                // It comes last, where the end of a long output still shows it. Programs read the
+                // standard output in JSON mode, so there it goes beside it.
+                let how = how_to_go_on(run_id, self.dir.as_deref(), reason, spend);
+                if self.json {
+                    eprint!("{how}");
+                } else {
+                    self.text(&how);
                 }
             }
             "failed" => {
@@ -1329,6 +1339,32 @@ fn closing_line(
         custom_runs_dir_flag(runs_dir),
         safe(run_id)
     )
+}
+/// How to go on with a run that ended for its budget: the command, what its number means and, if
+/// the run had a swarm, where to read what it found.
+fn how_to_go_on(
+    run_id: &str,
+    dir: Option<&std::path::Path>,
+    reason: &str,
+    spend: &SpendView,
+) -> String {
+    let (flag, spent) = match spend.money_usd {
+        Some(usd) if reason.starts_with("money") => ("--budget-usd", usd.to_string()),
+        _ => ("--budget-tokens", spend.tokens.to_string()),
+    };
+    let mut text = format!(
+        "To go on: talaria workflow resume{} {} {flag} N, with N above {spent}. N is for the whole run, and finished agents are not paid for again.\n",
+        custom_runs_dir_flag(dir.and_then(|dir| dir.parent())),
+        safe(run_id)
+    );
+    let board = dir.map(|dir| dir.join(talaria_workflow::swarm::board::FILE));
+    if let Some(board) = board.filter(|board| board.is_file()) {
+        text.push_str(&format!(
+            "What its swarm found so far is in {}\n",
+            safe(&board.to_string_lossy())
+        ));
+    }
+    text
 }
 /// The script's own `status` word, made safe and short for one line.
 fn script_status(status: &str) -> String {

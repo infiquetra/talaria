@@ -38,6 +38,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Agents in a workflow start in the order the script asks for them when they have to wait for a free place. Now and then a later agent took the place of an earlier one.
 - When a paused workflow goes on, its waiting agents start in the order the script asked for them. Now and then a later one could take the place of an earlier one.
 - `talaria configure --dry-run` always ends at the first Ctrl+C. Before, an interrupt could be missed while the reply was coming in.
+- When a workflow run has used up its budget, its output ends with the command that goes on with it, and says where to read what its swarm found so far. Before, it could end with `Result:` and `null`.
+- `talaria workflow run` names the estimated cost it prints. When no tier had a price, the line was only the word `unknown`.
 
 ### Changed
 
