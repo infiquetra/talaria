@@ -16,7 +16,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Changed
 
-- When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch.
+- When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch. The run's output names every other new or changed file, or its folder, that the save does not hold.
 
 ### Fixed
 

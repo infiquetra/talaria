@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — `core.hooksPath=/dev/null` does not stop every Git hook
+
+**Evidence.** From Git's source and release notes, not from a run: Git 2.43 is what the tests use. Git 2.54
+runs a hook that the configuration names with `hook.<name>.command`. `list_hooks` in `hook.c` adds those
+hooks first and only then looks into the hooks folder.
+
+**Mechanism.** `core.hooksPath` moves the folder. A hook in the configuration is in no folder.
+`hook.<name>.enabled=false` switches one off, and older versions ignore that setting.
+`a_program_is_switched_off_whatever_its_name_is` in the
+[worktree module](../../crates/talaria-workflow/src/worktree/git.rs) checks that Talaria sets it for each.
+
+**Generalizable rule.** What keeps Git from starting programs in a folder somebody else wrote to depends on
+Git's version. Read the release notes for new settings that name a program.
+
 ## 2026-12-25 — A short time limit in a test measures the machine unless it names its opposite
 
 **Evidence.** Nearly every test with a clock limit of about a second or less ran 40 to 100 times beside 80
@@ -60,21 +74,6 @@ pathspec does, and `git update-index` then records its commit without running an
 
 **Generalizable rule.** To run Git safely in a folder somebody else wrote to, look at the commands it
 starts in the repositories inside that folder, not only at the outer repository's configuration.
-
-## 2026-12-24 — Two worktrees that share a Cargo target directory can run each other's tests
-
-**Evidence.** A runner test that needs 0.7 seconds passed in 0.009 seconds while another worktree of
-this repository built into the same `CARGO_TARGET_DIR`. After `cargo test --no-run` with the same
-packages in the second worktree, the same `integration-<hash>` file held the second worktree's code.
-
-**Mechanism.** Cargo names a workspace member's binary without its folder, so equal packages, features
-and profile give equal file names, and `target/debug/talaria` is one path for all. Cargo rebuilds when
-the folder differs, but it holds its lock only while it builds. A binary replaced after nextest listed
-its tests is then run with the name of a test it does not have, and a test binary that matches no test
-exits with 0.
-
-**Generalizable rule.** Give each worktree its own target directory. When they must share one, hold
-Cargo's lock while the tests run and check whose binaries they are.
 
 ## 2026-12-24 — `git ls-files --others --directory` can name a folder that `HEAD` tracks
 
