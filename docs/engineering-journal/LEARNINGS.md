@@ -115,6 +115,15 @@ one waiting for the answer holds that last sender.
 **Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
 lost while the other side is on its way out.
 
+## 2026-12-25 — An answer to a grouped request must name what it answers
+
+**Evidence.** Stock Hermes v1.1.1 puts several scheduled jobs on one card and refused `once` without the jobs'
+names (`invalid_params`). v1.0.0 asks nothing and saves them.
+
+**Mechanism.** The names are in the request, and Talaria kept only its text.
+
+**Generalizable rule.** Keep the identifiers a request carries, even when the screen does not show them.
+
 ## 2026-12-25 — `core.hooksPath=/dev/null` does not stop every Git hook
 
 **Evidence.** From Git's source and release notes, not from a run: Git 2.43 is what the tests use. Git 2.54

@@ -886,6 +886,7 @@ fn approval_stack() -> PromptStack {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
     let mut stack = PromptStack::new();
@@ -1701,6 +1702,7 @@ fn narrow_fleet_peek_keeps_permanent_approval_warning_visible_at_40x10_and_40x11
         edit: None,
         timeout_s: Some(300.0),
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
 
@@ -1872,6 +1874,7 @@ fn narrow_fleet_peek_distinguishes_every_selection_and_matches_enter_answer() {
         edit: None,
         timeout_s: Some(300.0),
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
 
@@ -2068,6 +2071,7 @@ fn narrow_fleet_peek_with_parked_profiles_reserves_approval_choices_and_warning(
         edit: None,
         timeout_s: Some(300.0),
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
 
@@ -2365,6 +2369,7 @@ fn narrow_fleet_note_editor_shows_typed_text_and_matches_enter_note() {
         edit: None,
         timeout_s: Some(300.0),
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
 
@@ -2597,6 +2602,7 @@ fn fleet_too_small_or_unready_gates_approval_confirmation_until_redrawn() {
         edit: None,
         timeout_s: Some(300.0),
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     };
 

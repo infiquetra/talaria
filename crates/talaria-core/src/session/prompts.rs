@@ -4,6 +4,7 @@ use super::{
     AnswerRefusal, Effect, Event, NoticeKind, PromptCell, PromptKey, PromptKind, PromptState,
     SessionState, Settlement, TurnState,
 };
+use hermes_contract::schemas::ApprovalJob;
 use serde_json::Value;
 
 pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
@@ -90,6 +91,7 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         }
         _ => return Vec::new(),
     };
+    let mut include = None;
     let refusal = match prompt_mut(state, key) {
         None => Some(AnswerRefusal::NoSuchPrompt),
         Some(prompt) if prompt.kind != kind => Some(AnswerRefusal::WrongKind),
@@ -99,6 +101,7 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         }
         Some(prompt) => {
             prompt.state = PromptState::Answering(value.clone());
+            include = named_jobs(&prompt.jobs, value);
             None
         }
     };
@@ -111,6 +114,7 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         Effect::RespondApproval {
             key: key.clone(),
             choice: value.clone(),
+            include,
         }
     } else {
         Effect::RespondClarify {
@@ -242,6 +246,7 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
             note_left_open(state, &key);
         }
     } else if !state.prompts.contains_key(&key) {
+        let (description, jobs) = with_jobs(string(payload, "description"), &payload["jobs"]);
         insert(
             state,
             PromptCell {
@@ -253,7 +258,7 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                     PromptKind::Clarify
                 },
                 command: string(payload, "command"),
-                description: string(payload, "description"),
+                description,
                 question: string(payload, "question"),
                 choices: bounded_choices(payload.get("choices")),
                 multi_select: payload["multi_select"].as_bool().unwrap_or(false),
@@ -262,10 +267,62 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                     .then(|| Value::Object(serde_json::Map::new())),
                 timeout_s: payload["timeout_s"].as_f64(),
                 state: PromptState::Open,
+                jobs,
                 sealed: false,
             },
         );
     }
+}
+
+/// The text and the job numbers of a schedule card that asks about several jobs at once. `jobs`
+/// is the list Hermes sent with the request; without one the description is unchanged.
+///
+/// Talaria offers no boxes to tick, so an allow keeps every job. The text says that first, with
+/// the number and the names, because a card that is short of room cuts from the end.
+#[must_use]
+pub fn with_jobs(description: Option<String>, jobs: &Value) -> (Option<String>, Vec<i64>) {
+    let jobs = serde_json::from_value::<Option<Vec<ApprovalJob>>>(jobs.clone())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    with_listed_jobs(description, &jobs)
+}
+
+pub(crate) fn with_listed_jobs(
+    description: Option<String>,
+    jobs: &[ApprovalJob],
+) -> (Option<String>, Vec<i64>) {
+    if jobs.is_empty() {
+        return (description, Vec::new());
+    }
+    let names: Vec<String> = jobs
+        .iter()
+        .map(|job| format!("\"{}\"", short_name(&job.name)))
+        .collect();
+    let text = format!(
+        "All {} jobs or none: {}. To keep only some, deny and tell Hermes which.\n{}",
+        jobs.len(),
+        names.join(", "),
+        description.unwrap_or_default()
+    );
+    (Some(text), jobs.iter().map(|job| job.index).collect())
+}
+
+/// The jobs an answer to a schedule card has to name: all of them, and none for a denial.
+#[must_use]
+pub fn named_jobs(jobs: &[i64], choice: &str) -> Option<Vec<i64>> {
+    (choice != "deny" && !jobs.is_empty()).then(|| jobs.to_vec())
+}
+
+/// A job's name on one line, at most 32 characters of it.
+fn short_name(name: &str) -> String {
+    let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 32 {
+        return line;
+    }
+    let mut cut: String = line.chars().take(31).collect();
+    cut.push('…');
+    cut
 }
 
 pub(crate) fn insert(state: &mut SessionState, mut cell: PromptCell) {

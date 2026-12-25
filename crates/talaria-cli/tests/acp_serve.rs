@@ -3228,6 +3228,58 @@ fn a_loaded_session_asks_the_approval_that_was_already_waiting_once() {
     }
 }
 
+/// Hermes 1.1 asks about several scheduled jobs on one card and refuses an allow that does not
+/// name them. The editor is told the number first, whichever way the card reaches it.
+#[test]
+fn allowing_a_card_with_several_jobs_names_them_to_hermes() {
+    let card = || {
+        json!({
+            "kind": "approval", "prompt_id": "jobs", "execution_generation": 1,
+            "command": "<cronjob_manage> (schedule \"one\")",
+            "description": "Schedule these 2 jobs:",
+            "choices": ["once", "deny"], "timeout_s": 60,
+            "jobs": [{"index": 1, "name": "one"}, {"index": 2, "name": "two"}],
+        })
+    };
+    for (waiting, option, choice) in [
+        (false, "allow_once", "once"),
+        (false, "reject_once", "deny"),
+        (true, "allow_once", "once"),
+        (true, "reject_once", "deny"),
+    ] {
+        let case = format!("waiting: {waiting}, {choice}");
+        let rig = Rig::new();
+        let mut editor = rig.editor(false);
+        let prompts = if waiting { json!([card()]) } else { json!([]) };
+        rig.gateway
+            .push_method_result("session.resume", snapshot_with_waiting(prompts));
+        load(&mut editor, 2);
+        if !waiting {
+            rig.gateway
+                .block_on(rig.gateway.approval_request_with(card()));
+        }
+        let asked = editor.server_request("session/request_permission");
+        assert_eq!(
+            asked["params"]["toolCall"]["title"],
+            "All 2 jobs or none: \"one\", \"two\". To keep only some, deny and tell Hermes which.\n\
+             Schedule these 2 jobs:",
+            "{case}"
+        );
+        select_permission(&mut editor, &asked, option);
+        let mut expected = json!({
+            "session_id": SESSION_ID,
+            "execution_generation": 1,
+            "prompt_id": "jobs",
+            "choice": choice,
+        });
+        if choice == "once" {
+            expected["include"] = json!([1, 2]);
+        }
+        assert_eq!(rig.seen("approval.respond", 0).params, expected, "{case}");
+        editor.disconnect();
+    }
+}
+
 #[test]
 fn closing_the_editor_leaves_open_what_waited_before_it_came() {
     let rig = Rig::new();

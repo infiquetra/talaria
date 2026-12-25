@@ -113,6 +113,7 @@ pub fn prompt(id: u64, kind: PromptKind, state: PromptState) -> PromptCell {
         edit: None,
         timeout_s: None,
         state,
+        jobs: Vec::new(),
         sealed: false,
     }
 }

@@ -562,6 +562,9 @@ pub struct PromptCell {
     pub edit: Option<Value>,
     /// Timeout hint for the application. The reducer does not time out.
     pub timeout_s: Option<f64>,
+    /// The jobs of a schedule card that asks about several at once, by the number Hermes gave
+    /// them. An allow has to name them. Empty on every other card.
+    pub jobs: Vec<i64>,
     /// Open, answering or settled.
     pub state: PromptState,
     /// Set for `Settled(Elsewhere)` at once, and for `Settled(Answered)` at `seal_all`

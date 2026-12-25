@@ -11707,6 +11707,7 @@ mod tests {
             state: PromptState::Open,
             edit: None,
             timeout_s: None,
+            jobs: Vec::new(),
             sealed: false,
         };
         let second = PromptCell {
@@ -11725,6 +11726,7 @@ mod tests {
             state: PromptState::Open,
             edit: None,
             timeout_s: None,
+            jobs: Vec::new(),
             sealed: false,
         };
 
@@ -11785,6 +11787,7 @@ mod tests {
             state: PromptState::Open,
             edit: None,
             timeout_s: None,
+            jobs: Vec::new(),
             sealed: false,
         };
 
@@ -14681,6 +14684,7 @@ mod tests {
             edit: None,
             timeout_s: None,
             state: PromptState::Open,
+            jobs: Vec::new(),
             sealed: false,
         };
         for foreground in [true, false] {

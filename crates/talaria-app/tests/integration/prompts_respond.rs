@@ -47,6 +47,7 @@ fn respond_approval(prompt_key: &PromptKey, choice: &str) -> Effect {
     Effect::RespondApproval {
         key: prompt_key.clone(),
         choice: choice.to_owned(),
+        include: None,
     }
 }
 

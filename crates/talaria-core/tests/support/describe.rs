@@ -62,7 +62,7 @@ pub fn effect_line(effect: &Effect) -> String {
             " Interrupt session={} generation={execution_generation}",
             session_id.as_str()
         ),
-        Effect::RespondApproval { key, choice } => format!(
+        Effect::RespondApproval { key, choice, .. } => format!(
             " RespondApproval session={} generation={} prompt={} choice={choice}",
             key.session_id.as_str(),
             key.execution_generation,

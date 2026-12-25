@@ -95,6 +95,7 @@ fn approval_in(
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     }
 }
@@ -123,6 +124,7 @@ fn clarify(question: &str, choices: &[&str], multi_select: bool) -> PromptCell {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     }
 }
@@ -516,6 +518,66 @@ fn approval_card_snapshot_80_and_160_cols() {
         snapshot!("approval_hostile_160"),
         "approval_hostile_160",
     );
+}
+
+fn schedule_card(jobs: i64, choices: &[&str]) -> PromptCell {
+    let list: Vec<serde_json::Value> = (1..=jobs)
+        .map(|index| serde_json::json!({"index": index, "name": format!("nightly report {index}")}))
+        .collect();
+    let mut hermes = format!("Schedule these {jobs} jobs:");
+    for index in 1..=jobs {
+        hermes.push_str(&format!(
+            "\n{index}. \"nightly report {index}\" (0 {index} * * *, first run Sat Dec 26 0{index}:00 \
+             UTC, runs until you stop it): Say hello.; only looks things up, never acts"
+        ));
+    }
+    let (description, jobs) =
+        talaria_core::session::prompts::with_jobs(Some(hermes), &serde_json::json!(list));
+    PromptCell {
+        jobs,
+        ..approval_in(
+            MAIN,
+            "p-1",
+            "<cronjob_manage> (schedule \"nightly report 1\")",
+            description.as_deref(),
+            choices,
+        )
+    }
+}
+
+/// Allowing keeps every job, so the number is on the card wherever it can be allowed.
+#[test]
+fn a_card_with_several_jobs_says_how_many_wherever_it_can_be_allowed() {
+    for jobs in [2, 8] {
+        let count = format!("ll {jobs} jobs");
+        for choices in [
+            &["once", "deny"][..],
+            &["once", "deny", "session", "always"][..],
+        ] {
+            let cell = schedule_card(jobs, choices);
+            for (width, height) in [(80, 24), (40, 11)] {
+                for rows in 1..=height {
+                    let mut rig = Rig::approval(&cell);
+                    let drawn = draw(&rig.stack, width, rows);
+                    let case = format!("{jobs} jobs, {width}x{rows}, {choices:?}: {drawn:#?}");
+                    let said = has_row_containing(&drawn, &count);
+                    let sent = rig.press(named(KeyCode::Enter)).intent.is_some();
+                    assert_eq!(sent, said, "{case}");
+                    if rows >= 5 {
+                        assert!(said, "{case}");
+                    }
+                }
+            }
+            let rig = Rig::approval(&cell);
+            let drawn = draw(&rig.stack, 80, 24).join(" ");
+            for index in 1..=jobs {
+                assert!(
+                    drawn.contains(&format!("\"nightly report {index}\"")),
+                    "{drawn}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1800,6 +1862,7 @@ fn server_request(id: &str, method: &str) -> PromptCell {
         edit: None,
         timeout_s: None,
         state: PromptState::Open,
+        jobs: Vec::new(),
         sealed: false,
     }
 }
