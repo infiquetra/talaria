@@ -1319,7 +1319,7 @@ pub struct AppState {
     /// The row a switch is running for.
     pub pending_switch: Option<RowKey>,
     /// Target events, replay flags and arrival times before the resume snapshot is installed.
-    pending_switch_events: Vec<(hermes_client::InboundEvent, bool, u64)>,
+    pending_switch_events: Vec<(Inbound, bool, u64)>,
     /// The gateway's refusal reason of the last failed switch.
     pub switch_reason: Option<String>,
     /// The channel the loop reads; a new link forwards its events through it.
@@ -6593,13 +6593,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.finish_switch();
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
-                for (event, replayed, at) in std::mem::take(&mut state.pending_switch_events) {
+                for (item, replayed, at) in std::mem::take(&mut state.pending_switch_events) {
                     effects.extend(link_event_at(
                         state,
-                        LinkEvent::Inbound {
-                            item: Inbound::Event(event),
-                            replayed,
-                        },
+                        LinkEvent::Inbound { item, replayed },
                         at,
                     ));
                 }
@@ -11957,7 +11954,12 @@ fn forget_host_sessions(state: &mut AppState) {
     state.retained_sessions.clear();
     state.list_title = None;
     state.pending_switch = None;
-    state.pending_switch_events.clear();
+    for (item, _, _) in state.pending_switch_events.drain(..) {
+        if let Inbound::ServerRequest(request) = item {
+            // Dropping it would refuse it for every viewer.
+            request.responder.ignore();
+        }
+    }
     state.picker_profiles.clear();
     state.picker_scope_note = None;
     state.picker_generation = state.picker_generation.wrapping_add(1);
@@ -12546,13 +12548,18 @@ fn switched(
         }
     };
     effects.extend(workflow_origin_settle(state, switched_in));
-    for (event, replayed, at) in pending_events {
+    for (item, replayed, at) in pending_events {
+        let item = match item {
+            // The new session's snapshot can hold the request too, and shows it then.
+            Inbound::ServerRequest(request) if is_recovered_request(state, &request.id) => {
+                request.responder.ignore();
+                continue;
+            }
+            item => item,
+        };
         effects.extend(link_event_at(
             state,
-            LinkEvent::Inbound {
-                item: Inbound::Event(event),
-                replayed,
-            },
+            LinkEvent::Inbound { item, replayed },
             at,
         ));
     }
@@ -14897,6 +14904,15 @@ fn theme_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     effects
 }
 
+/// Whether the person is switching to this session, on the link that is in use now.
+fn is_switch_target(state: &AppState, session_id: Option<&str>) -> bool {
+    state.pending_switch.as_ref().is_some_and(|target| {
+        target.profile == state.profile
+            && session_id == Some(target.session_id.as_str())
+            && !is_open_session(state, &target.session_id)
+    })
+}
+
 /// The foreground owns requests for its opened and retained sessions, as well as requests
 /// without a session id.
 fn foreground_owns_request(state: &AppState, session_id: Option<&str>) -> bool {
@@ -14975,6 +14991,17 @@ fn enqueue_server_request(state: &AppState, executor: &Executor, request: Server
     });
 }
 
+/// Whether the snapshot of the session in front brought this request, still open.
+fn is_recovered_request(state: &AppState, id: &str) -> bool {
+    state.opened.as_ref().is_some_and(|opened| {
+        opened.state.open_prompts().any(|prompt| {
+            prompt.kind == PromptKind::ServerRequest
+                && prompt.state == PromptState::Open
+                && prompt.key.prompt_id == id
+        })
+    })
+}
+
 fn enqueue_cancel_request(
     state: &AppState,
     executor: &Executor,
@@ -14982,13 +15009,7 @@ fn enqueue_cancel_request(
     method: String,
     reason: String,
 ) {
-    let recovered = state.opened.as_ref().is_some_and(|opened| {
-        opened.state.open_prompts().any(|prompt| {
-            prompt.kind == PromptKind::ServerRequest
-                && prompt.state == PromptState::Open
-                && prompt.key.prompt_id == id
-        })
-    });
+    let recovered = is_recovered_request(state, &id);
     if recovered {
         let id = id.clone();
         let reason = reason.clone();
@@ -15461,15 +15482,13 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                 bind_approval_cancelled_session(&mut inbound.raw);
                 bind_reclaimed_session(&mut inbound.raw);
                 let mut request_cancel = request_cancel_effect(&inbound.frame);
-                if state.pending_switch.as_ref().is_some_and(|target| {
-                    target.profile == state.profile
-                        && inbound.raw.get("session_id").and_then(Value::as_str)
-                            == Some(target.session_id.as_str())
-                        && !is_open_session(state, &target.session_id)
-                }) {
-                    state
-                        .pending_switch_events
-                        .push((inbound, replayed, arrived_ms));
+                let session_id = inbound.raw.get("session_id").and_then(Value::as_str);
+                if is_switch_target(state, session_id) {
+                    state.pending_switch_events.push((
+                        Inbound::Event(inbound),
+                        replayed,
+                        arrived_ms,
+                    ));
                     return finish_request_cancel(Vec::new(), &mut request_cancel);
                 }
                 if inbound
@@ -15876,6 +15895,17 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         None,
                     );
                 }
+                if !foreground_owns_request(state, request.session_id.as_deref())
+                    && is_switch_target(state, request.session_id.as_deref())
+                {
+                    // Whether this session comes to the front is known when the switch ends.
+                    state.pending_switch_events.push((
+                        Inbound::ServerRequest(request),
+                        replayed,
+                        arrived_ms,
+                    ));
+                    return Vec::new();
+                }
                 // A same-profile workflow reuses this socket. Answering its request, including
                 // with `-32601`, settles the prompt for every viewer.
                 if !foreground_owns_request(state, request.session_id.as_deref())
@@ -16003,6 +16033,67 @@ mod link_event_prompt_tests {
         assert!(
             matches!(effects.as_slice(), [AppEffect::ServerRequest(request)] if request.session_id.as_deref() == Some("s1"))
         );
+    }
+
+    /// End a switch from `s2` to `s9`, and list the requests that reach the prompt service.
+    fn requests_after_switch(
+        state: &mut AppState,
+        arrives: bool,
+        in_snapshot: serde_json::Value,
+    ) -> Vec<String> {
+        let mut snapshot: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/data/running_turn.json"))
+                .expect("snapshot");
+        snapshot["session_id"] = "s9".into();
+        snapshot["stored_session_id"] = "s9".into();
+        snapshot["open_requests"] = in_snapshot;
+        let opened =
+            OpenedSession::from_snapshot(serde_json::from_value(snapshot).expect("snapshot"));
+        let (outcome, install) = if arrives {
+            let install = SwitchInstall {
+                opened,
+                service: SessionService::new("test"),
+                link: None,
+                profile_id: None,
+            };
+            let notice = "Resumed.".into();
+            (SwitchOutcome::Switched { notice }, Some(install))
+        } else {
+            let text = "Could not switch.".into();
+            (SwitchOutcome::Failed { text }, None)
+        };
+        switched(state, outcome, install, None)
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::ServerRequest(request) => request.session_id.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_request_that_comes_during_a_switch_waits_for_its_session() {
+        let same = serde_json::json!([
+            {"id": "srq-1", "method": "sudo", "params": {"command": "true", "session_id": "s9"}},
+        ]);
+        let none = serde_json::json!([]);
+        for (arrives, in_snapshot, expected) in [
+            (true, none.clone(), &["s9"][..]),
+            (true, same, &[]),
+            (false, none, &[]),
+        ] {
+            let mut state = state_with_retained_session();
+            state.pending_switch = Some(RowKey {
+                profile: state.profile.clone(),
+                session_id: "s9".into(),
+            });
+            assert!(link_event(&mut state, sudo_request("s9")).is_empty());
+            // A session that is neither in front nor the target has no owner here.
+            assert!(link_event(&mut state, sudo_request("s8")).is_empty());
+            let shown = requests_after_switch(&mut state, arrives, in_snapshot);
+            assert_eq!(shown, expected, "switch arrived: {arrives}");
+            assert!(state.pending_switch_events.is_empty());
+        }
     }
 
     #[test]
