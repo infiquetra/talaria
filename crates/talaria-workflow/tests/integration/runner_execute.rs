@@ -4589,6 +4589,99 @@ fn a_limit_in_the_middle_of_a_piece_loses_nothing_of_it() {
     assert_eq!(moved.count(), 1, "{board}");
 }
 
+fn config_with(model: &str) -> FixedConfig {
+    FixedConfig(Ok(json!({"fallback_providers": [
+        {"provider": "scripted", "model": "scripted-model"}, {"provider": "scripted", "model": model}
+    ]})))
+}
+
+/// Hermes goes on by itself with what its own configuration names, and that nobody approved.
+#[test]
+fn a_charter_is_refused_when_hermes_could_use_a_model_that_it_does_not_list() {
+    let (h, request) = swarm_harness("return 'unused';");
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    let start = |config| {
+        let mut request = RunRequest {
+            cwd: request.cwd.clone(),
+            ..h.request()
+        };
+        request.approved_charter = Some(Box::new(charter_with_a_fallback(&h)));
+        let services = services(&h.wire, true).with_config(Arc::new(config));
+        Worker::start(Start::New(request), services).finish()
+    };
+    let (exit, _) = start(config_with("vendor/other"));
+    assert_eq!(exit.code, 2);
+    assert_eq!(sessions(&h), 0);
+    assert!(!h.runs.exists());
+    let told: Vec<_> = (exit.problems.iter())
+        .filter(|p| p.contains("vendor/other on scripted"))
+        .collect();
+    assert_eq!(told.len(), 2, "one for each role: {:?}", exit.problems);
+    for (told, role) in told.iter().zip(["coordinator", "worker"]) {
+        let add = told
+            .find(&format!("add it to `roles.{role}.ladder`"))
+            .unwrap();
+        let take_out = told.find("take it out of `fallback_providers`").unwrap();
+        assert!(add < take_out, "{told}");
+    }
+    // It is asked for each role: the worker lists this one, and the coordinator does not.
+    let (exit, _) = start(config_with("alternate-model"));
+    let told = |role: &str| exit.problems.iter().any(|p| p.contains(role));
+    assert!(told("the coordinator does not list"), "{:?}", exit.problems);
+    assert!(!told("the worker does not list"), "{:?}", exit.problems);
+    // What both list is fine, and an unreadable configuration is only said.
+    let (exit, _) = start(config_with("Scripted-Model"));
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    // Hermes knows some providers by several names, so this one may be on the list.
+    let alias =
+        json!({"fallback_providers": [{"provider": "other-name", "model": "scripted-model"}]});
+    let (exit, events) = start(FixedConfig(Ok(alias)));
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    assert!(
+        said.iter()
+            .any(|text| text.contains("scripted-model on other-name")),
+        "{said:?}"
+    );
+    let (exit, events) = start(FixedConfig(Err("no answer".into())));
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    let told = said.iter().filter(|text| text.contains("no answer"));
+    assert_eq!(told.count(), 1, "{said:?}");
+}
+
+#[test]
+fn a_resume_of_a_charter_is_refused_for_a_new_hermes_fallback() {
+    let (h, request) = swarm_harness("return 'unused';");
+    let (folder, run) = killed_charter_run(&h, request);
+    let begun = sessions(&h);
+    let resume = |config| {
+        let services = services(&h.wire, true).with_config(Arc::new(config));
+        Worker::start(Start::Resume(h.resume(&run)), services).finish()
+    };
+    let (exit, _) = resume(config_with("other"));
+    assert_eq!((exit.code, sessions(&h)), (2, begun));
+    let (exit, _) = resume(FixedConfig(Ok(json!({}))));
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    assert_eq!(outcome_file(&folder)["result"]["answer"], "Named.");
+}
+
+/// A script is no approval, so it is told and goes on.
+#[test]
+fn a_script_is_only_warned_about_a_hermes_fallback() {
+    let (h, request) = swarm_harness(&format!("return await {SWARM};"));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    let services = services(&h.wire, true).with_config(Arc::new(config_with("other")));
+    let (exit, events) = Worker::start(Start::New(request), services).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    let told =
+        |text: &&String| text.contains("other on scripted") && text.contains("in the script");
+    assert_eq!(said.iter().filter(told).count(), 2, "{said:?}");
+}
+
 /// One route that cannot be used is no reason to refuse a role that has another.
 #[test]
 fn a_swarm_starts_when_every_role_has_one_route_that_works() {

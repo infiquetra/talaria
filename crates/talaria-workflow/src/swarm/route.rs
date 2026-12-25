@@ -4,6 +4,7 @@
 //! It reads no clock: the time is the one recorded with the last turn that ended.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::charter::Route;
 
@@ -34,6 +35,15 @@ pub struct TurnEnd {
     /// The branch of its folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The model Hermes used, when the role does not list it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<Used>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Used {
+    pub model: String,
+    pub provider: String,
 }
 
 /// Where a turn goes from its route.
@@ -253,4 +263,28 @@ pub(crate) fn same_model(a: (&str, &str), b: (&str, &str)) -> bool {
     // Hermes can call a provider that a person added only `custom`, and then nothing tells which.
     let same_provider = one == other || one == "custom" || other == "custom";
     model(a.0) == model(b.0) && same_provider
+}
+
+/// The models that Hermes itself goes on with when one fails, by its effective configuration.
+pub(crate) fn hermes_fallbacks(config: &Value) -> Vec<Used> {
+    let entries = ["fallback_providers", "fallback_model"]
+        .into_iter()
+        .flat_map(|key| match &config[key] {
+            Value::Array(entries) => entries.iter().collect(),
+            one => vec![one],
+        });
+    let mut found: Vec<Used> = Vec::new();
+    for entry in entries {
+        let text = |key: &str| entry[key].as_str().map(str::trim).filter(|t| !t.is_empty());
+        if let (Some(model), Some(provider)) = (text("model"), text("provider")) {
+            let used = Used {
+                model: model.into(),
+                provider: provider.into(),
+            };
+            if !found.contains(&used) {
+                found.push(used);
+            }
+        }
+    }
+    found
 }

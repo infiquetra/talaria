@@ -17,7 +17,7 @@ use talaria_workflow::{
         SwarmOutcome,
         board::Post,
         charter::Charter,
-        route::{Spare, TurnEnd},
+        route::{Spare, TurnEnd, Used},
         state::{Action, Swarm},
     },
 };
@@ -556,6 +556,29 @@ fn work_that_was_only_given_back_waits_for_the_first_model_that_opens() {
     assert!(!brief.contains("## What was begun before"), "{brief}");
 }
 
+#[test]
+fn a_model_that_the_charter_does_not_list_is_shown() {
+    let mut play = Play::new(json!({}));
+    let used = Used {
+        model: "nine".into(),
+        provider: "z".into(),
+    };
+    let end = TurnEnd {
+        outside: Some(used.clone()),
+        ..at(1)
+    };
+    let says = json!({"plan": "Look.", "pieces": [piece("p", "@p", &[])]});
+    play.end_as("coordinator #1", &AgentOutcome::Completed(says), end);
+    let Action::Post { by, post } = &play.actions[0] else {
+        panic!("{:?}", play.actions);
+    };
+    assert_eq!(by, "runner");
+    assert_eq!(
+        json!(post),
+        json!({"type": "outside", "role": "coordinator", "model": "nine", "provider": "z"})
+    );
+}
+
 /// A line that says `up` will come with stronger models. This version passes over it.
 #[test]
 fn a_move_of_a_later_version_can_be_read() {
@@ -618,6 +641,7 @@ async fn a_limit_moves_the_piece_and_then_the_coordinator() {
     assert_eq!(moves[0]["kind"], "sideways");
     assert_eq!(moves[0]["until_ms"], 4_000_000_000_500_i64);
     assert_eq!(moves[1]["role"], "coordinator");
+    assert!(posts(&harness).iter().all(|l| l["type"] != "outside"));
 }
 
 /// Kill the run after every single line of its journal. Whatever it had chosen, it goes on with.
@@ -758,6 +782,23 @@ async fn a_queued_turn_is_given_back_when_its_provider_is_limited() {
         assert_eq!(result(resumed.outcome)["status"], "done", "{kill}");
         assert_eq!(posts(&harness), wanted, "{kill}");
     }
+}
+
+/// Hermes went on with a model of its own, and the answer came from that.
+#[tokio::test(start_paused = true)]
+async fn a_model_that_hermes_took_by_itself_is_on_the_board() {
+    let script = script();
+    let mut rules = answers();
+    rules[0].meta = json!({"model": "vendor/nine", "provider": "z"});
+    // Another way to write a model that is on the list.
+    rules[2].meta = json!({"model": "vendor/Two", "provider": "b"});
+    let harness = swarm_run(&script, rules);
+    harness.run_with(&script, Purse).await;
+    let lines = posts(&harness);
+    let outside: Vec<_> = lines.iter().filter(|l| l["type"] == "outside").collect();
+    assert_eq!(outside.len(), 1, "{outside:?}");
+    assert_eq!(outside[0]["model"], "vendor/nine");
+    assert_eq!(outside[0]["role"], "coordinator");
 }
 
 fn models(harness: &Harness) -> Vec<(String, String)> {

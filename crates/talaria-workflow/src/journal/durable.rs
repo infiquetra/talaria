@@ -6,7 +6,7 @@ use crate::{
     },
     swarm::{
         Asked,
-        route::{NOT_USABLE, TurnEnd},
+        route::{NOT_USABLE, TurnEnd, Used, same_model},
     },
 };
 use futures::future::BoxFuture;
@@ -237,8 +237,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             }
         }
     }
-    fn turn_end(&self, turn: &AgentRequest) -> Option<TurnEnd> {
-        self.inner.turn_end(turn)
+    fn turn_end(&self, turn: &AgentRequest, role: &[AgentRequest]) -> Option<TurnEnd> {
+        self.inner.turn_end(turn, role)
     }
 }
 fn abort_journal(e: JournalError) -> AgentOutcome {
@@ -287,7 +287,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             .await
     }
     /// What a swarm goes on by after this turn, from what Hermes said about it.
-    fn turn_end(&self, turn: &AgentRequest) -> Option<TurnEnd> {
+    fn turn_end(&self, turn: &AgentRequest, role: &[AgentRequest]) -> Option<TurnEnd> {
         let at_ms = super::now_ms();
         let given_back = self.gave_back(&turn.call_id);
         let was_started = given_back.is_none();
@@ -321,7 +321,35 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             let run_id = self.journal.dir().run_id().as_str();
             end.branch = Some(crate::worktree::call_branch_name(run_id, &turn.call_id));
         }
+        end.outside = settled.iter().find_map(|last| {
+            let used = Used {
+                model: text(last, "model")?,
+                provider: text(last, "provider")?,
+            };
+            (!self.is_listed(&used, launch, role)).then_some(used)
+        });
         Some(end)
+    }
+    fn is_listed(&self, used: &Used, launch: &ResolvedLaunch, role: &[AgentRequest]) -> bool {
+        let is = |model: &str, provider: &str| {
+            same_model((model, provider), (&used.model, &used.provider))
+        };
+        // A route that cannot be used now is on the list all the same.
+        let named = |call: &AgentRequest| match (&call.model, &call.provider) {
+            (Some(model), Some(provider)) => is(model, provider),
+            _ => self.resolver.resolve(call).is_ok_and(|launch| {
+                is(
+                    &launch.model,
+                    launch.provider.as_deref().unwrap_or_default(),
+                )
+            }),
+        };
+        // A launch that leaves the provider open says nothing about it.
+        let own = match &launch.provider {
+            Some(provider) => is(&launch.model, provider),
+            None => is(&launch.model, &used.provider),
+        };
+        own || role.iter().any(named)
     }
     /// A gate refusal ends the call as stopped when the budget caused it. Nothing may follow a
     /// skipped finish, and a swarm's turn has to run on a later resume, so it fails instead.

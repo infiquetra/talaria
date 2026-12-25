@@ -73,7 +73,8 @@ route it was tried on.
 
 If a role lists more than one route, the `agent_finished` of a swarm's turn has an `end` too: `at_ms`, and for a turn
 that could not go on `failure` (Hermes' `failure_reason`, or `not_usable`), `until_ms`, `unpaid` when no model worked on
-it, `given_back` when it only waited for its route, and the `branch` with its commits. The swarm chooses its next route by these and reads no clock.
+it, `given_back` when it only waited for its route, and the `branch` with its commits. The swarm chooses its next route by these and reads no clock. `outside` names a
+model that Hermes used and the role does not list; that is there with one route as well.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
 `piece`, and, if the role lists several routes, `spare`: whether another one was `open` or `closed`). The CallId of such a turn is a hash of that object, the workflow path, how many of the swarm's turns had ended

@@ -29,6 +29,7 @@ use unicode_width::UnicodeWidthStr;
 const TIME: usize = 6;
 const NAME: usize = 16;
 const WHAT: usize = 9;
+const OUTSIDE: &str = "Hermes went on with this model by itself, by the `fallback_providers` in its own configuration. The charter does not list it for this work.";
 
 /// A row of the list.
 #[derive(Clone, Copy)]
@@ -162,6 +163,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Start => "starts",
             Kind::Result => "results",
             Kind::Route => "changes of model",
+            Kind::Outside => "models outside the charter",
             Kind::Question => "questions to you",
             Kind::Answer => "your answers",
             Kind::End => "the end",
@@ -292,6 +294,14 @@ impl Told {
                 let (from, to, why) = (from.named(), to.named(), because(reason));
                 let about = format!("{what}: now {to} ({from}: {why})");
                 ("Talaria".into(), "goes on", Some(Tone::Warning), about)
+            }
+            Post::Outside { piece, role, used } => {
+                let what = subject(facts, piece.as_deref(), role.as_deref());
+                let about = format!(
+                    "{what} ran on {} on {}, which the charter does not list",
+                    used.model, used.provider
+                );
+                ("Hermes".into(), "unlisted", Some(Tone::Failure), about)
             }
             Post::Asked(ask) => (
                 coordinator(),
@@ -425,6 +435,12 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             if let Some(open) = until_ms.and_then(|at| facts.since_start(at)) {
                 text.field("Open again", &format!("{open} after the start"));
             }
+        }
+        Post::Outside { used, .. } => {
+            text.field("Model", &used.model);
+            text.field("Provider", &used.provider);
+            text.blank();
+            text.plain(OUTSIDE);
         }
         Post::Asked(ask) => sections::asks(ask, text),
         Post::Answered { answer, .. } => text.plain(sections::verdict(*answer)),

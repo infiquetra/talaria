@@ -166,8 +166,7 @@ worker: {
 ```
 
 A turn takes the first one that is open. If its provider stops it, the same piece goes on with the next one, and the
-board says so. Talaria starts nothing outside the list; what Hermes does with `fallback_providers` in its own
-configuration is not checked yet. Hermes says with a code why a turn failed, and only that code counts:
+board says so. Nothing outside the list is used. Hermes says with a code why a turn failed, and only that code counts:
 
 | Code | What happens to the route |
 | --- | --- |
@@ -187,6 +186,14 @@ queue, is given back and goes on with another model too. When a better placed mo
 - **The coordinator falls back in the same way**, in the same round.
 - **When no model is left**, the piece has failed: it failed on some, and only you can open the others. It waits for a
   limit to end only on a model that it has not tried. New work waits for the model that opens first.
+
+Hermes has a list of its own, `fallback_providers` in its configuration, and goes on with it without asking. A session
+cannot switch that off. So a charter is refused, at the start and on a resume, while that list has a model that one of
+its roles does not list. Add the model to the role, so that you approve it like the others, or take it out of
+`fallback_providers`. It is only a warning for a script, if the configuration cannot be read, and if a listed model
+stands there with a provider that the gateway does not know by that name. If a turn ends on
+a model that its role does not list, the board shows it. A model that Hermes used only in the middle of a turn cannot be
+seen.
 
 ## When it goes in circles
 
@@ -382,6 +389,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `started` | `piece`, `worker`, `try`, `call` |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, and `saved_branch` if there is one |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
+| `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`), `reason`, and `held` with the pieces that wait |
 | `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` |
 | `closed` | `outcome`, `reason`, `answer` |
