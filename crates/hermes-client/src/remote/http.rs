@@ -36,7 +36,7 @@ pub(crate) async fn socket(
         None => return Err(RemoteError::InvalidUrl),
     };
     let port = url.port_or_known_default().ok_or(RemoteError::InvalidUrl)?;
-    let tcp = TcpStream::connect((host.as_str(), port))
+    let tcp = crate::connect::open_tcp((host.as_str(), port))
         .await
         .map_err(|_| RemoteError::Other(String::new()))?;
     if matches!(url.scheme(), "https" | "wss") {

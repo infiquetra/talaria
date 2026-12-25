@@ -140,7 +140,7 @@ pub async fn connect_with(
         let address: std::net::SocketAddr = authority
             .parse()
             .map_err(|_| ConnectError::Io(std::io::ErrorKind::InvalidInput))?;
-        let socket = tokio::net::TcpStream::connect(address)
+        let socket = open_tcp(address)
             .await
             .map_err(|err| ConnectError::Io(err.kind()))?;
         let mut request = ws_url(endpoint.api_origin())
@@ -195,6 +195,19 @@ pub async fn connect_with(
     })
     .await
     .map_err(|_| ConnectError::Timeout)?
+}
+
+/// Open the TCP connection under a gateway socket.
+///
+/// By default TCP holds a small message back until the one before it is acknowledged, so the
+/// second of two quick messages would reach a remote gateway a whole round trip late.
+pub(crate) async fn open_tcp(
+    address: impl tokio::net::ToSocketAddrs,
+) -> std::io::Result<tokio::net::TcpStream> {
+    let stream = tokio::net::TcpStream::connect(address).await?;
+    // Without it the connection is only slower.
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 fn map_upgrade_error(error: WsError) -> ConnectError {
@@ -808,4 +821,22 @@ async fn call<M: NativeMethod>(
     })
     .await
     .map_err(|_| HandshakeError::CallTimeout { method: M::NAME })?
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn a_gateway_connection_sends_each_message_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let local = super::open_tcp(address).await.unwrap();
+        assert!(local.nodelay().unwrap());
+
+        let url = url::Url::parse(&format!("ws://{address}/api/ws")).unwrap();
+        let remote = crate::remote::http::socket(&url, None).await.unwrap();
+        let tokio_tungstenite::MaybeTlsStream::Plain(remote) = remote else {
+            panic!("a ws:// address has no TLS");
+        };
+        assert!(remote.nodelay().unwrap());
+    }
 }
