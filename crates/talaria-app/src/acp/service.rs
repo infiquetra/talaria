@@ -167,9 +167,7 @@ impl AcpService {
                 reply,
             },
         )?;
-        receive
-            .await
-            .map_err(|_| AcpError("Agent process exited.".into()))?
+        answered(self.sender(key)?, receive).await
     }
 
     pub async fn cancel(&mut self, key: &AcpSessionKey) -> Result<(), AcpError> {
@@ -201,18 +199,23 @@ impl AcpService {
                 reply,
             },
         )?;
-        receive
-            .await
-            .map_err(|_| AcpError("Agent process exited.".into()))?
+        answered(self.sender(&responder.key)?, receive).await
     }
 
     fn send(&self, key: &AcpSessionKey, command: WorkerCommand) -> Result<(), AcpError> {
-        self.workers
-            .get(&key.agent_id)
-            .ok_or_else(|| AcpError("Agent session is unavailable.".into()))?
-            .sender
+        self.sender(key)?
             .send(command)
             .map_err(|_| AcpError("Agent process exited.".into()))
+    }
+
+    fn sender(
+        &self,
+        key: &AcpSessionKey,
+    ) -> Result<&mpsc::UnboundedSender<WorkerCommand>, AcpError> {
+        self.workers
+            .get(&key.agent_id)
+            .map(|worker| &worker.sender)
+            .ok_or_else(|| AcpError("Agent session is unavailable.".into()))
     }
 
     pub fn transcript(&self, key: &AcpSessionKey) -> Vec<AcpCell> {
@@ -261,6 +264,20 @@ impl AcpService {
         if let Some(fleet) = self.fleet.take() {
             fleet.close().await;
         }
+    }
+}
+
+/// Wait for the worker's reply, or for the worker to end. A request sent while the worker ends can
+/// stay in the channel, with its reply never dropped, for as long as a sender lives.
+async fn answered<T>(
+    worker: &mpsc::UnboundedSender<WorkerCommand>,
+    mut receive: oneshot::Receiver<Result<T, AcpError>>,
+) -> Result<T, AcpError> {
+    let exited = || AcpError("Agent process exited.".into());
+    tokio::select! {
+        biased;
+        reply = &mut receive => reply.map_err(|_| exited())?,
+        () = worker.closed() => receive.try_recv().map_err(|_| exited())?,
     }
 }
 
@@ -1154,5 +1171,87 @@ fn request_id(id: &Value) -> Option<String> {
         Value::Number(value) => Some(value.to_string()),
         Value::String(value) => Some(format!("string:{value}")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker that ended with this one request still in its channel. The channel is freed only
+    /// with its last sender, which the service keeps, so the request never lets go of its reply.
+    fn service_with_ended_worker(key: &AcpSessionKey) -> (AcpService, impl Sized) {
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        let (_, views) = watch::channel(Arc::new(HashMap::new()));
+        let (kept, stranded) = mpsc::unbounded_channel();
+        let join = tokio::spawn(async move {
+            if let Some(command) = commands.recv().await {
+                let _ = kept.send(command);
+            }
+        });
+        let fleet = crate::fleet::FleetService::start(
+            std::env::temp_dir().join("talaria-no-such-home"),
+            "default".into(),
+            crate::fleet::FleetConfig::default(),
+            |_| {},
+        );
+        let mut service =
+            AcpService::attach(AcpConfig::default(), fleet.reporter(), Arc::new(|_, _| {}));
+        service.workers.insert(
+            key.agent_id.clone(),
+            WorkerHandle {
+                sender,
+                views,
+                join,
+            },
+        );
+        (service, (stranded, fleet))
+    }
+
+    fn key() -> AcpSessionKey {
+        AcpSessionKey {
+            agent_id: "agent".into(),
+            session_id: "session".into(),
+        }
+    }
+
+    const EXITED: &str = "Agent process exited.";
+
+    #[tokio::test]
+    async fn a_prompt_the_ended_agent_left_behind_is_refused() {
+        let key = key();
+        let (mut service, _kept) = service_with_ended_worker(&key);
+        let result = tokio::time::timeout(Duration::from_secs(20), service.prompt(&key, "hello"))
+            .await
+            .expect("the prompt waits for an agent that has ended");
+        assert_eq!(result.unwrap_err().to_string(), EXITED);
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_ended_agent_left_behind_is_refused() {
+        let key = key();
+        let (mut service, _kept) = service_with_ended_worker(&key);
+        let responder = PermissionResponder {
+            generation: 1,
+            request_id: "1".into(),
+            key: key.clone(),
+            tool_call_id: "tool".into(),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            service.answer_permission(&responder, "allow"),
+        )
+        .await
+        .expect("the answer waits for an agent that has ended");
+        assert_eq!(result.unwrap_err().to_string(), EXITED);
+    }
+
+    #[tokio::test]
+    async fn a_reply_sent_just_before_the_agent_ended_still_counts() {
+        let (sender, commands) = mpsc::unbounded_channel::<WorkerCommand>();
+        let (reply, receive) = oneshot::channel();
+        reply.send(Ok(())).expect("the reply is waited for");
+        drop(commands);
+        assert!(answered(&sender, receive).await.is_ok());
     }
 }
