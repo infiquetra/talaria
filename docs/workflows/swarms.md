@@ -183,10 +183,12 @@ queue, is given back and goes on with another model too. When a better placed mo
 - **Nothing is lost.** The next try is told on which branches the commits and the uncommitted work of the one before
   are. It works in a new folder.
 - **It is one piece.** The coordinator sees one result and how many tries it took. A try ends no round.
-- **A try counts** as a turn and against the budget if a model worked on it. The last turn stays with the coordinator.
+- **A try counts** as a turn unless it failed before it used a token. An answer always counts. The last turn stays with
+  the coordinator.
 - **The coordinator falls back in the same way**, in the same round.
 - **When no model is left**, the piece has failed: it failed on some, and only you can open the others. It waits for a
   limit to end only on a model that it has not tried. New work waits for the model that opens first.
+- **When nobody is signed in** to any of the models, the run ends as with one model. Put that right and resume it.
 
 ## When it goes in circles
 

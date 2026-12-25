@@ -5,7 +5,7 @@ use crate::{
         RecoveredReport,
     },
     swarm::{
-        Asked,
+        Asked, SwarmTurn,
         route::{NOT_USABLE, TurnEnd},
     },
 };
@@ -259,6 +259,20 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         }
         Ok(self.resolver.resolve(request))
     }
+    /// Whether any route of this turn's role can be used. If none can, a person has to put that
+    /// right first, and the turn runs on a resume.
+    fn has_usable_route(&self, turn: &SwarmTurn) -> bool {
+        let charter = self.journal.swarm_charter(turn.swarm);
+        let role = charter.as_ref().map(|charter| match turn.piece {
+            Some(_) => &charter.roles.worker,
+            None => &charter.roles.coordinator,
+        });
+        role.is_some_and(|role| {
+            let mut calls =
+                (0..role.routes().len()).map(|at| role.request(at, String::new(), String::new()));
+            calls.any(|call| self.resolver.resolve(&call).is_ok())
+        })
+    }
     /// How this turn of a swarm ended without a start, for another route to go on with.
     fn gave_back(&self, call: &CallId) -> Option<TurnEnd> {
         let given_back = self.given_back.lock().ok()?;
@@ -288,11 +302,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     }
     /// What a swarm goes on by after this turn, from what Hermes said about it.
     fn turn_end(&self, turn: &AgentRequest) -> Option<TurnEnd> {
-        let at_ms = super::now_ms();
         let given_back = self.gave_back(&turn.call_id);
         let was_started = given_back.is_none();
         let mut end = TurnEnd {
-            at_ms,
+            at_ms: super::now_ms(),
             ..given_back.unwrap_or_default()
         };
         let Some((_, history)) = self.journal.turn_history(&turn.call_id) else {
@@ -302,20 +315,26 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         let settled = history.turns(self.journal.dir().path()).ok()?;
         let text =
             |last: &SettledTurn, field: &str| last.result_meta[field].as_str().map(str::to_owned);
+        // The run can have been killed before anybody heard of this end.
+        if let Some(line) = history.last().filter(|_| was_started) {
+            end.at_ms = line.at_ms;
+            end.earlier = history.execution != self.journal.execution();
+        }
         if was_started
-            && let Some(last) = settled.last()
+            && let Some(last) = settled.last().filter(|last| last.outcome != "completed")
             && let Some(failure) = text(last, "failure_reason")
         {
             let resets_at = last.result_meta["failure_resets_at"].as_f64();
             let resets_at = resets_at.map(|seconds| (seconds * 1000.0) as i64);
-            end.until_ms = resets_at
-                .or_else(|| self.gate.limited_until_ms(launch))
-                .filter(|until| *until > at_ms);
+            end.until_ms = resets_at.or_else(|| self.gate.limited_until_ms(launch));
             end.failure = Some(failure);
         }
         // An earlier attempt of the same call may have worked, and this one not.
         let used = history.used_tokens();
-        end.unpaid = used == Some(false) || used.is_none() && !was_started;
+        // An answer without tokens is an answer. A role with one route goes on as it always did.
+        let can_be_unpaid =
+            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.spare.is_some());
+        end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
         // Only what was cut off is gone on with.
         if end.failure.is_some() && launch.isolation.is_some() && history.had_session() {
             let run_id = self.journal.dir().run_id().as_str();
@@ -676,7 +695,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 if request
                     .swarm
                     .as_ref()
-                    .is_some_and(|turn| turn.spare.is_some())
+                    .is_some_and(|turn| turn.spare.is_some() && self.has_usable_route(turn))
                 {
                     let why = (NOT_USABLE, None);
                     return self.give_back(&request, (&key, attempt), why, reason).await;

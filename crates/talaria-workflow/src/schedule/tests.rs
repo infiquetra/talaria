@@ -1686,7 +1686,7 @@ fn with_another_route(n: u32) -> AgentRequest {
         session: n,
         member: "@one".into(),
         piece: Some("p".into()),
-        spare: Some(crate::swarm::route::Spare::Open),
+        spare: Some(crate::swarm::route::Spare::Moves),
     }));
     request
 }
@@ -1781,7 +1781,9 @@ async fn another_model_of_a_limited_provider_is_not_given_back() {
     s.retry_after_failure(&with_another_route(0), &l, &last, 0);
     settle_tasks().await;
     let same = s.acquire(&with_another_route(1), &l, GateReason::Fresh);
-    assert_eq!(given_back(same.await), ("rate_limit", None));
+    // The pause of the lane is all that is known.
+    let pause = Some(1_792_684_860_000);
+    assert_eq!(given_back(same.await), ("rate_limit", pause));
     let mut waits = s.acquire(&with_another_route(2), &other, GateReason::Fresh);
     assert!(poll!(&mut waits).is_pending());
     c.step(60).await;

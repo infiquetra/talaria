@@ -508,16 +508,17 @@ impl Inner {
         }
         let now = self.clock.now();
         let lane = self.lane(s, &w.lane);
-        let paused = lane.pause.as_ref().map(|(_, cause)| *cause);
-        let slowed =
-            lane.limited.contains(&w.model) && (paused.is_some() || !lane.forced.is_empty());
+        // Until the roster is read again nobody knows how long it takes, so it waits for that.
+        let pause = lane.pause;
+        let slowed = pause.is_some() && lane.limited.contains(&w.model);
         let limit = self.limit(&w.lane, &w.model, now);
-        let failure = match paused {
-            Some(PauseCause::OutOfCredit) => "billing",
+        let failure = match &pause {
+            Some((_, PauseCause::OutOfCredit)) => "billing",
             _ if limit.is_some() || slowed => "rate_limit",
             _ => return None,
         };
-        let until_ms = limit.flatten().map(in_ms);
+        let until = limit.unwrap_or_else(|| pause.and_then(|(until, _)| until));
+        let until_ms = until.map(in_ms);
         Some(GateDecision::GiveBack { failure, until_ms })
     }
     /// Until when the roster says that this model is limited, if it says so.
