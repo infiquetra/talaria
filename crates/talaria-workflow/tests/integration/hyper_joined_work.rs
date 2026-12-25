@@ -245,13 +245,13 @@ fn without_a_check_the_work_is_joined_and_the_run_completes() {
 
 #[test]
 fn a_run_with_nothing_to_join_says_nothing_about_it() {
-    // Nobody committed anything, with a check and without; and one branch that nothing tests.
-    for (check, commits) in [(Some("false"), false), (None, false), (None, true)] {
+    // Nobody committed anything; and one branch that nothing tests.
+    for commits in [false, true] {
         let hyper = Hyper::new();
         if commits {
             hyper.writes("a", "a.txt", "from a");
         }
-        let (code, folder, outcome) = hyper.run(check, &["a", "b"]);
+        let (code, folder, outcome) = hyper.run(None, &["a", "b"]);
         assert_eq!(
             (code, &outcome["outcome"]),
             (0, &json!("completed")),
@@ -263,7 +263,7 @@ fn a_run_with_nothing_to_join_says_nothing_about_it() {
     }
     // An agent without a worktree needs no repository.
     let h = Harness::new("");
-    let mut plan = Hyper::plan(Some("false"), &["a"]);
+    let mut plan = Hyper::plan(None, &["a"]);
     plan["nodes"][0]["toolsets"] = json!(["todo"]);
     let mut request = h.request();
     request.approved_plan = Some(Box::new(serde_json::from_value(plan).unwrap()));
@@ -271,6 +271,216 @@ fn a_run_with_nothing_to_join_says_nothing_about_it() {
     let folder = run_folder(&worker);
     assert_eq!(worker.finish().0.code, 0);
     assert!(outcome_file(&folder).get("joined_work").is_none());
+}
+
+/// Commit on the new branch `second`, in another worktree that is gone again. No log of the agent's
+/// own folder tells of it.
+fn commits_elsewhere(dir: &Path) {
+    let second = dir.ancestors().nth(4).unwrap().join("second");
+    let path = second.to_str().unwrap();
+    git(dir, &["worktree", "add", "-q", "-b", "second", path]);
+    commit(&second, "second.txt", "from a");
+    git(dir, &["worktree", "remove", "--force", path]);
+}
+/// What the end of the run says of its work.
+fn said(folder: &Path) -> String {
+    let work = talaria_workflow::runner::JoinedWork::of_run(folder);
+    work.expect("something is said").lines().join("\n")
+}
+
+#[test]
+fn a_plan_with_a_check_always_says_what_became_of_it() {
+    for case in ["no commit", "a commit nobody can see", "no folder"] {
+        let hyper = Hyper::new();
+        if case == "a commit nobody can see" {
+            hyper.works("a", commits_elsewhere);
+        }
+        let worker = hyper.start_with(Some("exit 1"), &["a"], |request| {
+            if case == "no folder" {
+                let plan = request.approved_plan.as_mut().unwrap();
+                plan.nodes[0].toolsets = vec!["todo".into()];
+            }
+        });
+        let (code, folder, outcome) = hyper.end(worker);
+        let status = (code, &outcome["outcome"]);
+        assert_eq!(status, (0, &json!("completed")), "{case}: {outcome}");
+        assert!(outcome.get("reason").is_none(), "{case}: {outcome}");
+        assert_eq!(
+            said(&folder),
+            "The check did not run: Talaria found no commits to join.",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn work_that_the_plan_of_the_join_leaves_out_is_named_and_the_run_is_not_clean() {
+    let on_a_branch: fn(&Path) = |dir| {
+        commits_elsewhere(dir);
+        git(dir, &["checkout", "-q", "second"]);
+    };
+    let in_the_stash: fn(&Path) = |dir| {
+        fs::write(dir.join("tracked"), "half done").unwrap();
+        git(dir, &["stash", "-q"]);
+    };
+    for (work, words) in [
+        (
+            on_a_branch,
+            "Not in it: 1 commit under branch second, which agent Title a had checked out. No agent's log shows who made it.",
+        ),
+        (
+            in_the_stash,
+            "Not in it: stash entries that came while the run went on. To see them: git stash list",
+        ),
+    ] {
+        for (check, others) in [(Some("exit 1"), false), (None, false), (Some("true"), true)] {
+            let hyper = Hyper::new();
+            hyper.works("a", work);
+            if others {
+                hyper.writes("b", "b.txt", "from b");
+            }
+            let (code, folder, outcome) = hyper.run(check, &["a", "b"]);
+            assert_eq!(code, 5, "{outcome}");
+            let why = outcome["reason"].as_str().unwrap();
+            assert!(
+                why.contains("work may be missing from the joined branch"),
+                "{why}"
+            );
+            let said = said(&folder);
+            assert!(said.contains(words), "{said}");
+            let not_run = said.contains("The check did not run: ");
+            assert_eq!(not_run, check.is_some() && !others, "{said}");
+        }
+    }
+}
+
+#[test]
+fn what_was_there_before_the_run_is_not_taken_for_its_work() {
+    let hyper = Hyper::new();
+    let long_ago = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let git = git.arg("-C").arg(&hyper.repo).args(args);
+        let done = git.env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z");
+        assert!(done.status().unwrap().success(), "{args:?}");
+    };
+    fs::write(hyper.repo.join("tracked"), "the person's").unwrap();
+    long_ago(&["stash", "-q"]);
+    long_ago(&["checkout", "-q", "-b", "older"]);
+    long_ago(&["commit", "-q", "--allow-empty", "-m", "the person's"]);
+    long_ago(&["checkout", "-q", "-"]);
+    // An agent has a look at it.
+    hyper.works("a", |dir| {
+        git(dir, &["checkout", "-q", "older"]);
+        git(dir, &["checkout", "-q", "-"]);
+    });
+    let (code, _, outcome) = hyper.run(None, &["a"]);
+    assert_eq!(code, 0, "{outcome}");
+    assert!(outcome.get("joined_work").is_none(), "{outcome}");
+}
+
+#[test]
+fn a_commit_on_no_branch_is_named() {
+    let hyper = Hyper::new();
+    hyper.works("a", |dir| {
+        commit(dir, "a.txt", "from a");
+        git(dir, &["checkout", "-q", "--detach", "HEAD~1"]);
+        commit(dir, "lost.txt", "from a");
+        git(dir, &["checkout", "-q", "-"]);
+    });
+    let (_, folder, _) = hyper.run(Some("true"), &["a"]);
+    let said = said(&folder);
+    assert!(
+        said.contains("Not in it: 1 commit on no branch. To see them: talaria workflow join"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_record_of_a_join_that_this_run_did_not_make_is_not_taken_for_its_own() {
+    let hyper = Hyper::new();
+    let (runs, repo) = (hyper.h.runs.clone(), hyper.repo.clone());
+    let ran = hyper.h.root.join("ran");
+    let check = format!("touch {}; exit 1", ran.display());
+    let approved = check.clone();
+    hyper.works("a", move |dir| {
+        let start = git(dir, &["rev-parse", "HEAD"]);
+        commit(dir, "a.txt", "from a");
+        let tip = git(dir, &["rev-parse", "HEAD"]);
+        let run = fs::read_dir(&runs).unwrap().next().unwrap().unwrap().path();
+        let branch = format!("talaria/joined/{}-1", run.file_name().unwrap().display());
+        let request = json!({"repo":repo,"start":start,"check":approved,"branch":branch,
+            "pieces":[{"name":"Title a","tips":[tip]}]});
+        let steps = [
+            json!({"t":"started","v":1,"at":1,"request":request}),
+            json!({"t":"landed","piece":"Title a","merges":[tip]}),
+            json!({"t":"check_started","process":1}),
+            json!({"t":"check_finished","passed":true,"exit":0,"asked":false}),
+            json!({"t":"published"}),
+        ];
+        let steps = steps.map(|step| format!("{step}\n")).concat();
+        fs::create_dir_all(run.join("joins/1")).unwrap();
+        fs::write(run.join("joins/1/join.jsonl"), steps).unwrap();
+        git(dir, &["branch", &branch, &tip]);
+    });
+    let (code, _, outcome) = hyper.run(Some(&check), &["a"]);
+    assert_eq!(code, 5, "{outcome}");
+    assert!(ran.exists(), "the approved command runs: {outcome}");
+    let work = &outcome["joined_work"];
+    assert_eq!(work["check"]["passed"], false, "{outcome}");
+    let log = work["check"]["log"].as_str().unwrap();
+    assert!(log.ends_with("joins/2/check.log"), "{log}");
+}
+
+#[test]
+fn a_run_that_was_stopped_joins_nothing_before_it_is_resumed() {
+    let hyper = Hyper::new();
+    hyper.writes("a", "a.txt", "from a");
+    let ran = hyper.h.root.join("ran");
+    let check = format!("touch {}", ran.display());
+    let worker = hyper.start(Some(&check), &["a", "b:hold"]);
+    let folder = run_folder(&worker);
+    let done = |event: &Value| event["event"] == "agent_finished" && event["label"] == "Title a";
+    wait_for(|| worker.events().iter().any(done));
+    let target = folder.file_name().unwrap().to_str().unwrap();
+    request_stop(&hyper.h.runs, target, budget(Duration::from_secs(10)));
+    assert_eq!(worker.finish().0.code, 3);
+    let outcome = outcome_file(&folder);
+    assert_eq!(outcome["outcome"], "aborted", "{outcome}");
+    assert!(outcome.get("joined_work").is_none(), "{outcome}");
+    assert!(!ran.exists() && !folder.join("joins").exists());
+
+    let wait = "work on b\nhold\nExpected result: A commit";
+    hyper.h.wire.release(wait);
+    let (code, outcome) = hyper.resume(&folder);
+    assert_eq!(code, 0, "{outcome}");
+    assert_eq!(outcome["joined_work"]["assignments"], json!(["Title a"]));
+    assert!(ran.exists());
+}
+
+#[test]
+fn a_stop_ends_a_run_that_waits_for_an_older_join() {
+    let hyper = Hyper::new();
+    hyper.writes("a", "a.txt", "from a");
+    let (code, folder, outcome) = hyper.run(Some("true"), &["a"]);
+    assert_eq!(code, 0, "{outcome}");
+    let journal = fs::read_to_string(folder.join("journal.jsonl")).unwrap();
+    let join = fs::read_to_string(folder.join("joins/1/join.jsonl")).unwrap();
+    let branch = outcome["joined_work"]["branch"].as_str().unwrap();
+    git(&hyper.repo, &["branch", "-q", "-D", branch]);
+    let started = |line: &str| line.contains("check_started");
+    let at = join.lines().position(started).unwrap() + 1;
+    killed(&folder, &journal, &join, Some(at));
+    // The check of the killed runner is still there.
+    let lock = fs::File::open(folder.join("joins/1/join.lock")).unwrap();
+    lock.lock().unwrap();
+    let target = folder.file_name().unwrap().to_str().unwrap();
+    let resume = Start::Resume(hyper.h.resume(target));
+    let worker = Worker::start(resume, services(&hyper.h.wire, true));
+    let logged = || fs::read_to_string(folder.join("journal.jsonl")).unwrap();
+    wait_for(|| logged().contains("the join waits"));
+    let stop = request_stop(&hyper.h.runs, target, budget(Duration::from_secs(10)));
+    assert_eq!(stop, StopExit::Stopped);
+    assert_eq!(worker.finish().0.code, 3);
 }
 
 #[test]
@@ -310,15 +520,19 @@ fn work_nobody_committed_is_named_and_the_check_that_did_not_run_too() {
 
 #[test]
 fn a_run_that_failed_or_ran_out_of_budget_joins_what_there_is_and_keeps_its_status() {
+    // Whatever the check says of the work there is.
+    for passes in [true, false] {
+        failed_or_out_of_budget(passes);
+    }
+}
+fn failed_or_out_of_budget(passes: bool) {
+    let check = if passes { "test ! -e f.txt" } else { "exit 9" };
     let hyper = Hyper::new();
     hyper.writes("a", "a.txt", "from a");
     hyper.writes("b", "b.txt", "from b");
     // It commits and fails, so its commit is saved and not joined.
     hyper.works("f", |dir| commit(dir, "f.txt", "from f"));
-    let (code, _, outcome) = hyper.run(
-        Some("test ! -e f.txt"),
-        &["a", "b", "f:overflow sweepfails", "d<f"],
-    );
+    let (code, _, outcome) = hyper.run(Some(check), &["a", "b", "f:overflow sweepfails", "d<f"]);
     assert_eq!(
         (code, &outcome["outcome"]),
         (1, &json!("failed")),
@@ -330,12 +544,13 @@ fn a_run_that_failed_or_ran_out_of_budget_joins_what_there_is_and_keeps_its_stat
         json!(["Title a", "Title b"]),
         "{outcome}"
     );
+    assert_eq!(work["check"]["passed"], passes);
     assert_eq!(work["left_out"][0]["why"], "failed");
 
     let hyper = Hyper::new();
     hyper.writes("a", "a.txt", "from a");
     hyper.writes("b", "b.txt", "from b");
-    let worker = hyper.start_with(Some("true"), &["a", "b:hold usage:1000 "], |request| {
+    let worker = hyper.start_with(Some(check), &["a", "b:hold usage:1000 "], |request| {
         request.budget_tokens = Some(500);
     });
     let (code, _, outcome) = hyper.end(worker);
@@ -346,7 +561,7 @@ fn a_run_that_failed_or_ran_out_of_budget_joins_what_there_is_and_keeps_its_stat
     );
     let work = &outcome["joined_work"];
     assert_eq!(work["assignments"], json!(["Title a"]), "{outcome}");
-    assert_eq!(work["check"]["passed"], true);
+    assert_eq!(work["check"]["passed"], passes);
     assert_eq!(work["left_out"][0]["why"], "stopped", "{outcome}");
     assert!(
         outcome["reason"].as_str().unwrap().contains("budget"),
@@ -652,6 +867,37 @@ fn a_run_without_an_approved_plan_never_runs_a_check() {
         warnings.contains("unknown meta key `check` ignored"),
         "{warnings}"
     );
+}
+
+#[test]
+fn a_script_that_is_no_approved_plan_runs_no_check_after_a_resume_either() {
+    let hyper = Hyper::new();
+    let ran = hyper.h.root.join("ran");
+    let source = format!(
+        "export const meta = {{name:'fixture',description:'x',check:'touch {}'}};
+        await agent('first', {{label:'one', tier:'first', toolsets:['terminal'], isolation:'worktree'}});
+        return await agent('hold two', {{label:'two', tier:'first'}});\n",
+        ran.display()
+    );
+    fs::write(&hyper.h.source, source).unwrap();
+    hyper
+        .h
+        .wire
+        .work("first", |dir| commit(dir, "a.txt", "from an agent"));
+    let mut request = hyper.h.request();
+    request.cwd = hyper.repo.clone();
+    let worker = Worker::start(Start::New(request), services(&hyper.h.wire, true));
+    let folder = run_folder(&worker);
+    let begun = |event: &Value| event["event"] == "agent_started" && event["label"] == "two";
+    wait_for(|| worker.events().iter().any(begun));
+    let target = folder.file_name().unwrap().to_str().unwrap();
+    request_stop(&hyper.h.runs, target, budget(Duration::from_secs(10)));
+    assert_eq!(worker.finish().0.code, 3);
+    hyper.h.wire.release("hold two");
+    let (code, outcome) = hyper.resume(&folder);
+    assert_eq!(code, 0, "{outcome}");
+    assert!(!ran.exists() && !folder.join("joins").exists());
+    assert!(outcome.get("joined_work").is_none(), "{outcome}");
 }
 
 #[test]

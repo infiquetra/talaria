@@ -46,6 +46,19 @@ standard input keeps the lock until the child, and everything it started with th
 **Generalizable rule.** When a child can outlive its parent and change what a lock protects, give the child
 a copy of the locked file, and unlock it explicitly when the work is done.
 
+## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
+
+**Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent
+committed in a second worktree and checked that branch out in its own. `talaria workflow join` said that nobody's log
+explains the commit. The run said nothing, completed, and never ran its approved check
+(`work_that_the_plan_of_the_join_leaves_out_is_named_and_the_run_is_not_clean`).
+
+**Mechanism.** Silence stood for "there was no work". The code also reached it when there was work that it had no
+place for, and when the check had not run.
+
+**Generalizable rule.** When silence means that all is well, list what has to be known for it, and speak in
+every other case. A promised check always reports, also when it did not run.
+
 ## 2026-12-25 — A key that agrees to something has to know whether it was shown
 
 **Evidence.** The approval screen of a Hyper plan cut what did not fit, and Enter approved all the same. That

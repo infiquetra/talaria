@@ -32,10 +32,10 @@ the plan: show it in your summary, or say that there is none. It stands beside `
 `"check":"cargo test --workspace"`. Do not add an assignment that only merges the others' branches.
 
 The run's `joined_work` says what became of it: `branch` and `commit`, the `check` (`command`,
-`passed`, `exit`, `log`), `set_aside` and `left_out` for work that is not in the branch and why, and
-`problem` with `join_later` when nothing could be joined. Tell the operator the branch, whether the
-check passed or that nothing tested it, and everything that is not in it. Never merge the branch
-without their yes.
+`passed`, `exit`, `log`), `set_aside` and `left_out` for work that is not in the branch and why,
+`notes` on what else may be missing, and `problem` with `join_later` when nothing could be joined.
+Tell the operator the branch, whether the check passed, failed or did not run, or that nothing
+tested it, and everything that is not in it. Never merge the branch without their yes.
 
 Write a complete JSON draft to the file named by Talaria. Each id stays stable across revisions.
 Use a unique phase title per node. The name is a short filename-safe workflow name.

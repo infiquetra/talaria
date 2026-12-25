@@ -121,7 +121,7 @@ impl HivecodePlan {
         let command = self.check.as_deref().map(shown_command);
         let (before, after) = match (&command, brief) {
             (Some(_), false) => (
-                "After the last assignment, this command runs on the joined work, as you, on this computer:",
+                "After the last assignment, this command runs on the joined work, at the top of the repository, as you, on this computer:",
                 "It runs code the agents wrote, and nobody asks again.",
             ),
             (Some(_), true) => ("Then this runs, as you, on the agents' code:", ""),

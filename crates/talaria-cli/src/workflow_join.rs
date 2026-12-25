@@ -550,6 +550,7 @@ mod tests {
             agents,
             notes: Vec::new(),
             complete: true,
+            not_in_it: Vec::new(),
             began: Began::default(),
         }
     }

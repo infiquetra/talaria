@@ -17600,6 +17600,44 @@ mod tests {
     }
 
     #[test]
+    fn enter_approves_a_plan_only_while_the_whole_command_of_its_check_is_on_the_screen() {
+        use talaria_app::{
+            app::{InputCode, InputKey, Screen},
+            hivecode_plan::{Confirmation, Input},
+        };
+
+        // On a screen of 100 by 24, the second one does not fit.
+        for (length, approves) in [(200, true), (3000, false)] {
+            let mut plan = planner_editor().plan().clone();
+            plan.check = Some("x".repeat(length));
+            let mut editor = talaria_app::hivecode_plan::Editor::new(plan);
+            editor.key(InputKey {
+                code: InputCode::Char('a'),
+                ctrl: true,
+                alt: false,
+                shift: false,
+                super_key: false,
+                other: false,
+            });
+            assert_eq!(editor.confirmation(), Some(Confirmation::Approve));
+            let state = AppState::new("status");
+            let view = planner_view(&state, &editor);
+            let home = tempfile::tempdir().unwrap();
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            screen.draw(&view);
+            let mut press = |code| {
+                let key = crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+                screen.input(super::ScreenInput::Terminal(key), &view, Instant::now())
+            };
+            let took = |actions: &[UserAction]| {
+                matches!(actions, [UserAction::HivecodePlan(Input::Key(_))])
+            };
+            assert_eq!(took(&press(KeyCode::Enter)), approves, "{length}");
+            assert!(took(&press(KeyCode::Esc)), "{length}: Esc still goes back");
+        }
+    }
+
+    #[test]
     fn a_rebound_help_key_never_takes_esc_from_the_planner() {
         use talaria_app::app::Screen;
         use talaria_app::app::{InputCode, InputKey};

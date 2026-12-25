@@ -14,7 +14,7 @@ use crate::{
         self, Choice, JoinError, JoinPlan, JoinRequest, Joined, NotJoined, Place, Progress,
         Purpose, Selection, Source, Whereabouts,
     },
-    journal::{Manifest, RunId},
+    journal::{Manifest, Record, RecordLine, RunId},
     worktree::rev_list,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::mpsc::{Sender, channel},
     time::Duration,
 };
 use talaria_core::text::sanitize;
@@ -86,7 +87,8 @@ pub struct JoinedWork {
     pub problem: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_later: Option<String>,
-    /// Whether something could not be read, so that work may be missing here.
+    /// Whether work of the run may be missing, because something could not be read or because no
+    /// log says whose it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -132,7 +134,9 @@ impl JoinedWork {
         }
         match self.check.as_ref().map(|check| check.passed) {
             Some(Some(false)) => why.push("the check failed on the joined work".into()),
-            Some(None) if self.problem.is_none() && self.own_work_is_missing() => {
+            Some(None)
+                if self.problem.is_none() && (self.incomplete || self.own_work_is_missing()) =>
+            {
                 why.push("the check did not run".into());
             }
             _ => {}
@@ -190,9 +194,13 @@ impl JoinedWork {
         } else if of > 0 {
             lines.push("No assignment's work could be joined, so no branch was made.".into());
         } else {
-            lines.push("Nothing was joined: no assignment of this run committed work.".into());
+            let what = match self.check {
+                Some(_) => "The check did not run",
+                None => "Nothing was joined",
+            };
+            lines.push(format!("{what}: Talaria found no commits to join."));
         }
-        if self.check.is_some() && ran.is_none() {
+        if self.check.is_some() && ran.is_none() && (self.problem.is_some() || of > 0) {
             lines.push("The check did not run.".into());
         }
         lines.extend(self.set_aside.iter().chain(&self.left_out).map(|one| {
@@ -221,6 +229,8 @@ impl JoinedWork {
 pub(super) struct Said {
     pub event: EngineEvent,
     pub text: String,
+    /// Closed when the journal has the event.
+    pub written: Option<Sender<()>>,
 }
 
 /// The operator asked the run to stop. A resume goes on with the same join.
@@ -228,7 +238,7 @@ pub(super) struct Said {
 pub(super) struct Stopped;
 
 /// Join the work of the run in `run_dir`, whose agents are done. `check` is the approved command.
-/// `None` when there is nothing to join and nothing to say about it.
+/// `None` when there is nothing to join and nothing to say about it. Of a check there always is.
 ///
 /// It ends with a stop only after the check and everything the check started has ended. That also
 /// happens when the future is dropped.
@@ -285,7 +295,8 @@ impl End<'_> {
         };
         let Some(plan) = plan else {
             result.left_out = self.kept_elsewhere(None);
-            return Ok((!result.left_out.is_empty()).then_some(result));
+            let silent = result.left_out.is_empty() && self.check.is_none();
+            return Ok((!silent).then_some(result));
         };
         let joins = |source: &&Source| source.purpose == Purpose::Join;
         let with_work = plan
@@ -301,11 +312,14 @@ impl End<'_> {
         // One branch that nothing tests is the assignment's own.
         if with_work == 0 || (with_work == 1 && self.check.is_none()) {
             let kept = self.kept_elsewhere(None);
-            if result.left_out.is_empty() && kept.is_empty() && no_branch == 0 && plan.complete {
+            let none_left = result.left_out.is_empty() && kept.is_empty() && no_branch == 0;
+            let all_known = plan.not_in_it.is_empty() && plan.complete;
+            if none_left && all_known && self.check.is_none() {
                 return Ok(None);
             }
             if with_work == 0 {
                 result.left_out.extend(kept);
+                result.incomplete = no_branch > 0;
                 self.note(&plan, &mut result);
                 return Ok(Some(result));
             }
@@ -339,8 +353,7 @@ impl End<'_> {
 
     /// The plan of the run's work, or `None` when no agent had a worktree of its own.
     fn plan(&self) -> Result<Option<JoinPlan>, String> {
-        let records = super::control::read_records(self.run_dir)
-            .map_err(|e| format!("cannot read the journal: {e}"))?;
+        let records = self.records()?;
         let worked = |ending| matches!(ending, CallEnding::Completed | CallEnding::CutShort);
         let mut isolated = calls(&records).into_iter().filter(|call| call.isolated);
         if !isolated.any(|call| worked(call.ending)) && !self.run_dir.join("worktrees").is_dir() {
@@ -362,12 +375,24 @@ impl End<'_> {
             check: self.check.map(str::to_owned),
             branch: String::new(),
         };
-        let slot = join::slot(self.run_dir, &request)?;
+        // Before this end has begun to join, no join in the folder is its own.
+        let slot = if self.has_begun().map_err(NotJoined::Failed)? {
+            join::slot(self.run_dir, &request)?
+        } else {
+            join::new_slot(self.run_dir, &request)?
+        };
         if slot.progress != Progress::Finished {
             let step = WorkJoin::Joining {
                 assignments: request.pieces.len(),
             };
-            self.say(step.describe(), EngineEvent::WorkJoin { step });
+            let (written, on_disk) = channel();
+            let _ = self.say.send(Said {
+                text: step.describe(),
+                event: EngineEvent::WorkJoin { step },
+                written: Some(written),
+            });
+            // A run killed now has to know the join for its own when it goes on.
+            let _ = on_disk.recv();
         }
         // The check of a runner that was killed can still be there, and no time limits it.
         let mut waiting = false;
@@ -379,13 +404,14 @@ impl End<'_> {
                 waiting = true;
                 let message = format!("the join waits: {}", sanitize(&why));
                 let workflow_path = Vec::new();
-                self.say(
-                    message.clone(),
-                    EngineEvent::Log {
+                let _ = self.say.send(Said {
+                    text: message.clone(),
+                    event: EngineEvent::Log {
                         message,
                         workflow_path,
                     },
-                );
+                    written: None,
+                });
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -399,14 +425,32 @@ impl End<'_> {
                 sanitize(&log)
             );
             let event = EngineEvent::WorkJoin { step };
-            let _ = say.send(Said { event, text });
+            let _ = say.send(Said {
+                event,
+                text,
+                written: None,
+            });
         };
         let work = join::join_pieces(slot.request, slot.records, self.stop.clone(), checking);
         Handle::current().block_on(work)
     }
 
-    fn say(&self, text: String, event: EngineEvent) {
-        let _ = self.say.send(Said { event, text });
+    /// Whether this run has joined work at an end before, or was cut short in it.
+    fn has_begun(&self) -> Result<bool, String> {
+        let records = self.records()?;
+        let joins = |record: &Record| {
+            let event = match record {
+                Record::Engine { event, .. } => event.as_ref(),
+                _ => None,
+            };
+            matches!(event, Some(EngineEvent::WorkJoin { .. }))
+        };
+        Ok(records.iter().any(|line| joins(&line.record)))
+    }
+
+    fn records(&self) -> Result<Vec<RecordLine>, String> {
+        super::control::read_records(self.run_dir)
+            .map_err(|e| format!("cannot read the journal: {e}"))
     }
 
     fn report(
@@ -484,6 +528,11 @@ impl End<'_> {
             let note = format!("Not in it: {count} on no branch. To see them: {look}");
             result.notes.push(note);
         }
+        let more = plan.not_in_it.iter();
+        result
+            .notes
+            .extend(more.map(|what| format!("Not in it: {what}")));
+        result.incomplete |= !plan.not_in_it.is_empty();
         if !plan.complete {
             result.incomplete = true;
             let note = format!("Some of the run's work could not be read. To see why: {look}");

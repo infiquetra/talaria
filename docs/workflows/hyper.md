@@ -136,10 +136,19 @@ command, edit the **Check** row on the overview page of the planner. That makes 
 needs a new approval. Leave the row empty for no check.
 
 The check runs in a new folder with the committed files only: no build output, no installed
-dependencies, no `.env`. It has no terminal to ask questions on and no time limit. While Talaria
-joins and checks, the run counts as running, no agent starts, and no tokens are used.
+dependencies, no `.env`. It starts at the top of the repository, also when you started the run in a
+folder below it. It has no terminal to ask questions on and no time limit. While Talaria joins and
+checks, the run counts as running, no agent starts, and no tokens are used.
+
 `talaria workflow stop` ends the check with everything it started, and
-`talaria workflow resume <run-id>` goes on with the same join.
+`talaria workflow resume <run-id>` goes on with the same join. When an assignment had failed before,
+the resume first tries that assignment again. When the runner itself was killed, its check goes on
+alone, and neither a stop nor a resume ends it: the resumed run waits for it and names its process
+group, so that you can end it yourself.
+
+The agents have the same rights as you, and the run's folder is not protected from them. So the
+report and the check are only as good as the agents are: one that wants to can change the run's
+records, or the files while the check runs.
 
 The end of the run says what became of the work, on the results screen, in the printed output and as
 `joined_work` in `outcome.json`:
@@ -164,8 +173,16 @@ Not in it: Update docs: conflicts in README.md (also changed by Rename flags), o
 `Not in it` also lists work that is never joined by itself: what an assignment that failed or was
 stopped had committed, uncommitted changes that Talaria saved, and the work of assignments that a run
 with `--from-node` took over from an older run without running them. These alone do not change the
-outcome, unless they are why the check had nothing to run on. When nobody committed anything, or one
-assignment did and there is no check, the run says nothing about joining.
+outcome, unless they are why the check had nothing to run on.
+
+It also names commits that an assignment had checked out and that no log explains, and stash entries
+that came while the run went on. Either can be work of the run or your own, and Talaria cannot tell,
+so the run has completed with failures.
+
+A plan with a check always says what became of it: it passed, it failed, or it did not run and why.
+When Talaria found no commits, that is all it says, and the run is completed. It cannot find commits
+that an assignment made in a second worktree or another clone. Without a check, a run says nothing
+about joining when nobody committed anything, or when only one assignment did.
 
 A run that has completed with failures is not cleaned up automatically. Runs without a Hyper plan
 join nothing by themselves.

@@ -2088,6 +2088,7 @@ async fn execute_inner(
                 biased;
                 Some(said) = said.recv() => {
                     journal.record_engine_event(&said.event).await.map_err(|e| e.to_string())?;
+                    drop(said.written);
                     (output.out)(&RunnerEvent::Log { message: said.text });
                 }
                 result = &mut work, if ended.is_none() => ended = Some(result),

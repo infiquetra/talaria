@@ -1950,8 +1950,8 @@ mod tests {
             approval_rows(&editor, 80, 24)[2..10],
             [
                 "Approve this saved revision for one run?",
-                "After the last assignment, this command runs on the joined work, as you, on",
-                "this computer:",
+                "After the last assignment, this command runs on the joined work, at the top",
+                "of the repository, as you, on this computer:",
                 "cargo test --workspace",
                 "It runs code the agents wrote, and nobody asks again.",
                 "SHA-256 revision",

@@ -513,10 +513,10 @@ journal's finish `summary` with its `refused` and `stopped` counts. A `completed
 (the script returned, but at least one agent failed) has `reason`, then `failed_agents`, then
 `cut_short_agents` when any, then `result` and `summary`; a plain `completed` object lists
 `cut_short_agents` before `result` when Hermes stopped any agent at its step cap. The object of an
-approved Hyper plan that left work has `joined_work`: the `assignments` whose work was joined, the
-`branch` and its `commit`, the `check` (`command`, `passed`, `exit`, `log`), `set_aside` and
-`left_out` for work that is not in the branch, and `problem` with `join_later` when nothing could be
-joined. Foreground
+approved Hyper plan that left work or has a check has `joined_work`: the `assignments` whose work was
+joined, the `branch` and its `commit`, the `check` (`command`, `passed`, `exit`, `log`), `set_aside`
+and `left_out` for work that is not in the branch, `notes` with `incomplete` when more may be missing,
+and `problem` with `join_later` when nothing could be joined. Foreground
 text prints the same lists above the result. Agents the budget
 refused or stopped appear as `agent_finished` lines with state `refused` or `stopped`, and an
 agent stopped at its step cap with state `cut short`. A [swarm](swarms.md) turn whose prompt the gateway never took has

@@ -121,14 +121,27 @@ impl Hyper {
     fn start(&self, args: &[&str], agents: &[(&str, &str, &str)]) -> Child {
         // What ended the turns of an earlier run would end these before their work is committed.
         self.gateway.hold_turns();
+        let known = folders(&self.runs());
         let mut command = self.command(&["workflow", "run", "--profile", "fixture"]);
         command.args(args).arg("--runs-dir").arg(self.runs());
         command.arg("--cwd").arg(&self.repo);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command.spawn().unwrap();
-        for (prompt, file, text) in agents {
+        for (done, (prompt, file, text)) in agents.iter().enumerate() {
             commit(&self.folder_of(prompt), file, text);
             self.gateway.end_turn(prompt, Ok("done"));
+            // The order in which the assignments finish is that of `agents`.
+            let new = folders(&self.runs()).into_iter();
+            let run = new.into_iter().find(|run| !known.contains(run)).unwrap();
+            let until = Instant::now() + LIMIT;
+            let finished = || {
+                let journal = fs::read_to_string(run.join("journal.jsonl")).unwrap();
+                journal.matches("\"event\":\"agent_finished\"").count()
+            };
+            while finished() <= done {
+                assert!(Instant::now() < until, "{prompt:?} did not finish");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         child
     }
@@ -189,7 +202,7 @@ fn an_approved_plan_ends_with_its_work_joined_and_checked_on_one_branch() {
         .output()
         .unwrap();
     let words = [
-        "After the last assignment, this command runs on the joined work, as you, on this computer:",
+        "After the last assignment, this command runs on the joined work, at the top of the repository, as you, on this computer:",
         &format!("  {check}"),
         "It runs code the agents wrote, and nobody asks again.",
         &format!("Plan revision {revision}\n"),
@@ -296,7 +309,7 @@ fn work_that_an_older_run_made_is_named_when_only_its_answer_was_taken_over() {
     let (_, revision) = hyper.plan(Some("test ! -f lexer.txt"), "now");
     let from = ["--from-node", "grammar", "--prior-run", &first];
     let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
-    let (output, _) = hyper.run(&again, &agents[1..]);
+    let (output, second) = hyper.run(&again, &agents[1..]);
     let text = shown(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
     let words =
@@ -306,6 +319,13 @@ fn work_that_an_older_run_made_is_named_when_only_its_answer_was_taken_over() {
         "{text}"
     );
     assert!(text.contains(&words), "{text}");
+
+    // A run that takes both over names the run that made the work, and not the one between.
+    let second = second.file_name().unwrap().to_str().unwrap().to_owned();
+    let from_second = ["--from-node", "grammar", "--prior-run", &second];
+    let again = [&[&plan[..], "--plan-revision", &revision], &from_second[..]].concat();
+    let (output, _) = hyper.run(&again, &agents[1..]);
+    assert!(shown(&output).contains(&words), "{}", shown(&output));
 
     // Once the person has merged it, the new run starts from it, and nothing is missing.
     git(
