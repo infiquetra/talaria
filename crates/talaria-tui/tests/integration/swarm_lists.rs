@@ -447,7 +447,7 @@ fn the_board_says_which_lines_it_shows() {
     assert_eq!(notice(&seat), "There is no line to open.");
 }
 
-/// A piece whose provider stopped.
+/// A piece whose provider stopped, and one that Hermes gave to a model of its own.
 #[test]
 fn a_change_of_model_is_told_in_plain_words() {
     let mut charter = story::charter("Find it.", &["It is known."], 2);
@@ -468,6 +468,7 @@ fn a_change_of_model_is_told_in_plain_words() {
     );
     let until = story::START_MS + 2 * 3_600_000;
     told.cut_off(2.0, "@heron p1", "rate_limit", Some(until));
+    told.outside("made-up", "nowhere");
     told.end(3.0, "@heron p1 (try 2)", 1_000, story::found("Seen."));
     let told = told.stop();
     let last = &told.moments.last().unwrap().what;
@@ -489,7 +490,11 @@ fn a_change_of_model_is_told_in_plain_words() {
     ] {
         assert!(beside.contains(part), "{part}: {beside}");
     }
-    // The filter has words for it.
+    let (row, beside) = line("unlisted");
+    assert!(row.contains("Hermes") && row.contains("made-up"), "{row}");
+    assert!(beside.contains("nowhere"), "{beside}");
+    assert!(beside.contains("does not list it"), "{beside}");
+    // The filter has words for both.
     seat.press(Home);
     while !chosen(&seat).contains("goes on") {
         seat.press(Down);

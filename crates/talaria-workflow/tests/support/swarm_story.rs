@@ -11,7 +11,7 @@ use talaria_workflow::{
     swarm::{
         board::{Line, Post},
         charter::Charter,
-        route::TurnEnd,
+        route::{TurnEnd, Used},
         state::{Action, Swarm},
     },
 };
@@ -292,6 +292,17 @@ impl Teller {
         }));
         let reason = format!("agent failed: {failure}");
         self.end(minute, label, 1_000, AgentOutcome::Failed { reason });
+    }
+
+    /// Hermes used this model for the turn that ends next.
+    pub fn outside(&mut self, model: &str, provider: &str) {
+        self.swarm.read_end(Some(TurnEnd {
+            outside: Some(Used {
+                model: model.into(),
+                provider: provider.into(),
+            }),
+            ..TurnEnd::default()
+        }));
     }
 
     /// The turn called `label` ends with `outcome`, having used this many tokens. The coordinator's

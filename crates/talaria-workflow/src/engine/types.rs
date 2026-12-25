@@ -143,8 +143,9 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn admit_swarm(&self, _routes: &[AgentRequest]) -> Result<(), String> {
         needs_budget(&self.budget())
     }
-    /// What is known of a turn of a swarm that just ended, besides its outcome.
-    fn turn_end(&self, _turn: &AgentRequest) -> Option<TurnEnd> {
+    /// What is known of a turn of a swarm that just ended, besides its outcome. `role` has a call
+    /// for each route that its role lists.
+    fn turn_end(&self, _turn: &AgentRequest, _role: &[AgentRequest]) -> Option<TurnEnd> {
         None
     }
     /// Ask the person what a swarm does now. `Err` says why the run ends instead. Where nobody can

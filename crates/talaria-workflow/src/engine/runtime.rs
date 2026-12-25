@@ -26,7 +26,7 @@ use super::{
 use crate::journal::ResolutionSource;
 use crate::swarm::{
     Decision,
-    charter::Charter,
+    charter::{Charter, by_role},
     route::TurnEnd,
     state::{Action, Swarm},
 };
@@ -629,13 +629,17 @@ impl<'a> State<'a> {
             && self.swarm_index == replay.delivered.len()
             && self.next_swarm().is_none()
     }
-    /// What else decides how the open swarm goes on, when there is something to decide.
+    /// What else decides how the open swarm goes on, when there is something to decide or to tell.
     fn turn_end(&self, request: &AgentRequest) -> Option<Box<TurnEnd>> {
         let rules = &self.swarm.as_ref()?.rules;
-        let has_fallbacks = rules.has_fallbacks();
-        has_fallbacks
-            .then(|| self.backend.turn_end(request).map(Box::new))
-            .flatten()
+        let role = match &request.swarm.as_ref()?.piece {
+            Some(_) => "worker",
+            None => "coordinator",
+        };
+        let calls = rules.routes();
+        let (_, calls) = by_role(&calls).find(|(name, _)| *name == role)?;
+        let end = self.backend.turn_end(request, calls)?;
+        (rules.has_fallbacks() || end.outside.is_some()).then(|| Box::new(end))
     }
     fn answer(&mut self, answer: Decision, source: ResolutionSource) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {

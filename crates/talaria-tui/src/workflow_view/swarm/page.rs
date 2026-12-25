@@ -384,6 +384,12 @@ fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
                 because(reason),
                 to.named()
             ),
+            Post::Outside { used, .. } => {
+                format!(
+                    "ran on {} on {}, which the charter does not list",
+                    used.model, used.provider
+                )
+            }
             Post::Result { outcome, .. } => match outcome {
                 PieceOutcome::Completed => "result".to_owned(),
                 PieceOutcome::CutShort => "result, cut short".to_owned(),
