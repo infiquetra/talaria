@@ -22,7 +22,8 @@ and estimated cost, and shows the selected assignment's rows on the right. In a 
 narrower than 78 columns the list becomes a one-row switcher above the rows. Up and Down
 move between rows. Left and Right move between assignments, as do `[` and `]` or PageUp
 and PageDown; Home returns to the overview, which lists each assignment with its
-prerequisites. Enter opens the selected row:
+prerequisites, and has the [check](#the-work-at-the-end-on-one-branch) of the joined work. Enter
+opens the selected row:
 
 - **Assignment ID**, **Title**, **Prompt** and **Expected result** are text. Enter applies
   a one-line field, and Tab applies a longer one, where Enter starts a new line.
@@ -117,9 +118,61 @@ each path: "add a flag to src/cli.rs" counts, "follow the pattern in src/cli.rs"
 finds only some of the clashes, and none in files that no prompt names, such as a lockfile. No
 warning does not mean no clash.
 
+### The work at the end, on one branch
+
+Assignments with `file` or `terminal` commit on branches of their own. When the last assignment is
+done, Talaria joins those branches into one new branch, `talaria/joined/<run-id>-<n>`, as
+[`talaria workflow join`](joining.md#join-the-work) does. A plan can name a **check**: one shell
+command, such as `cargo test --workspace`, that runs once on the joined work. The branch is made only
+when it succeeds. Nothing is pushed or merged, and your checkout stays as it is.
+
+The check runs as you, on your computer, and runs code the agents wrote. It is part of the plan, so
+you approve it with the plan: the approval screen, the chat review and `talaria workflow check` all
+show the command, and nobody asks again when it runs. An approval without a check says **No check**.
+Characters other than plain ASCII are shown as codes such as `‹U+202E›`, so that nothing in the
+command can look like something else. When the approval screen is too small for the whole command,
+Enter does not approve: enlarge the window, or read it in the chat and approve there. To change the
+command, edit the **Check** row on the overview page of the planner. That makes a new revision, which
+needs a new approval. Leave the row empty for no check.
+
+The check runs in a new folder with the committed files only: no build output, no installed
+dependencies, no `.env`. It has no terminal to ask questions on and no time limit. While Talaria
+joins and checks, the run counts as running, no agent starts, and no tokens are used.
+`talaria workflow stop` ends the check with everything it started, and
+`talaria workflow resume <run-id>` goes on with the same join.
+
+The end of the run says what became of the work, on the results screen, in the printed output and as
+`joined_work` in `outcome.json`:
+
+```text
+Joined the work of 4 of 5 assignments. The check passed: cargo test --workspace
+Branch talaria/joined/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1 is at e9c6daf9f544. Not pushed, not merged. To take it: git merge talaria/joined/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1
+Not in it: Update docs: conflicts in README.md (also changed by Rename flags), on branch talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/7c1e5a90d2b4-0
+```
+
+- **Everything joined, and the check passed**, or the plan has none: the run is completed. Without a
+  check the text says that nothing tested the work.
+- **Some work conflicts:** it is set aside whole, on its own branch, and the rest is joined and
+  checked. The run has completed with failures.
+- **The check fails:** there is no branch. The text names the log and the folder with the joined
+  files. The run has completed with failures.
+- **It cannot be joined at all**, for example because the disk is full: the text says why and gives
+  the command that does it later. The run has completed with failures.
+- **The run failed or its budget ran out:** the finished work is joined and checked all the same, and
+  the run keeps its outcome.
+
+`Not in it` also lists work that is never joined by itself: what an assignment that failed or was
+stopped had committed, uncommitted changes that Talaria saved, and the work of assignments that a run
+with `--from-node` took over from an older run without running them. These alone do not change the
+outcome, unless they are why the check had nothing to run on. When nobody committed anything, or one
+assignment did and there is no check, the run says nothing about joining.
+
+A run that has completed with failures is not cleaned up automatically. Runs without a Hyper plan
+join nothing by themselves.
+
 The draft is a `.plan.json` file. To check a draft without starting any subagent, use
 `talaria workflow check <plan-path> --json`. The report includes the reviewed file's
-`plan_revision`. To launch that revision, use
+`plan_revision` and, when it has one, its check as `plan_check`. To launch that revision, use
 `talaria workflow run <plan-path> --plan-revision <revision> --profile <profile>`.
 If anyone edits the file after review, check the updated draft and approve it again.
 The revision verifies the bytes, not who approved them. The lead must still wait for the

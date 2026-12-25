@@ -1,0 +1,597 @@
+//! What an approved Hyper run does when its agents are done: join the work of its assignments into
+//! one branch, and run the plan's check on it. It joins as `talaria workflow join` does, with the
+//! same record folders and branch names, and it says where the work is that is not in the branch.
+
+use super::{
+    files::{self, OutcomeFile},
+    leftover::{CallEnding, calls},
+    runs::{runs_dir, summarize_folder},
+};
+use crate::{
+    engine::{EngineEvent, WorkJoin},
+    hivecode_plan::{HivecodePlan, shown_command},
+    join::{
+        self, Choice, JoinError, JoinPlan, JoinRequest, Joined, NotJoined, Place, Progress,
+        Purpose, Selection, Source, Whereabouts,
+    },
+    journal::{Manifest, RunId},
+    worktree::rev_list,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use talaria_core::text::sanitize;
+use tokio::{runtime::Handle, sync::mpsc::UnboundedSender};
+use tokio_util::sync::CancellationToken;
+
+/// The inputs of a run that name the run each kept assignment's work was made in.
+pub(super) const KEPT_FROM: &str = "hivecode_reused_from";
+
+/// Work of an assignment that is not in the joined branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotInIt {
+    pub assignment: String,
+    pub why: String,
+    /// The commits that have it, with everything they are built on, and the branches they are on.
+    pub commits: Vec<String>,
+    pub branches: Vec<String>,
+    /// The older run that made it, when this run only kept the assignment's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+/// The check of a plan, and what it said of the joined work.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCheck {
+    pub command: String,
+    /// `None` when it did not run, because nothing was joined.
+    pub passed: Option<bool>,
+    /// `None` also when a signal ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// Whether it was ended because it wanted to ask something on the terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// What became of the work of a run's assignments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinedWork {
+    /// The assignments whose work was joined.
+    pub assignments: Vec<String>,
+    /// The commit with the joined work. It is there without a branch when the check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<WorkCheck>,
+    /// Where the joined files are, when they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Finished work that could not be joined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<NotInIt>,
+    /// Other work that is not in it: saved commits, and what older runs made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<NotInIt>,
+    /// Why there is no result at all, and the command that joins the work later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_later: Option<String>,
+    /// Whether something could not be read, so that work may be missing here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+impl NotInIt {
+    fn new<'a>(name: &str, why: String, sources: impl IntoIterator<Item = &'a Source>) -> Self {
+        let (mut commits, mut branches) = (Vec::new(), Vec::new());
+        for source in sources {
+            if !commits.contains(&source.tip) {
+                commits.push(source.tip.clone());
+            }
+            branches.extend(source.branch.clone());
+        }
+        branches.dedup();
+        Self {
+            assignment: name.to_owned(),
+            why,
+            commits,
+            branches,
+            run_id: None,
+        }
+    }
+}
+
+fn assignments(count: usize) -> String {
+    format!("{count} assignment{}", if count == 1 { "" } else { "s" })
+}
+
+impl JoinedWork {
+    /// What the outcome of the run in `run_dir` says of it.
+    pub fn of_run(run_dir: &Path) -> Option<Self> {
+        let outcome = files::read_json::<OutcomeFile>(&run_dir.join("outcome.json"));
+        outcome.ok()?.joined_work
+    }
+
+    /// Why a run whose agents all did their work has not completed cleanly, or `None` when it has.
+    pub fn failure(&self) -> Option<String> {
+        let mut why = Vec::new();
+        if self.problem.is_some() {
+            why.push("the work was not joined".to_owned());
+        }
+        match self.check.as_ref().map(|check| check.passed) {
+            Some(Some(false)) => why.push("the check failed on the joined work".into()),
+            Some(None) if self.problem.is_none() && self.own_work_is_missing() => {
+                why.push("the check did not run".into());
+            }
+            _ => {}
+        }
+        if !self.set_aside.is_empty() {
+            let count = assignments(self.set_aside.len());
+            why.push(format!("the work of {count} could not be joined"));
+        }
+        if self.incomplete {
+            why.push("work may be missing from the joined branch".into());
+        }
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+
+    fn own_work_is_missing(&self) -> bool {
+        let mut all = self.set_aside.iter().chain(&self.left_out);
+        all.any(|one| one.run_id.is_none())
+    }
+
+    /// The same facts as lines of text, safe to show.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let done = self.assignments.len();
+        let of = done + self.set_aside.len();
+        let count = if done == of {
+            assignments(done)
+        } else {
+            format!("{done} of {}", assignments(of))
+        };
+        let command = |check: &WorkCheck| shown_command(&check.command);
+        let ran = self.check.as_ref().filter(|check| check.passed.is_some());
+        if let Some(why) = &self.problem {
+            lines.push(format!("The work was not joined: {why}"));
+        } else if let Some(branch) = &self.branch {
+            let tested = ran.map_or_else(
+                || "Nothing tested it: the plan has no check.".to_owned(),
+                |check| format!("The check passed: {}", command(check)),
+            );
+            lines.push(format!("Joined the work of {count}. {tested}"));
+            let at = self.commit.as_deref().unwrap_or_default();
+            lines.push(format!(
+                "Branch {branch} is at {}. Not pushed, not merged. To take it: git merge {branch}",
+                at.get(..12).unwrap_or(at)
+            ));
+        } else if let Some(check) = ran {
+            lines.push(format!(
+                "Joined the work of {count}. The check {}, so no branch was made: {}",
+                join::check_failed(check.exit, check.asked),
+                command(check)
+            ));
+            lines.extend(check.log.iter().map(|log| format!("Log: {log}")));
+            let folder = self.folder.iter();
+            lines.extend(folder.map(|folder| format!("Joined files: {folder}")));
+            lines.push("The assignments' own branches are unchanged.".into());
+        } else if of > 0 {
+            lines.push("No assignment's work could be joined, so no branch was made.".into());
+        } else {
+            lines.push("Nothing was joined: no assignment of this run committed work.".into());
+        }
+        if self.check.is_some() && ran.is_none() {
+            lines.push("The check did not run.".into());
+        }
+        lines.extend(self.set_aside.iter().chain(&self.left_out).map(|one| {
+            let at = match (one.branches.as_slice(), one.commits.as_slice()) {
+                ([], []) => String::new(),
+                ([], commits) => {
+                    let short = commits.iter().map(|id| id.get(..12).unwrap_or(id));
+                    format!(", at {}", short.collect::<Vec<_>>().join(", "))
+                }
+                ([one], _) => format!(", on branch {one}"),
+                (many, _) => format!(", on branches {}", many.join(", ")),
+            };
+            format!("Not in it: {}: {}{at}", one.assignment, one.why)
+        }));
+        lines.extend(self.notes.iter().cloned());
+        let later = self.join_later.iter();
+        lines.extend(later.map(|command| format!("To join it later: {command}")));
+        lines
+            .iter()
+            .map(|line| sanitize(line).into_owned())
+            .collect()
+    }
+}
+
+/// What the end of a run tells while it is at work: a line for the journal, and one to print.
+pub(super) struct Said {
+    pub event: EngineEvent,
+    pub text: String,
+}
+
+/// The operator asked the run to stop. A resume goes on with the same join.
+#[derive(Debug)]
+pub(super) struct Stopped;
+
+/// Join the work of the run in `run_dir`, whose agents are done. `check` is the approved command.
+/// `None` when there is nothing to join and nothing to say about it.
+///
+/// It ends with a stop only after the check and everything the check started has ended. That also
+/// happens when the future is dropped.
+pub(super) async fn join_work(
+    run_dir: PathBuf,
+    check: Option<String>,
+    stop: CancellationToken,
+    say: UnboundedSender<Said>,
+) -> Result<Option<JoinedWork>, Stopped> {
+    let stop = stop.child_token();
+    let _dropped = stop.clone().drop_guard();
+    let command = check.clone();
+    let work = tokio::task::spawn_blocking(move || {
+        let end = End {
+            run_dir: &run_dir,
+            check: check.as_deref(),
+            stop: &stop,
+            say: &say,
+        };
+        end.work()
+    });
+    work.await.unwrap_or_else(|error| {
+        Ok(Some(JoinedWork {
+            problem: Some(format!("the join broke off: {error}")),
+            check: command.map(not_run),
+            ..JoinedWork::default()
+        }))
+    })
+}
+
+fn not_run(command: String) -> WorkCheck {
+    WorkCheck {
+        command,
+        ..WorkCheck::default()
+    }
+}
+
+struct End<'a> {
+    run_dir: &'a Path,
+    check: Option<&'a str>,
+    stop: &'a CancellationToken,
+    say: &'a UnboundedSender<Said>,
+}
+
+impl End<'_> {
+    fn work(&self) -> Result<Option<JoinedWork>, Stopped> {
+        let mut result = JoinedWork {
+            check: self.check.map(|check| not_run(check.to_owned())),
+            ..JoinedWork::default()
+        };
+        let plan = match self.plan() {
+            Ok(plan) => plan,
+            Err(why) => return Ok(Some(self.not_joined(result, why, None))),
+        };
+        let Some(plan) = plan else {
+            result.left_out = self.kept_elsewhere(None);
+            return Ok((!result.left_out.is_empty()).then_some(result));
+        };
+        let joins = |source: &&Source| source.purpose == Purpose::Join;
+        let with_work = plan
+            .agents
+            .iter()
+            .filter(|a| a.sources.iter().any(|s| joins(&s)));
+        let with_work = with_work.count();
+        let no_branch = plan.commits.on_no_branch;
+        let all = plan.agents.iter().enumerate();
+        let saved = all.flat_map(|(at, agent)| agent.sources.iter().map(move |s| (at, s)));
+        let saved = saved.filter(|(_, source)| source.purpose == Purpose::Saved);
+        result.left_out = left_out(&plan, saved);
+        // One branch that nothing tests is the assignment's own.
+        if with_work == 0 || (with_work == 1 && self.check.is_none()) {
+            let kept = self.kept_elsewhere(None);
+            if result.left_out.is_empty() && kept.is_empty() && no_branch == 0 && plan.complete {
+                return Ok(None);
+            }
+            if with_work == 0 {
+                result.left_out.extend(kept);
+                self.note(&plan, &mut result);
+                return Ok(Some(result));
+            }
+        }
+        let base = join::newest_start(&plan);
+        let choice = Choice {
+            base: base.clone(),
+            ..Choice::default()
+        };
+        let joined = Selection::of(&plan, &choice).and_then(|selection| {
+            let joined = self.join(&plan, &selection)?;
+            Ok((selection, joined))
+        });
+        match joined {
+            Ok((selection, joined)) => {
+                self.report(&plan, &selection, joined, &mut result);
+                result
+                    .left_out
+                    .extend(self.kept_elsewhere(result.commit.as_deref()));
+                self.note(&plan, &mut result);
+                Ok(Some(result))
+            }
+            Err(NotJoined::Stopped) => Err(Stopped),
+            Err(NotJoined::Refused(why) | NotJoined::Failed(why)) => {
+                result.left_out.extend(self.kept_elsewhere(None));
+                self.note(&plan, &mut result);
+                Ok(Some(self.not_joined(result, why, base.as_deref())))
+            }
+        }
+    }
+
+    /// The plan of the run's work, or `None` when no agent had a worktree of its own.
+    fn plan(&self) -> Result<Option<JoinPlan>, String> {
+        let records = super::control::read_records(self.run_dir)
+            .map_err(|e| format!("cannot read the journal: {e}"))?;
+        let worked = |ending| matches!(ending, CallEnding::Completed | CallEnding::CutShort);
+        let mut isolated = calls(&records).into_iter().filter(|call| call.isolated);
+        if !isolated.any(|call| worked(call.ending)) && !self.run_dir.join("worktrees").is_dir() {
+            return Ok(None);
+        }
+        match join::plan_from(self.run_dir, &summarize_folder(self.run_dir)) {
+            Ok(plan) => Ok(Some(plan)),
+            Err(JoinError::Unreadable(why)) => Err(why),
+            Err(error) => Err(format!("{error:?}")),
+        }
+    }
+
+    /// Join what `selection` has. It is the same join as before when the run was cut short in it.
+    fn join(&self, plan: &JoinPlan, selection: &Selection<'_>) -> Result<Joined, NotJoined> {
+        let request = JoinRequest {
+            repo: plan.source_checkout.clone().into(),
+            start: selection.start.clone(),
+            pieces: selection.pieces.clone(),
+            check: self.check.map(str::to_owned),
+            branch: String::new(),
+        };
+        let slot = join::slot(self.run_dir, &request)?;
+        if slot.progress != Progress::Finished {
+            let step = WorkJoin::Joining {
+                assignments: request.pieces.len(),
+            };
+            self.say(step.describe(), EngineEvent::WorkJoin { step });
+        }
+        // The check of a runner that was killed can still be there, and no time limits it.
+        let mut waiting = false;
+        while let Some(why) = join::busy(&slot.records) {
+            if self.stop.is_cancelled() {
+                return Err(NotJoined::Stopped);
+            }
+            if !waiting {
+                waiting = true;
+                let message = format!("the join waits: {}", sanitize(&why));
+                let workflow_path = Vec::new();
+                self.say(
+                    message.clone(),
+                    EngineEvent::Log {
+                        message,
+                        workflow_path,
+                    },
+                );
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let say = self.say.clone();
+        let checking = move |log: &Path| {
+            let step = WorkJoin::Checking;
+            let log = log.display().to_string();
+            let text = format!(
+                "{}; what it prints is in {}",
+                step.describe(),
+                sanitize(&log)
+            );
+            let event = EngineEvent::WorkJoin { step };
+            let _ = say.send(Said { event, text });
+        };
+        let work = join::join_pieces(slot.request, slot.records, self.stop.clone(), checking);
+        Handle::current().block_on(work)
+    }
+
+    fn say(&self, text: String, event: EngineEvent) {
+        let _ = self.say.send(Said { event, text });
+    }
+
+    fn report(
+        &self,
+        plan: &JoinPlan,
+        selection: &Selection<'_>,
+        joined: Joined,
+        result: &mut JoinedWork,
+    ) {
+        let names = join::agent_names(plan);
+        let pieces = || selection.pieces.iter().zip(&joined.pieces);
+        let landed = pieces().filter(|(_, place)| **place == Place::Landed);
+        result.assignments = landed.map(|(piece, _)| piece.name.clone()).collect();
+        let ledger = selection.ledger(plan, &joined);
+        let found = ledger.as_ref().map_or(&[][..], |ledger| &ledger.found);
+        // A place here for each piece also when Git cannot say where the commits are.
+        for (at, (piece, place)) in pieces().enumerate() {
+            if let Place::SetAside(why) = place {
+                let here = found
+                    .iter()
+                    .filter(|one| one.place == Whereabouts::SetAside(at));
+                let why = join::why_aside(&piece.name, why);
+                let sources = here.map(|one| one.source);
+                result
+                    .set_aside
+                    .push(NotInIt::new(&piece.name, why, sources));
+            }
+        }
+        let lost = found.iter().filter(|one| one.place == Whereabouts::Missing);
+        result.set_aside.extend(lost.map(|one| {
+            let why = "missing, and Talaria does not know why".into();
+            NotInIt::new(&names[one.agent], why, [one.source])
+        }));
+        match &ledger {
+            Ok(ledger) => {
+                // Without what came in all the same, because other work is built on it.
+                let saved = found.iter().filter(|one| one.place == Whereabouts::Saved);
+                result.left_out = left_out(plan, saved.map(|one| (one.agent, one.source)));
+                if ledger.brought_along > 0 {
+                    result.notes.push(format!(
+                        "It also has {} that no assignment made and that {} does not have.",
+                        commits(ledger.brought_along),
+                        selection.start.get(..12).unwrap_or(&selection.start)
+                    ));
+                }
+            }
+            Err(error) => {
+                result.incomplete = true;
+                let note = format!("Cannot say where each commit is: {error}");
+                result.notes.push(note);
+            }
+        }
+        if let (Some(check), Some(ran)) = (&mut result.check, &joined.check) {
+            check.passed = Some(ran.passed);
+            check.exit = ran.exit;
+            check.asked = ran.asked;
+            check.log = Some(ran.log.display().to_string());
+        }
+        // The place for a search: `joined.check` failed on the joined work of several pieces, and
+        // `selection.pieces` has them in the order they were merged.
+        result.folder = joined.folder.map(|folder| folder.display().to_string());
+        let alone = joined.left_alone.into_iter();
+        result
+            .notes
+            .extend(alone.map(|found| format!("{found}. It was left alone.")));
+        result.commit = (!result.assignments.is_empty()).then_some(joined.commit);
+        result.branch = joined.branch;
+    }
+
+    /// What of the plan has no place in the lists.
+    fn note(&self, plan: &JoinPlan, result: &mut JoinedWork) {
+        let look = self.command("");
+        if plan.commits.on_no_branch > 0 {
+            let count = commits(plan.commits.on_no_branch);
+            let note = format!("Not in it: {count} on no branch. To see them: {look}");
+            result.notes.push(note);
+        }
+        if !plan.complete {
+            result.incomplete = true;
+            let note = format!("Some of the run's work could not be read. To see why: {look}");
+            result.notes.push(note);
+        }
+    }
+
+    fn not_joined(&self, mut result: JoinedWork, why: String, base: Option<&str>) -> JoinedWork {
+        let base = base.map_or(String::new(), |base| format!(" --base {base}"));
+        let check = self.check.map_or_else(
+            || " --no-check".to_owned(),
+            |check| format!(" --check {}", join::quoted(check)),
+        );
+        result.problem = Some(why);
+        result.join_later = Some(self.command(&format!("{base}{check}")));
+        result
+    }
+
+    /// `talaria workflow join` for this run, with `options` behind it.
+    fn command(&self, options: &str) -> String {
+        let run = self.run_dir.file_name().unwrap_or_default();
+        let resolved = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
+        let runs = self.run_dir.parent().map(resolved).unwrap_or_default();
+        let runs = if resolved(&runs_dir(None)) == runs {
+            String::new()
+        } else {
+            format!(" --runs-dir {}", join::quoted(&runs.display().to_string()))
+        };
+        let run = run.to_string_lossy();
+        format!("talaria workflow join {run}{runs}{options}")
+    }
+
+    /// Assignments whose answers were taken from an older run, with work that is not in `commit`.
+    fn kept_elsewhere(&self, commit: Option<&str>) -> Vec<NotInIt> {
+        let manifest = files::read_json::<Manifest>(&self.run_dir.join("manifest.json"));
+        let Some(args) = manifest.ok().and_then(|manifest| manifest.args) else {
+            return Vec::new();
+        };
+        let kept: BTreeMap<String, String> = of(&args, KEPT_FROM).unwrap_or_default();
+        let Some(plan) = of::<HivecodePlan>(&args, "hivecode_plan") else {
+            return Vec::new();
+        };
+        let mut plans: BTreeMap<&str, Result<JoinPlan, String>> = BTreeMap::new();
+        let mut found = Vec::new();
+        for node in &plan.nodes {
+            let (Some(run), true) = (kept.get(&node.id), node.has_worktree()) else {
+                continue;
+            };
+            let old = plans.entry(run).or_insert_with(|| self.older_plan(run));
+            let not_in_it = match old {
+                Ok(old) => {
+                    let agents = old.agents.iter();
+                    let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
+                    let repo = Path::new(&old.source_checkout);
+                    let outside = |source: &&Source| {
+                        let has = [commit.unwrap_or("HEAD")];
+                        let more = rev_list(repo, &[&source.tip], &has);
+                        more.map_or(true, |more| !more.is_empty())
+                    };
+                    let work = own.flat_map(|a| &a.sources).filter(outside);
+                    NotInIt::new(&node.title, format!("kept from run {run}"), work)
+                }
+                Err(why) => {
+                    let why = format!("kept from run {run}, whose work cannot be read ({why})");
+                    NotInIt::new(&node.title, why, [])
+                }
+            };
+            if old.is_err() || !not_in_it.commits.is_empty() {
+                found.push(NotInIt {
+                    run_id: Some(run.clone()),
+                    ..not_in_it
+                });
+            }
+        }
+        found
+    }
+
+    fn older_plan(&self, run: &str) -> Result<JoinPlan, String> {
+        let id = RunId::parse(run).map_err(|e| e.to_string())?;
+        let runs = self.run_dir.parent().ok_or("no runs folder")?;
+        join::plan(&runs.join(id.as_str())).map_err(|error| match error {
+            JoinError::Unreadable(why) => why,
+            JoinError::Running => "it is running".into(),
+            JoinError::NotFinished(status) => format!("it is {}", status.as_str()),
+        })
+    }
+}
+
+fn of<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Option<T> {
+    serde_json::from_value(args.get(name)?.clone()).ok()
+}
+
+fn commits(count: usize) -> String {
+    format!("{count} commit{}", if count == 1 { "" } else { "s" })
+}
+
+/// Saved work, one entry for each reason an assignment has.
+fn left_out<'a>(plan: &JoinPlan, saved: impl Iterator<Item = (usize, &'a Source)>) -> Vec<NotInIt> {
+    let names = join::agent_names(plan);
+    let mut all = BTreeMap::new();
+    for (agent, source) in saved {
+        let note = |because| join::saved_note(&plan.agents[agent], because);
+        let why = source.saved_because.map_or("saved", note);
+        let sources: &mut Vec<&Source> = all.entry((agent, why)).or_default();
+        sources.push(source);
+    }
+    let entry = |((agent, why), sources): ((usize, &str), Vec<&Source>)| {
+        NotInIt::new(&names[agent], why.into(), sources)
+    };
+    all.into_iter().map(entry).collect()
+}

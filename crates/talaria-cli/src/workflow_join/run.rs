@@ -6,14 +6,15 @@ use std::{
 };
 
 use talaria_workflow::join::{
-    Choice, Clash, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger, NotJoined, Piece, Place,
-    Progress, Selection, SetAside, Slot, Whereabouts, join_pieces, slot,
+    Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger, NotJoined, Place, Progress,
+    Selection, Slot, Whereabouts, check_failed, join_pieces, quoted as shell_quoted, saved_note,
+    slot, why_aside,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    JoinArgs, agent_names, fail, headline, names, plural, problems, refusal, refusal_code,
-    saved_note, short, tell,
+    JoinArgs, agent_names, fail, headline, names, plural, problems, refusal, refusal_code, short,
+    tell,
 };
 use crate::workflow::safe;
 
@@ -255,14 +256,7 @@ fn report(
             );
         }
         (None, Some(check)) => {
-            let how = match check.exit {
-                _ if check.asked => {
-                    "wanted to ask something on the terminal, where it cannot get an answer"
-                        .to_owned()
-                }
-                Some(code) => format!("failed with exit code {code}"),
-                None => "was ended by a signal".to_owned(),
-            };
+            let how = check_failed(check.exit, check.asked);
             let _ = writeln!(
                 text,
                 "The check {how}, so no branch was made.\nLog: {}",
@@ -313,7 +307,7 @@ fn report(
                 text,
                 "{title}  {}: {}",
                 safe(&piece.name),
-                why_aside(piece, why)
+                safe(&why_aside(&piece.name, why))
             );
             title = "";
             let here = |found: &&&Found<'_>| found.place == Whereabouts::SetAside(number);
@@ -391,32 +385,6 @@ fn report(
     (text, code)
 }
 
-fn why_aside(piece: &Piece, why: &SetAside) -> String {
-    let SetAside::Conflict(clashes) = why else {
-        return "has no commit in common with where the branch starts".into();
-    };
-    let clash = |clash: &Clash| {
-        let by = clash.also_changed_by.iter();
-        let mut by: Vec<String> = by
-            .map(|name| match *name == piece.name {
-                true => "another of its own branches".into(),
-                false => safe(name),
-            })
-            .collect();
-        if clash.changed_at_start {
-            by.push("where the branch starts".into());
-        }
-        let file = safe(&clash.file);
-        if by.is_empty() {
-            format!("{file} (Talaria could not find what else changed it)")
-        } else {
-            format!("{file} (also changed by {})", by.join(", "))
-        }
-    };
-    let clashes: Vec<String> = clashes.iter().map(clash).collect();
-    format!("conflicts in {}", clashes.join(", "))
-}
-
 /// All commits of `found`, and where they are.
 fn commits(found: &Found<'_>) -> String {
     let ids: Vec<&str> = found
@@ -434,49 +402,5 @@ fn commits(found: &Found<'_>) -> String {
 
 /// `path` as a POSIX shell takes it.
 fn quoted(path: &Path) -> String {
-    let path = path.display().to_string();
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@".contains(c);
-    if path.chars().all(plain) {
-        path
-    } else {
-        format!("'{}'", safe(&path).replace('\'', r"'\''"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_conflict_names_what_is_known_of_the_other_side() {
-        let piece = Piece {
-            name: "docs".into(),
-            tips: Vec::new(),
-        };
-        let clash = |also: &[&str], changed_at_start| Clash {
-            file: "a.md".into(),
-            also_changed_by: also.iter().map(|&name| name.into()).collect(),
-            changed_at_start,
-        };
-        for (clash, words) in [
-            (
-                clash(&[], false),
-                "Talaria could not find what else changed it",
-            ),
-            (clash(&[], true), "also changed by where the branch starts"),
-            (
-                clash(&["intro"], true),
-                "also changed by intro, where the branch starts",
-            ),
-            (
-                clash(&["docs"], false),
-                "also changed by another of its own branches",
-            ),
-        ] {
-            assert_eq!(
-                why_aside(&piece, &SetAside::Conflict(vec![clash])),
-                format!("conflicts in a.md ({words})")
-            );
-        }
-    }
+    safe(&shell_quoted(&path.display().to_string()))
 }

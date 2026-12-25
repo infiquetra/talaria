@@ -41,6 +41,7 @@ pub use super::services::RunnerServices;
 use super::{
     control::{self, PausingGate},
     files::{self, AgentNote, FailureView, LaunchFile, OutcomeFile, RunnerFile},
+    joined_work::{self, JoinedWork, KEPT_FROM},
     resolver::FilesystemResolver,
     runs::{self, Fold, LockProbe},
     services,
@@ -384,13 +385,30 @@ fn request_script(
     let mut inputs = plan.arguments();
     if !reused.is_empty() {
         inputs["hivecode_reused"] = json!(reused);
+        inputs[KEPT_FROM] = json!(made_in(req, from, reused.keys()));
     }
     *args = Some(inputs);
-    let parsed = engine::parse_script(&source).map_err(|e| {
+    let parsed = engine::parse_plan_script(&source).map_err(|e| {
         output.diagnostic(e.to_string());
         2
     })?;
     Ok((source, parsed))
+}
+
+/// The run that made the work of each kept assignment. The prior run can have kept some itself.
+fn made_in<'a>(
+    req: &RunRequest,
+    from: Option<FromNode<'_>>,
+    kept: impl Iterator<Item = &'a String>,
+) -> BTreeMap<String, Value> {
+    let prior_run = from.map_or("", |from| from.prior_run);
+    let prior = req.runs_dir.join(prior_run).join("manifest.json");
+    let prior = files::read_json::<Value>(&prior).unwrap_or_default();
+    let origin = |id: &String| match &prior["args"][KEPT_FROM][id.as_str()] {
+        Value::String(run) => json!(run),
+        _ => json!(prior_run),
+    };
+    kept.map(|id| (id.clone(), origin(id))).collect()
 }
 
 fn stored_script(
@@ -406,7 +424,7 @@ fn stored_script(
         ));
         return Err(2);
     }
-    let result = read_script(&path, output)?;
+    let mut result = read_script(&path, output)?;
     if is_second_opinion(dir)
         && (crate::builtins::get("review-branch").is_none_or(|b| b.source != result.0)
             || crate::journal::sha(result.0.as_bytes()) != hash)
@@ -414,12 +432,18 @@ fn stored_script(
         output.diagnostic("the stored /second-opinion script changed after approval");
         return Err(2);
     }
-    if dir.manifest().approval_policy["hivecode_plan"] == true
-        && crate::hivecode_plan::revision(result.0.as_bytes())
+    if dir.manifest().approval_policy["hivecode_plan"] == true {
+        if crate::hivecode_plan::revision(result.0.as_bytes())
             != dir.manifest().workflow.script_sha256
-    {
-        output.diagnostic("the stored Hyper plan script changed after approval");
-        return Err(2);
+        {
+            output.diagnostic("the stored Hyper plan script changed after approval");
+            return Err(2);
+        }
+        // Only here is the check known to be the approved one.
+        result.1 = engine::parse_plan_script(&result.0).map_err(|e| {
+            output.diagnostic(e.to_string());
+            2
+        })?;
     }
     Ok(result)
 }
@@ -1608,6 +1632,7 @@ async fn execute_inner(
     let (durable_tx, durable_rx) = mpsc::unbounded_channel();
     let forward = journal.forward_events(durable_rx);
     let mut notices = journal.notices();
+    let check = parsed.meta.check.clone();
     let mut engine = engine::spawn(
         parsed,
         config,
@@ -1816,14 +1841,8 @@ async fn execute_inner(
             v: 1,
             outcome: "budget_exhausted".into(),
             result: Some(result),
-            error: None,
             reason: gate.budget_stop().or(budget_reason),
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         // The script caught the error of a swarm that a turn could not be started for. A resume
         // only shows the result of a run that completed, so this one has failed.
@@ -1835,13 +1854,7 @@ async fn execute_inner(
                 name: engine::NOT_STARTED.into(),
                 message,
             }),
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         // The script returned normally, but at least one agent failed or a swarm got stuck.
         RunOutcome::Completed { result } if stuck.is_some() || !failed_agents.is_empty() => {
@@ -1849,68 +1862,42 @@ async fn execute_inner(
                 v: 1,
                 outcome: "completed_with_failures".into(),
                 result: Some(result),
-                error: None,
                 reason: stuck.or_else(|| {
                     Some(match failed_agents.len() {
                         1 => "1 agent failed".to_owned(),
                         n => format!("{n} agents failed"),
                     })
                 }),
-                finished_at_ms: 0,
-                summary: Value::Null,
-                failed_agents: Vec::new(),
-                cut_short_agents: Vec::new(),
-                leftover_edits: Vec::new(),
-                untracked_work: Vec::new(),
+                ..OutcomeFile::default()
             }
         }
         RunOutcome::Completed { result } => OutcomeFile {
             v: 1,
             outcome: "completed".into(),
             result: Some(result),
-            error: None,
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         // The script let the budget error end it: the run ended on its budget, with no result.
         RunOutcome::Failed { error } if exhausted && error.name == "BudgetExhaustedError" => {
             OutcomeFile {
                 v: 1,
                 outcome: "budget_exhausted".into(),
-                result: None,
                 error: Some(FailureView {
                     name: error.name,
                     message: error.message,
                 }),
                 reason: gate.budget_stop().or(budget_reason),
-                finished_at_ms: 0,
-                summary: Value::Null,
-                failed_agents: Vec::new(),
-                cut_short_agents: Vec::new(),
-                leftover_edits: Vec::new(),
-                untracked_work: Vec::new(),
+                ..OutcomeFile::default()
             }
         }
         RunOutcome::Failed { error } => OutcomeFile {
             v: 1,
             outcome: "failed".into(),
-            result: None,
             error: Some(FailureView {
                 name: error.name,
                 message: error.message,
             }),
-            reason: None,
-            finished_at_ms: 0,
-            summary: Value::Null,
-            failed_agents: Vec::new(),
-            cut_short_agents: Vec::new(),
-            leftover_edits: Vec::new(),
-            untracked_work: Vec::new(),
+            ..OutcomeFile::default()
         },
         RunOutcome::Aborted { reason } => {
             let reason = if let Some(unsettled) = stopped {
@@ -1933,15 +1920,8 @@ async fn execute_inner(
             OutcomeFile {
                 v: 1,
                 outcome: "aborted".into(),
-                result: None,
-                error: None,
                 reason: Some(reason),
-                finished_at_ms: 0,
-                summary: Value::Null,
-                failed_agents: Vec::new(),
-                cut_short_agents: Vec::new(),
-                leftover_edits: Vec::new(),
-                untracked_work: Vec::new(),
+                ..OutcomeFile::default()
             }
         }
     };
@@ -1971,6 +1951,50 @@ async fn execute_inner(
             .await
             .map_err(|e| e.to_string())?;
         (output.out)(&RunnerEvent::Log { message });
+    }
+    if dir.manifest().approval_policy["hivecode_plan"] == true && file.outcome != "aborted" {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (say, mut said) = mpsc::unbounded_channel();
+        let run_dir = dir.path().to_owned();
+        let mut work = Box::pin(joined_work::join_work(run_dir, check, stop.clone(), say));
+        let mut ended = None;
+        while ended.is_none() || !said.is_empty() {
+            tokio::select! {
+                biased;
+                Some(said) = said.recv() => {
+                    journal.record_engine_event(&said.event).await.map_err(|e| e.to_string())?;
+                    (output.out)(&RunnerEvent::Log { message: said.text });
+                }
+                result = &mut work, if ended.is_none() => ended = Some(result),
+                Some(input) = rx.recv() => {
+                    let asked = || RunControl::pending(&dir).stop.is_some();
+                    if matches!(input, Input::Signal) || matches!(input, Input::Poll) && asked() {
+                        stop.cancel();
+                    }
+                }
+            }
+        }
+        match ended.unwrap_or(Ok(None)) {
+            Ok(work) => {
+                let failure = work.as_ref().and_then(JoinedWork::failure);
+                if let Some(why) = failure
+                    && matches!(
+                        file.outcome.as_str(),
+                        "completed" | "completed_with_failures"
+                    )
+                {
+                    file.outcome = "completed_with_failures".into();
+                    let reason = file.reason.take().map(|reason| format!("{reason}; {why}"));
+                    file.reason = reason.or(Some(why));
+                }
+                file.joined_work = work;
+            }
+            Err(joined_work::Stopped) => {
+                file.outcome = "aborted".into();
+                file.reason = Some("stopped".into());
+                (file.result, file.error) = (None, None);
+            }
+        }
     }
     let kind = match file.outcome.as_str() {
         "completed" => RunOutcomeKind::Completed,

@@ -1,0 +1,380 @@
+//! Through the binary: an approved Hyper plan runs, its assignments commit in their worktrees, and
+//! their work ends up joined and checked on one branch.
+use crate::mock_gateway::{HeadlessScenario, StandaloneGateway};
+use crate::support;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+struct Hyper {
+    gateway: StandaloneGateway,
+    home: tempfile::TempDir,
+    repo: PathBuf,
+    /// How many submissions earlier runs made.
+    seen: usize,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let who = [
+        "-c",
+        "user.name=Agent",
+        "-c",
+        "user.email=agent@example.invalid",
+    ];
+    let mut git = Command::new("git");
+    git.arg("-C").arg(dir).args(who).args(args);
+    let out = git.output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "git {args:?}: {error}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+fn commit(dir: &Path, file: &str, text: &str) {
+    fs::write(dir.join(file), text).unwrap();
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-q", "-m", &format!("write {file}")]);
+}
+fn shown(output: &Output) -> String {
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    format!(
+        "{}\n{}{}",
+        output.status,
+        text(&output.stdout),
+        text(&output.stderr)
+    )
+}
+
+impl Hyper {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        commit(&repo, "README.md", "a repository\n");
+        let repo = repo.canonicalize().unwrap();
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.configure_headless(HeadlessScenario::Complete);
+        gateway.replay_after("prompt.submit", Vec::new());
+        gateway.set_session_create_descriptor(
+            &["tool", "tui", "cli"],
+            &[
+                "request_id",
+                "source",
+                "model",
+                "provider",
+                "reasoning",
+                "cwd",
+                "cwd_explicit",
+                "toolsets",
+                "skills",
+                "max_turns",
+            ],
+        );
+        let roster: Value =
+            serde_json::from_str(include_str!("../data/runner/roster.json")).unwrap();
+        gateway.set_model_options(roster.clone(), roster);
+        gateway.hold_turns();
+        Self {
+            gateway,
+            home,
+            repo,
+            seen: 0,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = support::talaria(args, self.home.path());
+        command.env("TALARIA_CONFIG_DIR", self.home.path().join("config"));
+        command
+    }
+
+    /// Write a plan of two assignments that start together. Gives its path and its revision.
+    fn plan(&self, check: Option<&str>, words: &str) -> (String, String) {
+        let node = |id: &str| {
+            json!({"id":id,"title":format!("Write {id}"),"prompt":format!("write {id} {words}"),
+                "expected_result":"A commit","model":"scripted-model","provider":"scripted",
+                "effort":"medium","toolsets":["terminal"],"depends_on":[]})
+        };
+        let mut plan = json!({"name":"parser","description":"Two parts of one parser",
+            "nodes":[node("lexer"), node("grammar")]});
+        if let Some(check) = check {
+            plan["check"] = json!(check);
+        }
+        let path = self.home.path().join("parser.plan.json");
+        fs::write(&path, plan.to_string()).unwrap();
+        let revision = talaria_workflow::hivecode_plan::revision(plan.to_string().as_bytes());
+        (path.to_str().unwrap().to_owned(), revision)
+    }
+
+    fn runs(&self) -> PathBuf {
+        self.home.path().join("runs")
+    }
+
+    /// Start the plan with `args`. Each of `agents` is the prompt of an agent, the file it commits
+    /// and what it writes. Gives the program at work, when all agents are done.
+    fn start(&self, args: &[&str], agents: &[(&str, &str, &str)]) -> Child {
+        // What ended the turns of an earlier run would end these before their work is committed.
+        self.gateway.hold_turns();
+        let mut command = self.command(&["workflow", "run", "--profile", "fixture"]);
+        command.args(args).arg("--runs-dir").arg(self.runs());
+        command.arg("--cwd").arg(&self.repo);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = command.spawn().unwrap();
+        for (prompt, file, text) in agents {
+            commit(&self.folder_of(prompt), file, text);
+            self.gateway.end_turn(prompt, Ok("done"));
+        }
+        child
+    }
+
+    /// [`Self::start`], to its end. Gives what the program printed and the run's folder.
+    fn run(&mut self, args: &[&str], agents: &[(&str, &str, &str)]) -> (Output, PathBuf) {
+        let known = folders(&self.runs());
+        let output = self.start(args, agents).wait_with_output().unwrap();
+        self.seen = self.gateway.requests("prompt.submit").len();
+        let mut new = folders(&self.runs()).into_iter();
+        let new = new.find(|run| !known.contains(run));
+        let run = new.unwrap_or_else(|| panic!("{}", shown(&output)));
+        (output, run)
+    }
+
+    /// The working folder of the agent that has `prompt`, once it has it.
+    fn folder_of(&self, prompt: &str) -> PathBuf {
+        let until = Instant::now() + LIMIT;
+        loop {
+            let submitted = self.gateway.requests("prompt.submit");
+            let mut submitted = submitted.iter().skip(self.seen);
+            let text = |params: &Value| params["text"].as_str().unwrap_or_default().to_owned();
+            if let Some(submit) = submitted.find(|s| text(&s.params).contains(prompt)) {
+                let session = submit.params["session_id"].as_str().unwrap();
+                let number: usize = session.rsplit('-').next().unwrap().parse().unwrap();
+                let create = &self.gateway.requests("session.create")[number - 1];
+                return create.params["cwd"].as_str().unwrap().into();
+            }
+            assert!(Instant::now() < until, "no agent was asked to {prompt:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+fn wait_for(path: &Path) {
+    let until = Instant::now() + LIMIT;
+    while !path.exists() {
+        assert!(Instant::now() < until, "no {}", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+fn folders(runs: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(runs).into_iter().flatten();
+    let folders = entries.map(|entry| entry.unwrap().path());
+    folders
+        .filter(|path| path.join("journal.jsonl").exists())
+        .collect()
+}
+
+#[test]
+fn an_approved_plan_ends_with_its_work_joined_and_checked_on_one_branch() {
+    let mut hyper = Hyper::new();
+    let check = "test -f lexer.txt && test -f grammar.txt && echo both are here";
+    let (plan, revision) = hyper.plan(Some(check), "now");
+
+    // What a person reads before they approve, and what a program reads.
+    let read = hyper
+        .command(&["workflow", "check", &plan])
+        .output()
+        .unwrap();
+    let words = [
+        "After the last assignment, this command runs on the joined work, as you, on this computer:",
+        &format!("  {check}"),
+        "It runs code the agents wrote, and nobody asks again.",
+        &format!("Plan revision {revision}\n"),
+    ];
+    assert!(shown(&read).contains(&words.join("\n")), "{}", shown(&read));
+    assert!(!shown(&read).contains("warning ("), "{}", shown(&read));
+    let read = hyper
+        .command(&["workflow", "check", "--json", &plan])
+        .output()
+        .unwrap();
+    let read: Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(
+        (&read["plan_check"], &read["warnings"]),
+        (&json!(check), &json!([]))
+    );
+
+    let (output, run) = hyper.run(
+        &[&plan, "--plan-revision", &revision],
+        &[
+            ("write lexer", "lexer.txt", "tokens\n"),
+            ("write grammar", "grammar.txt", "rules\n"),
+        ],
+    );
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    let id = run.file_name().unwrap().to_str().unwrap();
+    let branch = format!("talaria/joined/{id}-1");
+    let at = git(&hyper.repo, &["rev-parse", &branch]);
+    let words = [
+        &format!("Joined the work of 2 assignments. The check passed: {check}\n"),
+        &format!(
+            "Branch {branch} is at {}. Not pushed, not merged. To take it: git merge {branch}\n",
+            &at[..12]
+        ),
+        "Result:\n",
+    ];
+    assert!(text.contains(&words.concat()), "{text}");
+    for said in [
+        "joining the work of 2 assignments\n",
+        "running the check; what it prints is in ",
+    ] {
+        assert!(text.contains(said), "{text}");
+    }
+    // It is one merge away for the person, whose checkout has not changed until then.
+    assert_eq!(git(&hyper.repo, &["status", "--porcelain"]), "");
+    git(&hyper.repo, &["merge", "-q", &branch]);
+    assert_eq!(
+        fs::read_to_string(hyper.repo.join("grammar.txt")).unwrap(),
+        "rules\n"
+    );
+}
+
+#[test]
+fn a_failed_check_and_work_that_does_not_fit_are_in_the_printed_end_and_in_its_json() {
+    let mut hyper = Hyper::new();
+    let (plan, revision) = hyper.plan(Some("echo no; exit 9"), "now");
+    let agents = [
+        ("write lexer", "README.md", "tokens\n"),
+        ("write grammar", "README.md", "rules\n"),
+    ];
+    let approved = [&plan[..], "--plan-revision", &revision];
+    let (output, run) = hyper.run(&approved, &agents);
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(5), "{text}");
+    let joins = run.canonicalize().unwrap().join("joins/1");
+    let words = format!(
+        "Completed with failures: the check failed on the joined work; the work of 1 assignment could not be joined.\n\
+         Joined the work of 1 of 2 assignments. The check failed with exit code 9, so no branch was made: echo no; exit 9\n\
+         Log: {0}/check.log\n\
+         Joined files: {0}/checkout\n\
+         The assignments' own branches are unchanged.\n\
+         Not in it: Write grammar: conflicts in README.md (also changed by Write lexer), on branch talaria/wf/",
+        joins.display()
+    );
+    assert!(text.contains(&words), "{text}");
+
+    let (output, _) = hyper.run(&[&["--json"], &approved[..]].concat(), &agents);
+    let events = String::from_utf8(output.stdout).unwrap();
+    let last = events
+        .lines()
+        .rfind(|line| line.contains("\"run_finished\""))
+        .unwrap();
+    let last: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(last["joined_work"]["check"]["exit"], 9, "{last}");
+    assert_eq!(
+        last["joined_work"]["set_aside"][0]["assignment"],
+        "Write grammar"
+    );
+}
+
+#[test]
+fn work_that_an_older_run_made_is_named_when_only_its_answer_was_taken_over() {
+    let mut hyper = Hyper::new();
+    let (plan, revision) = hyper.plan(Some("test -f lexer.txt"), "now");
+    let agents = [
+        ("write lexer now", "lexer.txt", "tokens\n"),
+        ("write grammar now", "grammar.txt", "rules\n"),
+    ];
+    let (output, first) = hyper.run(&[&plan, "--plan-revision", &revision], &agents);
+    assert_eq!(output.status.code(), Some(0), "{}", shown(&output));
+    let first = first.file_name().unwrap().to_str().unwrap().to_owned();
+
+    // The grammar runs again. The lexer's answer is reused, and its commit is not in the new run.
+    let (_, revision) = hyper.plan(Some("test ! -f lexer.txt"), "now");
+    let from = ["--from-node", "grammar", "--prior-run", &first];
+    let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
+    let (output, _) = hyper.run(&again, &agents[1..]);
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    let words =
+        format!("Not in it: Write lexer: kept from run {first}, on branch talaria/wf/{first}/");
+    assert!(
+        text.contains("Joined the work of 1 assignment. The check passed"),
+        "{text}"
+    );
+    assert!(text.contains(&words), "{text}");
+
+    // Once the person has merged it, the new run starts from it, and nothing is missing.
+    git(
+        &hyper.repo,
+        &["merge", "-q", &format!("talaria/joined/{first}-1~1")],
+    );
+    let (_, revision) = hyper.plan(None, "now");
+    let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
+    let (output, _) = hyper.run(&again, &[("write grammar now", "more.txt", "more rules\n")]);
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(!text.contains("Joined the work"), "{text}");
+}
+
+#[test]
+fn a_resume_waits_for_the_check_of_a_runner_that_was_killed() {
+    let hyper = Hyper::new();
+    let (ran, go) = (hyper.home.path().join("ran"), hyper.home.path().join("go"));
+    let check = format!(
+        "echo x >> {}; while [ ! -e {} ]; do sleep 0.05; done",
+        ran.display(),
+        go.display()
+    );
+    let (plan, revision) = hyper.plan(Some(&check), "now");
+    let agents = [
+        ("write lexer", "lexer.txt", "tokens\n"),
+        ("write grammar", "grammar.txt", "rules\n"),
+    ];
+    let mut runner = hyper.start(&[&plan, "--plan-revision", &revision], &agents);
+    wait_for(&ran);
+    let run = folders(&hyper.runs()).remove(0);
+    let id = run.file_name().unwrap().to_str().unwrap();
+    // The system ends the runner at once. The check goes on, in the folder of the join.
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+
+    let mut resume = hyper.command(&["workflow", "resume", id, "--runs-dir"]);
+    resume
+        .arg(hyper.runs())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let resume = resume.spawn().unwrap();
+    let journal = run.join("journal.jsonl");
+    let until = Instant::now() + LIMIT;
+    while !fs::read_to_string(&journal)
+        .unwrap()
+        .contains("the join waits: ")
+    {
+        assert!(Instant::now() < until, "the resumed run did not wait");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fs::read_to_string(&ran).unwrap(),
+        "x\n",
+        "two checks at once"
+    );
+    fs::write(&go, "").unwrap();
+    let output = resume.wait_with_output().unwrap();
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "x\nx\n", "{text}");
+    let branch = format!("talaria/joined/{id}-1");
+    assert_eq!(
+        git(&hyper.repo, &["show", &format!("{branch}:grammar.txt")]),
+        "rules"
+    );
+    assert_eq!(
+        hyper.gateway.requests("prompt.submit").len(),
+        2,
+        "no agent runs again"
+    );
+}

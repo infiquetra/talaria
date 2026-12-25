@@ -939,10 +939,14 @@ impl Renderer {
             guardrail_halts: &'a [runner::runs::GuardrailHalt],
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             recovered_reports: &'a [runner::runs::ReportLink],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            joined_work: Option<&'a runner::JoinedWork>,
         }
+        let joined_work = self.dir.as_deref().and_then(runner::JoinedWork::of_run);
         let evidence = Evidence {
             guardrail_halts: &run_attention.guardrail_halts,
             recovered_reports: &run_attention.recovered_reports,
+            joined_work: joined_work.as_ref(),
         };
         let saved = self
             .dir
@@ -956,9 +960,14 @@ impl Renderer {
         let untracked_work = &saved["untracked_work"];
         let leftover_edits = &saved["leftover_edits"];
         let attention = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             agent_attention_text(failed_agents, cut_short_agents),
             leftovers_text(untracked_work, leftover_edits),
+            joined_work
+                .iter()
+                .flat_map(|work| work.lines())
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
             evidence
                 .recovered_reports
                 .iter()

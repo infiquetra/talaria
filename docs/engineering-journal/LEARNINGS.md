@@ -46,6 +46,20 @@ standard input keeps the lock until the child, and everything it started with th
 **Generalizable rule.** When a child can outlive its parent and change what a lock protects, give the child
 a copy of the locked file, and unlock it explicitly when the work is done.
 
+## 2026-12-25 — A key that agrees to something has to know whether it was shown
+
+**Evidence.** The approval screen of a Hyper plan cut what did not fit, and Enter approved all the same. That
+did no harm while the screen held only a hash and hints. With a command in the plan, a window of 32 by 8 would
+have shown `cargo test --workspace --all-features` and hidden what came behind it.
+`a_command_that_does_not_fit_cannot_be_approved` in the
+[planner's tests](../../crates/talaria-tui/src/hivecode_plan.rs) draws commands of several lengths at many sizes
+and compares what can be read with what Enter may do.
+
+**Mechanism.** The code that draws knew how much room there was. The code that takes the keys did not.
+
+**Generalizable rule.** When a key agrees to what the screen shows, drawing and key must ask the same function
+whether all of it is there. Show characters that cannot be seen as codes, and run the original bytes.
+
 ## 2026-12-25 — A story made up for a test agrees with the view that it tests
 
 **Evidence.** The first swarm with a real model was shown as `○ queued` in every cell while the header counted three

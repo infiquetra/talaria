@@ -4,7 +4,7 @@
 
 use crate::{
     runner::{
-        CallEnding, RunStatus,
+        CallEnding, RunStatus, RunSummary,
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
@@ -24,13 +24,16 @@ mod pieces;
 mod record;
 mod run;
 mod select;
+mod words;
 
 pub use crate::worktree::{Commit, FolderContents};
+pub(crate) use pieces::busy;
 pub use pieces::{
     CheckResult, Clash, JoinRequest, Joined, NotJoined, Piece, Place, SetAside, join_pieces,
 };
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
-pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names};
+pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
+pub use words::{check_failed, quoted, saved_note, why_aside};
 
 /// Why there is no plan.
 #[derive(Debug, PartialEq, Eq)]
@@ -182,15 +185,18 @@ pub fn plan(run_dir: &Path) -> Result<JoinPlan, JoinError> {
 
 /// The plan for a run whose lock is free, or held by the caller.
 fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
-    let unreadable = JoinError::Unreadable;
     let summary = summarize_folder(run_dir);
-    let status = summary.status;
-    match status {
-        RunStatus::Running | RunStatus::Starting => return Err(JoinError::Running),
-        RunStatus::Unreadable => return Err(unreadable(summary.warning.unwrap_or_default())),
-        status if !status.is_finished() => return Err(JoinError::NotFinished(status)),
-        _ => {}
+    match summary.status {
+        RunStatus::Running | RunStatus::Starting => Err(JoinError::Running),
+        RunStatus::Unreadable => Err(JoinError::Unreadable(summary.warning.unwrap_or_default())),
+        status if !status.is_finished() => Err(JoinError::NotFinished(status)),
+        _ => plan_from(run_dir, &summary),
     }
+}
+
+/// The plan for a run whose agents are done. Its own runner asks for it before the run is closed.
+pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan, JoinError> {
+    let unreadable = JoinError::Unreadable;
     let records = crate::runner::control::read_records(run_dir)
         .map_err(|e| unreadable(format!("cannot read the journal: {e}")))?;
     let survey = GitWorktrees::of_run(run_dir)
@@ -212,7 +218,7 @@ fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
         }
     }
     let forgotten = may_be_forgotten(&survey, summary.started_at_ms);
-    let mut plan = sort(run_id, status, survey, &known);
+    let mut plan = sort(run_id, summary.status, survey, &known);
     plan.began.at = summary.started_at_ms / 1000;
     plan.complete &= forgotten.is_none();
     plan.notes.splice(0..0, forgotten);

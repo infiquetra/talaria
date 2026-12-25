@@ -850,12 +850,7 @@ fn run_header(state: &ProgressState, width: u16) -> Vec<(String, HeaderRole)> {
     } else {
         let run = &state.progress.run;
         let counts = &run.counts;
-        let mut summary = format!(
-            "{} · {}/{} agents",
-            run.state.as_str(),
-            counts.done,
-            counts.total
-        );
+        let mut summary = format!("{} · {}/{} agents", run.at(), counts.done, counts.total);
         if counts.needs_you > 0 {
             summary.push_str(&attention_suffix(counts.needs_you));
         }

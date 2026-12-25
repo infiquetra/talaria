@@ -11,7 +11,7 @@ use serde::Serialize;
 use talaria_workflow::{
     join::{
         Commit, FolderContents, JoinAgent, JoinError, JoinPlan, Purpose, SavedBecause,
-        agent_names as raw_names, incomplete_ending, plan,
+        agent_names as raw_names, incomplete_ending, plan, saved_note,
     },
     runner::{self, CallEnding, FindError, RunStatus},
 };
@@ -192,13 +192,6 @@ fn agent_names(plan: &JoinPlan) -> Vec<String> {
 }
 
 /// Why a source's commits are saved, as it stands behind the agent's name.
-fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
-    match because {
-        SavedBecause::UncommittedWork => "saved uncommitted work",
-        SavedBecause::AgentDidNotComplete => incomplete_ending(agent.ending),
-    }
-}
-
 /// One row or more for `commits` of an agent: who they go by, with `why` behind the name, and
 /// the commits. Those another agent made that did not complete, and those whose maker no log
 /// shows, have rows of their own.
