@@ -7,8 +7,12 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+mod expiry;
+mod join;
 mod manage;
 mod save;
+pub(crate) use join::{ALL_REFS, AgentTree, Step, Survey, holder, rev_list};
+pub use join::{Commit, FolderContents};
 pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,
@@ -191,7 +195,11 @@ fn reason(output: &Output) -> String {
 }
 
 fn checked(repo: &Path, args: &[&OsStr]) -> Result<Vec<u8>, String> {
-    let output = run(repo, args)?;
+    success(run(repo, args)?)
+}
+
+/// What a command that succeeded printed, or why it failed.
+fn success(output: Output) -> Result<Vec<u8>, String> {
     if output.status.success() {
         Ok(output.stdout)
     } else {

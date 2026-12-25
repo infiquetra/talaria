@@ -132,6 +132,9 @@ function that selects its status.
 | `workflow result` | 1 | The agent failed or the run has no finished result. | [restart_runs_only_the_failed_agent_again_and_kept_values_are_readable_by_label](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
 | `workflow result` | 2 | Unknown agent or invalid request. | [restart_runs_only_the_failed_agent_again_and_kept_values_are_readable_by_label](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
 | `workflow result` | 5 | The full run completed with agent failures. | [restart_runs_only_the_failed_agent_again_and_kept_values_are_readable_by_label](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
+| `workflow join` | 0 | Printed a complete plan, including one with nothing to join. | [the_json_plan_is_one_object_with_every_field](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs) |
+| `workflow join` | 1 | Printed an incomplete plan, or could not read the run or its source checkout. | [a_plan_that_could_not_read_everything_says_so_and_exits_one](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs) |
+| `workflow join` | 2 | The run is not finished or does not exist, or invalid arguments. | [an_unfinished_run_is_refused](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs) |
 
 For a [stream](stream-v1.md), an interrupt record can end one turn with 130
 and still allow another turn. At end of input the last turn determines the
