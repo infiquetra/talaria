@@ -187,12 +187,12 @@ jobs:
 
   # The whole suite on macOS, one part in each job.
   tests-macos:
-    name: tests (macos-14, ${{ matrix.part }}/3)
+    name: tests (macos-14, ${{ matrix.part }}/5)
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5]
     runs-on: macos-15
     steps:
       - name: Check out repository
@@ -235,10 +235,10 @@ jobs:
       # Before the run: some tests start builds that would make Cargo compile again.
       - name: Check that the parts add up to the suite
         if: steps.scope.outputs.documents_only != 'true'
-        run: sh tools/ci/check-parts.sh 3
+        run: sh tools/ci/check-parts.sh 5
       - name: Test
         if: steps.scope.outputs.documents_only != 'true'
-        run: cargo nextest run --workspace -E 'not test(=native_method::legacy_session_compress_is_not_a_native_method)' --partition slice:${{ matrix.part }}/3
+        run: cargo nextest run --workspace -E 'not test(=native_method::legacy_session_compress_is_not_a_native_method)' --partition slice:${{ matrix.part }}/5
       - name: Test what reads documents
         if: steps.scope.outputs.documents_only == 'true' && matrix.part == 1
         run: python3 -I tools/ci/documents.py run
