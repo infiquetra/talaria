@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A missing folder does not mean that there is nothing left to lose
+
+**Evidence.** An agent committed on no branch, and its folder was then deleted or moved with `mv`. `workflow
+worktrees prune --apply` and `remove` found no folder, asked nothing, and ran `git worktree remove` on its path.
+After that nothing named the commit any more.
+`what_only_git_still_has_of_a_missing_folder_is_named_and_keeps_it` in the
+[commands' tests](../../crates/talaria-workflow/src/worktree/git/manage.rs) failed on that code.
+
+**Mechanism.** Every question was put to the folder, and without a folder each check was left out. HEAD, its log,
+the index and the refs of a worktree are not in the folder but in `.git/worktrees`, and Git can read them with
+`--git-dir` alone.
+
+**Generalizable rule.** When a check cannot be made because something is missing, find out where else the answer
+is before you treat it as passed.
+
 ## 2026-12-25 — `git status` says nothing of much that the removal of a worktree deletes
 
 **Evidence.** With Git 2.43, each of these left `git status` empty, and `workflow worktrees prune` and `remove`

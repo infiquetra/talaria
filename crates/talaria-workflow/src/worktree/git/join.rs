@@ -190,7 +190,7 @@ pub(crate) fn holder(
 
 /// The folders Git keeps worktree data for and the name each has there. The data outlives the
 /// folder until `git worktree prune`, so a deleted folder still has its HEAD and its log.
-fn registered_folders(kept: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+pub(super) fn registered_folders(kept: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let entries = match fs::read_dir(kept) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -6,7 +6,7 @@
 
 use super::{
     join::new_warning,
-    unseen::{loose_commits, unseen},
+    unseen::{left_behind, loose_commits, unseen},
     *,
 };
 use serde::Serialize;
@@ -1787,11 +1787,12 @@ impl GitWorktrees {
                     .filter_map(|entry| entry.reason.clone()),
             );
         }
-        let mut hidden = Vec::new();
-        if report.folder_exists {
-            hidden = unseen(&report.path);
-            reasons.extend(hidden.iter().cloned());
-        }
+        let mut hidden = if report.folder_exists {
+            unseen(&report.path)
+        } else {
+            left_behind(repo, &report.path)
+        };
+        reasons.extend(hidden.iter().cloned());
         let mut discarded = Vec::new();
         if force {
             if let Some(problem) = &report.problem {
@@ -2569,6 +2570,97 @@ mod tests {
         assert!(!report.folder_exists && report.branch_exists);
         assert_eq!(f.actions(false, false)[0].1, CleanupAction::Removed);
         assert!(!f.has_branch(0) && !f.sidecar(0).exists());
+    }
+
+    /// Without its folder, a commit on no branch and a staged file are only in Git's data of it.
+    #[test]
+    fn what_only_git_still_has_of_a_missing_folder_is_named_and_keeps_it() {
+        type Work = fn(&Path) -> String;
+        let cases: &[(&str, Work)] = &[
+            ("no branch", |tree| {
+                git(tree, &["checkout", "--detach"]);
+                commit(tree, "work.txt");
+                fs::remove_file(git_data(tree).unwrap().join("logs/HEAD")).unwrap();
+                head_of(tree).unwrap()
+            }),
+            ("taken back", |tree| {
+                commit(tree, "work.txt");
+                let work = head_of(tree).unwrap();
+                git(tree, &["reset", "--hard", "HEAD~1"]);
+                work
+            }),
+            ("own ref", |tree| {
+                commit(tree, "work.txt");
+                let work = head_of(tree).unwrap();
+                git(tree, &["update-ref", "refs/worktree/mine", &work]);
+                git(tree, &["reset", "--hard", "HEAD~1"]);
+                // Git forgets what its logs say after a while.
+                fs::remove_file(git_data(tree).unwrap().join("logs/HEAD")).unwrap();
+                work
+            }),
+            ("staged", |tree| {
+                fs::write(tree.join("staged.txt"), "work").unwrap();
+                git(tree, &["add", "staged.txt"]);
+                "staged.txt".into()
+            }),
+        ];
+        for (what, work) in cases {
+            for moved in [true, false] {
+                let f = fixture();
+                let tree = f.tree(0);
+                let work = work(&tree);
+                let away = f.repo.with_file_name("away");
+                fs::rename(&tree, &away).unwrap();
+                if !moved {
+                    fs::remove_dir_all(&away).unwrap();
+                }
+                for removal in [SAFE, PRUNE] {
+                    for dry_run in [true, false] {
+                        let entry = removal(&f, dry_run);
+                        assert_eq!(entry.action, CleanupAction::Kept, "{what}: {entry:?}");
+                        assert!(entry.reasons[0].contains(&work), "{what}: {entry:?}");
+                    }
+                }
+                assert!(!moved || head_of(&away).is_ok(), "{what}");
+                for dry_run in [true, false] {
+                    let entry = FORCE(&f, dry_run);
+                    assert!(entry.discarded[0].contains(&work), "{what}: {entry:?}");
+                }
+                assert!(!f.sidecar(0).exists() && !f.has_branch(0), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_whose_commits_are_on_a_branch_is_cleaned_up() {
+        for removal in [SAFE, PRUNE] {
+            let f = fixture();
+            let tree = f.tree(0);
+            git(&tree, &["checkout", "-b", "mine"]);
+            commit(&tree, "work.txt");
+            git(&tree, &["checkout", "--detach"]);
+            git(&tree, &["rm", "base.txt"]);
+            fs::remove_dir_all(&tree).unwrap();
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+            assert_eq!(git(&f.repo, &["show", "mine:work.txt"]), "work.txt");
+            assert!(!f.has_branch(0) && !f.sidecar(0).exists());
+        }
+    }
+
+    /// Git deletes its data after the folder, and a kill can stop it there.
+    #[test]
+    fn a_removal_that_git_nearly_finished_is_finished() {
+        for file in ["HEAD", "commondir", "index", "logs/HEAD"] {
+            let f = fixture();
+            let tree = f.tree(0);
+            let data = git_data(&tree).unwrap();
+            fs::remove_dir_all(&tree).unwrap();
+            fs::remove_file(data.join(file)).unwrap();
+            let entry = PRUNE(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{file}: {entry:?}");
+            assert!(!data.exists() && !f.has_branch(0), "{file}");
+        }
     }
 
     #[cfg(unix)]
