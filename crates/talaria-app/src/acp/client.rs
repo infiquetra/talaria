@@ -13,6 +13,7 @@ use tokio::io::{
 };
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
 use super::{AcpAgentEntry, AcpError};
 use crate::child_flight::{ProcessCapture, Stream};
@@ -20,7 +21,10 @@ use crate::child_flight::{ProcessCapture, Stream};
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// An agent may be busy and read again later, so this only leads to a note.
+#[cfg(not(test))]
 pub(crate) const UNREAD_NOTE: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub(crate) const UNREAD_NOTE: Duration = Duration::from_secs(2);
 const STDERR_LIMIT: usize = 64 * 1024;
 
 /// Whether the agent takes what is written to it.
@@ -38,6 +42,7 @@ pub(crate) struct Transport {
     /// Messages for the task that writes them, so an agent that does not read holds up nothing.
     outbox: Option<mpsc::UnboundedSender<Vec<u8>>>,
     pub input: watch::Receiver<Input>,
+    writer: JoinHandle<()>,
     output: BufReader<ChildStdout>,
     read_buffer: Vec<u8>,
     pub stderr: watch::Receiver<String>,
@@ -88,11 +93,12 @@ impl Transport {
         tokio::spawn(capture_stderr(stderr, sender, stderr_bytes.clone()));
         let (outbox, messages) = mpsc::unbounded_channel();
         let (input_sender, input_state) = watch::channel(Input::Read);
-        tokio::spawn(write_input(input, messages, input_sender));
+        let writer = tokio::spawn(write_input(input, messages, input_sender));
         let mut transport = Self {
             child,
             outbox: Some(outbox),
             input: input_state,
+            writer,
             output: BufReader::new(output),
             read_buffer: Vec::new(),
             stderr: receiver,
@@ -252,6 +258,9 @@ impl Transport {
 
 impl Drop for Transport {
     fn drop(&mut self) {
+        // A program that the agent started can keep the pipe open, and the task would then wait
+        // for a reader for ever.
+        self.writer.abort();
         if self.flight.is_none() {
             return;
         }
@@ -744,5 +753,36 @@ mod input_tests {
         write_input(writer, messages, sender).await;
         assert_eq!(*state.borrow(), Input::Broken);
         assert!(outbox.send(Vec::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_writing_ends_with_the_agent_although_its_child_holds_the_input() {
+        let entry = AcpAgentEntry {
+            id: "agent".into(),
+            display_name: "agent".into(),
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"read -r _
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+exec 3<&0
+sleep 60 <&3 &
+exec sleep 60"#
+                    .into(),
+            ],
+            allow_fs: false,
+            allow_terminal: false,
+            auth_method: None,
+        };
+        let (mut transport, _) = Transport::launch(&entry, false).await.unwrap();
+        let long = "x".repeat(1024 * 1024);
+        transport.send(&json!({ "long": long })).unwrap();
+        let mut input = transport.input.clone();
+        transport.terminate().await;
+        drop(transport);
+        let ended = async { while input.changed().await.is_ok() {} };
+        tokio::time::timeout(Duration::from_secs(20), ended)
+            .await
+            .expect("the task still waits for a reader");
     }
 }

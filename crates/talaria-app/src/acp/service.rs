@@ -350,6 +350,13 @@ struct Session {
     cancelling: bool,
     cancel_deadline: Option<Instant>,
     cancel_reply: Option<Reply<()>>,
+    unread: Option<UnreadNote>,
+}
+
+/// The note that the agent does not read, and the activity it stands in for.
+struct UnreadNote {
+    text: String,
+    before: Option<String>,
 }
 
 struct Worker {
@@ -475,7 +482,7 @@ impl Worker {
                 Event::Input => {
                     let state = *input.borrow_and_update();
                     match state {
-                        Input::Read => {}
+                        Input::Read => self.clear_unread(),
                         Input::Unread => self.note_unread(),
                         Input::Broken => {
                             give_up_at.get_or_insert(Instant::now() + EXIT_AFTER_INPUT);
@@ -609,6 +616,7 @@ impl Worker {
         session.prompting = true;
         session.cancelling = false;
         session.mapping.start_turn();
+        session.unread = None;
         self.publish(session_id);
         let id = self.next();
         self.pending.insert(id, Pending::Prompt(session_id.into()));
@@ -898,6 +906,7 @@ impl Worker {
                 cancelling: false,
                 cancel_deadline: None,
                 cancel_reply: None,
+                unread: None,
             },
         );
         self.publish(&session_id);
@@ -1100,16 +1109,42 @@ impl Worker {
             UNREAD_NOTE.as_secs()
         );
         self.fleet.diagnostic(&note);
-        let working = self
+        let text = safe_text(&note);
+        self.publish_changed(|session| {
+            if !session.prompting || session.unread.is_some() {
+                return false;
+            }
+            let before = session.mapping.activity.replace(text.clone());
+            session.unread = Some(UnreadNote {
+                text: text.clone(),
+                before,
+            });
+            true
+        });
+    }
+
+    /// The agent reads again. Take the note off where nothing newer has replaced it.
+    fn clear_unread(&mut self) {
+        self.publish_changed(|session| {
+            let Some(note) = session.unread.take() else {
+                return false;
+            };
+            let stands = session.mapping.activity.as_ref() == Some(&note.text);
+            if stands {
+                session.mapping.activity = note.before;
+            }
+            stands
+        });
+    }
+
+    /// Publish the sessions for which `change` returns true.
+    fn publish_changed(&mut self, mut change: impl FnMut(&mut Session) -> bool) {
+        let changed = self
             .sessions
             .iter_mut()
-            .filter(|(_, session)| session.prompting)
-            .map(|(id, session)| {
-                session.mapping.activity = Some(safe_text(&note));
-                id.clone()
-            })
+            .filter_map(|(id, session)| change(session).then(|| id.clone()))
             .collect::<Vec<_>>();
-        for id in working {
+        for id in changed {
             self.publish(&id);
         }
     }
@@ -1348,6 +1383,41 @@ echo "{{\"jsonrpc\":\"2.0\",\"id\":${{id%%[!0-9]*}},\"result\":{{\"sessionId\":\
         tokio::time::timeout(FAR, service.close())
             .await
             .expect("the stuck agent cannot be closed");
+    }
+
+    #[tokio::test]
+    async fn the_row_says_that_a_message_waits_until_the_agent_reads_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let go = temp.path().join("go");
+        let (mut service, fleet) = service_with(vec![agent(
+            "busy",
+            &format!(
+                "while [ ! -e '{}' ]; do sleep 0.1; done; cat >/dev/null",
+                go.display()
+            ),
+        )]);
+        let busy = service.new_session("busy", temp.path(), "").await.unwrap();
+        service.prompt(&busy, &long_message()).await.unwrap();
+        let noted = async |wanted: bool| {
+            let seen = async {
+                loop {
+                    let row = fleet.snapshot().rows.first().cloned().expect("the row");
+                    let activity = row.activity.unwrap_or_default();
+                    if activity.starts_with("busy has read nothing for") == wanted {
+                        return row.state;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(FAR, seen).await
+        };
+        assert_eq!(noted(true).await.expect("no note"), RowState::Working);
+        std::fs::write(&go, "").unwrap();
+        assert_eq!(
+            noted(false).await.expect("the note stays"),
+            RowState::Working
+        );
+        service.close().await;
     }
 
     #[tokio::test]
