@@ -18,6 +18,7 @@ pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,
 };
+pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
 
 /// One provider owns a run's provenance and serialises its local Git operations.
@@ -55,6 +56,18 @@ fn run(repo: &Path, args: &[&OsStr]) -> Result<Output, String> {
 /// and the second one allows no transport at all. Commands that check files out, compare commits
 /// or apply them go without, because a partial clone has to fetch for those.
 const NO_FETCH: [(&str, &str); 2] = [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+
+/// The status that tells whether an agent left something in a folder. Each entry ends with a NUL.
+/// A submodule counts when another commit is checked out in it, which git can tell without running
+/// in it.
+pub(crate) const STATUS: [&str; 6] = [
+    "status",
+    "--porcelain",
+    "-z",
+    "--no-renames",
+    "--untracked-files=normal",
+    "--ignore-submodules=dirty",
+];
 
 /// Git options that prevent repository configuration from starting another program.
 fn hardened<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {

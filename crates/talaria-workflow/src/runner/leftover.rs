@@ -2,7 +2,7 @@
 use crate::{
     engine::{CallId, EngineEvent, Isolation},
     journal::{CallOutcome, ROUTE_WARNING, Record, RecordLine},
-    worktree::{GitWorktrees, SavedWork, save_uncommitted},
+    worktree::{GitWorktrees, SavedWork, save_uncommitted, submodules_hold_more},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -166,7 +166,11 @@ pub(crate) fn leftover_folders(
             .as_ref()
             .ok()
             .and_then(|folder| changed_files(folder));
-        if changed_files == Some(0) {
+        if changed_files == Some(0)
+            && folder
+                .as_ref()
+                .is_ok_and(|folder| !submodules_hold_more(folder))
+        {
             continue;
         }
         let branch = crate::worktree::saved_branch_name(
@@ -239,18 +243,9 @@ pub(crate) fn leftover_folders(
 }
 
 /// The read-only status command. The shared worktree policy switches off every repository-named
-/// program, submodules are not entered, and the command takes no optional locks. A submodule
-/// counts when another commit is checked out in it, which git can tell without running in it.
+/// program, submodules are not entered, and the command takes no optional locks.
 fn status_command(folder: &Path) -> Result<Command, String> {
-    let args = [
-        "status",
-        "--porcelain",
-        "-z",
-        "--no-renames",
-        "--untracked-files=normal",
-        "--ignore-submodules=dirty",
-    ]
-    .map(OsStr::new);
+    let args = crate::worktree::STATUS.map(OsStr::new);
     let mut command = crate::worktree::safe_git_command(folder, &args)?;
     command
         .stdin(Stdio::null())
@@ -775,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_an_agent_made_in_a_submodule_is_not_passed_over() {
+    fn work_an_agent_left_in_a_submodule_only_is_not_passed_over() {
         let temp = tempfile::tempdir().unwrap();
         let (run, tree) = isolated(temp.path());
         let inside = tree.join("sub");
@@ -794,9 +789,14 @@ mod tests {
             finished('e', completed()),
         ];
         assert!(leftover_folders(&records, &run, "run1").0.is_empty());
-        git(&inside, &["commit", "-q", "--allow-empty", "-m", "work"]);
-        let (found, problems) = leftover_folders(&records, &run, "run1");
-        assert_eq!(found.len(), 1);
-        assert!(problems[0].ends_with(": sub"), "{problems:?}");
+        // `git status` in the worktree says nothing of the file.
+        let commit = || git(&inside, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let file = || std::fs::write(inside.join("new.txt"), "x").unwrap();
+        for work in [&file as &dyn Fn(), &commit] {
+            work();
+            let (found, problems) = leftover_folders(&records, &run, "run1");
+            assert_eq!(found.len(), 1);
+            assert!(problems[0].contains(": sub ("), "{problems:?}");
+        }
     }
 }
