@@ -13,6 +13,7 @@ use crate::review::pr::{PrLabel, PrStatus, ReviewDecision, pr_label};
 use crate::review::ship::{
     GhReady, ShipRefusal, can_commit, can_open_pr, can_push, counted, in_worktrees, refusal_text,
 };
+use crate::text::grouped;
 
 /// Which changes the review shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1324,7 +1325,7 @@ impl ReviewState {
                         format!(
                             "Diff cut at {} lines; {} more. Run git diff in a shell for the rest.",
                             grouped(DIFF_MAX_LINES),
-                            grouped(*cut)
+                            grouped(cut)
                         )
                     }),
                 },
@@ -1492,19 +1493,6 @@ fn cut_lines(text: &str, limit: usize) -> (&str, usize) {
         offset += piece.len();
     }
     (text, 0)
-}
-
-/// A number with a comma between thousands.
-fn grouped(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// The notice for a drafting failure.
@@ -1798,14 +1786,6 @@ mod tests {
             action,
             result: Ok("done".to_owned()),
         });
-    }
-
-    #[test]
-    fn grouped_puts_commas_between_thousands() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(2_000), "2,000");
-        assert_eq!(grouped(1_234_567), "1,234,567");
     }
 
     #[test]
