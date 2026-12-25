@@ -37,17 +37,22 @@ committed. In a [Hyper plan](hyper.md#what-an-assignment-starts-from) every assi
 those it depends on.
 
 - When one agent's commit holds the work of all of them, the worktree starts there. Otherwise
-  Talaria joins their work as [`talaria workflow join`](joining.md#join-the-work) does, without a
-  check, in `starts/<call>/` in the run's folder. Work that conflicts stays out whole.
+  Talaria joins their work, and that of the agents they started from, as
+  [`talaria workflow join`](joining.md#join-the-work) does, in `starts/<call>/<n>/` in the run's folder.
+  This join has no check and makes no branch of its own. Work that conflicts stays out whole.
 - The join starts where the named agents' work began, not at a newer `HEAD`.
 - Only commits of agents that completed go in. When the others left something, or a completed one left
   changes it did not commit, the start names it with its branch or folder.
-- When nothing can be joined, for example because of a merge driver, the worktree starts from the work
-  of the first agent that has some, and the others are named as missing.
+- When Talaria refuses to join, for example because of a merge driver, the worktree starts from the work
+  of the first agent that has some.
+- When Git fails, Talaria tries once more. After that the agent does not start, and a resumed run tries
+  again.
 
-The `start` in the sidecar has the commit that work began at, the agents whose work is in it, the
-merges Talaria made, and what is missing. The agent reads the same in its first message. Talaria
-writes it before Git makes the folder, so a resumed run goes on with the same start.
+The `start` in the sidecar has the commit that work began at, the agents it depends on with those they
+stand on themselves, the agents whose commits are in it, the merges Talaria made, and what is missing.
+Talaria asks Git which commits are there and does not go by what an earlier start said. The agent reads the
+same in its first message. Talaria writes it before Git makes the folder, so a resumed run goes on with
+the same start.
 
 Talaria's merges are no work of anyone: `worktrees` does not count them, and removes such a worktree
 once your checkout has the work itself.
@@ -61,7 +66,8 @@ finished the folder, and no agent starts there before. An agent that started fro
 has a `start` too. A Talaria from before that option cannot use such a sidecar and says so.
 Publication uses a create-new temporary
 file, file sync, atomic rename and directory sync. An existing temporary file is left
-untouched. Failed creation removes its provisional sidecar only when no folder exists.
+untouched. Failed creation removes its provisional sidecar only when no folder exists. One with a
+`start` stays, and the next try goes on with it.
 
 An existing folder is reused only if its absolute Git common directory matches the
 source repository, its checked-out branch matches the expected branch, and its

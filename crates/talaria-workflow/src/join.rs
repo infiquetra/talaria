@@ -31,9 +31,8 @@ pub(crate) use pieces::busy;
 pub use pieces::{
     CheckResult, Clash, JoinRequest, Joined, NotJoined, Piece, Place, SetAside, join_pieces,
 };
-pub(crate) use run::new_slot;
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
-pub(crate) use select::by_what_they_hold;
+pub(crate) use run::{new_slot, start_slot};
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
 pub use words::{check_failed, quoted, saved_note, why_aside};
 
@@ -205,12 +204,18 @@ fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
 
 /// The plan for a run whose agents are done. Its own runner asks for it before the run is closed.
 pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan, JoinError> {
-    let unreadable = JoinError::Unreadable;
+    plan_of_calls(run_dir, summary, |_| true).map_err(JoinError::Unreadable)
+}
+
+/// The same for the agents whose worktrees `wanted` names. The rest of the run can be at work.
+pub(crate) fn plan_of_calls(
+    run_dir: &Path,
+    summary: &RunSummary,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<JoinPlan, String> {
     let records = crate::runner::control::read_records(run_dir)
-        .map_err(|e| unreadable(format!("cannot read the journal: {e}")))?;
-    let survey = GitWorktrees::of_run(run_dir)
-        .and_then(|provider| provider.survey())
-        .map_err(unreadable)?;
+        .map_err(|e| format!("cannot read the journal: {e}"))?;
+    let survey = GitWorktrees::of_run(run_dir)?.survey_of(wanted)?;
     let run_id = run_dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -233,27 +238,6 @@ pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan
     plan.notes.splice(0..0, forgotten);
     plan.notes.extend(untracked_work(&records));
     Ok(plan)
-}
-
-/// What each agent of `trees` left, as far as it is not an earlier one's. Whether it completed is
-/// given with it.
-pub(crate) fn work_of(
-    survey: &Survey,
-    trees: &[(&AgentTree, bool)],
-) -> Vec<(Vec<Source>, Vec<String>)> {
-    let ending = [CallEnding::Failed, CallEnding::Completed];
-    let agents = trees.iter().map(|&(tree, done)| Claimant {
-        tree,
-        label: None,
-        ending: Some(ending[usize::from(done)]),
-    });
-    let starts = trees.iter().map(|(tree, _)| tree.starting_commit.as_str());
-    let starts = BTreeSet::from_iter(starts).into_iter().collect();
-    let shares = Claims::new(&survey.repo, starts, agents.collect()).settle();
-    shares
-        .into_iter()
-        .map(|share| (share.sources, share.problems))
-        .collect()
 }
 
 /// Why commits of the run can be missing although every log that is left looks whole, or `None`

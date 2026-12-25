@@ -8,7 +8,7 @@ use crate::{
     journal::start_lock_held,
     runner::runs::{runner_alive, summarize_folder},
     untrusted_file::{InTheWay, in_the_way, on_the_way},
-    worktree::branch_tip,
+    worktree::{branch_tip, no_commit},
 };
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -105,30 +105,53 @@ pub fn at_work(run_dir: &Path) -> bool {
 ///
 /// The run's folder may be anywhere. A link below it is refused, and a file where a folder belongs.
 pub fn slot(run_dir: &Path, request: &JoinRequest) -> Result<Slot, NotJoined> {
-    find(run_dir, request, true)
+    find(run_dir, "joins", &branch_of(run_dir), request, true)
 }
 
 /// A new number for `request`, whatever joins there already are.
 pub(crate) fn new_slot(run_dir: &Path, request: &JoinRequest) -> Result<Slot, NotJoined> {
-    find(run_dir, request, false)
+    find(run_dir, "joins", &branch_of(run_dir), request, false)
 }
 
-fn find(run_dir: &Path, request: &JoinRequest, go_on: bool) -> Result<Slot, NotJoined> {
+/// [`slot`] for the work that the agent of `call` starts from. No branch holds the result.
+pub(crate) fn start_slot(
+    run_dir: &Path,
+    call: &str,
+    request: &JoinRequest,
+) -> Result<Slot, NotJoined> {
+    find(run_dir, &format!("starts/{call}"), "", request, true)
+}
+
+/// The branches of the joins of a run begin so. They are not among the branches of its agents,
+/// where the plan would miss a record.
+fn branch_of(run_dir: &Path) -> String {
+    let run = run_dir.file_name().unwrap_or_default().to_string_lossy();
+    format!("talaria/joined/{run}-")
+}
+
+fn find(
+    run_dir: &Path,
+    joins: &str,
+    branch: &str,
+    request: &JoinRequest,
+    go_on: bool,
+) -> Result<Slot, NotJoined> {
     let failed = NotJoined::Failed;
     let cannot = |e: io::Error| failed(format!("cannot look at {}: {e}", run_dir.display()));
-    let joins = run_dir.canonicalize().map_err(cannot)?.join("joins");
+    let joins = run_dir.canonicalize().map_err(cannot)?.join(joins);
     let free = |found: io::Result<Option<InTheWay>>| match found.map_err(cannot)? {
         Some(found) => Err(NotJoined::from(found)),
         None => Ok(()),
     };
     free(in_the_way(&joins, true))?;
     let numbers = numbers(&joins).map_err(failed)?;
-    let run = run_dir.file_name().unwrap_or_default().to_string_lossy();
     let at = |number: u32, progress| Slot {
         records: joins.join(number.to_string()),
         request: JoinRequest {
-            // Not among the branches of the run's agents, where the plan would miss a record.
-            branch: format!("talaria/joined/{run}-{number}"),
+            branch: match branch {
+                "" => String::new(),
+                branch => format!("{branch}{number}"),
+            },
             ..request.clone()
         },
         progress,
@@ -142,6 +165,11 @@ fn find(run_dir: &Path, request: &JoinRequest, go_on: bool) -> Result<Slot, NotJ
         };
         if state.request != slot.request {
             continue;
+        }
+        // Git forgets a commit that nothing holds after some weeks.
+        let gone = || no_commit(&request.repo, &[&state.commit]).map_err(failed);
+        if branch.is_empty() && gone()?.is_some() {
+            break;
         }
         pieces::look(&slot.records)?;
         if state.next() != Next::Nothing {

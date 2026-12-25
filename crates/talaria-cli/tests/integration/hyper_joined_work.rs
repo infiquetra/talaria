@@ -19,6 +19,8 @@ struct Hyper {
     repo: PathBuf,
     /// How many submissions earlier runs made.
     seen: usize,
+    /// Where the program looks for `git`, when that is another one.
+    path: Option<std::ffi::OsString>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -85,6 +87,7 @@ impl Hyper {
             home,
             repo,
             seen: 0,
+            path: None,
         }
     }
 
@@ -136,6 +139,7 @@ impl Hyper {
         let mut command = self.command(&["workflow", "run", "--profile", "fixture"]);
         command.args(args).arg("--runs-dir").arg(self.runs());
         command.arg("--cwd").arg(&self.repo);
+        command.envs(self.path.iter().map(|path| ("PATH", path)));
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = command.spawn().unwrap();
         for (done, (prompt, file, text)) in agents.iter().enumerate() {
@@ -478,4 +482,191 @@ fn a_resume_waits_for_the_check_of_a_runner_that_was_killed() {
         2,
         "no agent runs again"
     );
+}
+
+/// A folder with a `git` that runs `before` ahead of the real one.
+#[cfg(unix)]
+fn other_git(home: &Path, before: &str) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let bin = home.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let git = bin.join("git");
+    let script = format!("#!/bin/sh\n{before}\nexec {} \"$@\"\n", real.trim());
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path))).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_assignment_waits_for_all_the_work_it_starts_from_when_git_breaks() {
+    // As many of these Git commands fail as the file has characters.
+    let cases = [("merge", "x", true), ("merge", "xx", false)];
+    for (what, faults, starts) in cases.into_iter().chain([("--no-walk", "x", true)]) {
+        let mut hyper = Hyper::new();
+        let fault = hyper.home.path().join("fault");
+        let before = format!(
+            "case \" $* \" in *\" {what} \"*) if [ -s {0} ]; then truncate -s -1 {0}; echo 'fatal: no space left' >&2; exit 128; fi;; esac",
+            fault.display()
+        );
+        let path = other_git(hyper.home.path(), &before);
+        fs::write(&fault, faults).unwrap();
+        let nodes: [(&str, &[&str]); 4] = [
+            ("lexer", &[]),
+            ("grammar", &[]),
+            ("types", &[]),
+            ("docs", &["lexer", "grammar", "types"]),
+        ];
+        let (plan, revision) = hyper.plan_of(&nodes, None, "now");
+        let agents = ["lexer", "grammar", "types"].map(|id| (format!("write {id} now"), id));
+        let agents = agents
+            .each_ref()
+            .map(|(prompt, id)| (&prompt[..], *id, "x\n"));
+        hyper.path = Some(path);
+        let runner = hyper.start(&[&plan, "--plan-revision", &revision], &agents);
+        let all = "The folder starts from the committed work of \"Write lexer\", \"Write grammar\" and \"Write types\".";
+        let told = |hyper: &Hyper| {
+            hyper.folder_of("write docs now");
+            let submitted = hyper.gateway.requests("prompt.submit");
+            let text = submitted.last().unwrap().params["text"].clone();
+            hyper.gateway.end_turn("write docs now", Ok("done"));
+            text.as_str().unwrap().to_owned()
+        };
+        if starts {
+            let told = told(&hyper);
+            assert!(told.contains(all), "{told}");
+        }
+        let output = runner.wait_with_output().unwrap();
+        let text = shown(&output);
+        let code = i32::from(!starts);
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert_eq!(fs::read_to_string(&fault).unwrap(), "");
+        if starts {
+            continue;
+        }
+        let why = "Write docs: the work it starts from could not be put together: Write ";
+        assert!(text.contains(why), "{text}");
+        assert!(text.contains(": no space left\n"), "{text}");
+        assert_eq!(hyper.gateway.requests("prompt.submit").len(), 3, "{text}");
+        // Nothing was decided for good.
+        let run = folders(&hyper.runs()).remove(0);
+        let id = run.file_name().unwrap().to_str().unwrap();
+        let mut resume = hyper.command(&["workflow", "resume", id, "--runs-dir"]);
+        resume
+            .arg(hyper.runs())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let resume = resume.spawn().unwrap();
+        let told = told(&hyper);
+        assert!(told.contains(all), "{told}");
+        let output = resume.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", shown(&output));
+    }
+}
+
+/// The lines that an agent with this prompt was told of its start, by the last run.
+fn told_of_start(hyper: &Hyper, prompt: &str) -> Vec<String> {
+    let submitted = hyper.gateway.requests("prompt.submit");
+    let mut submitted = submitted.iter().rev();
+    let text = |params: &Value| params["text"].as_str().unwrap().to_owned();
+    let last = submitted.find(|sent| text(&sent.params).contains(prompt));
+    let text = text(&last.unwrap().params);
+    let lines = text.lines().filter(|line| line.starts_with("The folder "));
+    lines.map(str::to_owned).collect()
+}
+
+#[test]
+fn work_that_an_older_run_made_is_missing_until_an_agent_takes_it_in() {
+    let mut hyper = Hyper::new();
+    let nodes: [(&str, &[&str]); 3] = [
+        ("lexer", &[]),
+        ("grammar", &["lexer"]),
+        ("docs", &["grammar"]),
+    ];
+    let (plan, revision) = hyper.plan_of(&nodes, None, "now");
+    let agents = [
+        ("write lexer now", "lexer.txt", "tokens\n"),
+        ("write grammar now", "grammar.txt", "rules\n"),
+        ("write docs now", "docs.txt", "words\n"),
+    ];
+    let (_, first) = hyper.run(&[&plan, "--plan-revision", &revision], &agents);
+    let first = first.file_name().unwrap().to_str().unwrap().to_owned();
+    let from = ["--from-node", "grammar", "--prior-run", &first];
+    let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
+    let missing = format!(
+        "The folder does not have the work of \"Write lexer\": kept from run {first}, on branch talaria/wf/{first}/"
+    );
+    let there = "The folder starts from the committed work of \"Write grammar\".";
+
+    // Nobody takes it in, so it is missing in both.
+    let (output, _) = hyper.run(&again, &agents[1..]);
+    let [grammar] = &told_of_start(&hyper, "write grammar now")[..] else {
+        panic!("{}", shown(&output));
+    };
+    assert!(grammar.starts_with(&missing), "{grammar}");
+    assert_eq!(
+        told_of_start(&hyper, "write docs now"),
+        [there, &grammar[..]]
+    );
+    let text = shown(&output);
+    for title in ["Write grammar", "Write docs"] {
+        let note = format!("{title} was done without the work of Write lexer: kept from run");
+        assert!(text.contains(&note), "{text}");
+    }
+
+    // The agent of the grammar does what its message says.
+    hyper.gateway.hold_turns();
+    let mut command = hyper.command(&["workflow", "run", "--profile", "fixture"]);
+    command.args(&again).arg("--runs-dir").arg(hyper.runs());
+    command.arg("--cwd").arg(&hyper.repo);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = command.spawn().unwrap();
+    let tree = hyper.folder_of("write grammar now");
+    let branch = grammar.trim_end_matches('.').rsplit(' ').next().unwrap();
+    git(&tree, &["merge", "-q", "--no-edit", branch]);
+    commit(&tree, "grammar.txt", "rules 2\n");
+    hyper.gateway.end_turn("write grammar now", Ok("done"));
+    let tree = hyper.folder_of("write docs now");
+    assert!(tree.join("lexer.txt").exists());
+    assert_eq!(told_of_start(&hyper, "write docs now"), [there]);
+    hyper.gateway.end_turn("write docs now", Ok("done"));
+    child.wait_with_output().unwrap();
+}
+
+#[test]
+fn work_that_an_older_run_made_is_looked_for_in_the_checkout_of_the_new_run() {
+    for merged_in_new in [true, false] {
+        let mut hyper = Hyper::new();
+        let nodes: [(&str, &[&str]); 2] = [("lexer", &[]), ("docs", &["lexer"])];
+        let (plan, revision) = hyper.plan_of(&nodes, Some("true"), "now");
+        let agents = [
+            ("write lexer now", "lexer.txt", "tokens\n"),
+            ("write docs now", "docs.txt", "words\n"),
+        ];
+        let (_, first) = hyper.run(&[&plan, "--plan-revision", &revision], &agents);
+        let first = first.file_name().unwrap().to_str().unwrap().to_owned();
+        let search = ["log", "--all", "--format=%H", "--grep", "^write lexer.txt$"];
+        let lexer = git(&hyper.repo, &search);
+        let second = hyper.home.path().join("second");
+        let path = second.to_str().unwrap();
+        git(
+            &hyper.repo,
+            &["worktree", "add", "-q", "-b", "second", path],
+        );
+        let merged_in = if merged_in_new { &second } else { &hyper.repo };
+        git(merged_in, &["merge", "-q", "--no-edit", &lexer]);
+        hyper.repo = second.canonicalize().unwrap();
+        let from = ["--from-node", "docs", "--prior-run", &first];
+        let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
+        let (output, _) = hyper.run(&again, &agents[1..]);
+        let told = told_of_start(&hyper, "write docs now").join("\n");
+        let words = "does not have the work of \"Write lexer\": kept from run";
+        assert_eq!(told.contains(words), !merged_in_new, "{told}");
+        let text = shown(&output);
+        let words = "Not in it: Write lexer: kept from run";
+        assert_eq!(text.contains(words), !merged_in_new, "{text}");
+    }
 }

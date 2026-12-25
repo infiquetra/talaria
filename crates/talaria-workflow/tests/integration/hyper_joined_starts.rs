@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use talaria_workflow::join;
 
 /// What the agent of assignment `id` was told, the newest one last.
-fn told(hyper: &Hyper, id: &str) -> Vec<String> {
+pub(super) fn told(hyper: &Hyper, id: &str) -> Vec<String> {
     let frames = hyper.h.wire.frames();
     let texts = frames.iter().filter(|f| f.method == "prompt.submit");
     let texts = texts.map(|f| f.params["text"].as_str().unwrap().to_owned());
@@ -16,7 +16,7 @@ fn told(hyper: &Hyper, id: &str) -> Vec<String> {
 }
 
 /// The worktree record of the assignment with this title.
-fn record(folder: &Path, title: &str) -> Value {
+pub(super) fn record(folder: &Path, title: &str) -> Value {
     let records = records(folder);
     let call = records
         .iter()
@@ -30,10 +30,10 @@ fn record(folder: &Path, title: &str) -> Value {
     let file = folder.join("worktrees").join(format!("{name}.json"));
     serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
 }
-fn text(value: &Value) -> &str {
+pub(super) fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
-fn plan_of(folder: &Path) -> join::JoinPlan {
+pub(super) fn plan_of(folder: &Path) -> join::JoinPlan {
     join::plan(folder).unwrap()
 }
 /// The commits of all assignments, by the first line of their messages.
@@ -51,7 +51,7 @@ fn commit_of(hyper: &Hyper, subject: &str) -> String {
     assert_eq!(found.lines().count(), 1, "{subject}: {found}");
     found
 }
-fn holds(hyper: &Hyper, commit: &str, inside: &str) -> bool {
+pub(super) fn holds(hyper: &Hyper, commit: &str, inside: &str) -> bool {
     let inside = std::process::Command::new("git")
         .arg("-C")
         .arg(&hyper.repo)
@@ -230,7 +230,10 @@ fn what_a_prerequisite_did_not_finish_or_commit_stays_out_and_is_named() {
     let branch = text(&a["branch"]);
     let words = [
         format!(
-            "The folder does not have the work of \"Title a\": cut short, on branches {branch}, {branch}-saved."
+            "The folder does not have the work of \"Title a\": cut short, on branch {branch}.\n"
+        ),
+        format!(
+            "The folder does not have the work of \"Title a\": saved uncommitted work, on branch {branch}-saved.\n"
         ),
         "The folder does not have the work of \"Title b\": not committed: b.txt, in ".to_owned(),
         folder_of_b,
@@ -336,7 +339,7 @@ fn an_assignment_without_a_folder_passes_on_what_it_depends_on() {
 
 /// Take the run back to where a kill would have left it before the agent `title` got to work:
 /// the journal ends before its call, and its folder, record and branch are gone.
-fn before_its_agent(hyper: &Hyper, folder: &Path, title: &str, record: &Value) {
+pub(super) fn before_its_agent(hyper: &Hyper, folder: &Path, title: &str, record: &Value) {
     let journal = folder.join("journal.jsonl");
     let lines = fs::read_to_string(&journal).unwrap();
     let call = format!("\"{}\"", text(&record["call_digest"]));
@@ -372,9 +375,10 @@ fn a_run_killed_at_any_point_of_a_start_gives_the_agent_the_same_folder() {
     assert!(words.contains("\"Title c\": conflicts in a.txt"), "{words}");
     let name = branch.rsplit('/').next().unwrap();
     let starts = folder.join("starts").join(name);
-    let steps = fs::read_to_string(starts.join("join.jsonl")).unwrap();
+    let steps_file = starts.join("1/join.jsonl");
+    let steps = fs::read_to_string(&steps_file).unwrap();
     let all = steps.lines().count();
-    assert_eq!(all, 5, "{steps}");
+    assert_eq!(all, 4, "{steps}");
 
     // At work: the same folder, as the agent left it, and no second join.
     let half = folder.join("worktrees").join(name).join("half.txt");
@@ -396,31 +400,27 @@ fn a_run_killed_at_any_point_of_a_start_gives_the_agent_the_same_folder() {
     worker.kill();
     assert_eq!(told(&hyper, "d").len(), sent, "the turn goes on");
     assert_eq!(fs::read_to_string(&half).unwrap(), "half done");
-    assert_eq!(
-        fs::read_to_string(starts.join("join.jsonl")).unwrap(),
-        steps
-    );
+    assert_eq!(fs::read_to_string(&steps_file).unwrap(), steps);
 
-    for (kept, published) in [
-        (0, false),
+    for (kept, has_branch) in [
         (1, false),
         (2, false),
         (3, false),
         (4, false),
         (4, true),
-        (5, true),
+        (0, false),
     ] {
         before_its_agent(&hyper, &folder, "Title d", &unbroken);
-        if !published {
+        if !has_branch {
             git(&hyper.repo, &["branch", "-q", "-D", &branch]);
         }
         let kept_steps: String = steps.split_inclusive('\n').take(kept).collect();
-        fs::write(starts.join("join.jsonl"), kept_steps).unwrap();
+        fs::write(&steps_file, kept_steps).unwrap();
         let (worker, sent) = resume(&hyper);
         wait_for(|| told(&hyper, "d").len() > sent);
         worker.kill();
         let now = record(&folder, "Title d");
-        let place = format!("{kept} steps, branch {published}");
+        let place = format!("{kept} steps, branch {has_branch}");
         assert_eq!(told(&hyper, "d").pop().unwrap(), words, "{place}");
         if kept > 0 {
             assert_eq!(now, unbroken, "{place}");
@@ -473,10 +473,12 @@ fn a_run_stopped_while_a_start_is_put_together_makes_the_whole_start_when_it_goe
     git(&hyper.repo, &["branch", "-q", "-D", branch]);
     let name = branch.rsplit('/').next().unwrap();
     let starts = folder.join("starts").join(name);
-    fs::remove_file(starts.join("join.jsonl")).unwrap();
+    let steps = fs::read_to_string(starts.join("1/join.jsonl")).unwrap();
+    let first = steps.split_inclusive('\n').next().unwrap();
+    fs::write(starts.join("1/join.jsonl"), first).unwrap();
 
     // The Git of a killed runner is still at work there, so the join has to wait.
-    let lock = fs::File::open(starts.join("join.lock")).unwrap();
+    let lock = fs::File::open(starts.join("1/join.lock")).unwrap();
     lock.lock().unwrap();
     let target = folder.file_name().unwrap().to_str().unwrap();
     let resume = || {
@@ -563,13 +565,18 @@ fn a_run_of_an_older_version_goes_on_as_it_was_approved() {
     assert_eq!(old["base_commit"], git(&hyper.repo, &["rev-parse", "HEAD"]));
     assert!(old.get("start").is_none(), "{old}");
     assert_eq!(told(&hyper, "a").len(), 1);
-    worker.kill();
+    // Another run can take its answers over, as of a run of this version.
+    hyper.h.wire.release(&last);
+    assert_eq!(hyper.end(worker).0, 0);
+    let mut ends = records(&folder);
+    ends.retain(|record| record["t"] == "call_finished");
+    assert_eq!(ends.last().unwrap()["node_id"], "d");
 }
 
 /// A small generator, so that a failure can be repeated.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(super) fn roll(&mut self, sides: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)

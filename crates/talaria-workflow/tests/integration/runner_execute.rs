@@ -38,6 +38,8 @@ use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 mod hyper_joined_starts;
 #[path = "hyper_joined_work.rs"]
 mod hyper_joined_work;
+#[path = "hyper_start_words.rs"]
+mod hyper_start_words;
 
 /// What an agent does in its working folder before it answers.
 type Work = Arc<dyn Fn(&Path) + Send + Sync>;

@@ -336,11 +336,7 @@ pub(super) fn added(repo: &Path, tips: &[&str], start: &str) -> Result<BTreeSet<
 
 /// Put the pieces that hold the work of others first, those with the most of it before the rest.
 /// Otherwise a piece that is in the way of that work would keep out all that stands on it too.
-pub(crate) fn by_what_they_hold<T>(
-    repo: &Path,
-    start: &str,
-    pieces: &mut [(Piece, T)],
-) -> Result<(), String> {
+fn by_what_they_hold<T>(repo: &Path, start: &str, pieces: &mut [(Piece, T)]) -> Result<(), String> {
     let mut held = BTreeMap::new();
     for (piece, _) in &*pieces {
         let tips: Vec<&str> = piece.tips.iter().map(String::as_str).collect();

@@ -20,8 +20,8 @@ pub use manage::{
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,
 };
 pub(crate) use merge::{
-    Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
-    different, different_since, independent, merge_program,
+    Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
+    different_since, independent, merge_program, no_commit,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
@@ -622,7 +622,7 @@ impl GitWorktrees {
                 };
                 let head = || text(&repo, &["rev-parse".as_ref(), head.as_ref()]);
                 let (base_commit, start) = match from {
-                    // The join of the work it starts from makes the branch.
+                    // Commits on it are not Talaria's, and the branch stays where it is.
                     Some((commit, _)) if branch_exists && head()? != commit => {
                         return Err(format!(
                             "branch {branch} exists already, and not at {commit}"
@@ -668,7 +668,9 @@ impl GitWorktrees {
                 )
             };
             if let Err(error) = result {
-                if !branch_exists && !present(&folder) {
+                // Git can have made the branch all the same. With the record of a start the next
+                // try goes on with it.
+                if !branch_exists && !present(&folder) && side.start.is_none() {
                     fs::remove_file(&file).map_err(|e| {
                         format!("cannot remove provisional provenance: {e}; git: {error}")
                     })?;

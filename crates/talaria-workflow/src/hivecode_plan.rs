@@ -13,8 +13,6 @@ use crate::engine::Effort;
 mod shared_files;
 pub use shared_files::SharedFile;
 
-/// The input of a run that says where the work of its kept assignments is.
-pub(crate) const KEPT_WORK: &str = "hivecode_kept_work";
 /// The input of a run that names those whose work its assignments start from, for the views.
 pub(crate) const STARTS_FROM: &str = "hivecode_starts_from";
 
@@ -288,7 +286,7 @@ impl HivecodePlan {
     }
 
     /// What `node` depends on, as far as it is `wanted`, and with `past` also what is before that.
-    fn before(
+    pub(crate) fn before(
         &self,
         node: &PlanNode,
         wanted: impl Fn(&PlanNode) -> bool,
@@ -333,16 +331,15 @@ impl HivecodePlan {
     }
 
     pub fn script(&self) -> Result<String, String> {
-        self.script_with_reused(&BTreeMap::new(), Some(&BTreeMap::new()))
+        self.script_with_reused(&BTreeMap::new(), true)
     }
 
-    /// The script, with the answers in `reused` in place of their assignments. `kept_work` says of
-    /// those where their work is, when the folders of this run do not have it. Without it the
-    /// script is as older versions wrote it, where each assignment starts from the checkout.
+    /// The script, with the answers in `reused` in place of their assignments. Without `start_from`
+    /// it is as older versions wrote it, where each assignment starts from the checkout.
     pub(crate) fn script_with_reused(
         &self,
         reused: &BTreeMap<String, Value>,
-        kept_work: Option<&BTreeMap<String, String>>,
+        start_from: bool,
     ) -> Result<String, String> {
         let order = self.execution_order()?;
         let phases: Vec<_> = self
@@ -375,23 +372,16 @@ impl HivecodePlan {
             if node.has_worktree() {
                 options["isolation"] = json!("worktree");
             }
-            let mut prompt = "prompt".to_owned();
-            if let Some(kept_work) = kept_work {
-                let before = self.starts_from(node).into_iter();
-                let before = before.filter(|one| !reused.contains_key(&one.id));
-                let before: Vec<&str> = before.map(|one| one.title.as_str()).collect();
-                if !before.is_empty() {
-                    options["startFrom"] = json!(before);
-                }
-                let kept = self.before(node, |one| reused.contains_key(&one.id), true);
-                for told in kept.iter().filter_map(|one| kept_work.get(&one.id)) {
-                    prompt.push_str(&format!(" + {}", json!(format!("\n{told}"))));
-                }
+            let before = self.starts_from(node).into_iter();
+            let before = before.filter(|one| start_from && !reused.contains_key(&one.id));
+            let before: Vec<&str> = before.map(|one| one.title.as_str()).collect();
+            if !before.is_empty() {
+                options["startFrom"] = json!(before);
             }
             // Rust emits only literal data and indices. The existing roster preflight
             // recognizes literal agent options and checks every route before any spend.
             script.push_str(&format!(
-                "\nschedule(nodes[{i}], prompt => agent({prompt}, {options}));"
+                "\nschedule(nodes[{i}], prompt => agent(prompt, {options}));"
             ));
         }
         script.push_str("\nreturn await finishAssignments();\n");

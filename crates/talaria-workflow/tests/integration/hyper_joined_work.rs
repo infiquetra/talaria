@@ -93,6 +93,11 @@ impl Hyper {
     }
     pub(super) fn end(&self, worker: Worker) -> (i32, PathBuf, Value) {
         let folder = run_folder(&worker);
+        // Git has a lot to do for some plans, and other tests run at the same time.
+        let until = Instant::now() + budget(Duration::from_secs(60));
+        while !folder.join("outcome.json").exists() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
         let (exit, events) = worker.finish();
         assert!(
             folder.join("outcome.json").exists(),

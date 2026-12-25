@@ -45,6 +45,17 @@ end when a program somebody else wrote ran in between.
 it. Do it again right before each deletion, and ask for proof that the folder is yours. A small gap between
 the look and the deletion stays, so end the other program first.
 
+## 2026-12-25 — A statement that is passed on by name stays when it stops being true
+
+**Evidence.** The start of an assignment took over from the starts before it whose work was there and whose was
+missing. An agent merged the missing work, and the next one was still told that it does not have it. An agent that
+committed nothing was named for work that others had made. Random plans in which agents merge what is missing found
+that within a few tries (`what_agents_are_told_of_a_random_plan_is_what_git_says`).
+
+**Mechanism.** The statement was right about one commit. The record passed on the statement, and the commit changed.
+
+**Generalizable rule.** Pass on who has to be looked at, and ask the source again what is true of them.
+
 ## 2026-12-25 — Work that was cut off can report an ordinary error
 
 **Evidence.** When a run stops, the runtime ends the join of an agent's start in the middle, and the join says "the join

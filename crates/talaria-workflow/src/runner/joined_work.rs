@@ -9,13 +9,13 @@ use super::{
 };
 use crate::{
     engine::{EngineEvent, WorkJoin},
-    hivecode_plan::{HivecodePlan, shown_command},
+    hivecode_plan::{HivecodePlan, PlanNode, shown_command},
     join::{
         self, Choice, JoinError, JoinPlan, JoinRequest, Joined, NotJoined, Place, Progress,
         Purpose, Selection, Source, Whereabouts,
     },
     journal::{Manifest, Record, RecordLine, RunId},
-    worktree::{Without, rev_list},
+    worktree::{GitWorktrees, rev_list},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -571,85 +571,83 @@ impl End<'_> {
         format!("talaria workflow join {run}{runs}{options}")
     }
 
-    /// Assignments whose answers were taken from an older run, with work that is not in `commit`.
+    /// Assignments whose answers were taken from an older run, with work that is not in `commit`,
+    /// or else in the checkout.
     fn kept_elsewhere(&self, commit: Option<&str>) -> Vec<NotInIt> {
-        let runs = self.run_dir.parent().unwrap_or(Path::new(""));
         let manifest = files::read_json::<Manifest>(&self.run_dir.join("manifest.json"));
-        let Some(args) = manifest.ok().and_then(|manifest| manifest.args) else {
+        let args = manifest.ok().and_then(|manifest| manifest.args);
+        let Some(kept) = Kept::of(self.run_dir, args.as_ref()) else {
             return Vec::new();
         };
-        let kept: BTreeMap<String, String> = of(&args, KEPT_FROM).unwrap_or_default();
-        let plan = of::<HivecodePlan>(&args, "hivecode_plan");
-        let found = plan.map(|plan| work_kept(runs, &plan, &kept, commit));
-        found.unwrap_or_default().into_values().collect()
+        let repo = GitWorktrees::of_run(self.run_dir).and_then(|run| run.source_root());
+        let repo = repo.unwrap_or_else(|_| self.run_dir.to_owned());
+        kept.outside(kept.plan.nodes.iter(), &repo, commit.unwrap_or("HEAD"))
     }
 }
 
-/// The work of the assignments of `plan` that `kept` says an older run made, by the place of the
-/// assignment, as far as it is not in `commit` or else in the checkout.
-fn work_kept(
-    runs: &Path,
-    plan: &HivecodePlan,
-    kept: &BTreeMap<String, String>,
-    commit: Option<&str>,
-) -> BTreeMap<usize, NotInIt> {
-    let mut plans: BTreeMap<&str, Result<JoinPlan, String>> = BTreeMap::new();
-    let mut found = BTreeMap::new();
-    for (at, node) in plan.nodes.iter().enumerate() {
-        let (Some(run), true) = (kept.get(&node.id), node.has_worktree()) else {
-            continue;
-        };
-        let old = plans.entry(run).or_insert_with(|| older_plan(runs, run));
-        let not_in_it = match old {
-            Ok(old) => {
-                let agents = old.agents.iter();
-                let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
-                let repo = Path::new(&old.source_checkout);
-                let outside = |source: &&Source| {
-                    let has = [commit.unwrap_or("HEAD")];
-                    let more = rev_list(repo, &[&source.tip], &has);
-                    more.map_or(true, |more| !more.is_empty())
-                };
-                let work = own.flat_map(|a| &a.sources).filter(outside);
-                NotInIt::new(&node.title, format!("kept from run {run}"), work)
+/// The assignments whose answers a run took from older runs.
+pub(super) struct Kept {
+    runs: PathBuf,
+    plan: HivecodePlan,
+    /// The run that made the work of each, by the id of the assignment.
+    from: BTreeMap<String, String>,
+}
+
+impl Kept {
+    /// Those of the run in `run_dir`, which `args` are the inputs of.
+    pub fn of(run_dir: &Path, args: Option<&Value>) -> Option<Self> {
+        Some(Self {
+            runs: run_dir.parent()?.to_owned(),
+            plan: of(args?, "hivecode_plan")?,
+            from: of(args?, KEPT_FROM)?,
+        })
+    }
+
+    /// Those that the assignment called `title` stands on.
+    pub fn before(&self, title: &str) -> Vec<&PlanNode> {
+        let node = self.plan.nodes.iter().find(|node| node.title == title);
+        let kept = |one: &PlanNode| self.from.contains_key(&one.id);
+        node.map_or_else(Vec::new, |node| self.plan.before(node, kept, true))
+    }
+
+    /// The work of `nodes`, as far as it is not in `commit`.
+    pub fn outside<'n>(
+        &self,
+        nodes: impl IntoIterator<Item = &'n PlanNode>,
+        repo: &Path,
+        commit: &str,
+    ) -> Vec<NotInIt> {
+        let mut plans: BTreeMap<&str, Result<JoinPlan, String>> = BTreeMap::new();
+        let mut found = Vec::new();
+        for node in nodes.into_iter().filter(|node| node.has_worktree()) {
+            let Some(run) = self.from.get(&node.id) else {
+                continue;
+            };
+            let old = plans.entry(run);
+            let old = old.or_insert_with(|| older_plan(&self.runs, run));
+            let mut not_in_it = match old {
+                Ok(old) => {
+                    let agents = old.agents.iter();
+                    let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
+                    let outside = |source: &&Source| {
+                        let more = rev_list(repo, &[&source.tip], &[commit]);
+                        more.map_or(true, |more| !more.is_empty())
+                    };
+                    let work = own.flat_map(|a| &a.sources).filter(outside);
+                    NotInIt::new(&node.title, format!("kept from run {run}"), work)
+                }
+                Err(why) => {
+                    let why = format!("kept from run {run}, whose work cannot be read ({why})");
+                    NotInIt::new(&node.title, why, [])
+                }
+            };
+            if old.is_err() || !not_in_it.commits.is_empty() {
+                not_in_it.run_id = Some(run.clone());
+                found.push(not_in_it);
             }
-            Err(why) => {
-                let why = format!("kept from run {run}, whose work cannot be read ({why})");
-                NotInIt::new(&node.title, why, [])
-            }
-        };
-        if old.is_err() || !not_in_it.commits.is_empty() {
-            let run_id = Some(run.clone());
-            found.insert(
-                at,
-                NotInIt {
-                    run_id,
-                    ..not_in_it
-                },
-            );
         }
+        found
     }
-    found
-}
-
-/// What the agents of a new run are told of the work that [`work_kept`] finds.
-pub(super) fn tell_kept(
-    runs: &Path,
-    plan: &HivecodePlan,
-    kept: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let told = |(at, one): (usize, NotInIt)| {
-        let without = Without {
-            agent: one.assignment,
-            why: one.why,
-            branches: one.branches,
-        };
-        (plan.nodes[at].id.clone(), without.told())
-    };
-    work_kept(runs, plan, kept, None)
-        .into_iter()
-        .map(told)
-        .collect()
 }
 
 fn older_plan(runs: &Path, run: &str) -> Result<JoinPlan, String> {

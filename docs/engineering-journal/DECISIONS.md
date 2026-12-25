@@ -115,6 +115,13 @@ engine, not of Hyper, because the approved script has to say what an agent start
 **The worktree's record keeps the start** and is written before Git makes the folder. Joining again on a resume could
 give another commit, because branches move.
 
+**A start says what Git finds in its commit**, for everybody it stands on. At first each start took over what the one
+before it had said by name. That was wrong as soon as an agent merged what was missing, or built on work of others
+without a commit of its own.
+
+**Git that fails is not a refusal.** A second failure keeps the assignment from starting. Going on with the work of one
+prerequisite would last, because the record keeps the start.
+
 **The end merges what stands on others first.** In the order of finishing, work that conflicts with a prerequisite could
 land before it and then keep out everything that is built on it.
 

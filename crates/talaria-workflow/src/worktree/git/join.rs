@@ -58,8 +58,7 @@ pub(crate) struct AgentTree {
     pub call: String,
     /// The commit the work in its folder began at, its own and what others made for it.
     pub starting_commit: String,
-    /// The commit its folder started with, and what that has of others.
-    pub base: String,
+    /// What its folder started with of the work of others.
     pub start: Option<Start>,
     /// What the log of its folder's HEAD tells, oldest first.
     pub steps: Vec<(Step, String)>,
@@ -401,13 +400,9 @@ struct Read {
 }
 
 impl GitWorktrees {
-    /// Read what every worktree of this run holds. A worktree that cannot be read says so in its
-    /// own `problems`; the error is for what makes the whole run unreadable.
-    pub(crate) fn survey(&self) -> Result<Survey, String> {
-        self.survey_of(|_| true)
-    }
-
-    /// [`Self::survey`], with the worktrees of the calls that `wanted` names.
+    /// Read what the worktrees of this run hold, those of the calls that `wanted` names. A worktree
+    /// that cannot be read says so in its own `problems`; the error is for what makes the whole run
+    /// unreadable.
     pub(crate) fn survey_of(&self, wanted: impl Fn(&str) -> bool) -> Result<Survey, String> {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
@@ -473,7 +468,6 @@ impl GitWorktrees {
                 Some(start) => start.original.clone(),
                 None => side.base_commit.clone(),
             },
-            base: side.base_commit.clone(),
             start: side.start.clone(),
             folder: FolderContents {
                 path: folder.display().to_string(),

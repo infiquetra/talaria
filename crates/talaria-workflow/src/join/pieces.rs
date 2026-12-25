@@ -17,8 +17,8 @@ use crate::{
     runner::files::{now_ms, private_dir},
     untrusted_file::{InTheWay, in_the_way, open_own},
     worktree::{
-        Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, different,
-        different_since, merge_program, rev_list,
+        Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, different,
+        different_since, merge_program, no_commit, rev_list,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,8 @@ pub struct JoinRequest {
     pub pieces: Vec<Piece>,
     /// A shell command that has to succeed on the result. It runs code from the pieces.
     pub check: Option<String>,
-    /// The branch to create. One that exists is never moved.
+    /// The branch to create. One that exists is never moved. When it is empty, the join ends with
+    /// its commit, which no branch holds.
     pub branch: String,
 }
 
@@ -265,12 +266,13 @@ fn run(
     if !fresh && state.is_none_or(|state| state.next() != Next::Nothing) {
         possible(request, state)?;
         if let Some(state) = state {
-            all_commits(&request.repo, &[&state.commit]).map_err(|e| {
-                NotJoined::Refused(format!(
-                    "the last merge of this join is gone ({e}); remove {} to start over",
+            let gone = no_commit(&request.repo, &[&state.commit]).map_err(failed)?;
+            if let Some(why) = gone {
+                return Err(NotJoined::Refused(format!(
+                    "the last merge of this join is gone ({why}); remove {} to start over",
                     records.display()
-                ))
-            })?;
+                )));
+            }
         }
     }
     let now = (now_ms() / 1000).unsigned_abs();
@@ -351,7 +353,8 @@ fn run(
 
 /// Refuse what cannot be joined before anything is made.
 fn possible(request: &JoinRequest, state: Option<&State>) -> Result<(), NotJoined> {
-    let refused = NotJoined::Refused;
+    let (refused, failed) = (NotJoined::Refused, NotJoined::Failed);
+    let refuse = |why: Option<String>| why.map_or(Ok(()), |why| Err(refused(why)));
     let repo = request.repo.as_path();
     let tips = request.pieces.iter().flat_map(|piece| &piece.tips);
     let commits: Vec<&str> = [&request.start]
@@ -359,20 +362,18 @@ fn possible(request: &JoinRequest, state: Option<&State>) -> Result<(), NotJoine
         .chain(tips)
         .map(String::as_str)
         .collect();
-    all_commits(repo, &commits).map_err(refused)?;
+    refuse(no_commit(repo, &commits).map_err(failed)?)?;
     let branch = &request.branch;
-    if !branch_name(repo, branch).map_err(refused)? {
+    if !branch.is_empty() && !branch_name(repo, branch).map_err(failed)? {
         return Err(refused(format!("{branch} is not a name for a branch")));
     }
-    if let Some(tip) = branch_tip(repo, branch).map_err(refused)? {
+    if let Some(tip) = branch_tip(repo, branch).map_err(failed)? {
         // A kill can come between creating the branch and noting it.
         if !state.is_some_and(|state| state.next() == Next::Publish && state.commit == tip) {
             return Err(refused(taken(branch, &tip)));
         }
     }
-    merge_program(repo)
-        .map_err(refused)?
-        .map_or(Ok(()), |why| Err(refused(why)))
+    refuse(merge_program(repo).map_err(failed)?)
 }
 
 fn taken(branch: &str, tip: &str) -> String {

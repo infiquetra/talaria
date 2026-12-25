@@ -21,7 +21,7 @@ use crate::{
         AgentFeedItem, AgentFeedReceiver, ExplicitLaunch, HermesPort, LaunchDefaults,
         SchemaTurnPolicy, StopResult,
     },
-    hivecode_plan::{KEPT_WORK, STARTS_FROM},
+    hivecode_plan::STARTS_FROM,
     journal::{
         AdmissionGate, AdmissionState, GatewayPort, JournalNotice, JournaledBackend, NewManifest,
         OnUnknown, RetryPolicy, RunDir, RunJournal, StartLock,
@@ -45,7 +45,7 @@ pub use super::services::RunnerServices;
 use super::{
     control::{self, PausingGate},
     files::{self, AgentNote, FailureView, LaunchFile, OutcomeFile, RunnerFile},
-    joined_work::{self, JoinedWork, KEPT_FROM},
+    joined_work::{self, JoinedWork, KEPT_FROM, Kept},
     resolver::FilesystemResolver,
     runs::{self, Fold, LockProbe},
     services,
@@ -425,14 +425,10 @@ fn request_script(
             2
         })?
         .unwrap_or_default();
-    let made_in = made_in(req, from, reused.keys());
-    let kept_work = joined_work::tell_kept(&req.runs_dir, plan, &made_in);
-    let source = plan
-        .script_with_reused(&reused, Some(&kept_work))
-        .map_err(|e| {
-            output.diagnostic(e);
-            2
-        })?;
+    let source = plan.script_with_reused(&reused, true).map_err(|e| {
+        output.diagnostic(e);
+        2
+    })?;
     let mut inputs = plan.arguments();
     let starts = plan.starts(&reused);
     if !starts.is_empty() {
@@ -440,8 +436,7 @@ fn request_script(
     }
     if !reused.is_empty() {
         inputs["hivecode_reused"] = json!(reused);
-        inputs[KEPT_FROM] = json!(made_in);
-        inputs[KEPT_WORK] = json!(kept_work);
+        inputs[KEPT_FROM] = json!(made_in(req, from, reused.keys()));
     }
     *args = Some(inputs);
     let parsed = engine::parse_plan_script(&source).map_err(|e| {
@@ -1740,11 +1735,13 @@ async fn execute_inner(
         original_cwd,
         dir.run_id().as_str().into(),
     );
+    let approved = dir.manifest().approval_policy["hivecode_plan"] == true;
+    let kept = approved.then(|| Kept::of(dir.path(), dir.manifest().args.as_ref()));
     let defaults = LaunchDefaults {
         profile: dir.manifest().profile.clone(),
         cwd: launch.cwd.clone(),
         toolsets: Some(Vec::new()),
-        worktrees: Some(Arc::new(Starts::new(worktrees))),
+        worktrees: Some(Arc::new(Starts::new(worktrees, kept.flatten()))),
     };
     let for_config = StaffedLaunch::new(
         StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone()),

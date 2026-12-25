@@ -508,20 +508,16 @@ pub(crate) fn independent(repo: &Path, tips: &[&str]) -> Result<Vec<String>, Str
     Ok(kept.map(|tip| (*tip).to_owned()).collect())
 }
 
-/// Check that each of `ids` is the full id of a commit the repository has.
-pub(crate) fn all_commits(repo: &Path, ids: &[&str]) -> Result<(), String> {
+/// What is wrong when one of `ids` is not the full id of a commit the repository has.
+pub(crate) fn no_commit(repo: &Path, ids: &[&str]) -> Result<Option<String>, String> {
     if let Some(id) = ids.iter().find(|id| !valid_commit(id)) {
-        return Err(format!("{id} is not a full commit id"));
+        return Ok(Some(format!("{id} is not a full commit id")));
     }
-    let args = [&["rev-list", "--no-walk"], ids, &["--"]].concat();
+    let args = [&["rev-list", "--no-walk", "--ignore-missing"], ids, &["--"]].concat();
     let found = told(repo, &args)?;
-    match ids
-        .iter()
-        .find(|id| !found.lines().any(|line| line == **id))
-    {
-        Some(id) => Err(format!("{id} is not a commit")),
-        None => Ok(()),
-    }
+    let mut ids = ids.iter();
+    let wrong = ids.find(|id| !found.lines().any(|line| line == **id));
+    Ok(wrong.map(|id| format!("{id} is not a commit")))
 }
 
 /// The files and folders that are different in the two commits.

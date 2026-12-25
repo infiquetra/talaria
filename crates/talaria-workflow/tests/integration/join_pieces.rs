@@ -773,13 +773,6 @@ async fn what_cannot_be_joined_is_refused_before_anything_is_made() {
             },
             "not..a branch",
         ),
-        (
-            JoinRequest {
-                repo: f.root.clone(),
-                ..request.clone()
-            },
-            "not a git repository",
-        ),
     ] {
         let records = f.root.join("refused");
         let refused = join_pieces(request, records.clone(), CancellationToken::new(), |_| {}).await;
@@ -789,6 +782,18 @@ async fn what_cannot_be_joined_is_refused_before_anything_is_made() {
         assert!(why.contains(part), "{part}: {why}");
         assert!(!records.exists());
     }
+    // Git that fails says nothing about the request.
+    let request = JoinRequest {
+        repo: f.root.clone(),
+        ..request
+    };
+    let records = f.root.join("refused");
+    let failed = join_pieces(request, records.clone(), CancellationToken::new(), |_| {}).await;
+    assert!(
+        matches!(&failed, Err(NotJoined::Failed(why)) if why.contains("not a git repository")),
+        "{failed:?}"
+    );
+    assert!(!records.exists());
 }
 
 /// Wait until `ready` says yes.

@@ -1,3 +1,4 @@
+use crate::engine::Before;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -28,7 +29,10 @@ pub(super) struct Sidecar {
 pub struct Start {
     /// The commit that work began at. What came since then is work of the run.
     pub original: String,
-    /// The agents whose commits are in it.
+    /// The agents it depends on, and those that they stand on themselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stands_on: Vec<Before>,
+    /// Those whose commits are in it.
     pub from: Vec<String>,
     /// The commits Talaria made to join them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -2282,6 +2282,27 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_with_a_start_is_made_after_git_failed_halfway() {
+        let f = fixture();
+        let original = git(&f.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        let start = Start {
+            original: original.clone(),
+            ..Start::default()
+        };
+        let digest = "a".repeat(64);
+        let make = |from| f.provider.for_call_from(&digest, 0, from);
+        // Git makes the branch before it needs this place for a folder.
+        let place = f.repo.join(".git/worktrees");
+        fs::write(&place, "").unwrap();
+        assert!(make(Some((original, start.clone()))).is_err());
+        assert!(f.has_branch(0));
+        fs::remove_file(&place).unwrap();
+        commit(&f.repo, "newer.txt");
+        assert!(!make(None).unwrap().join("newer.txt").exists());
+        assert_eq!(f.provider.start_of(&digest, 0), Some(Some(start)));
+    }
+
+    #[test]
     fn a_git_setting_that_hides_untracked_files_does_not_make_a_folder_look_empty() {
         let f = fixture();
         let tree = f.tree(0);

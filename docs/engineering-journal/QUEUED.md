@@ -416,3 +416,15 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
 - The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
+
+### The work an assignment starts from
+
+- A conflict can name an agent that never touched the file, beside those that did. The agent stands on Talaria's merge
+  of their changes, so its commit differs from the commit of each (`join/pieces.rs`, `own_changes`).
+- After `talaria worktrees remove` took the merged worktrees of prerequisites, `workflow join` lists their commits under
+  the agent that stands on them, as made by nobody known. The start in the record of that agent has their names.
+- A commit that a prerequisite made in a submodule is only in its folder. The next agent reads that the submodule was
+  not examined, and cannot fetch the commit.
+- A `workflow join` that an older version left half done starts afresh when the order of the agents is now another one.
+- Work that a prerequisite put on the stash is named at the end of the run and not to the next agent. The repository
+  has one stash for all worktrees, and only the message of an entry tells whose it is.

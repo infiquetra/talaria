@@ -99,6 +99,7 @@ impl State {
             match (&self.request.check, self.check) {
                 (Some(_), None) => Next::Check,
                 (Some(_), Some(check)) if !check.passed => Next::Nothing,
+                _ if self.request.branch.is_empty() => Next::Nothing,
                 _ => Next::Publish,
             }
         }

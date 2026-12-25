@@ -4,7 +4,7 @@ use super::{
     CallOutcome, JournalError, Manifest, Record, RecordLine, RunId, blobs, corrupt, keys, reader,
     replay::Index,
 };
-use crate::hivecode_plan::{HivecodePlan, KEPT_WORK, PlanNode};
+use crate::hivecode_plan::{HivecodePlan, PlanNode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -63,17 +63,14 @@ impl ApprovedPlan {
             .transpose()
             .map_err(|e| format!("invalid reused node outputs: {e}"))?
             .unwrap_or_default();
-        let kept_work = args.get(KEPT_WORK).cloned().unwrap_or_else(|| json!({}));
-        let kept_work = serde_json::from_value(kept_work)
-            .map_err(|e| format!("invalid places of reused work: {e}"))?;
         // Only the generated script is authoritative. The manifest's copy of the
         // plan and any inherited results must reproduce those exact bytes, as this
         // version writes them or as those before `startFrom` did.
-        let approved = |kept_work| {
-            let source = plan.script_with_reused(&reused, kept_work)?;
+        let approved = |start_from| {
+            let source = plan.script_with_reused(&reused, start_from)?;
             Ok::<_, String>(keys::sha(source.as_bytes()) == manifest.workflow.script_sha256)
         };
-        if !approved(Some(&kept_work))? && !approved(None)? {
+        if !approved(true)? && !approved(false)? {
             return Err("cannot verify the prior plan against its approved script digest".into());
         }
         Ok(Self { plan, reused })
