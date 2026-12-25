@@ -190,15 +190,37 @@ async fn host_scope_refused_falls_back_to_one_profile() {
     );
 }
 
+/// Wait until `method` was called `count` times since `before`, and a little longer, so that a
+/// call too many is seen as well.
+async fn calls_reach(gateway: &StandaloneGateway, method: &str, before: usize, count: usize) {
+    let started = Instant::now();
+    while gateway.requests(method).len() < before + count {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{method} was not called {count} times"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
 #[tokio::test]
 async fn sessions_changed_coalesces_and_respects_gaps() {
     let home = home();
     // Polls slowed so the only reads after the connect round are the ones the events cause.
-    let mut cfg = FleetConfig::scaled_for_tests();
-    cfg.hot_poll = Duration::from_secs(30);
-    cfg.cold_poll = Duration::from_secs(30);
-    cfg.backstop = Duration::from_secs(30);
-    let (gateway, handle) = start(home.path(), cfg);
+    // Events further apart than `coalesce` rightly cause a round each, and a busy machine
+    // delivers five events slowly, so that wait is long here. The roster gap is longer still.
+    let cfg = FleetConfig {
+        hot_poll: Duration::from_secs(300),
+        cold_poll: Duration::from_secs(300),
+        backstop: Duration::from_secs(300),
+        coalesce: Duration::from_secs(1),
+        roster_gap: Duration::from_secs(2),
+        call_timeout: Duration::from_secs(20),
+        connect_timeout: Duration::from_secs(20),
+        ..FleetConfig::scaled_for_tests()
+    };
+    let (gateway, handle) = start(home.path(), cfg.clone());
     let snapshot = wait_connected(&handle).await;
     let per_round = snapshot.profiles.len();
     assert!(
@@ -208,10 +230,13 @@ async fn sessions_changed_coalesces_and_respects_gaps() {
     let live_before = gateway.requests("session.active_list").len();
     let list_before = gateway.requests("session.list").len();
     let mock = MockGateway::clone(&gateway);
+    // Spaced, so that without the wait they could not fall into one round by chance.
     for _ in 0..5 {
         mock.send_event("sessions.changed", json!({})).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    calls_reach(&gateway, "session.active_list", live_before, per_round).await;
+    calls_reach(&gateway, "session.list", list_before, per_round).await;
     assert_eq!(
         gateway.requests("session.active_list").len() - live_before,
         per_round,
@@ -223,18 +248,33 @@ async fn sessions_changed_coalesces_and_respects_gaps() {
         "one roster round"
     );
     mock.send_event("sessions.changed", json!({})).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    calls_reach(&gateway, "session.active_list", live_before, 2 * per_round).await;
+    calls_reach(&gateway, "session.list", list_before, 2 * per_round).await;
     assert_eq!(
         gateway.requests("session.active_list").len() - live_before,
         2 * per_round,
         "one more liveness round"
     );
+    let lists = gateway.requests("session.list");
     assert_eq!(
-        gateway.requests("session.list").len() - list_before,
+        lists.len() - list_before,
         2 * per_round,
         "one trailing roster"
     );
-    let _ = handle;
+    // A call seen late makes one wait look shorter, so the limit leaves room. Without the gap
+    // the second wait would be little more than `coalesce`.
+    let profile = &lists[list_before].params["profile"];
+    let reads: Vec<Instant> = lists
+        .iter()
+        .filter(|seen| seen.params["profile"] == *profile)
+        .map(|seen| seen.at)
+        .collect();
+    for pair in reads.windows(2) {
+        assert!(
+            pair[1].saturating_duration_since(pair[0]) >= cfg.roster_gap * 3 / 4,
+            "the roster is read again too soon: {reads:?}"
+        );
+    }
 }
 
 /// Check that the polls keep to their interval. A busy machine makes a poll late, so one poll
