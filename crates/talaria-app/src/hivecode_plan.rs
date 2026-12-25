@@ -46,6 +46,9 @@ pub const MAX_BYTES: u64 = 1024 * 1024;
 /// ID or title, so nothing from the plan reaches a file name.
 pub const EDITOR_FILE: &str = "PROMPT.md";
 
+/// How many shared files the chat review names one by one.
+const SHARED_FILES_IN_CHAT: usize = 5;
+
 pub enum Input {
     Key(InputKey),
     Paste(String),
@@ -810,6 +813,19 @@ impl Review {
             lines.push("Estimates include unsaved planner edits.".into());
         }
         lines.extend(self.editor.cost_lines());
+        let shared = plan.shared_files();
+        lines.extend(
+            shared
+                .iter()
+                .take(SHARED_FILES_IN_CHAT)
+                .map(|shared| format!("Warning: {shared}.")),
+        );
+        if shared.len() > SHARED_FILES_IN_CHAT {
+            lines.push(format!(
+                "Warning: shared files not shown here: {}. Run talaria workflow check on the plan file to list them.",
+                shared.len() - SHARED_FILES_IN_CHAT
+            ));
+        }
         lines.extend([saved, hint.to_owned()]);
         Reply::Chat(lines)
     }

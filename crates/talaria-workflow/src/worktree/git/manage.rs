@@ -604,6 +604,19 @@ pub struct IgnoredEntry {
     pub reason: Option<String>,
 }
 
+/// Build output that still counts as work: people also keep files of their own in folders with
+/// these names, and a project manifest beside one does not prove that a build wrote it.
+const MAY_HOLD_WORK: [&str; 2] = ["dist", "build"];
+
+impl IgnoredEntry {
+    /// Whether a join plan and a save of uncommitted work leave this entry out as build output.
+    pub(super) fn holds_no_work(&self) -> bool {
+        let name = self.path.trim_end_matches('/');
+        let name = name.rsplit('/').next().unwrap_or(name);
+        self.kind == IgnoredKind::BuildOutput && !MAY_HOLD_WORK.contains(&name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupAction {
@@ -1016,6 +1029,53 @@ impl GitWorktrees {
                 .ok()
                 .zip(Self::common(repo).ok())
                 .is_some_and(|(a, b)| a == b)
+    }
+
+    /// The real path of `folder` when it is one of this run's worktrees and still a worktree of
+    /// the source repository. An agent can change both, and git would then read another folder
+    /// or write to another repository.
+    pub(crate) fn agent_folder(&self, folder: &Path) -> Result<PathBuf, String> {
+        let root = canonical(&self.directory())?;
+        let real = folder
+            .canonicalize()
+            .map_err(|e| format!("the worktree folder is gone: {e}"))?;
+        // A link to another folder in there is not this agent's worktree either.
+        if folder
+            .file_name()
+            .is_none_or(|name| real != root.join(name))
+        {
+            return Err(format!(
+                "{} is not one of this run's worktrees; nothing was saved",
+                folder.display()
+            ));
+        }
+        if !Self::is_repo_worktree(&real, &self.source_root()?) {
+            return Err(
+                "the folder is not a git worktree of the source repository; nothing was saved"
+                    .into(),
+            );
+        }
+        if !Self::has_own_data(&real) {
+            return Err(
+                "the folder's .git leads to the index of another folder; nothing was saved".into(),
+            );
+        }
+        Ok(real)
+    }
+
+    /// Whether the data git keeps for `folder`, its index and `HEAD`, was made for this folder: the
+    /// data of a linked worktree names its folder.
+    fn has_own_data(folder: &Path) -> bool {
+        let args = ["rev-parse", "--absolute-git-dir"].map(OsStr::new);
+        let Ok(data) = checked(folder, &args).and_then(|data| path_output(&data)) else {
+            return false;
+        };
+        fs::read(data.join("gitdir")).is_ok_and(|named| {
+            let named = data.join(os_path(named.strip_suffix(b"\n").unwrap_or(&named)));
+            named
+                .parent()
+                .is_some_and(|named| canonical(named).as_deref() == Ok(folder))
+        })
     }
 
     /// Look at one worktree. The second value is false when its path leaves this run's

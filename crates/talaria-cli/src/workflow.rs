@@ -572,15 +572,18 @@ fn leftovers_text(untracked: &Value, leftover: &Value) -> String {
     if !worktrees.is_empty() {
         text.push_str("Uncommitted changes left in agent working folders:\n");
         for folder in worktrees {
-            let count = folder["changed_files"].as_u64().unwrap_or(0);
+            let changes = match folder["changed_files"].as_u64().unwrap_or(0) {
+                0 => "git could not count the changes".to_owned(),
+                1 => "1 changed file".to_owned(),
+                n => format!("{n} changed files"),
+            };
             let saved = folder["saved_branch"]
                 .as_str()
                 .map(|b| format!("; a copy is saved on branch {}", safe(b)))
                 .unwrap_or_default();
             text.push_str(&format!(
-                "  {}: {count} changed file{}{saved}\n",
-                safe(folder["path"].as_str().unwrap_or("unknown folder")),
-                if count == 1 { "" } else { "s" }
+                "  {}: {changes}{saved}\n",
+                safe(folder["path"].as_str().unwrap_or("unknown folder"))
             ));
         }
     }
@@ -2311,6 +2314,7 @@ mod leftover_text_tests {
             &Value::Null,
             &json!([
                 {"path": "/w/one", "changed_files": 2, "saved_branch": "talaria/wf/r/c-0-saved"},
+                {"path": "/w/two", "changed_files": 0},
                 {"path": "/project", "changed_files": 0, "in_place": true,
                  "agents": ["writer", "checker"]}
             ]),
@@ -2319,6 +2323,10 @@ mod leftover_text_tests {
             text.contains(
                 "  /w/one: 2 changed files; a copy is saved on branch talaria/wf/r/c-0-saved\n"
             ),
+            "{text}"
+        );
+        assert!(
+            text.contains("  /w/two: git could not count the changes\n"),
             "{text}"
         );
         assert!(

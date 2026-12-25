@@ -13,6 +13,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 ### Added
 
 - Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing. When Git cannot tell of all the work, the plan says that it is incomplete and why, and the command exits with 1.
+- Hyper warns when two assignments that can run at the same time may both change the same file. The warning names the file and the assignments, on the approval screen, in the chat review and in `talaria workflow check`. It never stops a plan. Run `/hyper reinstall` so that the lead also learns to name the files of each assignment, which makes the warning much more reliable.
 
 ### Fixed
 
@@ -28,6 +29,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Agents in a workflow start in the order the script asks for them when they have to wait for a free place. Now and then a later agent took the place of an earlier one.
 - When a paused workflow goes on, its waiting agents start in the order the script asked for them. Now and then a later one could take the place of an earlier one.
 - `talaria configure --dry-run` always ends at the first Ctrl+C. Before, an interrupt could be missed while the reply was coming in.
+
+### Changed
+
+- When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch. The run's output names every other new or changed file, or its folder, that the save does not hold.
 
 ## [0.9.8] - 2026-12-14
 

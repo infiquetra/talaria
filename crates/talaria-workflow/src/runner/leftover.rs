@@ -2,12 +2,13 @@
 use crate::{
     engine::{CallId, EngineEvent, Isolation},
     journal::{CallOutcome, ROUTE_WARNING, Record, RecordLine},
+    worktree::{GitWorktrees, SavedWork, save_uncommitted, submodules_hold_more},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::OsStr,
-    io::Read,
+    io::{ErrorKind, Read},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -18,11 +19,11 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftoverFolder {
     pub path: String,
-    /// Entries `git status` reports in an agent worktree. Not counted (zero) for a folder
-    /// agents ran in without isolation, where no git command is run.
+    /// Entries `git status` reports in an agent worktree. Not counted (zero) when git could not
+    /// tell, and for a folder agents ran in without isolation, where no git command is run.
     pub changed_files: usize,
-    /// The branch that holds a copy of the changes, when the agent ended badly (cut short,
-    /// failed, stopped or never finished) and they were saved. The folder keeps its changes.
+    /// The branch that holds a copy of the changes, new build output aside. `None` when there is
+    /// nothing else or the save failed. The folder keeps its changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_branch: Option<String>,
     /// For a folder agents ran in without isolation: the agents that ended badly there.
@@ -119,13 +120,15 @@ pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
 }
 
 /// What the run left in agent folders, in path order, and notes about saves (one that could
-/// not be made, or paths git could not read). A worktree Talaria made for one of the run's agents is listed when it holds
-/// uncommitted changes; when that agent ended badly, the changes are also saved to a branch
-/// (see `save_agent_worktree`), or the branch saved when the call ended is named again. Only
-/// folders under the run's own `worktrees` folder, named by the journal's records, are
-/// inspected with git: an agent can write repository configuration, so no other folder is
-/// trusted with a git command. A folder agents ran in without isolation is listed once, with
-/// those that ended badly, and no git command runs in it. Nothing is deleted.
+/// not be made, or paths git could not add). A worktree Talaria made for one of the run's
+/// agents is listed when it holds uncommitted changes, or when git cannot tell whether it does.
+/// One that is gone is only noted.
+/// They are also saved to a branch, however the agent ended (see `save_agent_worktree`); a branch
+/// that holds exactly them already is named again. Only folders under the run's own `worktrees`
+/// folder, named by the journal's records, are inspected with git: an agent can write repository
+/// configuration, so no other folder is trusted with a git command. A folder agents ran in
+/// without isolation is listed once, with those that ended badly, and no git command runs in it.
+/// Nothing is deleted.
 pub(crate) fn leftover_folders(
     records: &[RecordLine],
     run_dir: &Path,
@@ -135,58 +138,97 @@ pub(crate) fn leftover_folders(
     let mut problems = Vec::new();
     let calls = calls(records);
     let root = run_dir.join("worktrees").canonicalize().ok();
-    // A folder inside the run's worktrees folder is an agent worktree whatever the launch
-    // says; any other folder is one agents ran in without isolation unless the launch asked
-    // for isolation.
+    // A folder in the run's worktrees folder is an agent worktree whatever the launch says, also
+    // when it is gone or a link by now; any other folder is one agents ran in without isolation
+    // unless the launch asked for isolation.
     let inside = |path: &str| {
-        root.as_ref().is_some_and(|root| {
-            Path::new(path)
-                .canonicalize()
-                .is_ok_and(|real| real != *root && real.starts_with(root))
-        })
+        let above = Path::new(path).parent();
+        root.is_some() && above.and_then(|above| above.canonicalize().ok()) == root
     };
-    let mut seen = BTreeSet::new();
+    // An agent that ran again under another key is described by its last start.
+    let mut last: BTreeMap<&str, &Call<'_>> = BTreeMap::new();
     for call in &calls {
-        let Some(path) = call.cwd.filter(|path| inside(path)) else {
-            continue;
-        };
-        if !seen.insert(path) {
-            continue;
+        if let Some(path) = call.cwd.filter(|path| inside(path))
+            && last.get(path).is_none_or(|c| c.started < call.started)
+        {
+            last.insert(path, call);
         }
-        let Some(changed_files) = changed_files(Path::new(path)).filter(|n| *n > 0) else {
-            continue;
-        };
-        let mut saved_branch = None;
-        if call.ending.badly() {
-            let branch = crate::worktree::saved_branch_name(
-                run_id,
-                &call.call_id.digest,
-                call.call_id.occurrence,
-            );
-            let message = format!(
-                "Save uncommitted work of workflow agent '{}'\n\nTalaria saved this when run {run_id} ended without the agent finishing. The agent's worktree was left as it was.",
-                call.label
-            );
-            match crate::worktree::save_agent_worktree(run_dir, Path::new(path), &branch, &message)
-            {
-                Ok(saved) => {
-                    if let Some(note) = saved.skipped_note() {
-                        problems.push(format!(
-                            "runner: saving the uncommitted work of agent {}: {note}",
-                            call.label
-                        ));
-                    }
-                    saved_branch = saved.branch;
-                }
-                Err(error) => problems.push(format!(
-                    "runner: could not save the uncommitted work of agent {} to a branch: {error}",
+    }
+    let run = GitWorktrees::of_run(run_dir);
+    for (path, call) in last {
+        let place = Path::new(path);
+        if place
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            // Talaria deletes the record when it removes a folder and its branch for a person.
+            if place.with_extension("json").exists() {
+                problems.push(format!(
+                    "runner: the working folder of agent {} is gone, and nothing was saved from it now: {path}",
                     call.label
-                )),
+                ));
             }
+            continue;
         }
+        let folder = run
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|run| run.agent_folder(place));
+        let changed_files = folder
+            .as_ref()
+            .ok()
+            .and_then(|folder| changed_files(folder));
+        if changed_files == Some(0)
+            && folder
+                .as_ref()
+                .is_ok_and(|folder| !submodules_hold_more(folder))
+        {
+            continue;
+        }
+        let branch = crate::worktree::saved_branch_name(
+            run_id,
+            &call.call_id.digest,
+            call.call_id.occurrence,
+        );
+        let ended = if call.ending == CallEnding::Completed {
+            "ended. The agent had finished and left it uncommitted."
+        } else {
+            "ended without the agent finishing."
+        };
+        let message = format!(
+            "Save uncommitted work of workflow agent '{}'\n\nTalaria saved this when run {run_id} {ended} The agent's worktree was left as it was.",
+            call.label
+        );
+        // A status that failed or took too long does not mean that the save does.
+        let saved = folder.and_then(|folder| save_uncommitted(&folder, &branch, &message));
+        if changed_files.is_none()
+            && saved
+                .as_ref()
+                .is_ok_and(|work| *work == SavedWork::default())
+        {
+            continue;
+        }
+        let saved_branch = match saved {
+            Ok(saved) => {
+                if let Some(note) = saved.skipped_note() {
+                    problems.push(format!(
+                        "runner: saving the uncommitted work of agent {}: {note}",
+                        call.label
+                    ));
+                }
+                saved.branch
+            }
+            Err(error) => {
+                problems.push(format!(
+                    "runner: could not save the uncommitted work of agent {} in {path} to a branch: {error}",
+                    call.label
+                ));
+                None
+            }
+        };
         found.push(LeftoverFolder {
             path: path.into(),
-            changed_files,
+            changed_files: changed_files.unwrap_or(0),
             saved_branch,
             agents: Vec::new(),
             in_place: false,
@@ -215,14 +257,7 @@ pub(crate) fn leftover_folders(
 /// The read-only status command. The shared worktree policy switches off every repository-named
 /// program, submodules are not entered, and the command takes no optional locks.
 fn status_command(folder: &Path) -> Result<Command, String> {
-    let args = [
-        "status",
-        "--porcelain",
-        "--no-renames",
-        "--untracked-files=normal",
-        "--ignore-submodules=all",
-    ]
-    .map(OsStr::new);
+    let args = crate::worktree::STATUS.map(OsStr::new);
     let mut command = crate::worktree::safe_git_command(folder, &args)?;
     command
         .stdin(Stdio::null())
@@ -231,16 +266,14 @@ fn status_command(folder: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
+/// How many entries `git status` reports, or `None` when it cannot tell.
 fn changed_files(folder: &Path) -> Option<usize> {
-    if !folder.is_dir() {
-        return None;
-    }
     let mut child = status_command(folder).ok()?.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
+        let mut entries = Vec::new();
+        let _ = stdout.read_to_end(&mut entries);
+        entries
     });
     let deadline = Instant::now() + STATUS_LIMIT;
     let status = loop {
@@ -256,10 +289,11 @@ fn changed_files(folder: &Path) -> Option<usize> {
             }
         }
     };
-    let text = reader.join().ok()?;
+    let entries = reader.join().ok()?;
+    // Git ends each entry with a NUL, whatever its name holds.
     status?
         .success()
-        .then(|| text.lines().filter(|line| !line.trim().is_empty()).count())
+        .then(|| entries.iter().filter(|byte| **byte == 0).count())
 }
 
 /// The plain sentence shown for one leftover folder.
@@ -271,11 +305,14 @@ pub(crate) fn describe(folder: &LeftoverFolder) -> String {
             folder.agents.join(", ")
         );
     }
+    let (left, count) = match folder.changed_files {
+        0 => ("may be left", "git could not count them".to_owned()),
+        1 => ("left", "1 changed file".to_owned()),
+        n => ("left", format!("{n} changed files")),
+    };
     format!(
-        "uncommitted changes left in an agent working folder: {} ({} changed file{}){}",
+        "uncommitted changes {left} in an agent working folder: {} ({count}){}",
         folder.path,
-        folder.changed_files,
-        if folder.changed_files == 1 { "" } else { "s" },
         folder
             .saved_branch
             .as_ref()
@@ -303,7 +340,7 @@ pub(crate) fn untracked_work(records: &[RecordLine]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::journal::ResolvedLaunch;
-    use std::ffi::OsStr;
+    use std::{ffi::OsStr, path::PathBuf};
 
     fn intent(cwd: &Path) -> RecordLine {
         call(cwd, 'k', "a", None)
@@ -399,32 +436,35 @@ mod tests {
                 [
                     "status",
                     "--porcelain",
+                    "-z",
                     "--no-renames",
                     "--untracked-files=normal",
-                    "--ignore-submodules=all",
+                    "--ignore-submodules=dirty",
                 ]
                 .map(OsStr::new)
                 .as_slice()
             )
         );
-        let locks = command
-            .get_envs()
-            .find(|(name, _)| *name == OsStr::new("GIT_OPTIONAL_LOCKS"));
-        assert_eq!(
-            locks,
-            Some((OsStr::new("GIT_OPTIONAL_LOCKS"), Some(OsStr::new("0"))))
-        );
+        for (name, value) in [
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            // Neither may it fetch: the repository can name the program that does.
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_ALLOW_PROTOCOL", ""),
+        ] {
+            let set = command.get_envs().find(|(set, _)| *set == OsStr::new(name));
+            assert_eq!(set, Some((OsStr::new(name), Some(OsStr::new(value)))));
+        }
     }
 
     #[test]
     fn only_folders_under_the_runs_worktrees_are_inspected_and_no_repository_program_runs() {
         let temp = tempfile::tempdir().unwrap();
-        let worktrees = temp.path().join("worktrees");
-        let own = worktrees.join("call-0");
+        let (run, own) = isolated(temp.path());
+        let worktrees = run.join("worktrees");
         let foreign = temp.path().join("elsewhere");
+        std::fs::create_dir(&foreign).unwrap();
+        repository(&foreign);
         for folder in [&own, &foreign] {
-            std::fs::create_dir_all(folder).unwrap();
-            git(folder, &["init", "-q"]);
             std::fs::write(folder.join("edit.txt"), "x").unwrap();
         }
         // The agent's own repository configuration names a program for git to run.
@@ -458,32 +498,31 @@ mod tests {
                 script.to_str().unwrap(),
             ],
         );
-        // Both agents completed, so nothing is saved and the folder run in without isolation is not
-        // listed.
+        // Both agents completed, so the folder run in without isolation is not listed.
         let records = [
             call(&own, 'a', "own", None),
             finished('a', completed()),
             call(&foreign, 'b', "foreign", None),
             finished('b', completed()),
         ];
-        let (found, problems) = leftover_folders(&records, temp.path(), "run1");
+        let (found, problems) = leftover_folders(&records, &run, "run1");
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
             found,
             vec![LeftoverFolder {
                 path: own.to_string_lossy().into_owned(),
                 changed_files: 1,
-                saved_branch: None,
+                saved_branch: Some(format!("talaria/wf/run1/{}-0-saved", "a".repeat(64))),
                 agents: Vec::new(),
                 in_place: false,
             }]
         );
         assert!(
             !marker.exists(),
-            "a repository program ran during git status"
+            "a repository program ran during the status or the save"
         );
         // The worktrees directory itself and a path that only looks like it are not inspected.
-        let lookalike = temp.path().join("worktrees-copy");
+        let lookalike = run.join("worktrees-copy");
         std::fs::create_dir_all(&lookalike).unwrap();
         git(&lookalike, &["init", "-q"]);
         std::fs::write(lookalike.join("edit.txt"), "x").unwrap();
@@ -491,7 +530,7 @@ mod tests {
             call(&lookalike, 'c', "c", Some(Isolation::Worktree)),
             call(&worktrees, 'd', "d", Some(Isolation::Worktree)),
         ];
-        assert!(leftover_folders(&records, temp.path(), "run1").0.is_empty());
+        assert!(leftover_folders(&records, &run, "run1").0.is_empty());
         assert!(!intent(&own).record.kind().is_empty());
     }
 
@@ -538,20 +577,39 @@ mod tests {
         assert!(!plain.join(".git").exists() && plain.join("draft.txt").exists());
     }
 
+    /// Make `folder` a repository with one commit.
+    fn repository(folder: &Path) {
+        git(folder, &["init", "-q", "-b", "main"]);
+        git(folder, &["config", "user.name", "Fixture"]);
+        git(folder, &["config", "user.email", "fixture@example.invalid"]);
+        git(folder, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    }
+    /// A run folder `run1` with the worktree of the isolated agent `e`.
+    fn isolated(temp: &Path) -> (PathBuf, PathBuf) {
+        let (repo, run) = (temp.join("repo"), temp.join("run1"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        repository(&repo);
+        let launch = serde_json::json!({"cwd": repo}).to_string();
+        std::fs::write(run.join("launch.json"), launch).unwrap();
+        let tree = crate::worktree::GitWorktrees::new(run.clone(), repo, "run1".into())
+            .for_call(&"e".repeat(64), 0)
+            .unwrap();
+        (run, tree)
+    }
+    fn message(folder: &Path, branch: &str) -> String {
+        let args = ["log", "-1", "--format=%B", branch].map(OsStr::new);
+        let output = crate::worktree::safe_git_command(folder, &args)
+            .unwrap()
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
     #[test]
     fn an_unfinished_isolated_agent_has_its_work_saved_when_the_run_ends() {
         let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["config", "user.name", "Fixture"]);
-        git(&repo, &["config", "user.email", "fixture@example.invalid"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        let run = temp.path().join("run1");
-        std::fs::create_dir_all(&run).unwrap();
-        let tree = crate::worktree::GitWorktrees::new(run.clone(), repo.clone(), "run1".into())
-            .for_call(&"e".repeat(64), 0)
-            .unwrap();
+        let (run, tree) = isolated(temp.path());
         std::fs::write(tree.join("half.txt"), "x").unwrap();
         let records = [call(&tree, 'e', "builder", Some(Isolation::Worktree))];
         let (found, problems) = leftover_folders(&records, &run, "run1");
@@ -560,18 +618,233 @@ mod tests {
         assert_eq!(found[0].saved_branch.as_deref(), Some(expected.as_str()));
         assert_eq!(found[0].changed_files, 1);
         assert!(describe(&found[0]).contains(&format!("a copy is saved on branch {expected}")));
+        assert!(message(&tree, &expected).contains("run run1 ended without the agent finishing."));
         // The folder still holds its change; asking again names the same branch.
         assert!(tree.join("half.txt").exists());
         let (again, _) = leftover_folders(&records, &run, "run1");
         assert_eq!(again[0].saved_branch, found[0].saved_branch);
-        // An agent that completed in full is listed but not saved.
-        let done = [
+    }
+
+    #[test]
+    fn a_finished_agents_files_are_saved_once_and_again_only_when_they_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        let agent = || call(&tree, 'e', "builder", Some(Isolation::Worktree));
+        let done = [agent(), finished('e', completed())];
+        let saved = |records: &[RecordLine]| {
+            let (mut found, problems) = leftover_folders(records, &run, "run1");
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(found.len(), 1, "{found:?}");
+            found.remove(0).saved_branch
+        };
+        // Build output alone is listed as before and makes no branch.
+        std::fs::create_dir(tree.join("__pycache__")).unwrap();
+        std::fs::write(tree.join("__pycache__/tool.cpython-313.pyc"), "x").unwrap();
+        assert_eq!(saved(&done), None);
+        std::fs::write(tree.join("notes.txt"), "one").unwrap();
+        let first = format!("talaria/wf/run1/{}-0-saved", "e".repeat(64));
+        assert_eq!(saved(&done).as_deref(), Some(first.as_str()));
+        let text = message(&tree, &first);
+        assert!(
+            text.contains("when run run1 ended. The agent had finished and left it uncommitted."),
+            "{text}"
+        );
+        assert!(!text.contains("without the agent finishing"), "{text}");
+        // Another end of the run, after a resume or a restart of another agent, names the same
+        // branch, and so does one that counts the agent as failed.
+        assert_eq!(saved(&done).as_deref(), Some(first.as_str()));
+        let failed = [agent(), finished('e', failed())];
+        assert_eq!(saved(&failed).as_deref(), Some(first.as_str()));
+        // What changed since is saved beside it, and the run names the newer copy.
+        std::fs::write(tree.join("notes.txt"), "two").unwrap();
+        assert_eq!(saved(&done), Some(format!("{first}-2")));
+        assert_eq!(saved(&done), Some(format!("{first}-2")));
+    }
+
+    #[test]
+    fn a_folder_two_calls_ran_in_is_described_by_the_last_one_that_started() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        std::fs::write(tree.join("notes.txt"), "x").unwrap();
+        // The agent failed, and a resume with another model ran it again under another key.
+        for (failing, finishing) in [('a', 'b'), ('b', 'a')] {
+            let mut again = call(&tree, finishing, "builder", Some(Isolation::Worktree));
+            again.seq = 3;
+            let records = [
+                call(&tree, failing, "builder", Some(Isolation::Worktree)),
+                finished(failing, failed()),
+                again,
+                finished(finishing, completed()),
+            ];
+            let (found, problems) = leftover_folders(&records, &run, "run1");
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(found.len(), 1, "{found:?}");
+            let text = message(&tree, found[0].saved_branch.as_deref().unwrap());
+            assert!(text.contains("The agent had finished"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_folder_whose_status_git_cannot_tell_is_saved_and_listed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        std::fs::write(tree.join("notes.txt"), "x").unwrap();
+        let args = ["rev-parse", "--absolute-git-dir"].map(OsStr::new);
+        let output = crate::worktree::safe_git_command(&tree, &args)
+            .unwrap()
+            .output()
+            .unwrap();
+        let data = String::from_utf8(output.stdout).unwrap();
+        std::fs::write(Path::new(data.trim()).join("index"), "broken").unwrap();
+        let records = [
             call(&tree, 'e', "builder", Some(Isolation::Worktree)),
             finished('e', completed()),
         ];
-        assert_eq!(
-            leftover_folders(&done, &run, "run1").0[0].saved_branch,
-            None
-        );
+        let (found, problems) = leftover_folders(&records, &run, "run1");
+        assert_eq!(found.len(), 1, "{problems:?}");
+        assert!(found[0].saved_branch.is_some(), "{found:?} {problems:?}");
+        let said = describe(&found[0]);
+        assert!(said.contains("git could not count them"), "{said}");
+        assert!(said.contains("; a copy is saved on branch "), "{said}");
+        // What the agent had staged is not known.
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        for part in ["agent builder", "staged files", "build output may be saved"] {
+            assert!(problems[0].contains(part), "{part}: {problems:?}");
+        }
+    }
+
+    // Other systems refuse a name that is not UTF-8.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_not_utf8_counts_like_any_other() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        git(&tree, &["config", "core.quotePath", "false"]);
+        std::fs::write(tree.join(OsStr::from_bytes(b"caf\xe9.txt")), "x").unwrap();
+        std::fs::write(tree.join("two\nlines.txt"), "x").unwrap();
+        let records = [call(&tree, 'e', "builder", Some(Isolation::Worktree))];
+        let (found, problems) = leftover_folders(&records, &run, "run1");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found.len(), 1, "the folder is listed");
+        assert_eq!(found[0].changed_files, 2);
+        assert!(found[0].saved_branch.is_some());
+    }
+
+    #[test]
+    fn a_folder_that_is_no_longer_the_agents_worktree_is_named_and_nothing_is_written() {
+        let refs = |repo: &Path| {
+            let args = ["for-each-ref"].map(OsStr::new);
+            let output = crate::worktree::safe_git_command(repo, &args)
+                .unwrap()
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let gone = |tree: &Path| std::fs::remove_file(tree.join(".git")).unwrap();
+        let own = |tree: &Path| {
+            gone(tree);
+            repository(tree);
+        };
+        let elsewhere = |tree: &Path| {
+            let other = tree.ancestors().nth(3).unwrap().join("other");
+            std::fs::create_dir(&other).unwrap();
+            std::fs::write(other.join("diary.txt"), "x").unwrap();
+            git(tree, &["config", "extensions.worktreeConfig", "true"]);
+            let other = other.to_str().unwrap();
+            git(tree, &["config", "--worktree", "core.worktree", other]);
+        };
+        let the_persons = |tree: &Path| {
+            let data = tree.ancestors().nth(3).unwrap().join("repo/.git");
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", data.display())).unwrap();
+        };
+        let ways: [&dyn Fn(&Path); 4] = [&gone, &own, &elsewhere, &the_persons];
+        for (number, change) in ways.into_iter().enumerate() {
+            // The run's folder is itself inside a repository, such as a home folder kept in git.
+            let temp = tempfile::tempdir().unwrap();
+            repository(temp.path());
+            let (run, tree) = isolated(temp.path());
+            std::fs::write(tree.join("notes.txt"), "x").unwrap();
+            change(&tree);
+            let repo = temp.path().join("repo");
+            let before = (refs(temp.path()), refs(&repo));
+            let records = [
+                call(&tree, 'e', "builder", Some(Isolation::Worktree)),
+                finished('e', completed()),
+            ];
+            let (found, problems) = leftover_folders(&records, &run, "run1");
+            assert_eq!((refs(temp.path()), refs(&repo)), before, "case {number}");
+            assert_eq!(problems.len(), 1, "case {number}: {problems:?}");
+            let place = tree.to_string_lossy();
+            for part in ["agent builder", &*place, "nothing was saved"] {
+                assert!(problems[0].contains(part), "case {number}: {problems:?}");
+            }
+            assert_eq!(found.len(), 1, "case {number}");
+            assert_eq!(found[0].saved_branch, None, "case {number}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_in_its_place_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        let records = [
+            call(&tree, 'e', "builder", Some(Isolation::Worktree)),
+            finished('e', completed()),
+        ];
+        let moved = temp.path().join("moved");
+        std::fs::rename(&tree, &moved).unwrap();
+        let place = tree.to_string_lossy();
+        let named = |problems: &[String]| {
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            for part in ["agent builder", &*place] {
+                assert!(problems[0].contains(part), "{problems:?}");
+            }
+        };
+        let (found, problems) = leftover_folders(&records, &run, "run1");
+        named(&problems);
+        // There is no folder to look into.
+        assert!(found.is_empty(), "{found:?}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&moved, &tree).unwrap();
+            named(&leftover_folders(&records, &run, "run1").1);
+            std::fs::remove_file(&tree).unwrap();
+        }
+        // Talaria deletes its record with a worktree that a person removes.
+        std::fs::remove_file(tree.with_extension("json")).unwrap();
+        assert!(leftover_folders(&records, &run, "run1").1.is_empty());
+    }
+
+    #[test]
+    fn work_an_agent_left_in_a_submodule_only_is_not_passed_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        let inside = tree.join("sub");
+        std::fs::create_dir(&inside).unwrap();
+        repository(&inside);
+        for args in [
+            &["add", "sub"][..],
+            &["config", "user.name", "Fixture"],
+            &["config", "user.email", "fixture@example.invalid"],
+            &["commit", "-q", "-m", "sub"],
+        ] {
+            git(&tree, args);
+        }
+        let records = [
+            call(&tree, 'e', "builder", Some(Isolation::Worktree)),
+            finished('e', completed()),
+        ];
+        assert!(leftover_folders(&records, &run, "run1").0.is_empty());
+        // `git status` in the worktree says nothing of the file.
+        let commit = || git(&inside, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let file = || std::fs::write(inside.join("new.txt"), "x").unwrap();
+        for work in [&file as &dyn Fn(), &commit] {
+            work();
+            let (found, problems) = leftover_folders(&records, &run, "run1");
+            assert_eq!(found.len(), 1);
+            assert!(problems[0].contains(": sub ("), "{problems:?}");
+        }
     }
 }

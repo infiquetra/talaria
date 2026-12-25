@@ -110,7 +110,7 @@ each with its reason:
 | Reason | Meaning |
 | --- | --- |
 | `cut short`, `failed`, `stopped`, `skipped`, `never finished` | The agent did not complete, so its commits may be half done. |
-| `saved uncommitted work` | Talaria saved these changes from the agent's folder. The agent did not commit them. |
+| `saved uncommitted work` | Talaria saved these changes from the agent's folder. The agent did not commit them, whether it completed or not. |
 
 Commits that an agent took over from elsewhere count as its work. If it merged your branch,
 fast-forwarded to it or reset to it, commits of yours that are newer than its starting commit
@@ -134,18 +134,21 @@ The plan does not look at:
 
 ## Agent folders
 
-The last part says what each folder holds that no commit has: changed files, new files and
-files Git ignores. The text output shows the first five names of each kind and counts the rest
-as "more"; `--json` has them all. A tracked file marked with `git update-index --skip-worktree`
-or `--assume-unchanged` is not shown when it changes, because Git does not report it.
+The last part says what each folder holds that the agent did not commit: changed files, new
+files and files Git ignores. A file stays listed when a saved branch holds a copy of it. The
+text output shows the first five names of each kind and counts the rest as "more"; `--json` has
+them all. A tracked file marked with `git update-index --skip-worktree` or `--assume-unchanged`
+is not shown when it changes, because Git does not report it.
 
 Folders that look like build output are counted separately. The names and the evidence are those
-of [`workflow worktrees remove`](worktrees.md#cleaning-up-from-the-command-line), with two
+of [`workflow worktrees remove`](worktrees.md#cleaning-up-from-the-command-line), with three
 differences:
 
 - `remove` judges only folders Git ignores and counts any other new folder as an uncommitted
   change. The plan judges both, so a `__pycache__` folder with nothing but `.pyc` files in it is
   build output here even when no `.gitignore` names it.
+- The plan judges a new folder as a whole. One that holds nothing but a `__pycache__` folder is a
+  new folder here, although a save finds the build output inside it and makes no branch.
 - A `dist` or `build` folder always counts as a new or ignored folder, because people also keep
   files of their own in folders with those names. In a long list it can be among the "more" of
   the text output.
