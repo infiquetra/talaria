@@ -86,6 +86,8 @@ mod hermes_validate;
 mod journal_bench;
 #[path = "integration/journal_blobs.rs"]
 mod journal_blobs;
+#[path = "integration/journal_call_order.rs"]
+mod journal_call_order;
 #[path = "integration/journal_crash_points.rs"]
 mod journal_crash_points;
 #[path = "integration/journal_keys.rs"]

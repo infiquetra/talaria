@@ -684,10 +684,12 @@ pub mod testing {
     }
     enum Message {
         Append(Box<Append>),
-        Stop(std::sync::mpsc::Sender<()>),
+        Stop,
     }
     pub struct Writer {
         tx: mpsc::UnboundedSender<Message>,
+        // Empty once the thread has ended.
+        thread: Mutex<Option<std::thread::JoinHandle<()>>>,
         pending: Arc<Pending>,
     }
     impl Writer {
@@ -701,25 +703,20 @@ pub mod testing {
         ) -> Self {
             let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
             let runtime = tokio::runtime::Handle::current();
-            std::thread::spawn(move || {
+            let thread = std::thread::spawn(move || {
                 let mut failure: Option<String> = None;
                 while let Some(message) = rx.blocking_recv() {
                     let first = match message {
                         Message::Append(a) => a,
-                        Message::Stop(reply) => {
-                            drop(file);
-                            drop(committed);
-                            let _ = reply.send(());
-                            return;
-                        }
+                        Message::Stop => return,
                     };
-                    let mut stop = None;
+                    let mut stop = false;
                     let mut batch = vec![first];
                     while let Ok(next) = rx.try_recv() {
                         match next {
                             Message::Append(a) => batch.push(a),
-                            Message::Stop(reply) => {
-                                stop = Some(reply);
+                            Message::Stop => {
+                                stop = true;
                                 break;
                             }
                         }
@@ -728,10 +725,7 @@ pub mod testing {
                         for a in batch {
                             let _ = a.reply.send(Err(e.clone()));
                         }
-                        if let Some(reply) = stop {
-                            drop(file);
-                            drop(committed);
-                            let _ = reply.send(());
+                        if stop {
                             return;
                         }
                         continue;
@@ -778,10 +772,7 @@ pub mod testing {
                         }
                     }
                     if records.is_empty() {
-                        if let Some(reply) = stop {
-                            drop(file);
-                            drop(committed);
-                            let _ = reply.send(());
+                        if stop {
                             return;
                         }
                         continue;
@@ -821,23 +812,28 @@ pub mod testing {
                             failure = Some(e);
                         }
                     }
-                    if let Some(reply) = stop {
-                        drop(file);
-                        drop(committed);
-                        let _ = reply.send(());
+                    if stop {
                         return;
                     }
                 }
             });
             Self {
                 tx,
+                thread: Mutex::new(Some(thread)),
                 pending: Arc::new(Pending::default()),
             }
         }
+        #[cfg(test)]
+        pub(super) fn is_running(&self) -> bool {
+            !self.tx.is_closed()
+        }
+        /// Write what is queued, close the file and end the thread. Wait for the thread itself:
+        /// an answer sent through the channel can be lost while the thread is on its way out.
         pub(super) fn stop_and_wait(&self) {
-            let (reply, rx) = std::sync::mpsc::channel();
-            if self.tx.send(Message::Stop(reply)).is_ok() {
-                let _ = rx.recv();
+            let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(thread) = thread.take() {
+                let _ = self.tx.send(Message::Stop);
+                let _ = thread.join();
             }
         }
         pub async fn append(&self, record: Record) -> Result<u64, JournalError> {
@@ -884,6 +880,19 @@ impl Drop for testing::Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run stops its writer when it finishes and again when the journal is dropped. A request
+    /// that reached the thread on its way out was neither read nor dropped, so the second stop
+    /// waited for good.
+    #[tokio::test]
+    async fn the_writer_is_gone_once_stopping_it_returns() {
+        for round in 0..1000 {
+            let writer = testing::Writer::spawn(tempfile::tempfile().unwrap(), 1);
+            writer.stop_and_wait();
+            assert!(!writer.is_running(), "round {round}");
+            writer.stop_and_wait();
+        }
+    }
 
     const SOURCE: &str =
         "export const meta = {name:'journal', description:'test', phases:[]}; return null;";
