@@ -14904,8 +14904,6 @@ fn theme_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     effects
 }
 
-/// The foreground owns requests for its opened and retained sessions, as well as requests
-/// without a session id.
 /// Whether the person is switching to this session, on the link that is in use now.
 fn is_switch_target(state: &AppState, session_id: Option<&str>) -> bool {
     state.pending_switch.as_ref().is_some_and(|target| {
@@ -14915,6 +14913,8 @@ fn is_switch_target(state: &AppState, session_id: Option<&str>) -> bool {
     })
 }
 
+/// The foreground owns requests for its opened and retained sessions, as well as requests
+/// without a session id.
 fn foreground_owns_request(state: &AppState, session_id: Option<&str>) -> bool {
     match session_id.map(str::trim).filter(|id| !id.is_empty()) {
         None => true,
