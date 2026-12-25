@@ -268,6 +268,7 @@ pub(crate) async fn open_engine(
         final_result: None,
         detaching: false,
         gap: None,
+        reconnected: None,
         timings,
         inbound_open: true,
         live_opened: input,
@@ -459,6 +460,8 @@ pub(crate) struct Engine {
     pub(crate) final_result: Option<HeadlessResult>,
     pub(crate) detaching: bool,
     pub(crate) gap: Option<ReplayGap>,
+    /// When the connection was back after it ended during a turn.
+    pub(crate) reconnected: Option<tokio::time::Instant>,
     pub(crate) timings: HeadlessTimings,
     pub(crate) inbound_open: bool,
     pub(crate) live_opened: HeadlessInput,
@@ -935,6 +938,19 @@ impl Engine {
                 let raw = event.raw;
                 let payload = raw.get("payload").cloned().unwrap_or(Value::Null);
                 self.update_live(&raw, &payload);
+                // What Hermes repeats after a reconnect comes at once. Work that comes later is new,
+                // so the turn outlived the lost connection.
+                if self
+                    .reconnected
+                    .is_some_and(|at| at.elapsed() >= OUTLIVED_AFTER)
+                    && matches!(
+                        raw.get("type").and_then(Value::as_str),
+                        Some("message.delta" | "tool.start" | "tool.complete")
+                    )
+                {
+                    self.reconnected = None;
+                    self.feed(HeadlessInput::OutlivedDisconnect);
+                }
                 self.feed(HeadlessInput::Event {
                     admission_id: raw
                         .get("admission_id")
@@ -980,6 +996,13 @@ impl Engine {
             LinkEvent::SessionGone { session_id } if session_id == self.opened.session_id => {
                 self.feed(HeadlessInput::SessionGone)
             }
+            LinkEvent::State(LinkState::Reconnecting { .. }) => {
+                self.reconnected = None;
+                self.feed(HeadlessInput::Disconnected)
+            }
+            LinkEvent::State(LinkState::Connected { generation }) if generation > 1 => {
+                self.reconnected = Some(tokio::time::Instant::now());
+            }
             LinkEvent::State(LinkState::Failed { reason, next_step }) => {
                 self.feed(HeadlessInput::LinkFailed { reason, next_step })
             }
@@ -991,6 +1014,9 @@ impl Engine {
         }
     }
 }
+
+/// How long after a reconnect an event of the turn shows that Hermes did not stop it.
+const OUTLIVED_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn request_kind(request: &hermes_contract::server_requests::ServerRequest) -> &str {
     use hermes_contract::server_requests::{self as names, ServerRequest};

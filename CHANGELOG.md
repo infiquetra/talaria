@@ -27,7 +27,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - A message or a permission answer sent at the very moment an outside agent exits is now refused with "Agent process exited." Before, it could in rare cases wait forever, and no other outside agent could be used until Talaria was restarted.
 - With Talaria as the agent of an editor, an approval or a question that comes while a session is being opened or loaded now reaches the editor. Before, it could be lost, and Hermes waited until its own time limit.
 - While Talaria shows "reconnecting…" it no longer keeps a processor core busy. The same could happen with a status command set and no session open.
+- After a steer, Talaria no longer promises that the agent reads it only after its next tool call. With Hermes 1.1 and a running goal, the agent can read it sooner, and the goal pauses until `/goal resume`.
 - An outside agent that stops reading what Talaria sends no longer holds up the other outside agents. After a minute its row says that a message is waiting, and you can cancel the turn.
+- When the connection drops during `talaria -p`, Hermes 1.1 stops the turn. Talaria now says so on standard error, prints the text that had arrived and exits 1. Before, it exited 130, as if you had pressed Ctrl+C.
 - Three settings offer the choices Hermes 1.1 has, and a tool server that Hermes will not change says why.
 - When an editor loads a session in which Hermes already waits for an approval or an answer, the editor now asks it. An editor that cannot show questions gets a notice instead.
 - The workflow view no longer freezes the terminal when subagents name each other as parents and a fold or a filter hides the selected one. The selection moves to their agent, or to the nearest row above it that is still shown.
