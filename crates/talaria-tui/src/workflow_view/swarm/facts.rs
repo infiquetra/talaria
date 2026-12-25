@@ -192,9 +192,14 @@ impl<'a> Facts<'a> {
         rounds.find_map(|round| round.answer.as_deref())
     }
 
+    /// What there is instead of the answer.
+    pub(super) fn no_answer(&self) -> &'static str {
+        self.answer_so_far().map_or("no answer", |_| "unfinished")
+    }
+
     fn goal(&self) -> Row {
         use SwarmOutcome::{Done, Stuck};
-        let no_answer = (self.answer_so_far()).map_or("no answer", |_| "unfinished");
+        let no_answer = self.no_answer();
         match self.board.ended.as_ref().map(|ended| ended.outcome) {
             Some(Done) => Row::new('✓', "answered", Tone::Success),
             Some(Stuck) => Row::new('✗', no_answer, Tone::Failure),
