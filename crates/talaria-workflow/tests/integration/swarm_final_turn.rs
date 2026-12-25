@@ -603,3 +603,51 @@ fn no_more_turns_are_promised_than_the_charter_allows() {
     );
     assert!(brief.contains("room for about 3 more turns"), "{brief}");
 }
+
+/// A killed turn had streamed tokens that never settled, so the resume reads that less was spent.
+#[test]
+fn a_budget_that_has_room_again_goes_on_without_a_larger_one() {
+    let left = |spent| tokens(1000, spent);
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter(json!({})), Some(left(0)));
+    ends(&mut swarm, 1, left(100), &hands_out(&["a"]));
+    ends(&mut swarm, 2, left(1000), &reports());
+    assert!(swarm.paused().is_some());
+    assert!(!swarm.has_other_budget(&left(1000)));
+    assert!(swarm.has_other_budget(&left(800)));
+    assert_eq!(labels(&swarm.change_budget(left(800))), ["coordinator #2"]);
+    // What was kept for the final turn alone is no such room.
+    ends(&mut swarm, 3, left(990), &hands_out(&["b"]));
+    ends(&mut swarm, 4, left(995), &says(json!({"answer": "Half."})));
+    assert!(swarm.paused().is_some());
+    assert!(!swarm.has_other_budget(&left(900)));
+}
+
+/// The turn that works was told of one change when another one comes. The next turn hears of that.
+#[test]
+fn every_change_of_the_budget_is_told() {
+    let news = "The person changed the budget to these numbers.";
+    let limits = json!({"turns": 5});
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter(limits), Some(tokens(1000, 0)));
+    ends(&mut swarm, 1, tokens(1000, 900), &hands_out(&["a"]));
+    ends(
+        &mut swarm,
+        2,
+        tokens(1000, 950),
+        &says(json!({"answer": "Half."})),
+    );
+    let actions = swarm.change_budget(tokens(2000, 950));
+    assert!(starts(&actions)[0].prompt.contains(news));
+    assert!(swarm.change_budget(tokens(5000, 960)).is_empty());
+    ends(
+        &mut swarm,
+        3,
+        tokens(5000, 970),
+        &says(json!({"plan": "Wait."})),
+    );
+    let actions = ends(&mut swarm, 4, tokens(5000, 980), &reports());
+    let brief = &starts(&actions)[0].prompt;
+    assert!(brief.contains(news) && brief.contains("> Half."), "{brief}");
+    // It is the last of the turns, so it is not told to go on.
+    assert!(brief.contains("## This is your final turn"), "{brief}");
+    assert!(!brief.contains("Go on with what is open"), "{brief}");
+}

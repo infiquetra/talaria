@@ -221,9 +221,15 @@ impl Swarm {
         }
     }
 
-    /// Whether the swarm would have to be told of this budget with [`Swarm::change_budget`].
+    /// Whether the swarm has to be told of this budget with [`Swarm::change_budget`]: another one
+    /// was given, or there is room again in the same one. Tokens that a killed turn had streamed
+    /// and never settled are not in the journal, so a resume can read less than the end of the run.
     pub fn has_other_budget(&self, left: &BudgetSnapshot) -> bool {
-        !self.closed && (self.funds.as_ref()).is_some_and(|funds| funds.differs(left))
+        let Some(funds) = self.funds.as_ref().filter(|_| !self.closed) else {
+            return false;
+        };
+        let has_room = self.paused.is_some() && funds.has_room_again(left);
+        funds.differs(left) || has_room
     }
 
     /// The person gave the run another budget.
@@ -231,7 +237,8 @@ impl Swarm {
         let mut actions = Vec::new();
         if let (Some(funds), Some(share)) = (&mut self.funds, self.charter.held_back) {
             funds.change(left, share);
-            self.refilled = true;
+            // Also if the turn that works now was told of an earlier change.
+            (self.refilled, self.told) = (true, false);
             if self.paused.take().is_some() {
                 self.wake = true;
             }

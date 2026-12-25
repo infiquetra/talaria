@@ -231,7 +231,11 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
         now.push_str(&funds.told(swarm.ended, before_final));
     }
     if swarm.refilled {
-        now.push_str("The person changed the budget to these numbers. Go on with what is open.\n");
+        now.push_str("The person changed the budget to these numbers.");
+        now.push_str(match swarm.last {
+            None => " Go on with what is open.\n",
+            Some(_) => "\n",
+        });
     }
     for piece in swarm.pieces.iter().filter(|p| p.result.is_none()) {
         card(&mut now, swarm, piece);

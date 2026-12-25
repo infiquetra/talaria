@@ -154,8 +154,8 @@ Nothing limits how long a worker may take, so one that never answers holds the s
 The coordinator then takes a **final turn**. No new piece starts. Running workers finish first, so it has read every
 result. It is asked for the best answer that the results allow and for what is still open. That answer reaches you
 whatever the exit code is: it is printed at the end of the run, it stands in `answer`, and the page of the goal in the
-workflow view has it. Only a script that catches the error or the result and fails on its own hides it; then it is still
-on [the board](#the-board).
+workflow view has it. A script that catches the error and returns or throws something else decides for itself what the
+output shows; the answer is then still on [the board](#the-board).
 
 - **The last of the `turns`** always goes to the coordinator. If the work is not done, the swarm is stuck, exit 5.
 - **The held-back share of the budget** is measured when the swarm opens: with 2,000,000 tokens left and 0.15, the last

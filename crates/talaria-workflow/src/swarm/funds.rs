@@ -34,6 +34,11 @@ impl Funds {
         (self.now.tokens_total, self.now.money_total) != (now.tokens_total, now.money_total)
     }
 
+    /// Whether nothing at all was left, and now something is.
+    pub fn has_room_again(&self, now: &BudgetSnapshot) -> bool {
+        self.used_up().is_some() && exhausted(now).is_none()
+    }
+
     pub fn change(&mut self, now: BudgetSnapshot, held_back: f64) {
         self.now = now;
         self.kept = kept(&now, held_back);
