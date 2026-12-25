@@ -82,7 +82,8 @@ Press **Alt+Up** to select the newest queued prompt. Up and Down then move
 through the queue. Press Esc to leave it. Send or clear any draft before editing
 a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `queue_select` or `composer_steer` under [`[keys]`](configuration.md), or use
-`/queue` to select the queue and `/steer <text>` to steer.
+`/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
+steer also pauses a running goal; `/goal resume` continues it.
 
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press

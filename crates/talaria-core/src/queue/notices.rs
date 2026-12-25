@@ -43,7 +43,8 @@ pub(crate) const DRAFT_KEPT: &str = "Your draft was kept, so the returned prompt
 pub(crate) const SESSION_IDLE: &str =
     "No turn is running to steer. The prompt stays queued and runs next.";
 pub(crate) const EDIT_STARTED: &str = "That prompt started before you saved it. Your edited text is still in the composer; press Enter to send it as a new prompt.";
-pub(crate) const STEER_SENT_SUFFIX: &str = " · sent; the agent reads it after its next tool call";
+pub(crate) const STEER_SENT_SUFFIX: &str =
+    " · sent; the agent reads it after its next tool call or sooner";
 
 /// The notice for a refusal, or none when this layer does not map that pair.
 ///
