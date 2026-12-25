@@ -354,3 +354,55 @@ fn dry_run_never_writes() {
     }
     assert_eq!(server.requests("session.detach").len(), 1);
 }
+
+/// An interrupt that arrives together with something else must not be dropped with it.
+#[test]
+fn one_interrupt_ends_a_dry_run_while_the_reply_streams() {
+    let mut late = Vec::new();
+    for round in 0..8 {
+        let temp = tempfile::tempdir().expect("temporary folder");
+        let server = gateway(temp.path(), "ignored");
+        let delta = fixture_event(Fixture::PlainAnswer, "message.delta");
+        server.replay_after("prompt.submit", vec![delta; 5_000]);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+            .args(["--profile", "fixture", "configure", "--dry-run", "test"])
+            .env("HERMES_HOME", temp.path())
+            .env("HOME", temp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start command");
+        server
+            .wait_request("prompt.submit", 0, Duration::from_secs(20))
+            .expect("submit");
+        std::thread::sleep(Duration::from_millis(20 * round));
+        let interrupted = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .expect("signal");
+        assert!(interrupted.success());
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("status") {
+                break Some(status);
+            }
+            if std::time::Instant::now() >= end {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        match status {
+            Some(status) => assert_eq!(status.code(), Some(130)),
+            None => {
+                late.push(round);
+                child.kill().expect("end the command");
+                child.wait().expect("end the command");
+            }
+        }
+    }
+    assert!(
+        late.is_empty(),
+        "rounds that missed the interrupt: {late:?}"
+    );
+}

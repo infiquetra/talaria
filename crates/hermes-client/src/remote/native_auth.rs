@@ -378,12 +378,14 @@ async fn cli_code(
             std::future::pending().await
         }
     };
-    tokio::pin!(browser, callback, pasted);
+    // One listener for all rounds: a new one would miss an interrupt between two of them.
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(browser, callback, pasted, interrupt);
     loop {
         tokio::select! {
             biased;
             _ = opts.cancel.cancelled() => return Err(SignInError::Cancelled),
-            _ = tokio::signal::ctrl_c() => return Err(SignInError::Cancelled),
+            _ = &mut interrupt => return Err(SignInError::Cancelled),
             result = &mut callback => return result.map(Zeroizing::new),
             result = &mut pasted => return result,
             opened = &mut browser, if browser_waiting => {
