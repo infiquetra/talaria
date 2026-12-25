@@ -61,6 +61,69 @@ exception, look for the one rule they are exceptions to. Give input that is not
 recognised a meaning of its own, not that of the most common case. And check a
 reader against what happened, not against a second copy of its rules.
 
+## 2026-12-24 — Jobs that share a cache key save the build of whichever ends first
+
+**Evidence.** #1094 added `target/tests` to the cache of the macOS test parts. In the first `main` run
+after it, part 1 ran the trybuild test in 201 seconds, part 3 ended first and saved the cache, and the
+saved size was 1.36 GB, as before. The directory was not in it.
+
+**Mechanism.** The parts share one key, and GitHub keeps the first save. Parts build the same objects
+under `target/debug`, so it does not matter there which one saves. Only the part that runs the trybuild
+test has `target/tests`.
+
+**Rule.** A cache shared by several jobs may hold only what every one of them builds. Give anything
+else to a job that saves alone. After a cache change, check that the saved size changed.
+
+## 2026-12-24 — A future joined beside a loop that calls `try_recv` can sleep through its own wake-up
+
+**Evidence.** `every_server_request_gets_one_answer` in
+`crates/talaria-app/tests/integration/session_flow.rs` hung for 90 seconds in 5 CI runs. With tokio altered
+to pause senders halfway through a message, a longer version hung 56 times in 500; with the change, never.
+
+**Mechanism.** When a sender is halfway through a message, tokio's `try_recv` parks the thread until the
+message is complete. A future under `block_on` is woken through one flag for the whole thread, and that park
+uses it up. The loop polls everything again afterwards. A future that `join!` had already polled in the same
+turn does not, and its wake-up is gone.
+
+**Generalizable rule.** Poll a loop that calls `try_recv` first and whatever runs beside it second:
+`join!(biased; loop, other)`. Better still, spawn the two as tasks, which do not share that flag.
+
+## 2026-12-24 — trybuild compiles its dependencies again outside `target/debug`
+
+**Evidence.** `native_method::legacy_session_compress_is_not_a_native_method` had a median of 250 seconds
+in five macOS CI runs, the longest of all tests. On four Linux cores it takes 149 seconds when
+`target/tests` is empty and 1 to 2 seconds when it is full. With a full directory and a changed
+`hermes-client` it takes 48.
+
+**Mechanism.** trybuild builds its scratch crate, and the crates under it, in `target/tests/trybuild`.
+The CI cache held only `target/debug`, so each run compiled them again while the test held a slot.
+
+**Rule.** When a test runs its own build, check where that build goes before caching a target directory.
+
+## 2026-12-24 — A fixed number of tries for a lock cannot tell a busy lock from a stuck one
+
+**Evidence.** `a_writer_waits_while_others_are_still_saving` in
+`crates/talaria-app/tests/integration/model_saved.rs` failed 10 times out of 10 before the change. In CI
+one of twelve writers gave up with "another Talaria is still writing it".
+
+**Mechanism.** A writer asked for the lock every 20 ms, 100 times. Each holder syncs the file and its
+folder, so on a slow disk a queue of healthy writers outlasts two seconds and the last one loses its
+change. The count now starts again whenever the saved file changes, which only a working holder causes.
+
+**Generalizable rule.** Limit the time without progress, not the time in the queue.
+
+## 2026-12-24 — A number given under a lock must leave under the same lock
+
+**Evidence.** `the_mock_sends_events_in_the_order_it_numbers_them` in
+`crates/talaria-app/tests/integration/prompts_replay.rs` failed 10 times out of 10 before the change. The
+20-turn soak test failed because of it with "Reconnected. The transcript was refreshed."
+
+**Mechanism.** The mock gateway numbered an event while it held its state, released the state and then
+queued the event. An event from another thread could take the next number and be queued first. The client
+correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
+
+**Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+
 ## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
 
 **Evidence.** Under CPU load `graph_review_opens_an_assignment_and_returns_to_its_card` failed 12 times
@@ -564,7 +627,7 @@ Latte, the workspace and card backgrounds both rounded to colour 255. In Rosé P
 Dawn, normal text and running borders both rounded to colour 60.
 
 **Mechanism.** The selection background and the running border share the accent
-colour. The [card renderer](../../crates/talaria-tui/src/workflow_view/map.rs)
+colour. The [card renderer](../../crates/talaria-tui/src/work_map.rs)
 uses the plan focus colour on the heavy border and reverses the title independently
 of the status line. When the surfaces coincide, the
 [theme code](../../crates/talaria-tui/src/theme/surfaces.rs) tries a tint and checks

@@ -363,9 +363,15 @@ fn marker_exit(text: &str) -> Option<i32> {
         .find_map(|line| line.trim().strip_prefix("SMOKE_EXIT:")?.parse().ok())
 }
 
+/// Time for a program to start and draw, on a busy machine.
+const START_ALLOWANCE: Duration = Duration::from_secs(5);
+
+/// The limit for a screen that must stay unchanged for `quiet` seconds. A small step scale
+/// shortens the limit but not the quiet time, so the limit always leaves [`START_ALLOWANCE`]
+/// for what has to happen before the quiet time can begin.
 fn timed_limit(run: &Run<'_>, seconds: u64, quiet: u64) -> Duration {
     run.limit(seconds)
-        .max(Duration::from_secs(quiet) + crate::screen::POLL_INTERVAL)
+        .max(Duration::from_secs(quiet) + START_ALLOWANCE)
 }
 
 fn shell(run: &mut Run<'_>, pane: &PaneId) -> Result<(), Abort> {

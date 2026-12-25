@@ -1,7 +1,8 @@
 name: Nightly
 
 # The whole suite in one piece and from an empty target directory, with cargo-llvm-cov's own
-# coverage figure held to 80%. Pull requests and main run the suite in parts.
+# coverage figure held to 80%. Pull requests and main run the suite in parts and reuse
+# earlier builds. This run would show a build that was reused when it should not have been.
 on:
   schedule:
     - cron: '23 7 * * *'

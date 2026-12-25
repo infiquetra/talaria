@@ -425,7 +425,7 @@ impl Launch {
         let changed = Arc::new(Condvar::new());
         let raw = Arc::new(Mutex::new(Vec::new()));
         let first_screen = Arc::new(Mutex::new(None));
-        {
+        let reading = {
             let parser = Arc::clone(&parser);
             let changed = Arc::clone(&changed);
             let raw = Arc::clone(&raw);
@@ -468,13 +468,14 @@ impl Launch {
                         *first = Some(read_at);
                     }
                 }
-            });
-        }
+            })
+        };
         Terminal {
             pid: child.process_id(),
             child,
             master: pair.master,
-            _slave: pair.slave,
+            slave: Some(pair.slave),
+            reading,
             writer,
             parser,
             changed,
@@ -489,7 +490,8 @@ impl Launch {
 pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
-    _slave: Box<dyn SlavePty + Send>,
+    slave: Option<Box<dyn SlavePty + Send>>,
+    reading: std::thread::JoinHandle<()>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     parser: Arc<Mutex<vt100::Parser>>,
     changed: Arc<Condvar>,
@@ -642,16 +644,33 @@ impl Terminal {
         }
     }
 
-    /// Wait for the exit, let the last output arrive, and read the screen and the terminal
+    /// Wait for the exit, read the output to its end, and return the screen and the terminal
     /// flags.
     pub fn finish(mut self, limit: Duration) -> Screen {
         let exit = self.wait_exit(limit);
-        self.settle();
+        // Read before the last handle on the program's side is closed.
+        let termios = self.termios();
+        self.read_to_end();
         Screen {
             text: self.screen_text(),
             exit_code: exit.code,
             signal: exit.signal,
-            termios: self.termios(),
+            termios,
+        }
+    }
+
+    /// Close this side's handle on the ended program's terminal, so that the reader comes to
+    /// the end of the output, and wait for it. A program left running in the background can
+    /// hold the terminal open; then the output only has to pause.
+    fn read_to_end(&mut self) {
+        self.slave.take();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.reading.is_finished() {
+            if Instant::now() >= deadline {
+                self.settle();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

@@ -98,11 +98,10 @@ fn has_row(capture: &str, wanted: &str) -> bool {
 fn build_demo() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let release = !cfg!(debug_assertions);
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut build = Command::new(cargo);
+    let mut build = crate::nested_cargo::cargo();
     build
         .current_dir(&manifest)
-        .args(["build", "-p", "talaria-tui", "--example", "inline_demo"]);
+        .args(["build", "--workspace", "--example", "inline_demo"]);
     if release {
         build.arg("--release");
     }
