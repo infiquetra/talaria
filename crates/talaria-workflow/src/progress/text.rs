@@ -49,8 +49,8 @@ pub fn run_line(s: &ProgressState) -> String {
     }
     if s.no_live_runner {
         line.push_str(&format!(
-            " · runner not running — talaria workflow resume {} continues it",
-            r.run_id
+            " · runner not running — {} continues it",
+            s.resume_command()
         ));
     }
     if s.filter != super::Filter::All {

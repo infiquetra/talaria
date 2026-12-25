@@ -29,7 +29,7 @@ pub use leftover::CallEnding;
 pub use resolver::FilesystemResolver;
 pub use runs::{
     FindError, RunAttention, RunStatus, RunSummary, discover_runs, discover_runs_since, find_run,
-    run_attention, runs_dir, workflows_dir,
+    run_attention, runs_dir, runs_dir_flag, workflows_dir,
 };
 pub use services::{ConfigSource, RestConfigSource, RunnerServices};
 

@@ -2,7 +2,7 @@
 │ shutdown-hang                   │ Pieces  7/10 done                       │ Tokens  892.0k of 2.0M                   │
 │ ◐ Round 8                       │ ━━━━━━━━━━━━━━━━━━━─────────            │ ━━━━━━━━━━━━━━━━──────────────────────   │
 │ Elapsed 55m00s                  │ 1 needs you · 2 working · 1 cut short   │ $0.62 of $5.00 · 7 unpriced              │
-│[Swarm] Map  Agents                                                                  Round ◂ Start 1 2 3 4 5 6 7 [8] ▸│
+│[Swarm] Map  Team  Board                                                             Round ◂ Start 1 2 3 4 5 6 7 [8] ▸│
 │Coordinator  The fast test holds in 38 of 38 runs, which is enough. Three pieces are still out.                       │
 │┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
 ││                                                                            │ │ Check the retry timer               ││

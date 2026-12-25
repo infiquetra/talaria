@@ -5,7 +5,7 @@
 use super::{
     files::{self, OutcomeFile},
     leftover::{CallEnding, calls},
-    runs::{runs_dir, summarize_folder},
+    runs::summarize_folder,
 };
 use crate::{
     engine::{EngineEvent, WorkJoin},
@@ -554,13 +554,9 @@ impl End<'_> {
     /// `talaria workflow join` for this run, with `options` behind it.
     fn command(&self, options: &str) -> String {
         let run = self.run_dir.file_name().unwrap_or_default();
-        let resolved = |path: &Path| path.canonicalize().unwrap_or(path.to_owned());
-        let runs = self.run_dir.parent().map(resolved).unwrap_or_default();
-        let runs = if resolved(&runs_dir(None)) == runs {
-            String::new()
-        } else {
-            format!(" --runs-dir {}", join::quoted(&runs.display().to_string()))
-        };
+        let run_dir = self.run_dir.canonicalize();
+        let run_dir = run_dir.as_deref().unwrap_or(self.run_dir);
+        let runs = super::runs_dir_flag(run_dir.parent());
         let run = run.to_string_lossy();
         format!("talaria workflow join {run}{runs}{options}")
     }

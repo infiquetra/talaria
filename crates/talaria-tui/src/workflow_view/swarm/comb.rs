@@ -63,18 +63,8 @@ impl Seated<'_> {
     }
 }
 
-/// How much a piece says about what its member does now.
-fn weight(standing: Standing) -> u8 {
-    match standing {
-        Standing::NeedsYou => 3,
-        Standing::Working | Standing::Queued | Standing::Stopping => 2,
-        Standing::Waiting => 1,
-        _ => 0,
-    }
-}
-
 fn is_busy(standing: Standing) -> bool {
-    weight(standing) >= 2
+    standing.weight() >= Standing::Working.weight()
 }
 
 impl<'a> Hive<'a> {
@@ -83,10 +73,8 @@ impl<'a> Hive<'a> {
         if panel.width < LEAST.0 || panel.height < LEAST.1 {
             return None;
         }
-        let pieces = &facts.board.pieces;
-        let standing = |piece| facts.board.standing(piece, facts.agents);
-        let standings: Vec<_> = pieces.iter().map(standing).collect();
-        let focus = match &facts.state.swarm.focus {
+        let standings = facts.board.standings(facts.agents);
+        let focus = match facts.focus() {
             Focus::Piece(id) => facts.board.position(id),
             _ => None,
         };
@@ -97,13 +85,9 @@ impl<'a> Hive<'a> {
             if in_focus.is_some() {
                 chosen = seat + 1;
             }
-            let newest = || {
-                let places = 0..member.pieces.len();
-                places.max_by_key(|&at| (weight(standings[member.pieces[at]]), at))
-            };
             members.push(Seated {
                 name: member.name,
-                shown: in_focus.or_else(newest).unwrap_or(0),
+                shown: in_focus.unwrap_or_else(|| member.current(&standings)),
                 pieces: member.pieces,
             });
         }
@@ -141,7 +125,7 @@ impl<'a> Hive<'a> {
     /// What a cell stands for. In the middle that is the answer once there is one.
     fn focus(&self, cell: usize, facts: &Facts<'_>) -> Focus {
         if cell == self.chosen {
-            return facts.state.swarm.focus.clone();
+            return facts.focus().clone();
         }
         match self.member(cell) {
             Some(member) => Focus::Piece(facts.board.pieces[member.piece()].id.clone()),
@@ -329,14 +313,14 @@ impl Picture<'_, '_> {
     /// What a member does for the piece in focus. A piece that ended without a result gave
     /// nothing, and its state says so.
     fn part_in_focus(&self, member: &Seated<'_>) -> Option<Tag> {
-        let Focus::Piece(id) = &self.facts.state.swarm.focus else {
+        let Focus::Piece(id) = self.facts.focus() else {
             return None;
         };
         let needs = &self.facts.board.piece(id)?.needs;
         let is_needed = |&&at: &&usize| needs.contains(&self.facts.board.pieces[at].id);
         let needed = member.pieces.iter().filter(is_needed);
         let standings: Vec<_> = needed.map(|&at| self.hive.standings[at]).collect();
-        let is_open = |standing: &Standing| weight(*standing) > 0;
+        let is_open = |standing: &Standing| standing.weight() > 0;
         let has_result =
             |standing: &Standing| matches!(standing, Standing::Done | Standing::CutShort);
         if standings.iter().any(is_open) {

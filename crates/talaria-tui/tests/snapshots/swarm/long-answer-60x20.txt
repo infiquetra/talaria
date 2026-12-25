@@ -1,6 +1,6 @@
 ┌ Swarm run · approvals-twice ─────────────────────────────┐
 │✓ Finished · 4m40s  3/3 done                   344.8k/2.0M│
-│[Swarm] Map  Agents                Round ◂ 0 1 2 3 [End] ▸│
+│[Swarm] Map  Team  Board           Round ◂ 0 1 2 3 [End] ▸│
 │All three pieces are in and agree; I verified the cited l…│
 │┌─ Goal ─────────────────────────────────────────────────┐│
 ││ ✓ answered                                             ││

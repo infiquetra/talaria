@@ -193,6 +193,12 @@ impl Seat {
     }
 }
 
+/// Go to a tab, as with a click on its name.
+pub fn show(seat: &mut Seat, tab: Tab) {
+    let key = ProgressKey::Swarm(SwarmKey::Show(tab));
+    update(&mut seat.state, ProgressInput::Key(key));
+}
+
 fn inputs(depth: ColorDepth) -> ThemeInputs<'static> {
     ThemeInputs {
         skin: None,
@@ -828,7 +834,7 @@ fn header_line(seat: &Seat) -> String {
 }
 
 /// The two lines of keys.
-fn keys_shown(seat: &Seat) -> String {
+pub fn keys_shown(seat: &Seat) -> String {
     let rows = seat.text();
     let rows: Vec<_> = rows.lines().collect();
     rows[rows.len() - 3..].join("\n")
@@ -890,7 +896,7 @@ fn a_key_is_offered_only_where_it_does_something() {
     let mut seat = Seat::open(&told, "coordinator #9", 120, 40);
     seat.focus("logger");
     let offer = "Tab shows the swarm";
-    seat.press(TAB);
+    show(&mut seat, Tab::Agents);
     assert!(seat.text().contains(offer));
     seat.hears("@kestrel logger");
     for (open, close) in [(Char('d'), Esc), (Char('s'), Esc), (Char('X'), Esc)] {
@@ -963,6 +969,10 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
             ),
             ("finished", Tab::Swarm, &[]),
             ("finished", Tab::Map, &[SwarmKey::Open]),
+            ("@dunlin timer lost", Tab::Team, &[on("logger")]),
+            ("finished", Tab::Team, &[on("hang"), SwarmKey::Open]),
+            ("finished", Tab::Board, &[]),
+            ("finished", Tab::Board, &[on("wait")]),
         ] {
             let mut seat = Seat::first(&told, what, 160, 20);
             seat.keys = keys.clone();
@@ -973,6 +983,7 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
                 );
             }
             let shown = keys_shown(&seat);
+            let is_list = matches!(tab, Tab::Team | Tab::Board) && seat.state.swarm.page.is_none();
             for hint in shown
                 .lines()
                 .flat_map(|row| row.trim_matches('│').trim().split(" · "))
@@ -1008,15 +1019,18 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
                         assert_eq!(
                             does,
                             match label {
-                                "Move" => [up_and_down, left_and_right].concat(),
-                                "Scroll" => up_and_down.to_vec(),
+                                "Move" if !is_list => [up_and_down, left_and_right].concat(),
+                                "Move" | "Scroll" => up_and_down.to_vec(),
                                 _ => left_and_right.to_vec(),
                             },
                             "{mine:?}\n{shown}"
                         );
                         continue;
                     }
-                    "Open" => K::OpenAgent,
+                    "Open" | "Pieces" => K::OpenAgent,
+                    "Only this member" | "Only this piece" | "Only this kind" | "All lines" => {
+                        K::CycleFilter
+                    }
                     "Back a round" => K::Swarm(SwarmKey::Back),
                     "Next round" => K::Swarm(SwarmKey::Forward),
                     "Session" => K::Swarm(SwarmKey::Session),
@@ -1028,14 +1042,14 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
                     "Fold" => K::Swarm(SwarmKey::Fold),
                     "Replay" => K::Swarm(SwarmKey::Replay),
                     "Back" | "Close" => K::CloseView,
-                    "Map" | "Agents" => K::Swarm(SwarmKey::Tab),
+                    "Swarm" | "Map" | "Team" | "Board" => K::Swarm(SwarmKey::Tab),
                     _ => panic!("{hint}\n{shown}"),
                 };
                 assert_eq!(means(key), Some(does), "{hint} with {mine:?}\n{shown}");
             }
         }
     }
-    assert_eq!(seen.len(), 20, "{seen:?}");
+    assert_eq!(seen.len(), 24, "{seen:?}");
 }
 
 #[test]
@@ -1427,8 +1441,7 @@ fn keys_that_are_not_bound_to_something_else_work_on_the_map() {
     seat.focus("hang");
     let effects = seat.press(Char('o'));
     assert!(matches!(effects[..], [ProgressEffect::OpenSession { .. }]));
-    seat.press(TAB);
-    assert_eq!(seat.state.swarm.tab(), Some(Tab::Agents));
+    show(&mut seat, Tab::Agents);
     assert!(seat.text().contains("Tab shows the swarm"));
     // The list of agents has its own keys.
     let key = Key::from(KeyEvent::from(Char('o')));
@@ -1469,9 +1482,9 @@ fn a_click_selects_a_card_and_a_tab() {
     let at = seat.find("Map");
     seat.click(at);
     assert_eq!(seat.state.swarm.page, None);
-    let at = seat.find("Agents");
+    let at = seat.find("Board");
     seat.click(at);
-    assert_eq!(seat.state.swarm.tab(), Some(Tab::Agents));
+    assert_eq!(seat.state.swarm.tab(), Some(Tab::Board));
 }
 
 #[test]
@@ -1556,7 +1569,7 @@ pub fn many(count: usize, title: &str) -> Vec<Line> {
     lines.collect()
 }
 
-fn seat_with(lines: Vec<Line>, width: u16, height: u16) -> Seat {
+pub fn seat_with(lines: Vec<Line>, width: u16, height: u16) -> Seat {
     let manifest = story::manifest("many");
     let progress = RunProgress::from_records(&manifest, &[]);
     Seat::of(progress, lines, story::START_MS, width, height)

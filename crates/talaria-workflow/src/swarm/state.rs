@@ -22,8 +22,8 @@ use crate::{
     worktree::{own_saved_branch_in, saved_branch_in},
 };
 
-pub(super) const COORDINATOR: &str = "coordinator";
-const RUNNER: &str = "runner";
+pub(crate) const COORDINATOR: &str = "coordinator";
+pub(crate) const RUNNER: &str = "runner";
 /// Names a worker cannot have, because its words would be taken for someone else's.
 const RESERVED: &[&str] = &[
     "coordinator",
