@@ -31,11 +31,8 @@ pub const PALETTE_FOOTER: &str = "Tab complete";
 /// The palette group of Talaria's own commands (issue #223, palette layout scenario).
 pub const PALETTE_GROUP: &str = "Talaria";
 
-/// The tag of Talaria's own commands (issue #223, palette layout scenario).
-pub const PALETTE_TAG: &str = "talaria";
-
-/// The four local commands the Talaria group must list (issue #223, palette layout scenario).
-pub const LOCAL_COMMANDS: &[&str] = &["/quit", "/btw", "/skin", "/theme"];
+/// Four of the sixteen local commands a bare `/` lists. The rest are found by typing.
+pub const LOCAL_COMMANDS: &[&str] = &["/help", "/model", "/resume", "/btw"];
 
 /// The file the mention scenario lists (issue #224, mention completion scenario).
 pub const MENTION_ROW: &str = "calc.py";
