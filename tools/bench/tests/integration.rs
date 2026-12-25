@@ -1,3 +1,5 @@
+#[path = "../../../crates/talaria-tui/tests/support/nested_cargo.rs"]
+mod nested_cargo;
 #[path = "support/mod.rs"]
 mod support;
 

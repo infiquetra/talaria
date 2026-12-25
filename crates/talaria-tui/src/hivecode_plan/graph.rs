@@ -1,11 +1,8 @@
 use super::{put, status};
 use crate::{
     theme::surfaces::ViewStyles,
-    workflow_view::{
-        WorkflowTheme,
-        map::{Card, Map},
-        workflow_block,
-    },
+    work_map::{Card, Map, split},
+    workflow_view::{WorkflowTheme, workflow_block},
 };
 use ratatui::{
     buffer::Buffer,
@@ -14,8 +11,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
-use talaria_app::hivecode_plan::{GraphRow, PlanGraph, View};
-use talaria_core::text::sanitize;
+use talaria_app::hivecode_plan::{PlanGraph, View};
+use talaria_core::{text::sanitize, work_map::Row};
 use talaria_workflow::hivecode_plan::HivecodePlan;
 use unicode_width::UnicodeWidthStr;
 
@@ -45,13 +42,8 @@ impl Layout {
             area.width,
             footer.y - header.bottom(),
         );
-        let (branches, inspector) = if panels.width >= 78 {
-            let width = (panels.width / 3).clamp(28, 47);
-            let left = Rect::new(panels.x, panels.y, panels.width - width - 1, panels.height);
-            (
-                left,
-                Some(Rect::new(left.right() + 1, panels.y, width, panels.height)),
-            )
+        let (branches, inspector) = if let Some((map, inspector)) = split(panels, 28) {
+            (map, Some(inspector))
         } else if panels.height >= 22 {
             let height = (panels.height / 2).min(16);
             let top = Rect::new(panels.x, panels.y, panels.width, panels.height - height);
@@ -70,17 +62,8 @@ impl Layout {
         }
     }
 
-    pub(super) fn map<'a>(&self, graph: &'a PlanGraph) -> Map<'a, GraphRow> {
-        let mut ancestors = Vec::new();
-        let rows = graph.rows().iter().enumerate().map(|(index, row)| {
-            ancestors.truncate(row.depth);
-            let parent = ancestors.last().copied();
-            ancestors.push(index);
-            (row, parent)
-        });
-        // Fit two connected cards even in a 32-column split.
-        let min_width = ((self.branches.width - 8) / 2).min(19);
-        Map::from_parents(self.branches, rows, Some(graph.selected()), min_width)
+    pub(super) fn map<'a>(&self, graph: &'a PlanGraph) -> Map<'a, Row> {
+        Map::from_work(self.branches, graph)
     }
 }
 
@@ -121,42 +104,34 @@ pub(super) fn draw(
     let selected = graph.selected();
     layout.map(graph).draw_tree(
         |index, row| {
-            let (label, status, accent) = if row.page == 0 {
-                (
-                    plan.name.clone(),
-                    format!("{} assignments", plan.nodes.len()),
-                    theme.normal,
-                )
-            } else {
-                let node = &plan.nodes[row.page - 1];
-                if row.is_reference {
-                    (node.id.clone(), "↗ Reference".into(), cards.reference)
-                } else if node.depends_on.len() > 1 {
-                    (node.id.clone(), format!("⋈ {}", node.title), cards.join)
-                } else {
-                    (node.id.clone(), node.title.clone(), cards.assignment)
-                }
-            };
+            let piece = graph.piece(row);
+            let joins = piece.parents.len() > 1 && !row.is_reference;
             let selected = index == selected;
-            let accent = if selected { cards.focused } else { accent };
-            Card {
-                label,
-                status,
-                selected,
-                collapsed: row.collapsed,
-                base: accent,
-                border: accent,
-                detail: accent,
+            let style = if selected {
+                cards.focused
+            } else if row.piece == 0 {
+                theme.normal
+            } else if row.is_reference {
+                cards.reference
+            } else if joins {
+                cards.join
+            } else {
+                cards.assignment
+            };
+            let mut card = Card::of(piece, row, selected, style);
+            if joins {
+                card.status.insert_str(0, "⋈ ");
             }
+            card
         },
         None,
         theme,
         Some(styles),
         buf,
     );
-    let focused = &graph.rows()[selected];
+    let focused = graph.focused();
     if let Some(panel) = layout.inspector {
-        inspector(plan, focused, panel, buf, theme, styles);
+        inspector(plan, &focused, panel, buf, theme, styles);
     }
     let footer = layout.footer;
     let right = if focused.is_reference {
@@ -198,7 +173,7 @@ pub(super) fn draw(
 
 fn inspector(
     plan: &HivecodePlan,
-    row: &GraphRow,
+    row: &Row,
     area: Rect,
     buf: &mut Buffer,
     theme: &WorkflowTheme,
@@ -209,7 +184,7 @@ fn inspector(
     block.render(area, buf);
     let inner = Rect::new(inner.x + 1, inner.y, inner.width - 2, inner.height);
     let bold = theme.normal.add_modifier(Modifier::BOLD);
-    if row.page == 0 {
+    if row.piece == 0 {
         put(inner, 0, &plan.name, bold, buf);
         put(
             inner,
@@ -227,7 +202,7 @@ fn inspector(
         paragraph("Description", &plan.description, description, theme, buf);
         return;
     }
-    let node = &plan.nodes[row.page - 1];
+    let node = &plan.nodes[row.piece - 1];
     put(inner, 0, &node.title, bold, buf);
     let kind = if row.is_reference {
         "Reference"
