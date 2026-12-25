@@ -194,6 +194,31 @@ inside a session: the journal ties a call to one launch.
 **Revisit when.** Swarms run and can be compared with Hyper and with one agent on work with unknown parts, or workers keep
 their sessions between pieces and could then judge what suits them.
 
+### A finished agent's uncommitted files are saved too, without build output
+
+This amends "An isolated agent's uncommitted work is saved to a branch" (2026-11-23), which saved
+only agents that ended badly.
+
+**Decision.** When a run ends, Talaria saves the uncommitted changes of every isolated agent to its
+`-saved` branch, however the agent ended. Every save, also one made when a call fails, leaves out
+new folders that are proven build output, by the test `workflow join` uses, and names them in the
+commit's message. A folder that holds only such output gets no branch. A folder in which the
+agent's index or `HEAD` has a file is never left out, and `dist` and `build` are always saved. A
+finished agent's folder is saved at the end of the run and not when the agent finishes.
+
+**Rationale.** A finished agent can forget to commit a file, and only its folder held it. In a run
+with 30 finished agents every folder held nothing but `__pycache__/`, so saving everything would
+have made 30 branches of bytecode. The rule sits in the save itself because two places save the
+same folder under one name: with different contents, the same files would get two names. Nothing is
+lost, because the worktree keeps what was left out.
+
+**Rejected.** Leaving build output out for finished agents only (two names for the same files when
+a call is saved at its end and again with the run). Saving when a finished agent's call ends (the
+end of the run saves the same files, and a killed run keeps its folders). A setting.
+
+**Revisit when.** Somebody loses work that was in a folder taken for build output, or saved
+branches pile up and need a clean-up rule.
+
 ### Continuous integration reuses main's build for sources that did not change
 
 **Decision.** The first successful run on `main` each day saves the native `target/debug`, with a

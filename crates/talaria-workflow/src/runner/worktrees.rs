@@ -1583,6 +1583,38 @@ mod prune_tests {
     }
 
     #[test]
+    fn a_finished_agents_saved_work_stays_until_a_person_removes_it() {
+        let y = Yard::new();
+        let run = y.completed(30);
+        let tree = y.tree(&run, 'a');
+        fs::write(tree.join("notes.txt"), "x").unwrap();
+        let name = format!("{}{SAVED_SUFFIX}", Yard::branch(&run, 'a'));
+        crate::worktree::save_agent_worktree(&run.dir, &tree, &name, "saved").unwrap();
+        let tip = y.tip(&name);
+        let row = list(&run.dir).unwrap().remove(0);
+        assert_eq!((row.changed_files, row.saved.len()), (1, 1));
+        assert_eq!(row.saved[0].branch, name);
+        // The files are still in the folder: neither a prune nor a plain removal takes it.
+        let holds = format!("saved branch {name} holds work an agent left uncommitted");
+        kept(&y.prune(true), &tree, &holds);
+        let done = clean_up(&run.dir, false, false).unwrap();
+        assert_eq!(done.entries[0].action, CleanupAction::Kept);
+        assert_eq!(
+            done.entries[0].reasons,
+            ["1 uncommitted changed file in the folder"]
+        );
+        // Somebody took the files out: a prune still leaves the folder to a person.
+        fs::remove_file(tree.join("notes.txt")).unwrap();
+        kept(&y.prune(true), &tree, &holds);
+        assert!(tree.exists());
+        let done = clean_up(&run.dir, false, false).unwrap();
+        assert_eq!(done.entries[0].action, CleanupAction::Removed);
+        assert!(!tree.exists());
+        // The saved copy outlives the folder.
+        assert_eq!(y.tip(&name), tip);
+    }
+
+    #[test]
     fn a_saved_branch_that_appears_while_pruning_keeps_its_worktree() {
         let y = Yard::new();
         let run = y.completed(30);

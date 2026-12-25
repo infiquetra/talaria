@@ -82,7 +82,7 @@ In a source:
 | Field | Meaning |
 | --- | --- |
 | `use` | `join` for the work of an agent that completed, `saved` for work that is kept and not joined. |
-| `saved_because` | `agent_did_not_complete` or `uncommitted_work`; `null` for `join`. |
+| `saved_because` | `agent_did_not_complete` or `uncommitted_work` (Talaria saved it; the agent may have completed); `null` for `join`. |
 | `branch` | A branch that holds `tip`, or `null` when only an agent's folder has it checked out. When only a tag or a remote branch does, it is named as `tags/…` or `remotes/…`. |
 | `tip` | The newest commit. |
 | `commits` | Oldest first. Each commit of the run appears once, in one source or one `on_no_branch`. |

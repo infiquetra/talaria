@@ -70,6 +70,48 @@ one waiting for the answer holds that last sender.
 **Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
 lost while the other side is on its way out.
 
+## 2026-12-25 — `core.hooksPath=/dev/null` does not stop every Git hook
+
+**Evidence.** From Git's source and release notes, not from a run: Git 2.43 is what the tests use. Git 2.54
+runs a hook that the configuration names with `hook.<name>.command`. `list_hooks` in `hook.c` adds those
+hooks first and only then looks into the hooks folder.
+
+**Mechanism.** `core.hooksPath` moves the folder. A hook in the configuration is in no folder.
+`hook.<name>.enabled=false` switches one off, and older versions ignore that setting.
+`a_program_is_switched_off_whatever_its_name_is` in the
+[worktree module](../../crates/talaria-workflow/src/worktree/git.rs) checks that Talaria sets it for each.
+
+**Generalizable rule.** What keeps Git from starting programs in a folder somebody else wrote to depends on
+Git's version. Read the release notes for new settings that name a program.
+
+## 2026-12-25 — `git add` runs `git status` inside every submodule
+
+**Evidence.** With `GIT_TRACE=1`, `git add --all` of Git 2.43 starts `git status --porcelain=2` in each
+submodule whose checked-out commit is the recorded one. A clean filter that only the submodule's own
+configuration names ran, although the save switches off the filters of the folder's repository.
+`a_repository_inside_the_folder_is_named_and_starts_no_program` in the
+[save's tests](../../crates/talaria-workflow/src/worktree/git/save.rs) covers this.
+
+**Mechanism.** Git asks the submodule whether it is changed, and that second Git reads the submodule's
+configuration. Overrides built from the outer repository's configuration do not know its filters.
+`diff.ignoreSubmodules=dirty` did not stop it. Leaving the submodule out with an `:(exclude,literal)`
+pathspec does, and `git update-index` then records its commit without running anything in it.
+
+**Generalizable rule.** To run Git safely in a folder somebody else wrote to, look at the commands it
+starts in the repositories inside that folder, not only at the outer repository's configuration.
+
+## 2026-12-24 — `git ls-files --others --directory` can name a folder that `HEAD` tracks
+
+**Evidence.** After `git rm -r --cached node_modules`, the command names `node_modules/` as
+untracked. Leaving that folder out of a snapshot built on `HEAD` keeps the old files and loses the
+agent's edits to them. `a_file_git_knows_is_saved_whatever_its_folder_is_called` in the
+[save's tests](../../crates/talaria-workflow/src/worktree/git/save.rs) covers this.
+
+**Mechanism.** `--others` compares with the index only. `--with-tree=HEAD` adds the paths of `HEAD` to
+that comparison, so a folder is named whole only when neither knows a file in it.
+
+**Generalizable rule.** Before treating a folder as new, compare it with the index and with `HEAD`.
+
 ## 2026-12-24 — A folder's reflog, not its branch, says what an agent committed there
 
 **Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
