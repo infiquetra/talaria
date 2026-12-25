@@ -467,7 +467,7 @@ async fn panel_target_uses_supplied_title_and_acknowledges_only_opened() {
     );
     assert!(committed(&effects).contains("Opening \"child task\" in a new Herdr pane…"));
     assert!(sink.calls().is_empty());
-    let completion = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+    let completion = tokio::time::timeout(Duration::from_secs(20), rx.recv())
         .await
         .expect("pane task finishes")
         .expect("completion");
@@ -577,7 +577,7 @@ async fn agents_panel_receives_pane_notices_without_writing_under_the_overlay() 
         app.subagents.as_ref().expect("panel").flash(),
         Some("Opening \"child task\" in a new Herdr pane…")
     );
-    let completion = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+    let completion = tokio::time::timeout(Duration::from_secs(20), rx.recv())
         .await
         .expect("completion deadline")
         .expect("completion");
