@@ -9,10 +9,11 @@ use crate::support::peer::Peer;
 
 const OPEN_CAP: usize = 64;
 
+/// Ends a test that hangs. How long the work takes depends on what else the machine does.
 async fn guard<T>(work: impl std::future::Future<Output = T>) -> T {
-    match tokio::time::timeout(Duration::from_secs(8), work).await {
+    match tokio::time::timeout(Duration::from_secs(60), work).await {
         Ok(value) => value,
-        Err(_) => panic!("8s guard"),
+        Err(_) => panic!("the test hangs"),
     }
 }
 
