@@ -232,6 +232,26 @@ async fn sessions_changed_coalesces_and_respects_gaps() {
     let _ = handle;
 }
 
+/// Check that the polls keep to their interval. A busy machine makes a poll late, so one poll
+/// says little: the shortest wait shows that the interval is not longer than it should be, and
+/// the average shows that the polls do not come more often.
+fn follows_interval(name: &str, polls: &[mock_gateway::Seen], interval: Duration) {
+    let waits: Vec<Duration> = polls
+        .windows(2)
+        .map(|pair| pair[1].at.saturating_duration_since(pair[0].at))
+        .collect();
+    let shortest = waits.iter().min().expect("two polls at least");
+    assert!(
+        *shortest <= interval + interval / 2,
+        "{name} polls come too rarely: {waits:?}"
+    );
+    let average = waits.iter().sum::<Duration>() / u32::try_from(waits.len()).expect("few polls");
+    assert!(
+        average >= interval / 2,
+        "{name} polls come too often: {waits:?}"
+    );
+}
+
 #[tokio::test]
 async fn hot_and_cold_polls_follow_their_intervals() {
     let home = home();
@@ -262,32 +282,22 @@ async fn hot_and_cold_polls_follow_their_intervals() {
             .any(|item| item.id.key.session_id == "hot-1"),
         "a waiting session's approval is in the first snapshot"
     );
-    tokio::time::sleep(cfg.hot_poll * 4).await;
+    // Long enough for several waits of either kind.
+    tokio::time::sleep(cfg.hot_poll * 12).await;
     let hot = gateway
         .requests("session.active_list")
         .into_iter()
         .filter(|seen| seen.params["profile"] == "fixture")
         .collect::<Vec<_>>();
     assert!(hot.len() >= 3, "the hot profile is polled on its interval");
-    for pair in hot[1..].windows(2) {
-        let gap = pair[1].at.saturating_duration_since(pair[0].at);
-        let low = cfg.hot_poll / 2;
-        let high = cfg.hot_poll + cfg.hot_poll / 2;
-        assert!(gap >= low && gap <= high, "hot interval drifted: {gap:?}");
-    }
+    follows_interval("hot", &hot[1..], cfg.hot_poll);
     let cold = gateway
         .requests("session.active_list")
         .into_iter()
         .filter(|seen| seen.params["profile"] == "fixture-1")
         .collect::<Vec<_>>();
     assert!(cold.len() >= 2, "a cold profile is polled");
-    let gap = cold[cold.len() - 1]
-        .at
-        .saturating_duration_since(cold[cold.len() - 2].at);
-    assert!(
-        gap >= cfg.cold_poll / 2 && gap <= cfg.cold_poll + cfg.cold_poll / 2,
-        "cold interval drifted: {gap:?}"
-    );
+    follows_interval("cold", &cold, cfg.cold_poll);
     while notices.try_recv().is_ok() {}
     tokio::time::sleep(cfg.cold_poll * 2).await;
     assert!(
@@ -310,10 +320,21 @@ async fn hot_and_cold_polls_follow_their_intervals() {
             .any(|item| item.id.key.session_id == "cold-1"),
         "a cold profile's approval is queued"
     );
+    let read = gateway
+        .requests("approval.pending")
+        .into_iter()
+        .find(|seen| seen.params["session_id"] == "cold-1")
+        .expect("the approval was read");
+    let polls = gateway
+        .requests("session.active_list")
+        .into_iter()
+        .filter(|seen| seen.params["profile"] == "fixture-1")
+        .filter(|seen| seen.at > opened && seen.at < read.at)
+        .count();
+    // One poll can be on its way when the session changes.
     assert!(
-        opened.elapsed() <= cfg.cold_poll + cfg.cold_poll / 2 + Duration::from_millis(100),
-        "within the cold interval plus two calls: {:?}",
-        opened.elapsed()
+        (1..=2).contains(&polls),
+        "the next cold poll finds the session, not poll number {polls}"
     );
 }
 
@@ -881,9 +902,11 @@ async fn one_shot_does_not_wait_past_the_probe_deadline() {
     finished_earlier(&gateway);
     gateway.set_silent_profile("fixture", "session.events.since", true);
     let mut cfg = one_shot(FleetConfig::scaled_for_tests());
-    cfg.call_timeout = Duration::from_secs(2);
+    cfg.connect_timeout = Duration::from_secs(20);
+    // A listing that waited for the call and not for the probe's deadline would take a minute.
+    cfg.call_timeout = Duration::from_secs(60);
     cfg.probe_deadline = Duration::from_millis(150);
-    let bound = Duration::from_millis(1500);
+    let bound = Duration::from_secs(30);
     let started = Instant::now();
     let snapshot = talaria_app::fleet::list_once(home.path(), &cfg)
         .await

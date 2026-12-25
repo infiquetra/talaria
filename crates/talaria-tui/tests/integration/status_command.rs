@@ -649,7 +649,13 @@ async fn shutdown_closes_all_child_pipes_before_returning() {
 async fn shutdown_releases_readers_even_if_another_writer_keeps_the_pipes_open() {
     let dir = temp_dir();
     let _guard = KillByToken(token(dir.path()));
-    let script = write_script(dir.path(), "hold.sh", "echo $$ >leader.pid\nexec sleep 30");
+    let script = write_script(
+        dir.path(),
+        "hold.sh",
+        "echo $$ >leader.tmp\nmv leader.tmp leader.pid\nexec sleep 30",
+    );
+    // The rename comes after the redirection has ended: while `echo` runs, the shell's own
+    // output is the file and not the pipe this test is about to open.
     let mut service = service(script_spec(&script, dir.path()), path_env());
     assert_eq!(
         service.on_tick(Instant::now(), &document(), |_| {}),

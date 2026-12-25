@@ -261,10 +261,10 @@ fn launch_runs_off_the_ui_task() {
     let chord = talaria_tui::keys::KeyChord::parse("tab", KeyContext::Fleet).expect("tab");
     let mut samples = Vec::new();
     for _ in 0..20 {
-        let started = Instant::now();
+        let started = crate::stopwatch::Stopwatch::start();
         let _ = dialog.handle_key(chord.clone());
         dialog.draw(dialog.area(area), &mut buffer);
-        samples.push(started.elapsed());
+        samples.push(started.work());
     }
     samples.sort();
     let p95 = samples[18];

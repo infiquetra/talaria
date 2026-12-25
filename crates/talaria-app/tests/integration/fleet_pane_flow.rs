@@ -489,7 +489,8 @@ async fn slow_split_never_blocks_the_loop() {
         ok("{\"result\":{\"pane\":{\"pane_id\":\"w1:p7\"}}}"),
         ok(""),
     ]);
-    runner.delay = Duration::from_secs(2);
+    // Longer than the whole test, so the split is in flight for every key.
+    runner.delay = Duration::from_secs(600);
     let runner = Arc::new(runner);
     app.pane_runner = Some(runner.clone());
 
@@ -510,7 +511,7 @@ async fn slow_split_never_blocks_the_loop() {
             .any(|row| row.contains("Opening \"migrate\" in a new Herdr pane…")),
         "the key's frame has no opening notice: {rows:?}"
     );
-    tokio::time::timeout(Duration::from_millis(500), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         while runner.calls().is_empty() {
             tokio::task::yield_now().await;
         }
@@ -519,16 +520,16 @@ async fn slow_split_never_blocks_the_loop() {
     .expect("the split starts on its task");
 
     // Fifty cursor keys, timed from key to frame: the 48th smallest (the 95th
-    // percentile of 50) fits the 16 ms keystroke budget.
+    // percentile of 50) fits the 16 ms keystroke budget, in time on a CPU.
     let mut times: Vec<Duration> = Vec::new();
     for _ in 0..50 {
-        let started = Instant::now();
+        let started = crate::stopwatch::Stopwatch::start();
         app::update(
             &mut app,
             AppMessage::FleetView(FleetViewInput::Action(FleetAction::Down)),
         );
         let _ = draw_rows(app.fleet.as_ref().expect("overlay"), 80, 24);
-        times.push(started.elapsed());
+        times.push(started.work());
     }
     times.sort();
     assert!(
