@@ -927,6 +927,19 @@ impl PromptStack {
             .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(250))
     }
 
+    /// Whether the first card is an approval whose answer is on its way to Hermes. The card takes
+    /// no keys then, so what is typed belongs in the message box. Only for an approval: a secret
+    /// must never get there, and after a question people type at the next one.
+    pub fn approval_on_its_way(&self) -> bool {
+        self.failure.is_none()
+            && self.correction_phase().is_none()
+            && self.cards.first().is_some_and(|card| {
+                matches!(&card.content, Content::Prompt(cell) if cell.kind == PromptKind::Approval)
+                    && card.answering()
+                    && !self.stopping.contains(&card.session().map(str::to_owned))
+            })
+    }
+
     /// Digits enter text on these cards, even when a previous card used them as choices.
     pub fn taking_text(&self) -> bool {
         self.cards

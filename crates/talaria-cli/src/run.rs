@@ -1481,6 +1481,29 @@ fn flight_paste_input(
     }
 }
 
+/// Where a key goes while the answer to an approval is on its way to Hermes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyWhileAnswering {
+    ToMessageBox,
+    Ignored,
+    ToCard,
+}
+
+/// Text goes to the message box, so nothing typed is lost. What could answer the next card stays
+/// ignored: Enter and Esc always, and a digit or a space until a text has been begun. Enter would
+/// also send a password typed ahead for the card that often follows an approval.
+fn key_while_answering(key: Key, text_begun: bool) -> KeyWhileAnswering {
+    let held = key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other;
+    match key.code {
+        KeyCode::Enter | KeyCode::Esc if !held && !key.mods.shift => KeyWhileAnswering::Ignored,
+        _ if text_begun => KeyWhileAnswering::ToMessageBox,
+        KeyCode::Char(c) if !held && !c.is_numeric() && !c.is_whitespace() => {
+            KeyWhileAnswering::ToMessageBox
+        }
+        _ => KeyWhileAnswering::ToCard,
+    }
+}
+
 fn paste_started_with_space(
     leading_space: bool,
     actions: &[UserAction],
@@ -2643,7 +2666,9 @@ impl<W: io::Write> TuiScreen<W> {
                     || queue_takes_keys(view)));
         talaria_core::seat_status::CardKeyInputs {
             card_shown: self.prompts.has_cards(),
-            draft_present: !self.composer.is_empty(),
+            // The first keys of a text wait outside the draft while the composer checks for a
+            // paste. The keys after them belong to the same text.
+            draft_present: !self.composer.is_empty() || self.composer.is_collecting_burst(),
             released: self.terminal.is_released(),
             view_open,
             menu_focused: Self::menu_takes_keys(view),
@@ -3543,6 +3568,18 @@ impl<W: io::Write> TuiScreen<W> {
         foreground_session: Option<&str>,
         now: Instant,
     ) -> Option<Vec<UserAction>> {
+        if prompts.approval_on_its_way()
+            && talaria_core::seat_status::card_owns_keys(talaria_core::seat_status::CardKeyInputs {
+                draft_present: false,
+                ..card_keys
+            })
+        {
+            match key_while_answering(key, card_keys.draft_present) {
+                KeyWhileAnswering::ToMessageBox => return None,
+                KeyWhileAnswering::Ignored => return Some(Vec::new()),
+                KeyWhileAnswering::ToCard => {}
+            }
+        }
         if !talaria_core::seat_status::card_owns_keys(card_keys) {
             prompts.blur_failure();
             return None;
@@ -5515,8 +5552,9 @@ impl<W: io::Write> TuiScreen<W> {
                     search.handle_paste(&text);
                     return Vec::new();
                 }
-                if let Some(mut actions) =
-                    Self::prompt_actions(self.prompts.handle_paste(&text, now), view.session_id)
+                if !self.prompts.approval_on_its_way()
+                    && let Some(mut actions) =
+                        Self::prompt_actions(self.prompts.handle_paste(&text, now), view.session_id)
                 {
                     Self::close_palette(&mut actions);
                     return actions;
@@ -12676,6 +12714,170 @@ mod tests {
         };
         reduce_session(&mut state.opened.as_mut().unwrap().state, event);
         state
+    }
+
+    /// A screen over a session whose approval has just been answered with `once`, after the time
+    /// in which a new card takes no keys. Hermes has not acknowledged the answer.
+    fn screen_while_answering(home: &tempfile::TempDir) -> (TuiScreen<Vec<u8>>, AppState, Instant) {
+        let mut state = fixture_with_approval();
+        let key = state
+            .opened
+            .as_ref()
+            .and_then(|opened| opened.state.open_prompts().next())
+            .expect("the approval")
+            .key
+            .clone();
+        let _ = talaria_app::app::update(
+            &mut state,
+            AppMessage::User(UserAction::Approve {
+                key,
+                choice: "once".into(),
+                note: None,
+            }),
+        );
+        let start = Instant::now();
+        let mut screen = test_screen(Vec::new(), home, KeyMap::defaults());
+        let _ = key_sheet_press(&mut screen, &state, plain_key(KeyCode::F(13)), start);
+        assert!(screen.prompts.has_cards(), "the card is still shown");
+        (screen, state, start + Duration::from_millis(300))
+    }
+
+    fn plain_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// Press the keys of a text, this long apart, and give the composer time to settle.
+    fn type_text(
+        screen: &mut TuiScreen<Vec<u8>>,
+        state: &AppState,
+        text: &str,
+        apart: Duration,
+        now: &mut Instant,
+    ) {
+        for c in text.chars() {
+            let _ = key_sheet_press(screen, state, plain_key(KeyCode::Char(c)), *now);
+            *now += apart;
+        }
+        *now += Duration::from_secs(1);
+        let _ = super::flush_draft_actions(&mut screen.composer, *now);
+    }
+
+    #[test]
+    fn text_typed_while_an_approval_is_being_sent_reaches_the_message_box() {
+        use talaria_app::app::Screen;
+        for apart in [0, 5, 100].map(Duration::from_millis) {
+            for text in ["v2 ok", "also run it 10 times", "\u{e9}t\u{e9} 24"] {
+                let home = tempfile::tempdir().expect("home");
+                let (mut screen, state, mut now) = screen_while_answering(&home);
+                type_text(&mut screen, &state, text, apart, &mut now);
+                assert_eq!(screen.composer.text(), text, "typed {apart:?} apart");
+            }
+        }
+        // A pasted text is not an answer either, whatever it begins with.
+        let home = tempfile::tempdir().expect("home");
+        let (mut screen, state, now) = screen_while_answering(&home);
+        let actions = screen.input(
+            super::ScreenInput::Terminal(crossterm::event::Event::Paste("1 more thing".into())),
+            &state.view(),
+            now,
+        );
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, UserAction::Paste { text, .. } if text == "1 more thing")
+            ),
+            "the paste goes on to the message box"
+        );
+    }
+
+    #[test]
+    fn keys_that_could_answer_the_next_card_stay_ignored_while_an_approval_is_being_sent() {
+        let home = tempfile::tempdir().expect("home");
+        let (mut screen, state, mut now) = screen_while_answering(&home);
+        let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        let alt_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT);
+        for key in [
+            plain_key(KeyCode::Char('1')),
+            plain_key(KeyCode::Char(' ')),
+            plain_key(KeyCode::Enter),
+            plain_key(KeyCode::Esc),
+            plain_key(KeyCode::Backspace),
+            ctrl_u,
+            alt_a,
+        ] {
+            let actions = key_sheet_press(&mut screen, &state, key, now);
+            let names: Vec<&'static str> = actions.iter().map(Into::into).collect();
+            assert_eq!(names, ["palette"], "{key:?} only closes the slash list");
+            assert!(screen.composer.is_empty(), "{key:?}");
+        }
+
+        // With a text begun, Enter and Esc wait for the answer to arrive, and nothing is lost.
+        type_text(
+            &mut screen,
+            &state,
+            "v2",
+            Duration::from_millis(100),
+            &mut now,
+        );
+        for code in [KeyCode::Enter, KeyCode::Esc] {
+            let actions = key_sheet_press(&mut screen, &state, plain_key(code), now);
+            let names: Vec<&'static str> = actions.iter().map(Into::into).collect();
+            assert_eq!(names, ["palette"], "{code:?}");
+            assert_eq!(screen.composer.text(), "v2");
+        }
+        let _ = key_sheet_press(&mut screen, &state, plain_key(KeyCode::Backspace), now);
+        assert_eq!(
+            screen.composer.text(),
+            "v",
+            "a text that was begun can be corrected"
+        );
+    }
+
+    #[test]
+    fn nothing_typed_at_a_secret_card_reaches_the_message_box_while_it_is_being_sent() {
+        use talaria_app::app::Screen;
+        let home = tempfile::tempdir().expect("home");
+        let mut state = opened_fixture(|_| {});
+        state.masked = vec![talaria_app::prompts::MaskedRequestInfo {
+            id: "srq-1".into(),
+            token: "masked-1".into(),
+            generation: 1,
+            instance_id: 1,
+            service_id: 1,
+            session_id: Some("local-session-1".into()),
+            kind: talaria_app::prompts::MaskedKind::Sudo,
+            fields: vec![("command", "true".into())],
+        }];
+        let start = Instant::now();
+        let mut now = start + Duration::from_millis(300);
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let _ = key_sheet_press(&mut screen, &state, plain_key(KeyCode::F(13)), start);
+        for c in "hunter".chars() {
+            let _ = key_sheet_press(&mut screen, &state, plain_key(KeyCode::Char(c)), now);
+        }
+        let sent = key_sheet_press(&mut screen, &state, plain_key(KeyCode::Enter), now);
+        assert!(
+            sent.iter()
+                .any(|action| matches!(action, UserAction::Masked { .. })),
+            "the secret was sent"
+        );
+        type_text(
+            &mut screen,
+            &state,
+            "more",
+            Duration::from_millis(100),
+            &mut now,
+        );
+        let actions = screen.input(
+            super::ScreenInput::Terminal(crossterm::event::Event::Paste("pasted".into())),
+            &state.view(),
+            now,
+        );
+        assert!(screen.composer.is_empty());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Paste { .. }))
+        );
     }
 
     fn key_sheet_press(
