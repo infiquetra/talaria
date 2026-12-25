@@ -3,7 +3,8 @@
 //! There is one ordered list of claims, and a commit goes to the first claim that reaches it:
 //!
 //! 1. The agents that completed, in the order they finished. An agent claims what its log made,
-//!    what it took over and its folder still holds at the end, and the branch the run made for it.
+//!    what it took over and its folder still holds at the end, what its log came to without
+//!    saying how, unless a log tells who made that, and the branch the run made for it.
 //! 2. The other agents, the same way.
 //! 3. The uncommitted work Talaria saved.
 //! 4. What a folder only had checked out.
@@ -71,7 +72,9 @@ impl Share {
                 1 => ("1 commit".to_owned(), "was"),
                 many => (format!("{many} commits"), "were"),
             };
+            // The call tells two agents of one name apart.
             let maker = from.first().and_then(|from| from.agent.as_deref());
+            let maker = maker.filter(|maker| *maker != who);
             format!(
                 "{count} to join with the work of agent {who} {were} made by agent {}, which did not complete ({}): {}",
                 maker.unwrap_or(call),
@@ -91,7 +94,7 @@ struct Line {
     commits: Vec<Commit>,
     /// Whether nothing holds the commits any more. They stand under no source.
     gone: bool,
-    /// Whether the agent's log tells of it, and not only the branch or the folder.
+    /// Whether the agent's log tells how it came to it. The branch or the folder alone does not.
     told: bool,
 }
 
@@ -107,6 +110,8 @@ pub(super) struct Claims<'a> {
     agents: Vec<Claimant<'a>>,
     /// The commits the agents started from.
     starts: Vec<&'a str>,
+    /// The commits whose maker is certain: a log tells of it, or Talaria saved its work.
+    made: BTreeSet<&'a str>,
     /// The branches Talaria saved uncommitted work to.
     saved: Vec<&'a str>,
     /// Every other ref, as `rev-list` takes them.
@@ -125,9 +130,18 @@ impl<'a> Claims<'a> {
         let saved = agents.iter().flat_map(|agent| &agent.tree.saved);
         let saved: Vec<&str> = saved.map(|(name, _)| name.as_str()).collect();
         let without = saved.iter().map(|name| format!("--exclude={name}"));
+        let steps = agents.iter().flat_map(|agent| &agent.tree.steps);
+        let made = steps
+            .filter(|(step, _)| *step == Step::Made)
+            .map(|(_, id)| id);
+        let tips = agents
+            .iter()
+            .flat_map(|agent| &agent.tree.saved)
+            .map(|(_, tip)| tip);
         Self {
             repo,
             refs: without.chain(ALL_REFS.map(str::to_owned)).collect(),
+            made: made.chain(tips).map(String::as_str).collect(),
             agents,
             starts,
             saved,
@@ -186,16 +200,24 @@ impl<'a> Claims<'a> {
         let mut holders = self.not_on_refs(start);
         holders.extend(&self.starts);
         holders.extend(ends.map(String::as_str));
+        // An entry that does not say how the folder came to a commit gives way to one that does.
+        let step_to = |step: Step, id: &str| match step {
+            Step::Unclear if self.made.contains(id) => Step::Seen,
+            step => step,
+        };
         let steps = |wanted: &dyn Fn(Step, &str) -> bool| -> Vec<&str> {
             let steps = tree.steps.iter().map(|(step, id)| (*step, id.as_str()));
-            let steps = steps.filter(|(step, id)| wanted(*step, id));
+            let steps = steps.filter(|(step, id)| wanted(step_to(*step, id), id));
             steps.map(|(_, id)| id).collect()
         };
         // The last commit of those that were taken over is there as one the folder was at.
         let at = rev_list(self.repo, &steps(&|step, _| step != Step::Taken), &holders)?;
         let gone: BTreeSet<&str> = ids(&at).collect();
-        let made = steps(&|step, id| step == Step::Made && gone.contains(id));
-        let made = rev_list(self.repo, &made, &holders)?;
+        let gone_by = |by: Step| {
+            let tips = steps(&|step, id| step == by && gone.contains(id));
+            rev_list(self.repo, &tips, &holders)
+        };
+        let (made, unclear) = (gone_by(Step::Made)?, gone_by(Step::Unclear)?);
         let at_end = match &tree.tip {
             Some(tip) => rev_list(self.repo, &[tip], &[start])?,
             None => Vec::new(),
@@ -217,9 +239,10 @@ impl<'a> Claims<'a> {
         });
         let mut own = self.lines(tree, tips, true, &mut covered)?;
         own.iter_mut().for_each(|line| line.told = true);
-        let run_branch = tree.run_branch.1.as_deref();
-        own.extend(self.lines(tree, Vec::from_iter(run_branch), true, &mut covered)?);
-        own.push(of_none(&made, true));
+        let mut tips = steps(&|step, id| step == Step::Unclear && !gone.contains(id));
+        tips.extend(tree.run_branch.1.as_deref());
+        own.extend(self.lines(tree, tips, true, &mut covered)?);
+        own.extend([of_none(&made, true), of_none(&unclear, false)]);
 
         let (mut saved, mut below) = (Vec::new(), Vec::new());
         for (branch, tip) in &tree.saved {
@@ -374,6 +397,19 @@ impl<'a> Claims<'a> {
     fn name_makers(&self, order: &[usize], works: &[Work], shares: &mut [Share]) {
         let told = works.iter().flatten().flatten().filter(|line| line.told);
         let told: BTreeSet<&str> = told.flat_map(|line| ids(&line.commits)).collect();
+        // What a log comes to without saying how, whoever took it over later.
+        let steps = self.agents.iter().flat_map(|agent| &agent.tree.steps);
+        let unclear = steps.filter(|(step, _)| *step == Step::Unclear);
+        let unclear: BTreeSet<&str> = unclear.map(|(_, id)| id.as_str()).collect();
+        let mut unsure = unclear.clone();
+        for [own, ..] in works {
+            let of = |told| {
+                let lines = own.iter().filter(move |line| line.told == told);
+                lines.flat_map(|line| ids(&line.commits))
+            };
+            let told: BTreeSet<&str> = of(true).collect();
+            unsure.extend(of(false).filter(|id| !told.contains(id)));
+        }
         // Agents can make the same commit. One that completed comes first here.
         let mut makers: BTreeMap<&str, &Claimant> = BTreeMap::new();
         for agent in order.iter().map(|&agent| &self.agents[agent]) {
@@ -385,12 +421,16 @@ impl<'a> Claims<'a> {
             // With a damaged log, its branch tells more than the log does.
             let ([own, saved, _], agent) = (&works[agent], &self.agents[agent]);
             let own = own.iter().filter(|_| !agent.tree.whole_log);
-            for id in own.chain(saved).flat_map(|line| ids(&line.commits)) {
+            let own = own.flat_map(|line| ids(&line.commits));
+            let own = own.filter(|id| !unclear.contains(id));
+            for id in own.chain(saved.iter().flat_map(|line| ids(&line.commits))) {
                 makers.entry(id).or_insert(agent);
             }
         }
         for (agent, share) in self.agents.iter().zip(shares) {
-            let unknown = share.made().filter(|id| !told.contains(id));
+            let unknown = share.made().filter(|id| {
+                !told.contains(id) || (unsure.contains(id) && !makers.contains_key(id))
+            });
             share.maker_unknown = unknown.map(str::to_owned).collect();
             let from = share.made().filter_map(|id| Some((id, makers.get(id)?)));
             let from = from.filter(|(_, maker)| agent.completed() && !maker.completed());

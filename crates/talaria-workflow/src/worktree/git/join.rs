@@ -221,26 +221,85 @@ struct Trail {
     gap: Option<&'static str>,
 }
 
-/// What a log entry with this action did to come to its commit.
+/// What a log entry with this action did to come to its commit. Only words Git is known to write
+/// tell that; the unit tests have the list.
 fn step(action: &str) -> Step {
-    let (verb, what) = action.split_once(": ").unwrap_or((action, ""));
+    let starts = |with: &[&str]| with.iter().any(|start| action.starts_with(start));
+    let ends = |with: &[&str]| with.iter().any(|end| action.ends_with(end));
     // Git writes a renamed branch as a move away from its commit and back.
-    if matches!(verb, "checkout" | "Branch")
-        || [" (start)", " (finish)", " (abort)"]
-            .iter()
-            .any(|step| verb.ends_with(step))
+    if starts(&[
+        "checkout: moving from ",
+        "Branch: renamed ",
+        "rebase finished: ",
+    ]) {
+        return Step::Seen;
+    }
+    let whole = [
+        "initial pull",
+        "push",
+        "am --abort",
+        "cherry-pick: fast-forward",
+        "rebase: fast-forward",
+        "rebase: updating HEAD",
+    ];
+    if whole.contains(&action)
+        || starts(&[
+            "reset: moving to ",
+            "branch: Reset to ",
+            "branch: Created from ",
+        ])
     {
-        Step::Seen
-    } else if verb.starts_with("commit") {
-        // What follows is the first line of the message, whatever it says.
-        Step::Made
-    } else if matches!(verb, "reset" | "initial pull")
-        || what.eq_ignore_ascii_case("fast-forward")
-        || what.starts_with("Fast-forward (no commit created")
-    {
+        return Step::Taken;
+    }
+    // What follows these is the first line of the commit's message, whatever it says. One that
+    // begins with `checkout` can also be the start of a rebase in older Git.
+    let own = [
+        "commit:",
+        "commit (",
+        "cherry-pick: ",
+        "revert: ",
+        "am: ",
+        "quiltimport: ",
+    ];
+    if starts(&own) || (starts(&["rebase: "]) && !starts(&["rebase: checkout "])) {
+        return Step::Made;
+    }
+    // A step of a rebase. A pull has its whole command line in front of it.
+    let rebase = starts(&["rebase ", "pull "]);
+    let phase = |rest: &str| match rest.split_once("): ")? {
+        ("start", what) if what.starts_with("checkout ") => Some(Step::Seen),
+        ("finish", what) if what.starts_with("returning to ") || what.contains(" onto ") => {
+            Some(Step::Seen)
+        }
+        ("abort", what) if what.starts_with("returning to ") || what == "updating HEAD" => {
+            Some(Step::Seen)
+        }
+        ("reset", what) if what.starts_with('\'') => Some(Step::Taken),
+        ("pick" | "reword" | "edit" | "squash" | "fixup" | "merge" | "continue" | "skip", _)
+            if rebase =>
+        {
+            Some(Step::Made)
+        }
+        _ => None,
+    };
+    if let Some(step) = action.split(" (").skip(1).find_map(phase) {
+        return step;
+    }
+    if ends(&[
+        ": Fast-forward",
+        ": Fast-forward (no commit created; -m option ignored)",
+        ": fast-forward",
+        ": forced-update",
+        ": storing head",
+        ": storing tag",
+        ": storing ref",
+        ": updating HEAD",
+    ]) {
         Step::Taken
-    } else {
+    } else if action.contains(": Merge made by the '") || ends(&[": In-index merge"]) {
         Step::Made
+    } else {
+        Step::Unclear
     }
 }
 
@@ -725,7 +784,8 @@ mod tests {
 
     /// The messages Git writes to the log of `HEAD`, from its source and from running its
     /// commands in versions 2.31, 2.43 and 2.52. Where only some versions write one, it says so.
-    /// A command that finds `GIT_REFLOG_ACTION` set writes that in place of its own name.
+    /// A command that finds `GIT_REFLOG_ACTION` set writes that in place of its own name. Until
+    /// 2.37 Git translated `cherry-pick: fast-forward`, which then reads like a commit's message.
     const MESSAGES: [(Step, &str, &[&str]); 14] = [
         (
             Step::Seen,
@@ -758,7 +818,11 @@ mod tests {
         (
             Step::Taken,
             "reset",
-            &["reset: moving to HEAD~1", "my tool: updating HEAD"],
+            &[
+                "reset: moving to HEAD~1",
+                "reset: updating HEAD",
+                "my tool: updating HEAD",
+            ],
         ),
         (
             Step::Taken,
@@ -883,6 +947,7 @@ mod tests {
                 "release (start)",
                 "my tool",
                 "my tool: add x",
+                "reset: x",
                 "my tool (pick): add x",
                 "fix (start): add x",
                 // Later versions of Git.

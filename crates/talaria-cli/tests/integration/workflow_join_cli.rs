@@ -1557,10 +1557,15 @@ fn an_entry_that_does_not_say_who_made_a_commit_is_the_weaker_claim() {
     let mut run = Run::new();
     let worker = run.agent("worker");
     let half = commit(&worker.tree, "a.txt", "half done");
+    fs::write(worker.tree.join("README.md"), "edited\n").unwrap();
+    let snapshot = format!("{}-saved", worker.branch);
+    save_agent_worktree(&run.dir, &worker.tree, &snapshot, "Save uncommitted work").unwrap();
+    let rest = git(&run.repo, &["rev-parse", &snapshot]);
     // Two that only came by, with commands whose entries say nothing.
     let mover = run.agent("mover");
     git(&mover.tree, &["switch", "-q", "-c", "scratch"]);
     git(&mover.tree, &["update-ref", "HEAD", &worker.branch]);
+    git(&mover.tree, &["update-ref", "HEAD", &snapshot]);
     git(
         &mover.tree,
         &["update-ref", "-m", "have a look", "HEAD", "main"],
@@ -1576,30 +1581,45 @@ fn an_entry_that_does_not_say_who_made_a_commit_is_the_weaker_claim() {
         let to = format!("refs/heads/{branch}");
         git(&pointer.tree, &["symbolic-ref", "HEAD", &to]);
     }
-    // A tool that makes commits in its own way, on a branch the agent then left.
-    let by_tool = |agent: &Agent, subject: &str| {
-        let made = git(
-            &agent.tree,
-            &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", subject],
-        );
-        git(
-            &agent.tree,
-            &["update-ref", "-m", "tool: made it", "HEAD", &made],
-        );
-        made
+    // A tool that makes commits in its own way and then moves the branch once.
+    let by_tool = |agent: &Agent, subjects: &[&str]| -> Vec<String> {
+        let mut made = vec!["HEAD".to_owned()];
+        for subject in subjects {
+            let on = made.last().unwrap();
+            let args = ["commit-tree", "HEAD^{tree}", "-p", on, "-m", subject];
+            made.push(git(&agent.tree, &args));
+        }
+        let args = [
+            "update-ref",
+            "-m",
+            "tool: made it",
+            "HEAD",
+            &made[made.len() - 1],
+        ];
+        git(&agent.tree, &args);
+        made.split_off(1)
     };
     let user = run.agent("user");
     git(&user.tree, &["switch", "-q", "-c", "tool"]);
-    let tooled = by_tool(&user, "by a tool");
+    let tooled = by_tool(&user, &["by a tool"]).remove(0);
+    let by_hand = commit(&user.tree, "h.txt", "by hand on top of it");
     git(&user.tree, &["switch", "-q", &user.branch]);
-    // The same by one that failed, whose commit another one still has.
+    // The same by one that failed. Another one took that over, and a commit of the user that
+    // the failed one had also come by. No log tells who made these.
     let quitter = run.agent("quitter");
-    let quit = by_tool(&quitter, "by a tool that failed");
+    let quit = by_tool(&quitter, &["one of a failed agent", "two of it"]);
+    git(&run.repo, &["switch", "-q", "-c", "users"]);
+    let users = commit(&run.repo, "u.txt", "by the user");
+    git(&run.repo, &["switch", "-q", "main"]);
+    git(&quitter.tree, &["update-ref", "HEAD", "users"]);
+    git(&quitter.tree, &["update-ref", "HEAD", &quit[1]]);
     let heir = run.agent("heir");
     git(&heir.tree, &["merge", "-q", "--ff-only", &quitter.branch]);
     let built = commit(&heir.tree, "b.txt", "on top");
+    let puller = run.agent("puller");
+    git(&puller.tree, &["merge", "-q", "--ff-only", "users"]);
 
-    for agent in [&mover, &pointer, &user, &heir] {
+    for agent in [&mover, &pointer, &user, &heir, &puller] {
         run.complete(agent);
     }
     run.fail(&worker);
@@ -1608,22 +1628,38 @@ fn an_entry_that_does_not_say_who_made_a_commit_is_the_weaker_claim() {
     let plan = run.plan();
     assert_eq!(
         commits(of(&plan, "worker"), "saved"),
-        [half.as_str()],
+        [half.as_str(), rest.as_str()],
         "{plan:#}"
     );
     for label in ["mover", "pointer"] {
         assert_eq!(of(&plan, label)["sources"], json!([]), "{label}");
     }
     let agent = of(&plan, "user");
-    assert_eq!(commits(agent, "join"), [tooled.as_str()]);
+    assert_eq!(commits(agent, "join"), [tooled.as_str(), by_hand.as_str()]);
     assert_eq!(agent["maker_unknown"], json!([tooled]));
     let agent = of(&plan, "heir");
-    assert_eq!(commits(agent, "join"), [quit.as_str(), built.as_str()]);
-    let from = &not_completed(agent)[0];
     assert_eq!(
-        (&from["commit"], &from["agent"]),
-        (&json!(quit), &json!("quitter"))
+        commits(agent, "join"),
+        [quit[0].as_str(), quit[1].as_str(), built.as_str()]
     );
+    assert_eq!(agent["maker_unknown"], json!(quit));
+    assert_eq!(not_completed(agent), json!([]));
+    let agent = of(&plan, "puller");
+    assert_eq!(commits(agent, "join"), [users.as_str()]);
+    assert_eq!(agent["maker_unknown"], json!([users]));
+    assert_eq!(not_completed(agent), json!([]));
+
+    // A log that has lost the entry about it does not make the one that has it the maker.
+    let log = run.data(&heir).join("logs/HEAD");
+    let entries = fs::read_to_string(&log).unwrap();
+    let kept = entries
+        .lines()
+        .filter(|line| !line.ends_with(": Fast-forward"));
+    let kept: String = kept.map(|line| format!("{line}\n")).collect();
+    assert_ne!(kept, entries);
+    fs::write(&log, kept).unwrap();
+    let plan = run.incomplete();
+    assert_eq!(of(&plan, "heir")["maker_unknown"], json!([quit[1]]));
 }
 
 #[test]
@@ -1664,7 +1700,8 @@ fn work_built_on_an_agent_that_did_not_complete_says_so() {
     let alone = commit(&loner.tree, "d.txt", "on top of the partial work");
     let copier = run.agent("copier");
     on(&copier, &base);
-    git(&copier.tree, &["cherry-pick", "--no-ff", &worker.branch]);
+    // Without `-x`, a copy made in the same second is the same commit.
+    git(&copier.tree, &["cherry-pick", "-x", &worker.branch]);
     // Git has forgotten the folder of this one, so only its branch tells what it made.
     let gone = run.agent("gone");
     let from_gone = commit(&gone.tree, "e.txt", "who made this");

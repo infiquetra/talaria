@@ -220,7 +220,12 @@ fn may_be_forgotten(survey: &Survey, started_at_ms: i64) -> Option<String> {
         format!("after {}", ago(before))
     };
     Some(format!(
-        "this run goes back {}, and in this repository Git forgets commits on no branch {limit}, so some that its agents left may already be gone",
+        "{} back {}, and in this repository Git can forget commits on no branch {limit}, so some that its agents left may already be gone",
+        if oldest < started {
+            "the logs of this run go"
+        } else {
+            "this run goes"
+        },
         ago(oldest)
     ))
 }
