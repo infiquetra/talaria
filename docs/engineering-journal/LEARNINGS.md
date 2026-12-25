@@ -49,6 +49,16 @@ apart.
 **Generalizable rule.** When one exit code covers "unsupported" and "refused", probe for the feature first, check that
 the program works at all before you believe "missing", and stop on every other failure.
 
+## 2026-12-25 — One turn can answer several queue entries, and only the first is announced
+
+**Evidence.** Stock Hermes v1.1.1 ran a prompt and a finished background command as one turn. Talaria drew the
+second as "You", with text meant only for the model. v1.0.0 runs two turns.
+
+**Mechanism.** Only the first entry of a shared turn gets a `message.start`. The rest are drawn from their queue
+rows, and Talaria had dropped the field that says who wrote a row.
+
+**Generalizable rule.** Keep the author of a queued entry with the entry. Do not learn it from the turn's start.
+
 ## 2026-12-25 — A short time limit in a test measures the machine unless it names its opposite
 
 **Evidence.** Nearly every test with a clock limit of about a second or less ran 40 to 100 times beside 80
