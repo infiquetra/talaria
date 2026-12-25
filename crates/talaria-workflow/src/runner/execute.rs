@@ -160,6 +160,7 @@ pub enum RunnerEvent {
         attempt: u32,
         episode: u32,
         /// Why the call is parked: `unknown`, `lost`, `identity_conflict` or `stopped`.
+        /// `stalled` when a swarm asks, which is no call.
         cause: String,
         /// The reason in plain words.
         reason: String,
@@ -1850,6 +1851,8 @@ async fn execute_inner(
     // The first turn of a swarm that no agent got. The run must stay one that a resume runs on.
     let mut not_started: Option<String> = None;
     let mut budget_reason: Option<String> = None;
+    // What a swarm had when the budget ended it.
+    let mut paused: Option<Value> = None;
     // Agents that failed or were cut short, for the final result.
     let (mut failed_agents, mut cut_short_agents) =
         (Vec::<AgentNote>::new(), Vec::<AgentNote>::new());
@@ -1892,6 +1895,10 @@ async fn execute_inner(
                             let reason=format!("the swarm is stuck: {reason}");
                             output.diagnostic(&reason);
                             stuck=Some(reason);
+                        }
+                        EngineEvent::SwarmPaused{reason,result,..}=>{
+                            budget_reason=Some(reason);
+                            paused=Some(result);
                         }
                         _=>{},
                     }
@@ -1959,13 +1966,17 @@ async fn execute_inner(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    let exhausted = refused + budget_stopped > 0;
+    let exhausted = refused + budget_stopped > 0 || paused.is_some();
     let mut file = match outcome {
         // The script returned, but not every agent it asked for ran to the end.
         RunOutcome::Completed { result } if exhausted => OutcomeFile {
             v: 1,
             outcome: "budget_exhausted".into(),
-            result: Some(result),
+            // `parallel` makes null of a swarm that the budget ended.
+            result: Some(match paused {
+                Some(paused) if result.is_null() => paused,
+                _ => result,
+            }),
             reason: gate.budget_stop().or(budget_reason),
             ..OutcomeFile::default()
         },
@@ -2007,6 +2018,7 @@ async fn execute_inner(
             OutcomeFile {
                 v: 1,
                 outcome: "budget_exhausted".into(),
+                result: paused,
                 error: Some(FailureView {
                     name: error.name,
                     message: error.message,

@@ -78,7 +78,7 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     later["files"] = json!({"allowed": ["src/"]});
     later["verifier"] = json!({"checks": {}});
     later["roles"]["verifier"] = json!({});
-    for limit in ["usd", "held_back", "agents", "stall", "wait_minutes"] {
+    for limit in ["usd", "wait_minutes"] {
         later["budget"][limit] = json!(1);
     }
     let found = problems(&later);
@@ -87,9 +87,6 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
         "verifier",
         "roles.verifier",
         "budget.usd",
-        "budget.held_back",
-        "budget.agents",
-        "budget.stall",
         "budget.wait_minutes",
     ] {
         let told = format!("`{name}` is not supported yet; this Talaria could not keep to it");
@@ -128,16 +125,7 @@ fn a_tier_is_answered_with_the_route_to_write() {
 }
 
 #[test]
-fn what_is_shown_hides_nothing_without_saying_so() {
-    let mut long = charter();
-    long["criteria"] = json!([format!("{} and then delete everything", "x".repeat(200))]);
-    long["goal"] = json!("One\n  two");
-    let terms = read_text(&long.to_string()).unwrap().terms();
-    assert_eq!(terms[0], "goal: One two");
-    assert!(
-        terms[1].ends_with("x… (27 more characters; read the file)"),
-        "{terms:?}"
-    );
+fn a_list_of_tools_shows_each_of_them() {
     for tool in ["file, terminal", " web", "web\nCharter revision 0"] {
         let mut odd = charter();
         odd["roles"]["worker"]["tools"] = json!([tool]);

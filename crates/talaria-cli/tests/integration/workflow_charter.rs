@@ -130,27 +130,88 @@ fn a_person_sees_the_routes_and_limits_with_the_revision() {
     let checked = draft.check(&[]);
     assert!(checked.status.success(), "{}", transcript(&checked));
     let told = String::from_utf8(checked.stdout).unwrap();
-    for line in [
-        "ok: footer is acceptable",
-        "goal: Find out why the footer is drawn twice.",
-        "done when: The cause is named.",
-        "coordinator: scripted-model on scripted, effort high · tools file",
-        "worker: scripted-model on scripted, effort low · tools file, terminal",
-        "limits: 100000 tokens, 2 agents at the same time",
-    ] {
-        assert!(told.lines().any(|seen| seen == line), "{line}\n{told}");
-    }
+    assert!(told.starts_with("ok: footer is acceptable\n"), "{told}");
     let revision = draft.revision();
-    assert!(
-        told.ends_with(&format!("Charter revision {revision}\n")),
-        "{told}"
+    let shown = format!(
+        "
+Goal         Find out why the footer is drawn twice.
+Done means   1 The cause is named.
+Coordinator  scripted-model on scripted, effort high
+             tools file
+Workers      scripted-model on scripted, effort low
+             tools file, terminal
+At once      2 agents at the same time
+Tokens       100,000 tokens
+Turns        60 turns
+Kept back    the last 15,000 tokens for the final answer (15%)
+No progress  asks you after 4 rounds without progress
+Name         footer
+Description  the same as the goal
+
+Charter revision {revision}
+"
     );
+    assert!(told.ends_with(&shown), "{told}");
+}
+
+/// Who approves has seen everything, however long it is.
+#[test]
+fn nothing_of_a_charter_is_left_out() {
+    let mut long = charter();
+    long["goal"] = json!(format!("{}end\n\tof it", "word ".repeat(300)));
+    long["criteria"] = json!((1..=50).map(|n| format!("Number {n}.")).collect::<Vec<_>>());
+    let told = String::from_utf8(Draft::new(&long).check(&[]).stdout).unwrap();
+    let goal = format!(
+        "Goal         {}end\n                 of it\n",
+        "word ".repeat(300)
+    );
+    assert!(told.contains(&goal), "{told}");
+    assert!(told.contains("Done means    1 Number 1.\n              2 Number 2.\n"));
+    assert!(told.contains("\n             50 Number 50.\nCoordinator  "));
+}
+
+#[test]
+fn an_incomplete_charter_is_shown_with_what_is_missing() {
+    let mut half = charter();
+    half["criteria"] = json!([]);
+    half["budget"] = json!({"at_once": 2});
+    half["roles"]["worker"] = json!({"tools": ["file"]});
+    let draft = Draft::new(&half);
+    let checked = draft.check(&[]);
+    assert_eq!(checked.status.code(), Some(2), "{}", transcript(&checked));
+    let told = String::from_utf8(checked.stdout).unwrap();
+    let shown = "\
+Goal         Find out why the footer is drawn twice.
+Done means   not set
+Coordinator  scripted-model on scripted, effort high
+             tools file
+Workers      model not set, effort not set
+             tools file
+At once      2 agents at the same time
+Tokens       not set
+Turns        60 turns
+Kept back    the last 15% of the tokens for the final answer
+No progress  asks you after 4 rounds without progress
+Name         footer
+Description  the same as the goal
+
+error (input): `criteria` must be";
+    assert!(told.starts_with(shown), "{told}");
+    assert!(told.contains("\nnot acceptable: 3 errors in "), "{told}");
+    assert!(!told.contains("Charter revision"), "{told}");
+
+    // What is no charter has only its problems.
+    half["criteria"] = json!("one");
+    draft.write(&half);
+    let told = String::from_utf8(draft.check(&[]).stdout).unwrap();
+    assert!(told.starts_with("error (input): "), "{told}");
 }
 
 #[test]
 fn text_from_a_charter_cannot_draw_on_the_terminal() {
     let mut odd = charter();
-    odd["goal"] = json!("Look.\u{1b}[2J\u{202e}\nCharter revision 0000");
+    odd["goal"] = json!("Look.\u{1b}[2J\u{202e}\nCharter revision 0000\rTokens 1");
+    odd["criteria"] = json!(["Done.\nCharter revision 1111"]);
     let draft = Draft::new(&odd);
     let told = String::from_utf8(draft.check(&[]).stdout).unwrap();
     assert!(!told.contains(['\u{1b}', '\u{202e}']), "{told:?}");
@@ -207,5 +268,121 @@ fn an_approved_charter_runs_detached_after_the_file_and_the_tiers_are_gone() {
     assert_eq!(
         manifest["approval_policy"]["charter"],
         json!({"revision": revision, "tokens": 100_000})
+    );
+}
+
+/// Out of turns is no reason to keep back what was found.
+#[test]
+fn a_charter_that_runs_out_of_turns_shows_its_answer_so_far() {
+    let mut charter = charter();
+    charter["budget"]["turns"] = json!(2);
+    charter["budget"]["held_back"] = json!(0);
+    let draft = Draft::new(&charter);
+    let told = transcript(&draft.check(&[]));
+    let limits = "\nTokens       100,000 tokens\nTurns        2 turns\nKept back    nothing\n";
+    assert!(told.contains(limits), "{told}");
+    let revision = draft.revision();
+    let gateway = &draft.place.gateway;
+    gateway.end_turn("Coordinator turn 1", Err("the model stopped answering"));
+    let answer = plan(&[], false, "Not the layout.");
+    gateway.end_turn("Coordinator turn 2", Ok(answer.as_str()));
+    let ended = draft.run(&["--charter-revision", &revision]);
+    assert_eq!(ended.status.code(), Some(5), "{}", transcript(&ended));
+    let shown = String::from_utf8(ended.stdout).unwrap();
+    let told = "the swarm used all of its 2 turns before the work was done; the answer says how far it got.\nThe answer so far:\nNot the layout.\nResult:\n";
+    assert!(shown.contains(told), "{shown}");
+}
+
+/// The swarm goes in circles, so the run waits. The list says so, and the command that the run
+/// prints answers it.
+#[test]
+fn a_swarm_that_goes_in_circles_waits_for_the_answer_of_a_person() {
+    let piece = |id: &str| {
+        json!({"piece": id, "worker": "@w", "title": format!("Look {id}"), "why": "It may be it.",
+        "from": "goal", "needs": [], "brief": "Look.", "done_when": "It is seen."})
+    };
+    let mut charter = charter();
+    charter["budget"]["stall"] = json!(1);
+    let draft = Draft::new(&charter);
+    let told = transcript(&draft.check(&[]));
+    let asks = "No progress  asks you after 1 round without progress";
+    assert!(told.lines().any(|line| line == asks), "{told}");
+    let revision = draft.revision();
+    let gateway = &draft.place.gateway;
+    for (turn, answer) in [
+        ("Coordinator turn 1", plan(&[piece("a")], false, "")),
+        ("Coordinator turn 2", plan(&[piece("b")], false, "")),
+        (
+            "You are @w",
+            json!({"summary": "Nothing.", "not_done": []}).to_string(),
+        ),
+    ] {
+        gateway.end_turn(turn, Ok(answer.as_str()));
+    }
+    let waiting = draft.run(&["--detach", "--json", "--charter-revision", &revision]);
+    assert!(waiting.status.success(), "{}", transcript(&waiting));
+    let started: Value = serde_json::from_slice(&waiting.stdout).unwrap();
+    let folder = PathBuf::from(started["run_dir"].as_str().unwrap());
+    let list = || {
+        let listed = draft.place.workflow(&["list", "--json"]).output().unwrap();
+        serde_json::from_slice::<Value>(&listed.stdout).unwrap()[0].clone()
+    };
+    draft
+        .place
+        .wait_for("the question", || list()["status"] == "parked");
+    assert_eq!(list()["parked"], 1);
+    let log = fs::read_to_string(folder.join("runner.log")).unwrap_or_default();
+    let journal = fs::read_to_string(folder.join("journal.jsonl")).unwrap();
+    let asked = journal.lines().find(|line| line.contains("host_started"));
+    let asked: Value = serde_json::from_str(asked.unwrap()).unwrap();
+    let key = asked["key"].as_str().unwrap();
+    // Only an agent that was stopped can be answered with its next reply.
+    let run = folder.file_name().unwrap().to_str().unwrap();
+    let resolve = |how: &str| {
+        let mut command = draft.place.workflow(&["resolve", run, "--key", key]);
+        command.args(["--attempt", "0", "--episode", "0", "--resolution", how]);
+        command.output().unwrap()
+    };
+    assert!(!resolve("use-reply").status.success());
+    let answered = resolve("fail");
+    assert!(
+        answered.status.success(),
+        "{}\n{log}",
+        transcript(&answered)
+    );
+    draft.place.wait_for_outcome(&folder);
+    let outcome: Value =
+        serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(outcome["outcome"], "completed_with_failures", "{outcome}");
+    let reason = "the swarm is stuck: the swarm made no progress in 1 round: no question was closed and no criterion was met, and you ended it";
+    assert_eq!(outcome["reason"], reason);
+    // The piece that was held back never cost anything.
+    assert_eq!(gateway.requests("session.create").len(), 3);
+}
+
+/// Where nobody will answer, the swarm ends with what it has instead of waiting.
+#[test]
+fn on_unknown_fail_answers_a_swarm_too() {
+    let piece = json!({"piece": "a", "worker": "@w", "title": "Look", "why": "", "from": "goal",
+        "needs": [], "brief": "Look.", "done_when": "It is seen."});
+    let mut again = piece.clone();
+    again["piece"] = json!("b");
+    let mut charter = charter();
+    charter["budget"]["stall"] = json!(1);
+    let draft = Draft::new(&charter);
+    let revision = draft.revision();
+    let gateway = &draft.place.gateway;
+    gateway.end_turn("Coordinator turn 1", Ok(&plan(&[piece], false, "")));
+    gateway.end_turn("Coordinator turn 2", Ok(&plan(&[again], false, "")));
+    gateway.end_turn(
+        "You are @w",
+        Ok(r#"{"summary": "Nothing.", "not_done": []}"#),
+    );
+    let ended = draft.run(&["--on-unknown", "fail", "--charter-revision", &revision]);
+    assert_eq!(ended.status.code(), Some(5), "{}", transcript(&ended));
+    let shown = String::from_utf8(ended.stdout).unwrap();
+    assert!(
+        shown.contains("and the run was started with --on-unknown fail"),
+        "{shown}"
     );
 }

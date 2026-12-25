@@ -1688,6 +1688,11 @@ fn parked_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetVie
     }
     let answer = match (pass.confirmation.take(), input) {
         (Some(answer), FleetViewInput::Text('y')) => answer,
+        // It ends the swarm for good, and not only one agent of it.
+        (None, FleetViewInput::Text('f')) if call.swarm => {
+            pass.confirmation = Some(ParkedAnswer::Fail);
+            return Vec::new();
+        }
         (None, FleetViewInput::Text('f')) => ParkedAnswer::Fail,
         (None, FleetViewInput::Text('u')) if call.stopped => ParkedAnswer::UseReply,
         (None, FleetViewInput::Text('r')) => {

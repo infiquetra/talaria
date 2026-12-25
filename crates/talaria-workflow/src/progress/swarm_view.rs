@@ -722,7 +722,12 @@ impl SwarmView {
                 Some((agent, Focus::Piece(piece.id.clone())))
             });
             let cards = coordinator.chain(pieces);
-            let cards = cards.filter(|(agent, _)| agent.state.needs_you());
+            // Its turn has ended when it asks for the swarm.
+            let asks_itself = |card: &Focus| {
+                *card == Focus::Coordinator
+                    && board.coordinator(Some(progress)) == Standing::NeedsYou
+            };
+            let cards = cards.filter(|(agent, card)| agent.state.needs_you() || asks_itself(card));
             asks.extend(cards.map(|(agent, card)| Ask {
                 agent,
                 spot: Spot::Card(card),
@@ -794,7 +799,11 @@ impl SwarmView {
 fn about(post: &Post) -> Focus {
     match post {
         Post::Opened { .. } => Focus::Goal,
-        Post::Planned { .. } | Post::Closed { .. } | Post::Unknown => Focus::Coordinator,
+        Post::Planned { .. }
+        | Post::Asked(_)
+        | Post::Answered { .. }
+        | Post::Closed { .. }
+        | Post::Unknown => Focus::Coordinator,
         Post::Piece { piece, .. } | Post::Started { piece, .. } | Post::Result { piece, .. } => {
             Focus::Piece(piece.clone())
         }

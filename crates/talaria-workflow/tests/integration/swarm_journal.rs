@@ -275,6 +275,7 @@ impl Ends {
                         call_id,
                         completion_seq: Some(_),
                         outcome,
+                        ..
                     } if !matches!(outcome, OutcomeKind::Stopped { .. }) => {
                         self.ended.push(self.labels[call_id].clone());
                     }
@@ -334,6 +335,7 @@ pub(super) fn deliveries(harness: &Harness) -> Vec<(String, String)> {
                     call_id,
                     completion_seq: Some(_),
                     outcome,
+                    ..
                 } if !matches!(
                     outcome,
                     OutcomeKind::Stopped { .. } | OutcomeKind::NotStarted { .. }

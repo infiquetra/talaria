@@ -7,7 +7,11 @@ use crate::{
 };
 use crossterm::event::KeyCode::{Char, Down, End, Enter, Esc};
 use serde_json::json;
-use talaria_workflow::{engine::AgentOutcome, progress::swarm_view::Focus};
+use talaria_workflow::{
+    engine::AgentOutcome,
+    journal::{Record, RecordLine},
+    progress::swarm_view::Focus,
+};
 
 const SIZES: [(u16, u16); 3] = [(120, 40), (80, 24), (60, 20)];
 
@@ -255,6 +259,77 @@ fn a_run_without_its_answer_says_why_and_how_it_goes_on() {
     let said = page(&seat)[2..5].join(" ");
     assert!(said.contains("talaria workflow resume 01"), "{said}");
     assert!(!said.contains("--budget-tokens"), "{said}");
+}
+
+/// The final turn could not finish the work, but what it found is worth reading.
+#[test]
+fn the_goal_shows_how_far_a_swarm_got() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    charter.turns = Some(3);
+    let mut told = Teller::open("short", charter);
+    let pieces = json!([{"piece": "p1", "worker": "@heron", "title": "Look", "from": "goal",
+        "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}]);
+    let first = story::plans("Look.", json!([]), pieces);
+    told.end(1.0, "coordinator #1", 1_000, first);
+    told.end(2.0, "@heron p1", 1_000, story::found("Not here."));
+    let half = json!({"plan": "Out of turns.", "answer": "Not in the layout."});
+    told.end(3.0, "coordinator #2", 1_000, story::done(half));
+    let told = told.finish(3.0, "completed_with_failures");
+    for (width, height) in SIZES {
+        let mut seat = Seat::first(&told, "finished", width, height);
+        seat.go(Focus::Goal);
+        seat.press(Enter);
+        let rows = page(&seat);
+        assert_eq!(rows[..2], ["✗ unfinished", "Why it was not finished"]);
+        let at = row(&rows, "The answer so far");
+        assert_eq!(rows[at + 1], "Not in the layout.");
+    }
+}
+
+/// A swarm that goes in circles waits for the person, and the view says so everywhere.
+#[test]
+fn a_swarm_that_asks_is_named_like_an_agent_that_does() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    charter.stall = Some(1);
+    let mut told = Teller::open("circles", charter);
+    let hands_out = |id: &str| {
+        let piece = json!([{"piece": id, "worker": "@heron", "title": "Look", "from": "goal",
+            "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}]);
+        story::plans("Look.", json!([]), piece)
+    };
+    told.end(1.0, "coordinator #1", 1_000, hands_out("p1"));
+    told.end(2.0, "@heron p1", 1_000, story::found("Not here."));
+    told.end(3.0, "coordinator #2", 1_000, hands_out("p2"));
+    let told = told.stop();
+    for (width, height) in SIZES {
+        let mut seat = Seat::first(&told, "coordinator #2", width, height);
+        assert!(notice(&seat).contains("The coordinator needs you"));
+        seat.go(Focus::Coordinator);
+        seat.press(Enter);
+        seat.state.runs_flag = " --runs-dir /else".into();
+        let rows = page(&seat);
+        let at = row(&rows, "Needs you");
+        let said = rows[at + 1..].join(" ");
+        assert!(
+            said.contains("The swarm made no progress in 1 round"),
+            "{said}"
+        );
+        assert!(said.contains("Answer it in the fleet view"), "{said}");
+        assert!(said.contains("--runs-dir /else"), "{said}");
+    }
+    // The board has the question also when the swarm could not go on anyway and nobody was asked.
+    let mut told = told;
+    let asked = |line: &RecordLine| matches!(line.record, Record::HostStarted { .. });
+    let at = told.journal.iter().position(asked).unwrap();
+    told.journal.remove(at);
+    for line in &mut told.journal[at..] {
+        line.seq -= 1;
+    }
+    for moment in &mut told.moments {
+        moment.journal -= usize::from(moment.journal > at);
+    }
+    let seat = Seat::first(&told, "coordinator #2", 120, 40);
+    assert!(!seat.text().contains("needs you"), "{}", seat.text());
 }
 
 /// The footer has one row. An id that is cut there is no use to anybody.

@@ -7,12 +7,17 @@
 pub mod board;
 mod brief;
 pub mod charter;
+mod funds;
+mod progress;
 pub mod state;
 
 use serde::{Deserialize, Serialize};
 
-/// The most sessions one swarm may start. The last one is kept for the coordinator.
-pub const SESSIONS: u32 = 60;
+use crate::journal::AttentionCause;
+
+/// How many turns a swarm may take unless its charter says otherwise. The last one is kept for the
+/// coordinator.
+pub const TURNS: u32 = 60;
 
 /// Which turn of a swarm an agent call is. It is part of the call's identity, so two turns never
 /// share a call, however alike their briefs are.
@@ -36,6 +41,28 @@ pub enum SwarmOutcome {
     Done,
     /// The swarm ended without an answer. The reason says why.
     Stuck,
+}
+
+/// What a swarm asks the person. Everything else in it waits for the answer; what runs, runs on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    /// Names the question in the journal and for `talaria workflow resolve`.
+    pub key: String,
+    pub cause: AttentionCause,
+    /// Why, in plain words.
+    pub reason: String,
+    /// The pieces that start if the swarm goes on.
+    pub held: Vec<String>,
+}
+
+/// What the person decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// Go on.
+    Rerun,
+    /// End the swarm with what it has.
+    Fail,
 }
 
 /// The first `limit` characters of `text`, and whether that is less than all of it.

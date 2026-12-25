@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use talaria_workflow::{
     engine::{AgentOutcome, AgentRequest},
     swarm::{
-        SESSIONS, SwarmOutcome, SwarmTurn,
+        SwarmOutcome, SwarmTurn, TURNS,
         charter::Charter,
         state::{Action, Swarm},
     },
@@ -16,7 +16,7 @@ fn charter(at_once: u32) -> Charter {
     Charter::parse(&json!({
         "charter": {"goal": "Find it.", "criteria": ["It is named."]},
         "roles": {"coordinator": role, "worker": role},
-        "budget": {"at_once": at_once},
+        "budget": {"at_once": at_once, "stall": 50},
     }))
     .unwrap()
 }
@@ -111,7 +111,7 @@ pub(crate) fn play(
             !running.is_empty(),
             "nothing runs and the swarm is still open"
         );
-        assert!(round <= SESSIONS as usize, "more turns than sessions");
+        assert!(round <= TURNS as usize, "more turns than sessions");
         let (pick, says) = script.get(round).cloned().unwrap_or((0, Says::Nothing));
         let session = *running.keys().nth(pick as usize % running.len()).unwrap();
         let turn = running.remove(&session).unwrap();
@@ -142,7 +142,7 @@ proptest! {
             Action::Start(request) => Some(request.call_id.clone()),
             _ => None,
         }).collect();
-        prop_assert!(calls.len() <= SESSIONS as usize);
+        prop_assert!(calls.len() <= TURNS as usize);
         prop_assert_eq!(calls.iter().collect::<BTreeSet<_>>().len(), calls.len(), "two turns share a call");
     }
 }
@@ -412,10 +412,10 @@ fn the_last_session_waits_until_nothing_runs() {
         // The coordinator ends first whenever it works, which leaves the most work running.
         let at = live.iter().position(|(_, coordinator)| *coordinator);
         let (session, coordinator) = live.remove(at.unwrap_or(0));
-        let outcome = if session == SESSIONS {
+        let outcome = if session == TURNS {
             AgentOutcome::Completed(json!({"done": true, "answer": "It is named."}))
         } else if coordinator {
-            let room = (4 - live.len()).min((SESSIONS - 1 - session) as usize);
+            let room = (4 - live.len()).min((TURNS - 1 - session) as usize);
             let pieces: Vec<Value> = (0..room)
                 .map(|_| {
                     written += 1;
@@ -429,7 +429,7 @@ fn the_last_session_waits_until_nothing_runs() {
         let actions = swarm.update(session, &outcome);
         for request in starts(&actions) {
             let turn = request.swarm.as_ref().unwrap();
-            if turn.session == SESSIONS {
+            if turn.session == TURNS {
                 assert!(
                     live.is_empty(),
                     "{live:?} still run and nobody will read them"
@@ -443,7 +443,7 @@ fn the_last_session_waits_until_nothing_runs() {
             break;
         }
     }
-    assert!(last_brief.contains("Sessions left, yours included: 1."));
+    assert!(last_brief.contains("Turns left, yours included: 1 of 60."));
     let news = last_brief.split("## New results").nth(1).unwrap();
     assert!(news.contains("Found in session 59."), "{news}");
 }

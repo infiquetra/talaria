@@ -1462,7 +1462,8 @@ fn between(shown: &str) -> String {
 fn a_swarm_without_budget_says_how_to_go_on_and_where_its_board_is() {
     let temp = tempfile::tempdir().unwrap();
     let runs = temp.path().join("runs");
-    let shown = |number: u32, reason: &str, board: bool| {
+    let mut result = Value::Null;
+    let shown = |number: u32, reason: &str, board: bool, result: &Value| {
         let id = folders::id(number);
         let used = json!({"total_tokens": 61, "session_cost": {"cost_status": "actual", "estimated_cost_usd": 0.5, "actual_cost_usd": 0.5}});
         let records = [
@@ -1473,7 +1474,7 @@ fn a_swarm_without_budget_says_how_to_go_on_and_where_its_board_is() {
             folders::finished("budget_exhausted"),
         ];
         let dir = folders::folder(&runs, &id, i64::from(number), &records);
-        let ended = json!({"v": 1, "outcome": "budget_exhausted", "reason": reason, "finished_at_ms": 1,
+        let ended = json!({"v": 1, "outcome": "budget_exhausted", "reason": reason, "result": result, "finished_at_ms": 1,
             "summary": {"completed": 1, "refused": 0, "stopped": 2}});
         fs::write(dir.join("outcome.json"), ended.to_string()).unwrap();
         if board {
@@ -1484,7 +1485,7 @@ fn a_swarm_without_budget_says_how_to_go_on_and_where_its_board_is() {
         assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
         text(&out.stdout)
     };
-    let swarm = shown(1, "token budget exhausted (spent 61 of 60)", true);
+    let swarm = shown(1, "token budget exhausted (spent 61 of 60)", true, &result);
     let mut lines = swarm.lines().skip(1);
     assert_eq!(
         lines.next(),
@@ -1498,14 +1499,22 @@ fn a_swarm_without_budget_says_how_to_go_on_and_where_its_board_is() {
     assert_eq!(lines.next(), Some(where_it_is.as_str()));
     assert_eq!(lines.next(), None);
 
-    let money = shown(2, "money budget exhausted (spent 0.5 of 0.4)", false);
+    let money = shown(2, "money budget exhausted (spent 0.5 of 0.4)", false, &result);
     assert!(money.contains(" --budget-usd N, with N above 0.5."), "{money}");
     assert!(!money.contains("board.jsonl"), "{money}");
 
     // A folder that does not say which budget it was gets both.
-    let unknown = shown(3, "budget exhausted", false);
+    let unknown = shown(3, "budget exhausted", false, &result);
     let both = " --budget-tokens N, with N above 61, or --budget-usd N, with N above 0.5, for the budget that was used up.";
     assert!(unknown.contains(both), "{unknown}");
+
+    // What the coordinator made of it in its final turn comes first, as a text.
+    result = json!({"status": "paused", "answer": "Not the layout.\nPerhaps the resize.", "questions": [
+        {"id": "q1", "text": "Who draws it?", "open": true}, {"id": "q2", "text": "Since when?", "open": false}],
+        "pieces": [{"title": "Read the layout", "outcome": "completed"}, {"title": "Read the resize", "outcome": null}]});
+    let answered = shown(4, "token budget exhausted (spent 50 of 60; the rest is kept for the final answer)", true, &result);
+    let told = "The answer so far:\nNot the layout.\nPerhaps the resize.\nQuestions still open:\n- Who draws it?\nPieces without a result:\n- Read the resize\nTo go on: ";
+    assert!(answered.contains(told), "{answered}");
 }
 
 /// The estimate was once the word "unknown" on a line of its own.

@@ -9,6 +9,7 @@ use talaria_core::context::compact::CompactResult;
 use talaria_core::context::text::ReadError;
 use talaria_core::context::tracker::{CompactingLine, ContextNotice};
 use talaria_core::context::usage::{Allowance, CostLine, Plan, UsageReport, UsageSource};
+use talaria_core::text::grouped;
 
 use crate::chrome::InlineCard;
 use crate::history::{sanitize, word_wrapped, wrap_lines};
@@ -64,19 +65,6 @@ impl ContextStyle {
 fn command_card<'a>(title: &'a str, width: u16, s: &ContextStyle) -> Option<InlineCard<'a>> {
     (s.themed && width >= GRID_WIDTH + 4 && s.frame.is_some())
         .then(|| InlineCard::new(title, width, s.frame, s.border, s.header))
-}
-
-/// A number with a comma every three digits.
-fn grouped(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(character);
-    }
-    out
 }
 
 /// A share of a percent with one decimal.
@@ -711,7 +699,7 @@ fn cost_text(cost: &CostLine) -> String {
             let decimals = if *usd == 0.0 || *usd >= 0.01 { 2 } else { 4 };
             let text = format!("{usd:.decimals$}");
             let (whole, fraction) = text.split_once('.').unwrap_or((text.as_str(), ""));
-            let mut amount = format!("${}", grouped_text(whole));
+            let mut amount = format!("${}", grouped(whole));
             if !fraction.is_empty() {
                 amount.push('.');
                 amount.push_str(fraction);
@@ -724,18 +712,6 @@ fn cost_text(cost: &CostLine) -> String {
         CostLine::Included => "included in your plan".to_owned(),
         CostLine::NotReported => "not reported by Hermes for this session".to_owned(),
     }
-}
-
-/// A number with a comma every three digits, from text.
-fn grouped_text(digits: &str) -> String {
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(character);
-    }
-    out
 }
 
 /// The `/compact` block for a result.
