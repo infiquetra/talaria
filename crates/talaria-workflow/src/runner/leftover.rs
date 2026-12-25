@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    io::Read,
+    io::{ErrorKind, Read},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -122,6 +122,7 @@ pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
 /// What the run left in agent folders, in path order, and notes about saves (one that could
 /// not be made, or paths git could not add). A worktree Talaria made for one of the run's
 /// agents is listed when it holds uncommitted changes, or when git cannot tell whether it does.
+/// One that is gone is only noted.
 /// They are also saved to a branch, however the agent ended (see `save_agent_worktree`); a branch
 /// that holds exactly them already is named again. Only folders under the run's own `worktrees`
 /// folder, named by the journal's records, are inspected with git: an agent can write repository
@@ -137,15 +138,12 @@ pub(crate) fn leftover_folders(
     let mut problems = Vec::new();
     let calls = calls(records);
     let root = run_dir.join("worktrees").canonicalize().ok();
-    // A folder inside the run's worktrees folder is an agent worktree whatever the launch
-    // says; any other folder is one agents ran in without isolation unless the launch asked
-    // for isolation.
+    // A folder in the run's worktrees folder is an agent worktree whatever the launch says, also
+    // when it is gone or a link by now; any other folder is one agents ran in without isolation
+    // unless the launch asked for isolation.
     let inside = |path: &str| {
-        root.as_ref().is_some_and(|root| {
-            Path::new(path)
-                .canonicalize()
-                .is_ok_and(|real| real != *root && real.starts_with(root))
-        })
+        let above = Path::new(path).parent();
+        root.is_some() && above.and_then(|above| above.canonicalize().ok()) == root
     };
     // An agent that ran again under another key is described by its last start.
     let mut last: BTreeMap<&str, &Call<'_>> = BTreeMap::new();
@@ -158,10 +156,24 @@ pub(crate) fn leftover_folders(
     }
     let run = GitWorktrees::of_run(run_dir);
     for (path, call) in last {
+        let place = Path::new(path);
+        if place
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            // Talaria deletes the record when it removes a folder and its branch for a person.
+            if place.with_extension("json").exists() {
+                problems.push(format!(
+                    "runner: the working folder of agent {} is gone, and nothing was saved from it now: {path}",
+                    call.label
+                ));
+            }
+            continue;
+        }
         let folder = run
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|run| run.agent_folder(Path::new(path)));
+            .and_then(|run| run.agent_folder(place));
         let changed_files = folder
             .as_ref()
             .ok()
@@ -771,6 +783,38 @@ mod tests {
             assert_eq!(found.len(), 1, "case {number}");
             assert_eq!(found[0].saved_branch, None, "case {number}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_in_its_place_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let (run, tree) = isolated(temp.path());
+        let records = [
+            call(&tree, 'e', "builder", Some(Isolation::Worktree)),
+            finished('e', completed()),
+        ];
+        let moved = temp.path().join("moved");
+        std::fs::rename(&tree, &moved).unwrap();
+        let place = tree.to_string_lossy();
+        let named = |problems: &[String]| {
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            for part in ["agent builder", &*place] {
+                assert!(problems[0].contains(part), "{problems:?}");
+            }
+        };
+        let (found, problems) = leftover_folders(&records, &run, "run1");
+        named(&problems);
+        // There is no folder to look into.
+        assert!(found.is_empty(), "{found:?}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&moved, &tree).unwrap();
+            named(&leftover_folders(&records, &run, "run1").1);
+            std::fs::remove_file(&tree).unwrap();
+        }
+        // Talaria deletes its record with a worktree that a person removes.
+        std::fs::remove_file(tree.with_extension("json")).unwrap();
+        assert!(leftover_folders(&records, &run, "run1").1.is_empty());
     }
 
     #[test]
