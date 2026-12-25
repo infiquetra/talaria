@@ -10,7 +10,10 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::swarm::{SwarmOutcome, SwarmTurn, charter::Charter};
+use crate::{
+    schedule::BudgetKind,
+    swarm::{SwarmOutcome, SwarmTurn, charter::Charter},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedScript {
@@ -307,22 +310,29 @@ impl BudgetReadings {
         (place < self.reads).then_some(*read)
     }
 }
+/// How the reasons of [`exhausted`] start.
+const NO_TOKENS: &str = "token budget exhausted";
+const NO_MONEY: &str = "money budget exhausted";
+
 /// Why a budget refuses new work, naming what was spent; `None` while work may continue.
 pub fn exhausted(b: &BudgetSnapshot) -> Option<String> {
     if let Some(total) = b.tokens_total.filter(|total| b.tokens_spent >= *total) {
-        return Some(format!(
-            "token budget exhausted (spent {} of {total})",
-            b.tokens_spent
-        ));
+        return Some(format!("{NO_TOKENS} (spent {} of {total})", b.tokens_spent));
     }
     b.money_total
         .filter(|total| b.money_spent >= *total)
-        .map(|total| {
-            format!(
-                "money budget exhausted (spent {} of {total})",
-                b.money_spent
-            )
-        })
+        .map(|total| format!("{NO_MONEY} (spent {} of {total})", b.money_spent))
+}
+/// The budgets that may have to be larger for a run to go on that stopped for `reason`: the one
+/// that a reason of [`exhausted`] names, and both when it names neither.
+pub fn budgets_to_raise(reason: &str) -> &'static [BudgetKind] {
+    if reason.starts_with(NO_TOKENS) {
+        &[BudgetKind::Tokens]
+    } else if reason.starts_with(NO_MONEY) {
+        &[BudgetKind::Money]
+    } else {
+        &[BudgetKind::Tokens, BudgetKind::Money]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -513,7 +523,28 @@ pub(crate) type Backend = Arc<dyn AgentBackend>;
 
 #[cfg(test)]
 mod tests {
-    use super::CutShort;
+    use super::{BudgetKind, BudgetSnapshot, CutShort, budgets_to_raise, exhausted};
+
+    #[test]
+    fn a_reason_tells_which_budget_was_used_up() {
+        let spent = BudgetSnapshot {
+            tokens_total: Some(60),
+            tokens_spent: 61,
+            money_total: Some(0.4),
+            money_spent: 0.5,
+        };
+        let tokens = exhausted(&spent).unwrap();
+        assert_eq!(budgets_to_raise(&tokens), [BudgetKind::Tokens]);
+        let money = exhausted(&BudgetSnapshot {
+            tokens_total: None,
+            ..spent
+        });
+        assert_eq!(budgets_to_raise(&money.unwrap()), [BudgetKind::Money]);
+        for unknown in ["", "budget exhausted", "money"] {
+            let both = [BudgetKind::Tokens, BudgetKind::Money];
+            assert_eq!(budgets_to_raise(unknown), both, "{unknown}");
+        }
+    }
 
     #[test]
     fn the_step_cap_exit_reason_gives_the_counts() {

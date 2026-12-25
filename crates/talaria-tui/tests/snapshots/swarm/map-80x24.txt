@@ -1,0 +1,24 @@
+┌ Swarm run · shutdown-hang ───────────────────────────────────────────────────┐
+│◐ Round 4 · 11m48s  3/5 done · 2 working                           380.0k/2.0M│
+│ Swarm [Map] Agents                                      Round ◂ 0 1 2 3 [4] ▸│
+│The pool is ruled out. The trace decides what comes next.                     │
+│┌ Branch map ───────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││   Round 1                 Round 3             │ │ Trace what the queue is  ││
+││ ┌─ Catch the hang… ┐    ┏━ > Trace what t… ┓  │ │ waiting for              ││
+││ ┤ ✓ done           ├─┬──┨ ◐ working        ┃  │ │ ◐ working · round 3      ││
+││ └─ @heron · medium ┘ │  ┗━ @heron · medium ┛  │ │ piece wait               ││
+││                      │                        │ │                          ││
+││                      │  ┌─ Time each step… ┐  │ │ Agent     @heron         ││
+││                      └──┤ ◐ working        │  │ │ Model     minimax-m3.1-f ││
+││                         └─ @curlew ────────┘  │ │           lash           ││
+││                                               │ │ Provider  ollama-cloud   ││
+││ ┌─ Check the conn… ┐                          │ │ Effort    medium         ││
+││ ┤ ✓ done           │                          │ │ Spend     not reported   ││
+││ └─ @plover ────────┘                          │ │                          ││
+││                                               │ │ … Enter shows all        ││
+││↓ more branches  ·  ← earlier                  │ │                          ││
+│└───────────────────────────────────────────────┘ └──────────────────────────┘│
+│                                                                              │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│p Pause · X Stop · i Hide inspector · Tab Agents · Esc Close                  │
+└──────────────────────────────────────────────────────────────────────────────┘

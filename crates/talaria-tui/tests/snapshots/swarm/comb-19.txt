@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ crowd                           │ Pieces  6/19 done                       │ Tokens  7.0k of 2.0M                     │
+│ ◐ Round 1                       │ ━━━━━━━━────────────────────            │ ──────────────────────────────────────   │
+│ Elapsed 21m00s                  │ 1 needs you · 12 working                │ $0.00 of $5.00 · 6 unpriced              │
+│[Swarm] Map  Agents                                                                                Round ◂ Start [1] ▸│
+│Coordinator  Everyone takes one part.                                                                                 │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                                                                            │ │ Check part 1 of the parser          ││
+││                                                                            │ │ ✓ done · round 1                    ││
+││                                                                            │ │ piece p0                            ││
+││                                  ▁▁▁▁▁▁▁▁                                  │ │                                     ││
+││                                 ╱@heron-2╲                                 │ │ Agent     @heron                    ││
+││                        ▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁                        │ │ Model     minimax-m3.1-flash        ││
+││                       ╱ @ibis  ╲◐ working ╱@jackdaw╲                       │ │ Provider  ollama-cloud              ││
+││              ▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁              │ │ Effort    medium                    ││
+││             ╱@dipper ╲◐ working ╱@dunlin ╲◐ working ╱ @egret ╲             │ │ Spend     1.0k tokens               ││
+││    ▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲            │ │           cost unknown              ││
+││   ╱@kestre…╲◐ working ╱> @heron╲  ✓ done  ╱@plover ╲◐ working ╱            │ │                                     ││
+││  ╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱             │ │ Result                              ││
+││  ╲◐ working ╱@bittern╲  ✓ done  ╱  Goal  ╲  ✓ done  ╱ @crane ╲             │ │ Part 1 is as the specification      ││
+││   ╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check eve…╲▁▁▁▁▁▁▁▁╱Check par…╲            │ │ says.                               ││
+││            ╲◐ working ╱@kestrel╲   6/19   ╱@curlew ╲needs you ╱            │ │                                     ││
+││             ╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱             │ │ Why it was added                    ││
+││             ╱ @finch ╲  ✓ done  ╱@avocet ╲  ✓ done  ╱@godwit ╲             │ │ It was not checked.                 ││
+││            ╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲            │ │                                     ││
+││            ╲◐ working ╱ @knot  ╲  ✓ done  ╱@lapwing╲◐ working ╱            │ │                                     ││
+││             ╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱             │ │                                     ││
+││                      ╲◐ working ╱@plover…╲◐ working ╱                      │ │                                     ││
+││                       ╲▁▁▁▁▁▁▁▁╱Check par…╲▁▁▁▁▁▁▁▁╱                       │ │                                     ││
+││                                ╲◐ working ╱                                │ │                                     ││
+││                                 ╲▁▁▁▁▁▁▁▁╱                                 │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││@avocet  Part 6 is as the specification says.                               │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│● @crane needs you on “Check part 8 of the parser” · a goes there                                                     │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -19,6 +19,7 @@ use talaria_workflow::{
         ControlOutcome, ControlRequest, RunControl, blobs,
         live::{self, GatewayFailure, ProgressEffect, ProgressInput, ProgressState},
     },
+    swarm::board,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -686,6 +687,14 @@ pub struct PollBatch {
     pub verdict: Option<talaria_workflow::runner::evidence::Verdict>,
     /// Whether a runner held the run lock; `None` when the lock could not be read.
     pub runner_alive: Option<bool>,
+    pub board: BoardRead,
+}
+/// The next lines of a swarm's board and where the ones after them begin, or why it cannot be
+/// read. A run without a swarm has none.
+pub type BoardRead = Result<(Vec<board::Line>, u64), String>;
+
+fn read_board(run: &Path, offset: u64) -> BoardRead {
+    board::read_from(&run.join(board::FILE), offset).map_err(|error| error.to_string())
 }
 pub(crate) fn open_run(path: PathBuf, read_local_cache: bool) -> Result<OpenedRun, String> {
     let dir = match RunDir::open(&path) {
@@ -707,7 +716,9 @@ pub(crate) fn open_run(path: PathBuf, read_local_cache: bool) -> Result<OpenedRu
             });
         }
     };
-    let (state, offset) =
+    // Before the journal, so that every turn the board names is in it.
+    let board = read_board(&path, 0);
+    let (mut state, offset) =
         match talaria_workflow::progress::Tail::open_with_local_cache(&dir, read_local_cache) {
             Ok((progress, tail)) => (ProgressState::new(progress), tail.offset),
             Err(error) => {
@@ -718,6 +729,9 @@ pub(crate) fn open_run(path: PathBuf, read_local_cache: bool) -> Result<OpenedRu
                 (state, 0)
             }
         };
+    if !matches!(&board, Ok((lines, _)) if lines.is_empty()) {
+        live::update(&mut state, ProgressInput::Board(board));
+    }
     Ok(OpenedRun {
         profile: dir.manifest().profile.clone(),
         path,
@@ -728,11 +742,14 @@ pub(crate) fn open_run(path: PathBuf, read_local_cache: bool) -> Result<OpenedRu
 pub(crate) fn poll_run(
     path: &std::path::Path,
     offset: u64,
+    board_offset: u64,
     last_seq: u64,
 ) -> Result<PollBatch, String> {
     let dir = RunDir::open(path).map_err(|e| e.to_string())?;
     // Probe before reading: a runner that writes its last record and exits is then read whole.
     let runner_alive = talaria_workflow::runner::runs::runner_alive(path).ok();
+    // Before the journal, so that every turn the board names is in it.
+    let board = read_board(path, board_offset);
     let (lines, offset) = JournalReader::read_from(&path.join("journal.jsonl"), offset)
         .map_err(|e| talaria_workflow::progress::tail::absolute_error(e, last_seq).to_string())?;
     talaria_workflow::progress::tail::check_sequence(&lines, last_seq)
@@ -751,6 +768,7 @@ pub(crate) fn poll_run(
         offset,
         controls: RunControl::pending(&dir),
         runner_alive,
+        board,
     })
 }
 pub(crate) fn spawn_effects(
@@ -954,9 +972,14 @@ fn workflow_inbound(item: hermes_client::Inbound) -> Vec<ProgressInput> {
 mod progress_mock_gateway;
 
 #[cfg(test)]
+#[path = "../../talaria-workflow/tests/support/swarm_story.rs"]
+mod swarm_story;
+
+#[cfg(test)]
 mod connection_tests {
     use super::*;
     use progress_mock_gateway::StandaloneGateway;
+    use talaria_workflow::progress::swarm_view::Tab;
 
     #[test]
     fn evidence_puts_summary_first_and_keeps_report_lines_readable() {
@@ -1003,6 +1026,107 @@ mod connection_tests {
             "on_unknown":"wait","talaria_version":env!("CARGO_PKG_VERSION"),"hermes":{},"roster":{},"approval_policy":{}
         })).unwrap()).unwrap();
         RunDir::open(&folder).unwrap()
+    }
+
+    /// Write the first `board` and `journal` lines of a story, as its runner had by then.
+    fn write(dir: &RunDir, told: &swarm_story::Story, (board, journal): (usize, usize)) -> Vec<u8> {
+        fn text(lines: &[impl serde::Serialize]) -> Vec<u8> {
+            let lines = lines.iter().map(|line| serde_json::to_vec(line).unwrap());
+            lines
+                .flat_map(|line| [line, b"\n".to_vec()].concat())
+                .collect()
+        }
+        let board = text(&told.board[..board]);
+        std::fs::write(dir.path().join("board.jsonl"), &board).unwrap();
+        let journal = text(&told.journal[..journal]);
+        std::fs::write(dir.path().join("journal.jsonl"), journal).unwrap();
+        board
+    }
+
+    #[test]
+    fn a_run_with_a_swarm_opens_on_the_swarm() {
+        let runs = tempfile::tempdir().unwrap();
+        let dir = run(runs.path());
+        let told = swarm_story::shutdown();
+        for (what, pieces) in [("coordinator #1", 3), ("finished", 11)] {
+            let moment = told.moment(what);
+            write(&dir, &told, (moment.board, moment.journal));
+            let state = open_run(dir.path().to_path_buf(), false).unwrap().state;
+            assert_eq!(state.swarm.board().unwrap().pieces.len(), pieces);
+            assert_eq!(state.swarm.tab(), Some(Tab::Swarm));
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_goes_on_is_followed_from_where_its_board_was_read_to() {
+        let runs = tempfile::tempdir().unwrap();
+        let dir = run(runs.path());
+        let path = dir.path().to_path_buf();
+        let told = swarm_story::shutdown();
+        let at = |what| {
+            let moment = told.moment(what);
+            (moment.board, moment.journal)
+        };
+        let open = || open_run(path.clone(), false).unwrap();
+        let poll = |state: &mut ProgressState, offset: &mut u64| {
+            let batch =
+                poll_run(&path, *offset, state.swarm.offset, state.progress.last_seq).unwrap();
+            *offset = batch.offset;
+            live::update(state, ProgressInput::Journal(batch.lines));
+            live::update(state, ProgressInput::Board(batch.board));
+        };
+        write(&dir, &told, at("coordinator #1"));
+        let OpenedRun {
+            mut state,
+            mut offset,
+            ..
+        } = open();
+        assert_eq!(state.swarm.board().unwrap().pieces.len(), 3);
+        poll(&mut state, &mut offset);
+        let quiet = state.revision;
+        poll(&mut state, &mut offset);
+        assert_eq!(state.revision, quiet, "nothing new was read");
+
+        // The runner is in the middle of a line.
+        let board = write(&dir, &told, at("coordinator #3"));
+        std::fs::write(path.join("board.jsonl"), &board[..board.len() - 9]).unwrap();
+        poll(&mut state, &mut offset);
+        std::fs::write(path.join("board.jsonl"), &board).unwrap();
+        poll(&mut state, &mut offset);
+        assert_eq!(state.swarm.offset, board.len() as u64);
+        assert_eq!(state.swarm.board(), open().state.swarm.board());
+
+        // A resume writes the same board again from its start.
+        std::fs::write(path.join("board.jsonl"), &board[..40]).unwrap();
+        poll(&mut state, &mut offset);
+        write(&dir, &told, at("finished"));
+        poll(&mut state, &mut offset);
+        assert_eq!(state.swarm.problem, None);
+        assert_eq!(state.swarm.board(), open().state.swarm.board());
+        assert!(state.swarm.board().unwrap().ended.is_some());
+    }
+
+    #[test]
+    fn a_board_that_cannot_be_read_does_not_hide_the_run() {
+        let runs = tempfile::tempdir().unwrap();
+        let dir = run(runs.path());
+        let path = dir.path().to_path_buf();
+        let told = swarm_story::shutdown();
+        let moment = told.moment("coordinator #1");
+        write(&dir, &told, (moment.board, moment.journal));
+        std::fs::write(path.join("board.jsonl"), "not a line\n").unwrap();
+        let opened = open_run(path.clone(), false).unwrap().state;
+        assert!(!opened.progress.agents.is_empty() && opened.error.is_none());
+        let problem = opened.swarm.problem.unwrap();
+        assert!(problem.contains("board.jsonl"), "{problem}");
+        let batch = poll_run(&path, 0, 0, 0).unwrap();
+        assert!(!batch.lines.is_empty() && batch.board.is_err());
+        // Without a swarm there is no board, and nothing is said about one.
+        std::fs::remove_file(path.join("board.jsonl")).unwrap();
+        let opened = open_run(path.clone(), false).unwrap().state;
+        assert!(opened.swarm.board().is_none() && opened.swarm.problem.is_none());
+        assert_eq!(opened.revision, 0);
+        assert_eq!(poll_run(&path, 0, 0, 0).unwrap().board, Ok((vec![], 0)));
     }
 
     #[test]
@@ -1118,7 +1242,7 @@ mod connection_tests {
         let runs = tempfile::tempdir().unwrap();
         let dir = run(runs.path());
         std::fs::write(dir.path().join("journal.jsonl"), b"").unwrap();
-        let free = poll_run(dir.path(), 0, 0).unwrap();
+        let free = poll_run(dir.path(), 0, 0, 0).unwrap();
         assert_eq!(free.runner_alive, Some(false));
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -1127,7 +1251,7 @@ mod connection_tests {
             .open(dir.path().join("run.lock"))
             .unwrap();
         lock.lock().unwrap();
-        let held = poll_run(dir.path(), 0, 0).unwrap();
+        let held = poll_run(dir.path(), 0, 0, 0).unwrap();
         assert_eq!(held.runner_alive, Some(true));
     }
 

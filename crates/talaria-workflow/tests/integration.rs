@@ -21,6 +21,8 @@ mod staffing_support;
 #[cfg(feature = "fake-gateway")]
 #[path = "support/mod.rs"]
 mod support;
+#[path = "support/swarm_story.rs"]
+mod swarm_story;
 
 #[path = "integration/accounting.rs"]
 mod accounting;
@@ -148,6 +150,10 @@ mod progress_control;
 mod progress_live;
 #[path = "integration/progress_races.rs"]
 mod progress_races;
+#[path = "integration/progress_swarm.rs"]
+mod progress_swarm;
+#[path = "integration/progress_swarm_view.rs"]
+mod progress_swarm_view;
 #[path = "integration/progress_tree.rs"]
 mod progress_tree;
 #[path = "integration/replay.rs"]

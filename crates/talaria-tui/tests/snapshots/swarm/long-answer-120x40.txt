@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ approvals-twice                 │ Pieces  3/3 done                        │ Tokens  344.8k of 2.0M                   │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━────────────────────────────────   │
+│ Took 4m40s                      │ nothing left to do                      │ $0.54 of $5.00 · 3 unpriced              │
+│[Swarm] Map  Agents                                                                        Round ◂ Start 1 2 3 [End] ▸│
+│Coordinator  All three pieces are in and agree; I verified the cited lines myself. No rival path survives, so I synth…│
+│┌─ Goal ─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐│
+││ ✓ answered                                                                                                         ││
+││ Answer                                                  │ Goal                                                     ││
+││ Cause: a stale 'deferred' entry outlives the            │ This folder is the source of Talaria, a Rust terminal    ││
+││ intermediate request it was scheduled relative to,      │ client. Its fleet view lists all sessions of a gateway.  ││
+││ then timers() fires it without re-checking the gap.     │ For a session that waits for approvals it asks the       ││
+││ All state is single-task sequential (&mut FleetTask in  │ gateway which approvals wait, and two such requests for  ││
+││ one serve loop, service.rs:941-980), so this is         │ one session should be at least 2 seconds apart. Now and  ││
+││ loop-iteration ordering in tokio::select!, not a        │ then two of them go out about 1 millisecond apart. Find  ││
+││ thread race.                                            │ out how that can happen. Nothing may be changed; this    ││
+││                                                         │ is only about finding the cause.                         ││
+││ CRITERION 1 - exact event order (session S,             │                                                          ││
+││ approvals_gap=2s, config.rs:63):                        │ Done means                                               ││
+││ Step 1. Request #1 starts at T0: pump() calls           │ · The exact order of events that leads to two requests   ││
+││ schedule.next(), which stamps started=T0 and inserts    │   right after each other is described step by step.      ││
+││ flying (schedule.rs:138-139).                           │ · The function and the lines that cause it are named     ││
+││ Step 2. A duplicate FetchApprovals for S arrives        │   with file and line number, and quoted.                 ││
+││ before T0+2s. fetch_approvals defers it: deferred[S] =  │ · The smallest change that would prevent it is           ││
+││ T0+2s (service.rs:1204-1208).                           │   described in words, with the reason why no request     ││
+││ Step 3. The race at the due instant. serve()'s select!  │   that is needed gets lost.                              ││
+││ (service.rs:948-977) is unbiased: if the                │                                                          ││
+││ FetchApprovals branch wins that iteration, timers()     │ Questions                                                ││
+││ has not run yet, so deferred[S] is still present.       │ ✓ q1  What is the exact event order, with file:line      ││
+││ Step 4. fetch_approvals takes the direct branch and     │       evidence, by which two approval.pending requests   ││
+││ triggers request #2 (service.rs:1210). This branch      │       for the same session go out ~1ms apart despite     ││
+││ never removes deferred[S].                              │       approvals_gap=2s?                                  ││
+││ Step 5. timers() finds deferred[S] due and triggers     │ ✓ q2  Does the duplicate materialize via Schedule        ││
+││ again, with NO re-check of schedule.started()           │       flying/again/finish (schedule.rs:87,144) or via a  ││
+││ (service.rs:1696-1697).                                 │       deferred trigger after the intermediate flight     ││
+│└──────────────────────────────────────────────────────────────────────────────────────────────────────── 1–27 of 40 ┘│
+│                                                                                                                      │
+│↑↓ Scroll · ←→ Piece · [ Back a round                                                                                 │
+│v Result · Space Coordinator · r Replay · Tab Map · Esc Back                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

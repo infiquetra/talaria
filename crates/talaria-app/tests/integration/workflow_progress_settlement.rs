@@ -1,6 +1,7 @@
 use crate::lines;
 use crate::mock_gateway;
 use crate::replay;
+use crate::swarm_story;
 
 use serde_json::json;
 use talaria_app::{
@@ -39,6 +40,7 @@ fn app_polls_each_tick_and_after_stop_ack_then_redraws_the_settled_row() {
         verdict: None,
         controls: Default::default(),
         runner_alive: None,
+        board: Ok((vec![], 0)),
     };
     app::update(
         &mut app,
@@ -111,6 +113,7 @@ fn app_polls_each_tick_and_after_stop_ack_then_redraws_the_settled_row() {
                 verdict: None,
                 controls: Default::default(),
                 runner_alive: None,
+                board: Ok((vec![], 0)),
             }),
         },
     );
@@ -148,6 +151,43 @@ fn app_polls_each_tick_and_after_stop_ack_then_redraws_the_settled_row() {
             .iter()
             .any(|e| matches!(e, AppEffect::WorkflowPoll { offset: 99, .. }))
     );
+}
+
+#[test]
+fn the_next_poll_continues_the_board_after_its_last_line() {
+    let run = std::path::PathBuf::from("fixture-run");
+    let told = swarm_story::shutdown();
+    let (board, records, _) = told.at("coordinator #1");
+    let view = ProgressState::new(RunProgress::from_records(&told.manifest, records));
+    let mut app = AppState::new("progress-test");
+    app.workflow_views.active = Some(run.clone());
+    app.workflow_views.states.insert(run.clone(), view);
+    app::update(&mut app, AppMessage::Tick { now_ms: 0 });
+    let batch = PollBatch {
+        lines: vec![],
+        offset: 42,
+        verdict: None,
+        controls: Default::default(),
+        runner_alive: None,
+        board: Ok((board.to_vec(), 2_048)),
+    };
+    let polled = AppMessage::WorkflowPolled {
+        run: run.clone(),
+        result: Ok(batch),
+    };
+    let effects = app::update(&mut app, polled);
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Redraw)));
+    let view = &app.workflow_views.states[&run];
+    assert_eq!(view.swarm.board().unwrap().pieces.len(), 3);
+    let next = app::update(&mut app, AppMessage::Tick { now_ms: 1 });
+    assert!(next.iter().any(|e| matches!(
+        e,
+        AppEffect::WorkflowPoll {
+            offset: 42,
+            board_offset: 2_048,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]

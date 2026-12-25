@@ -1,0 +1,60 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ crowd                                                  │ Pieces  21/64 done                                                   │ Tokens  14.0k of 2.0M                                                │
+│ ◐ Round 1                                              │ ━━━━━━━━━───────────────────                                         │ ──────────────────────────────────────                               │
+│ Elapsed 21m00s                                         │ 1 needs you · 14 working · 28 waiting                                │ $0.00 of $5.00 · 13 unpriced                                         │
+│[Swarm] Map  Agents                                                                                                                                                                Round ◂ Start [1] ▸│
+│Coordinator  Everyone takes one part.                                                                                                                                                                 │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────────────┐│
+││                                                                                                                                                    │ │ Check part 1 of the parser                  ││
+││                                                                                                                                                    │ │ ✓ done · round 1                            ││
+││                                                                                                                                                    │ │ piece p0                                    ││
+││                                                                                                                                                    │ │                                             ││
+││                                                                                                                                                    │ │ Agent     @heron                            ││
+││                                                                    ▁▁▁▁▁▁▁▁▁▁▁                                                                     │ │ Model     minimax-m3.1-flash                ││
+││                                                                   ╱ @finch-4  ╲                                                                    │ │ Provider  ollama-cloud                      ││
+││                                                       ▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁                                                        │ │ Effort    medium                            ││
+││                                                      ╱@bittern-4 ╲  ○ waiting  ╱ @crane-4  ╲                                                       │ │ Spend     1.0k tokens · cost unknown        ││
+││                                          ▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁                                           │ │                                             ││
+││                                         ╱@kestrel-4 ╲   ✓ done    ╱@kestrel-3 ╲  ○ waiting  ╱ @curlew-4 ╲                                          │ │ Result                                      ││
+││                             ▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁                              │ │ Part 1 is as the specification says.        ││
+││                            ╱  @knot-3  ╲  ○ waiting  ╱  @knot-2  ╲  ○ waiting  ╱@lapwing-2 ╲   ✓ done    ╱@lapwing-3 ╲                             │ │                                             ││
+││                ▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁                 │ │ Why it was added                            ││
+││               ╱ @finch-3  ╲  ○ waiting  ╱ @finch-2  ╲  ○ waiting  ╱ @heron-2  ╲  ○ waiting  ╱ @godwit-2 ╲  ○ waiting  ╱ @godwit-3 ╲                │ │ It was not checked.                         ││
+││              ╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲               │ │                                             ││
+││              ╲   ✓ done    ╱@bittern-2 ╲  ◐ working  ╱   @ibis   ╲  ◐ working  ╱ @jackdaw  ╲  ◐ working  ╱ @crane-2  ╲  ○ waiting  ╱               │ │                                             ││
+││               ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱                │ │                                             ││
+││               ╱@bittern-3 ╲  ◐ working  ╱  @dipper  ╲   ✓ done    ╱  @dunlin  ╲  ◐ working  ╱  @egret   ╲  ◐ working  ╱ @crane-3  ╲                │ │                                             ││
+││   ▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 9…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁    │ │                                             ││
+││  ╱  @ibis-4  ╲  ○ waiting  ╱@kestrel-2 ╲   ✓ done    ╱ > @heron  ╲   ✓ done    ╱  @plover  ╲   ✓ done    ╱ @curlew-2 ╲  ○ waiting  ╱@jackdaw-4 ╲   │ │                                             ││
+││ ╱Check part 6…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 6…╲  │ │                                             ││
+││ ╲   ✓ done    ╱ @dunlin-3 ╲  ◐ working  ╱ @bittern  ╲   ✓ done    ╱Coordinator╲   ✓ done    ╱  @crane   ╲  ◐ working  ╱ @avocet-3 ╲  ○ waiting  ╱  │ │                                             ││
+││  ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 7…╲▁▁▁▁▁▁▁▁▁▁▁╱Check every… ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 8…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱   │ │                                             ││
+││  ╱  @knot-4  ╲  ○ waiting  ╱ @dunlin-2 ╲   ✓ done    ╱ @kestrel  ╲21 of 64 done╱  @curlew  ╲   ✓ done    ╱ @avocet-2 ╲  ○ waiting  ╱@lapwing-4 ╲   │ │                                             ││
+││ ╱Check part 6…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 6…╲  │ │                                             ││
+││ ╲  ○ waiting  ╱ @dipper-3 ╲  ◐ working  ╱  @finch   ╲   ✓ done    ╱  @avocet  ╲   ✓ done    ╱  @godwit  ╲  ◐ working  ╱ @egret-3  ╲   ✓ done    ╱  │ │                                             ││
+││  ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 6…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱   │ │                                             ││
+││              ╲  ○ waiting  ╱ @dipper-2 ╲   ✓ done    ╱   @knot   ╲   ✓ done    ╱ @lapwing  ╲   ✓ done    ╱ @egret-2  ╲  ○ waiting  ╱               │ │                                             ││
+││               ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱                │ │                                             ││
+││               ╱  @ibis-3  ╲  ◐ working  ╱  @ibis-2  ╲ ● needs you ╱ @plover-2 ╲  ◐ working  ╱@jackdaw-2 ╲  ◐ working  ╱@jackdaw-3 ╲                │ │                                             ││
+││              ╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 2…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 1…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲               │ │                                             ││
+││              ╲  ○ waiting  ╱ @heron-4  ╲  ○ waiting  ╱ @heron-3  ╲  ◐ working  ╱ @plover-3 ╲  ○ waiting  ╱ @plover-4 ╲   ✓ done    ╱               │ │                                             ││
+││               ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 4…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱                │ │                                             ││
+││                           ╲   ✓ done    ╱ @dunlin-4 ╲  ○ waiting  ╱ @curlew-3 ╲  ○ waiting  ╱ @avocet-4 ╲  ○ waiting  ╱                            │ │                                             ││
+││                            ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 3…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱                             │ │                                             ││
+││                                        ╲  ○ waiting  ╱ @dipper-4 ╲  ○ waiting  ╱ @egret-4  ╲  ○ waiting  ╱                                         │ │                                             ││
+││                                         ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 5…╲▁▁▁▁▁▁▁▁▁▁▁╱                                          │ │                                             ││
+││                                                     ╲  ○ waiting  ╱ @godwit-4 ╲   ✓ done    ╱                                                      │ │                                             ││
+││                                                      ╲▁▁▁▁▁▁▁▁▁▁▁╱Check part 6…╲▁▁▁▁▁▁▁▁▁▁▁╱                                                       │ │                                             ││
+││                                                                  ╲  ○ waiting  ╱                                                                   │ │                                             ││
+││                                                                   ╲▁▁▁▁▁▁▁▁▁▁▁╱                                                                    │ │                                             ││
+││                                                                                                                                                    │ │                                             ││
+││                                                                                                                                                    │ │                                             ││
+││                                                                                                                                                    │ │                                             ││
+││                                                                                                                                                    │ │                                             ││
+││                                                                                                                                                    │ │                                             ││
+││@lapwing-4  It is as the specification says.                                                                                                        │ │                                             ││
+│└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────────────┘│
+│● @knot needs you on “Check part 15 of the parser” · a goes there                                                                                                                                     │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                                                                                                   │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close                                                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -1497,6 +1497,11 @@ fn a_swarm_without_budget_says_how_to_go_on_and_where_its_board_is() {
     let money = shown(2, "money budget exhausted (spent 0.5 of 0.4)", false);
     assert!(money.contains(" --budget-usd N, with N above 0.5."), "{money}");
     assert!(!money.contains("board.jsonl"), "{money}");
+
+    // A folder that does not say which budget it was gets both.
+    let unknown = shown(3, "budget exhausted", false);
+    let both = " --budget-tokens N, with N above 61, or --budget-usd N, with N above 0.5, for the budget that was used up.";
+    assert!(unknown.contains(both), "{unknown}");
 }
 
 /// The estimate was once the word "unknown" on a line of its own.

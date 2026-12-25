@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ shutdown-hang                   │ Pieces  7/10 done                       │ Tokens  892.0k of 2.0M                   │
+│ ◐ Round 8                       │ ━━━━━━━━━━━━━━━━━━━─────────            │ ━━━━━━━━━━━━━━━━──────────────────────   │
+│ Elapsed 55m00s                  │ 1 needs you · 2 working · 1 cut short   │ $0.62 of $5.00 · 7 unpriced              │
+│ Swarm [Map] Agents                                                                  Round ◂ Start 1 2 3 4 5 6 7 [8] ▸│
+│Coordinator  The fast test holds in 38 of 38 runs, which is enough. Three pieces are still out.                       │
+│┌─ Trace what the queue is waiting for ──────────────────────────────────────────────────────────────────────────────┐│
+││ ✓ done  piece wait · @heron · round 3                                                     o opens @heron’s session ││
+││ Result                                                  │ Model and effort                                         ││
+││ The queue checks its count, then goes to sleep. If the  │ minimax-m3.1-flash on ollama-cloud                       ││
+││ last item finishes between those two steps, the         │ medium effort                                            ││
+││ wake-up reaches nobody.                                 │                                                          ││
+││ Used by @plover, Force the lost wake-up on purpose      │ Spend                                                    ││
+││ Used by @kestrel, Look for the same mistake elsewhere   │ 134.0k tokens · cost unknown                             ││
+││                                                         │                                                          ││
+││ Assignment                                              │ What happened                                            ││
+││ Explain, step by step, how the queue can sleep with     │ 23m24s  result · @heron                                  ││
+││ nobody left to wake it. Use the captured stacks.        │ 10m54s  started                                          ││
+││                                                         │ 10m54s  added · coordinator                              ││
+││ Done when                                               │                                                          ││
+││ The order of events that loses the wake-up is written   │                                                          ││
+││ down.                                                   │                                                          ││
+││                                                         │                                                          ││
+││ Why it was added in round 3                             │                                                          ││
+││ All 9 captured hangs sleep in the queue, not in the     │                                                          ││
+││ pool. The first guess was wrong, so the work follows    │                                                          ││
+││ the evidence.                                           │                                                          ││
+││ Added by the coordinator 10m54s into the run.           │                                                          ││
+││                                                         │                                                          ││
+││ What it starts from                                     │                                                          ││
+││ From @heron, Catch the hang while it happens            │                                                          ││
+││ 9 of 300 runs hung. In all 9 the same thread is asleep  │                                                          ││
+││ in src/queue/drain.rs, waiting for a wake-up. No        │                                                          ││
+││ thread is inside the connection pool.                   │                                                          ││
+││                                                         │                                                          ││
+│└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│
+│● @dunlin needs you on “Check the retry timer” · a goes there                                                         │
+│←→ Piece · [ Back a round · o Session                                                                                 │
+│p Pause · X Stop · Tab Agents · Esc Back                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

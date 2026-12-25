@@ -12,8 +12,6 @@ pub struct Piece<K> {
     pub foot: String,
     /// What this piece came from or needs. A key that is not on the map is ignored.
     pub parents: Vec<K>,
-    /// Added in the step the map shows.
-    pub is_new: bool,
 }
 
 /// One card. A piece with several parents has one expandable card, plus a
@@ -219,7 +217,6 @@ mod tests {
             state: "working".into(),
             foot: "heron".into(),
             parents: parents.to_vec(),
-            is_new: false,
         }
     }
 

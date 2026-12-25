@@ -125,6 +125,15 @@ pub struct RunNode {
     pub refused: usize,
     /// Agents the budget ended after they started; their rows show as failed.
     pub budget_stopped: usize,
+    /// Why the budget refused or stopped an agent last, in this execution.
+    #[serde(skip)]
+    pub budget_reason: Option<String>,
+    /// The tokens and dollars the run may use. Unknown once it was resumed, because the journal
+    /// does not say whether the resume was given others.
+    #[serde(skip)]
+    pub token_budget: Option<u64>,
+    #[serde(skip)]
+    pub money_budget: Option<f64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhaseNode {
@@ -146,6 +155,8 @@ pub struct AgentNode {
     pub phase: Option<String>,
     pub workflow_path: Vec<String>,
     pub call_id: Option<crate::engine::CallId>,
+    /// Which turn of a swarm this agent is.
+    pub swarm: Option<Box<crate::swarm::SwarmTurn>>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub effort: Option<String>,
@@ -157,7 +168,10 @@ pub struct AgentNode {
     pub admission_id: Option<String>,
     pub admission_status: Option<String>,
     pub execution_generation: Option<i64>,
+    /// When the current attempt began.
     pub started_at_ms: i64,
+    /// When the first attempt began, whatever ran again since.
+    pub first_started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     /// What this agent's settled turns used.
     pub settled: Tokens,
@@ -213,6 +227,7 @@ impl AgentNode {
             phase: None,
             workflow_path: vec![],
             call_id: None,
+            swarm: None,
             model: None,
             provider: None,
             effort: None,
@@ -225,6 +240,7 @@ impl AgentNode {
             admission_status: None,
             execution_generation: None,
             started_at_ms: at_ms,
+            first_started_at_ms: at_ms,
             finished_at_ms: None,
             settled: Tokens::default(),
             tokens: 0,
@@ -291,6 +307,11 @@ impl AgentNode {
         let shown = self.settled.plus(live);
         self.tokens = shown.counted;
         self.cache_read = shown.cache_read;
+    }
+    /// The gateway took the agent's turn. It answers `queued` for every turn, also for one it begins
+    /// at once, and only a live connection tells more.
+    pub fn is_admitted(&self) -> bool {
+        self.admission_status.is_some()
     }
     /// What a row says about the agent beyond its state: the kept mark of a cut short agent, or
     /// the step a running agent is on.

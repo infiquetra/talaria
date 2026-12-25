@@ -1,0 +1,430 @@
+//! What the board of a run says about its swarms.
+//!
+//! [`Boards::apply`] takes the board's lines one after another. The same lines give the same state
+//! however they arrive, and the first lines alone give the state as it was then. The journal knows
+//! what the agents are doing right now; a function that takes a [`RunProgress`] asks it as well.
+
+use super::{AgentNode, AgentState, RunProgress, RunState};
+use crate::swarm::{
+    SwarmOutcome,
+    board::{Line, Post},
+    charter::Charter,
+    state::{PieceOutcome, Question},
+};
+use std::collections::HashMap;
+
+/// Every swarm of a run, in the order they opened.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Boards {
+    pub swarms: Vec<Board>,
+    last: u64,
+}
+
+/// One swarm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    pub number: u32,
+    pub charter: Option<Charter>,
+    /// The coordinator's turns that ended, in order.
+    pub rounds: Vec<Round>,
+    /// In the order the coordinator handed them out.
+    pub pieces: Vec<Piece>,
+    pub ended: Option<Ended>,
+    /// The call whose end caused the latest line; `None` while only the opening lines exist.
+    pub after: Option<String>,
+    index: HashMap<String, usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Round {
+    /// The coordinator's call.
+    pub call: Option<String>,
+    pub plan: String,
+    /// Every question as it stood after this turn.
+    pub questions: Vec<Question>,
+    /// Why the turn could not be used.
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub id: String,
+    pub worker: String,
+    pub title: String,
+    pub why: String,
+    /// `goal`, a question's id or a piece.
+    pub from: String,
+    pub needs: Vec<String>,
+    pub brief: String,
+    pub done_when: String,
+    /// The round it was added in, from 1.
+    pub round: usize,
+    /// The calls it was started as, oldest first.
+    pub calls: Vec<String>,
+    pub report: Option<Report>,
+}
+
+/// How a piece ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub outcome: PieceOutcome,
+    pub summary: String,
+    pub not_done: Vec<String>,
+    pub saved_branch: Option<String>,
+    /// The latest round when it came.
+    pub round: usize,
+}
+
+/// One worker and the work it was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member<'a> {
+    pub name: &'a str,
+    /// Its pieces in order, as places in [`Board::pieces`]. There is at least one.
+    pub pieces: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ended {
+    pub outcome: SwarmOutcome,
+    pub reason: String,
+    pub answer: String,
+}
+
+/// Where a piece or the coordinator is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Waits for other pieces, for its worker or for a free place.
+    Waiting,
+    /// Handed out, and the gateway does not have its turn yet.
+    Queued,
+    Working,
+    /// Its agent waits for a person.
+    NeedsYou,
+    Stopping,
+    Done,
+    CutShort,
+    Failed,
+    Skipped,
+    /// Its agent ended and the swarm did not hear of it, as when the budget ran out, or no agent
+    /// got its turn. A resume starts that turn again. When the run is over, also whoever was still
+    /// at work.
+    Stopped,
+    /// The swarm ended first.
+    NeverStarted,
+}
+
+/// How many pieces there are of each kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub total: usize,
+    /// Ended with a report, the ones that were cut short included.
+    pub done: usize,
+    pub cut_short: usize,
+    pub working: usize,
+    pub queued: usize,
+    pub needs_you: usize,
+    pub waiting: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub stopped: usize,
+    pub never_started: usize,
+}
+
+impl Tally {
+    /// Whether a piece has yet to come back.
+    pub fn is_out(&self) -> bool {
+        self.working + self.queued + self.needs_you + self.waiting > 0
+    }
+}
+
+impl Boards {
+    pub fn read<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Self {
+        let mut boards = Self::default();
+        for line in lines {
+            boards.apply(line);
+        }
+        boards
+    }
+
+    /// Take one more line, and tell whether it says anything new. One that was seen before does
+    /// not, and neither does one of an unknown type.
+    pub fn apply(&mut self, line: &Line) -> bool {
+        if line.n <= self.last {
+            return false;
+        }
+        self.last = line.n;
+        if line.post == Post::Unknown {
+            return false;
+        }
+        let at = self.swarms.iter().position(|s| s.number == line.swarm);
+        let at = at.unwrap_or_else(|| {
+            self.swarms.push(Board::new(line.swarm));
+            self.swarms.len() - 1
+        });
+        self.swarms[at].apply(line);
+        true
+    }
+
+    pub fn swarm(&self, number: u32) -> Option<&Board> {
+        self.swarms.iter().find(|board| board.number == number)
+    }
+}
+
+/// The lines there were when `round` of swarm `number` was the latest one, that is up to the
+/// coordinator's next turn. Round 0 is the time before its first turn ended.
+pub fn at_round(lines: &[Line], number: u32, round: usize) -> &[Line] {
+    let next = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.swarm == number && matches!(line.post, Post::Planned { .. }))
+        .nth(round);
+    next.map_or(lines, |(at, _)| &lines[..at])
+}
+
+impl Board {
+    fn new(number: u32) -> Self {
+        Self {
+            number,
+            charter: None,
+            rounds: Vec::new(),
+            pieces: Vec::new(),
+            ended: None,
+            after: None,
+            index: HashMap::new(),
+        }
+    }
+
+    fn apply(&mut self, line: &Line) {
+        self.after.clone_from(&line.after);
+        match &line.post {
+            Post::Opened { charter } => self.charter = Some(charter.clone()),
+            Post::Planned {
+                turn: _,
+                plan,
+                questions,
+                refused,
+            } => self.rounds.push(Round {
+                call: line.after.clone(),
+                plan: plan.clone(),
+                questions: questions.clone(),
+                refused: refused.clone(),
+            }),
+            Post::Piece {
+                piece,
+                worker,
+                title,
+                why,
+                from,
+                needs,
+                brief,
+                done_when,
+            } => {
+                if self.index.contains_key(piece) {
+                    return;
+                }
+                self.index.insert(piece.clone(), self.pieces.len());
+                self.pieces.push(Piece {
+                    id: piece.clone(),
+                    worker: worker.clone(),
+                    title: title.clone(),
+                    why: why.clone(),
+                    from: from.clone(),
+                    needs: needs.clone(),
+                    brief: brief.clone(),
+                    done_when: done_when.clone(),
+                    round: self.rounds.len(),
+                    calls: Vec::new(),
+                    report: None,
+                });
+            }
+            Post::Started { piece, call, .. } => {
+                if let Some(piece) = self.piece_mut(piece) {
+                    piece.calls.push(call.clone());
+                }
+            }
+            Post::Result {
+                piece,
+                outcome,
+                summary,
+                not_done,
+                saved_branch,
+            } => {
+                let round = self.rounds.len();
+                if let Some(piece) = self.piece_mut(piece) {
+                    piece.report = Some(Report {
+                        outcome: *outcome,
+                        summary: summary.clone(),
+                        not_done: not_done.clone(),
+                        saved_branch: saved_branch.clone(),
+                        round,
+                    });
+                }
+            }
+            Post::Closed {
+                outcome,
+                reason,
+                answer,
+            } => {
+                self.ended = Some(Ended {
+                    outcome: *outcome,
+                    reason: reason.clone(),
+                    answer: answer.clone(),
+                });
+            }
+            Post::Unknown => {}
+        }
+    }
+
+    /// The number of a piece in [`Board::pieces`].
+    pub fn position(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    pub fn piece(&self, id: &str) -> Option<&Piece> {
+        self.position(id).map(|at| &self.pieces[at])
+    }
+
+    /// The workers in the order they joined, that is of their first pieces.
+    pub fn members(&self) -> Vec<Member<'_>> {
+        let mut members: Vec<Member<'_>> = Vec::new();
+        let mut seats = HashMap::new();
+        for (at, piece) in self.pieces.iter().enumerate() {
+            let seat = *seats.entry(piece.worker.as_str()).or_insert_with(|| {
+                members.push(Member {
+                    name: &piece.worker,
+                    pieces: Vec::new(),
+                });
+                members.len() - 1
+            });
+            members[seat].pieces.push(at);
+        }
+        members
+    }
+
+    fn piece_mut(&mut self, id: &str) -> Option<&mut Piece> {
+        self.index.get(id).map(|at| &mut self.pieces[*at])
+    }
+
+    /// Where `piece` is. Without `agents`, as when looking back, the board alone decides.
+    pub fn standing(&self, piece: &Piece, agents: Option<&RunProgress>) -> Standing {
+        if let Some(report) = &piece.report {
+            return match report.outcome {
+                PieceOutcome::Completed => Standing::Done,
+                PieceOutcome::CutShort => Standing::CutShort,
+                PieceOutcome::Failed => Standing::Failed,
+                PieceOutcome::Skipped => Standing::Skipped,
+            };
+        }
+        if self.is_held_up(Some(&piece.id), agents) {
+            return Standing::Stopped;
+        }
+        let over = self.over(agents);
+        let Some(call) = piece.calls.last() else {
+            return if over {
+                Standing::NeverStarted
+            } else {
+                Standing::Waiting
+            };
+        };
+        match agents.map(|agents| (agents.for_call(call, 0), agents.run.state)) {
+            Some((Some(agent), run)) => agent_standing(agent, run),
+            _ if over => Standing::Stopped,
+            Some((None, _)) => Standing::Queued,
+            None => Standing::Working,
+        }
+    }
+
+    /// Where the coordinator is. The board says only that a turn ended, so the journal has to say
+    /// that one began.
+    pub fn coordinator(&self, agents: Option<&RunProgress>) -> Standing {
+        match &self.ended {
+            Some(ended) if ended.outcome == SwarmOutcome::Done => return Standing::Done,
+            Some(_) => return Standing::Failed,
+            None if self.is_held_up(None, agents) => return Standing::Stopped,
+            None => {}
+        }
+        let latest = agents.and_then(|agents| {
+            let agent = self.coordinator_turn(agents)?;
+            Some(agent_standing(agent, agents.run.state))
+        });
+        if let Some(standing) = latest
+            && !matches!(
+                standing,
+                Standing::Done | Standing::CutShort | Standing::Failed | Standing::Skipped
+            )
+        {
+            standing
+        } else if self.over(agents) {
+            Standing::Stopped
+        } else if self.rounds.is_empty() && latest.is_none() {
+            Standing::Working
+        } else {
+            Standing::Waiting
+        }
+    }
+
+    /// The agent of the coordinator's latest turn.
+    pub fn coordinator_turn<'a>(&self, agents: &'a RunProgress) -> Option<&'a AgentNode> {
+        agents
+            .agents
+            .iter()
+            .filter_map(|agent| Some((agent.swarm.as_deref()?, agent)))
+            .filter(|(turn, _)| turn.swarm == self.number && turn.piece.is_none())
+            .max_by_key(|(turn, _)| turn.session)
+            .map(|(_, agent)| agent)
+    }
+
+    pub fn tally(&self, agents: Option<&RunProgress>) -> Tally {
+        let mut tally = Tally::default();
+        for piece in &self.pieces {
+            let standing = self.standing(piece, agents);
+            tally.total += 1;
+            tally.cut_short += usize::from(standing == Standing::CutShort);
+            *match standing {
+                Standing::Done | Standing::CutShort => &mut tally.done,
+                Standing::Working | Standing::Stopping => &mut tally.working,
+                Standing::Queued => &mut tally.queued,
+                Standing::NeedsYou => &mut tally.needs_you,
+                Standing::Waiting => &mut tally.waiting,
+                Standing::Failed => &mut tally.failed,
+                Standing::Skipped => &mut tally.skipped,
+                Standing::Stopped => &mut tally.stopped,
+                Standing::NeverStarted => &mut tally.never_started,
+            } += 1;
+        }
+        tally
+    }
+
+    fn is_held_up(&self, piece: Option<&str>, agents: Option<&RunProgress>) -> bool {
+        agents.is_some_and(|agents| agents.not_started(self.number, piece).is_some())
+    }
+
+    /// Nothing more happens in this swarm unless the run is resumed.
+    fn over(&self, agents: Option<&RunProgress>) -> bool {
+        self.ended.is_some() || agents.is_some_and(|a| a.run.state != RunState::Running)
+    }
+}
+
+/// What an agent does. Nobody works for a run that is over, though the journal may have heard no
+/// more of them.
+fn agent_standing(agent: &AgentNode, run: RunState) -> Standing {
+    let standing = match agent.state {
+        AgentState::Unknown | AgentState::Waiting => Standing::NeedsYou,
+        AgentState::Ended => Standing::Stopped,
+        _ if agent.stopped => Standing::Stopped,
+        AgentState::Queued if agent.is_admitted() => Standing::Working,
+        AgentState::Queued => Standing::Queued,
+        AgentState::Running => Standing::Working,
+        AgentState::Stopping => Standing::Stopping,
+        AgentState::Done if agent.cut_short.is_some() => Standing::CutShort,
+        AgentState::Done => Standing::Done,
+        AgentState::Failed => Standing::Failed,
+        AgentState::Skipped => Standing::Skipped,
+    };
+    match standing {
+        Standing::Queued | Standing::Working | Standing::Stopping if run != RunState::Running => {
+            Standing::Stopped
+        }
+        standing => standing,
+    }
+}

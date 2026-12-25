@@ -3067,6 +3067,7 @@ pub enum AppEffect {
     WorkflowPoll {
         run: PathBuf,
         offset: u64,
+        board_offset: u64,
         last_seq: u64,
     },
     WorkflowExecute {
@@ -21274,6 +21275,7 @@ fn apply<S: Screen>(
             AppEffect::WorkflowPoll {
                 run,
                 offset,
+                board_offset,
                 last_seq,
             } => {
                 let sender = executor.sender.clone();
@@ -21281,7 +21283,7 @@ fn apply<S: Screen>(
                 tokio::spawn(async move {
                     let path = run.clone();
                     let result = tokio::task::spawn_blocking(move || {
-                        crate::workflow_progress::poll_run(&path, offset, last_seq)
+                        crate::workflow_progress::poll_run(&path, offset, board_offset, last_seq)
                     })
                     .await
                     .unwrap_or_else(|_| Err("workflow view task failed".into()));
@@ -29855,7 +29857,7 @@ fn workflow_opened(
                 && pending == run
                 && let Some(view) = state.workflow_views.states.get_mut(&run)
             {
-                view.selection = selection;
+                view.restore_selection(selection);
             }
             state.workflow_views.active = Some(run.clone());
             state.workflow_views.last_poll_ms = state.now_ms;
@@ -29889,6 +29891,11 @@ fn workflow_polled(
                 run.clone(),
                 talaria_workflow::progress::live::ProgressInput::Journal(batch.lines),
             );
+            effects.extend(workflow_input(
+                state,
+                run.clone(),
+                talaria_workflow::progress::live::ProgressInput::Board(batch.board),
+            ));
             if let Some(verdict) = batch.verdict {
                 effects.extend(workflow_input(
                     state,
@@ -29967,6 +29974,11 @@ fn workflow_tick(state: &mut AppState) -> Vec<AppEffect> {
     if state.workflow_views.polling.insert(run.clone()) {
         effects.push(AppEffect::WorkflowPoll {
             offset: state.workflow_views.offsets.get(&run).copied().unwrap_or(0),
+            board_offset: state
+                .workflow_views
+                .states
+                .get(&run)
+                .map_or(0, |view| view.swarm.offset),
             last_seq: state
                 .workflow_views
                 .states
@@ -30070,6 +30082,7 @@ fn workflow_input(
         result.push(AppEffect::WorkflowPoll {
             run: run.clone(),
             offset: state.workflow_views.offsets.get(&run).copied().unwrap_or(0),
+            board_offset: view.swarm.offset,
             last_seq: view.progress.last_seq,
         });
     }

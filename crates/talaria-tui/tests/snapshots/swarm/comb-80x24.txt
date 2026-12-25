@@ -1,0 +1,24 @@
+┌ Swarm run · shutdown-hang ───────────────────────────────────────────────────┐
+│◐ Round 7 · 42m06s  6/10 done · 4 working                          778.0k/2.0M│
+│[Swarm] Map  Agents                                Round ◂ 0 1 2 3 4 5 6 [7] ▸│
+│The same mistake may be in two more places. Both get their own look.          │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││                 ▁▁▁▁▁▁▁▁▁▁▁▁▁                 │ │ Force the lost wake-up   ││
+││                ╱   @dunlin   ╲                │ │ on purpose               ││
+││  ▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check the retr…╲▁▁▁▁▁▁▁▁▁▁▁▁▁  │ │ ◐ working · round 6      ││
+││ ╱   @heron    ╲   ◐ working   ╱  > @plover  ╲ │ │ piece force              ││
+││╱Trace what the…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Force the lost…╲│ │                          ││
+││╲    ✓ done     ╱ Coordinator ╲   ◐ working   ╱│ │ Agent     @plover        ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Find out why t…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Model     minimax-m3.1-f ││
+││ ╱  @kestrel   ╲ 6 of 10 done  ╱   @curlew   ╲ │ │           lash           ││
+││╱Check the log… ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Write a test t…╲│ │ Provider  ollama-cloud   ││
+││╲   ◐ working   ╱             ╲   ◐ working   ╱│ │ Effort    medium         ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Spend     not reported   ││
+││               ╲               ╱               │ │                          ││
+││                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱                │ │ … Enter shows all        ││
+││Coordinator  2 new pieces for @dunlin, @kestrel│ │                          ││
+│└───────────────────────────────────────────────┘ └──────────────────────────┘│
+│                                                                              │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│p Pause · X Stop · Space Next piece · r Replay · Tab Map · Esc Close          │
+└──────────────────────────────────────────────────────────────────────────────┘

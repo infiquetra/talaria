@@ -285,18 +285,24 @@ the names before promising compatibility.
 
 ## The screen for #1066
 
-The map shows **pieces of work, not agents**, because one worker can do several and a piece can pass between workers.
-It starts with the goal and grows. Each card shows its title, its state and the model and effort now.
+A run opens on a **honeycomb**: the coordinator and the goal in the middle, and a cell for each member around it. It
+shows who is there, what each one does and what happened last. The map has every fact, but it looks like a workflow, not
+like a group around a goal.
+
+The map is the second view. It shows **pieces of work, not agents**, because one worker can do several and a piece can
+pass between workers. It starts with the goal and grows. Each card shows its title, its state and the model and effort
+now.
 
 | View | Shows | Comes from |
 | --- | --- | --- |
+| Swarm | Members around the coordinator, the piece each one works on or did last, new work and results on their way, a replay of the rounds | `piece`, `result`, `planned` |
 | Map | Pieces under the piece, question or goal they came from; other pieces they need, as reference cards | `piece`, `result`, `joined` |
 | Piece | Assignment, who added it, when and why, files, results it got and gave, checks, every route with its reason, spend, its posts | Lines naming the piece; the brief and the spend by `call` from the journal |
 | Team | Members, state, current piece, route, spend | `started`, `route`, `result` |
 | Board | Every line, with a filter | `board.jsonl` |
 | Checks | Commands, exit codes, logs, verdicts | `checked`, `verdict` |
 
-The owner accepted a clickable mock-up of these views. It settled this:
+The owner accepted a clickable mock-up of all views but the first. It settled this:
 
 - Tokens are the main meter. Money is shown beside it, and work on a route without a price says so.
 - A check shows its exit code and the verifier's judgment separately, because a command can pass while the work is
@@ -305,7 +311,7 @@ The owner accepted a clickable mock-up of these views. It settled this:
 - Enter opens a piece, `o` its agent's session, and Space folds a branch. Hyper's running view gets the same keys.
 - Lines may converge on a piece that joins several others when all of them fit on the screen. Otherwise it gets
   reference cards, as in Hyper.
-- Below 78 columns the map is one panel, and the piece page carries the details.
+- Below 80 columns the honeycomb and the map have no inspector beside them, and the piece page carries the details.
 
 Opening a member's session is the existing step from a workflow agent to its session, by `call`. Stepping back needs
 nothing extra: the state at any earlier point is the first *n* lines of the board, and each `planned` line starts a

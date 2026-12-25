@@ -574,8 +574,10 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     /// When the building block's seconds next change, while the block is on screen.
     authoring_wake: Option<Instant>,
     /// When the Workflow line's spinner or seconds next change, while a running run's line is
-    /// on screen.
+    /// on screen, or when the next frame of a moving swarm is due.
     workflow_wake: Option<Instant>,
+    /// Which work of a swarm is on its way in the run view.
+    swarm_motions: talaria_tui::workflow_view::SwarmMotions,
     subagent_wake: Option<Instant>,
     /// The moment a time the status line shows passes: the prompt cache's end or the plan's reset.
     status_wake: Option<Instant>,
@@ -7170,15 +7172,20 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if let Some(progress) = view.workflow_progress {
             self.open_overlay(Overlay::WorkflowProgress);
             let theme = self.theme.views.workflow_theme();
+            let now = Instant::now();
+            let moved = self.swarm_motions.frame(progress, self.theme.motion, now);
+            self.workflow_wake = self.swarm_motions.next_wake(now);
             let _ = self
                 .terminal
                 .draw_navigation_overlay(view.layout.mouse, |area, buf| {
-                    talaria_tui::workflow_view::WorkflowView::render_themed(
+                    talaria_tui::workflow_view::WorkflowView::render_moving(
                         area,
                         buf,
                         progress,
                         &theme,
                         &self.theme.views,
+                        &self.keymap,
+                        moved,
                     );
                     self.theme.views.finish(
                         area,
@@ -9598,6 +9605,7 @@ fn session(
         activity: ActivityClock::default(),
         authoring_wake: None,
         workflow_wake: None,
+        swarm_motions: talaria_tui::workflow_view::SwarmMotions::default(),
         subagent_wake: None,
         status_wake: None,
         tool_theme: theme.tool.clone(),
@@ -15128,6 +15136,7 @@ mod tests {
             activity: super::ActivityClock::default(),
             authoring_wake: None,
             workflow_wake: None,
+            swarm_motions: talaria_tui::workflow_view::SwarmMotions::default(),
             subagent_wake: None,
             status_wake: None,
             tool_theme: theme.tool.clone(),
@@ -16399,6 +16408,7 @@ mod tests {
             activity: super::ActivityClock::default(),
             authoring_wake: None,
             workflow_wake: None,
+            swarm_motions: talaria_tui::workflow_view::SwarmMotions::default(),
             subagent_wake: None,
             status_wake: None,
             tool_theme: theme.tool.clone(),

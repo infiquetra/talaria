@@ -8,6 +8,9 @@ The view opens with the first agent selected. The open view polls the journal ev
 Gateway subscriptions, agent controls and opening a session use the manifest's profile, even when Talaria was launched with a different profile.
 Run discovery and the picker become available with the runner integration.
 
+A run with a swarm opens on a honeycomb of its members instead, and Tab leads to the view described here
+([Swarms](swarms.md#watch-it)).
+
 The tree groups journal keys under their workflow and phase, with child
 workflows and Hermes subagents nested below their parent. Subagents do not
 increase the run's agent count. Rows show the journal's model, provider,

@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ shutdown-hang                   │ Pieces  7/10 done                       │ Tokens  892.0k of 2.0M                   │
+│ ◐ Round 8                       │ ━━━━━━━━━━━━━━━━━━━─────────            │ ━━━━━━━━━━━━━━━━──────────────────────   │
+│ Elapsed 55m00s                  │ 1 needs you · 2 working · 1 cut short   │ $0.62 of $5.00 · 7 unpriced              │
+│ Swarm [Map] Agents                                                                  Round ◂ Start 1 2 3 4 5 6 7 [8] ▸│
+│Coordinator  The fast test holds in 38 of 38 runs, which is enough. Three pieces are still out.                       │
+│┌ Branch map ────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││   Round 5                   Round 6                   Round 7              │ │ Check the retry timer               ││
+││                           ┌─ Force the lost w… ┐                           │ │ ● needs you · round 7               ││
+││ ──────────────────────────┤ ◐ working          │                           │ │ piece timer                         ││
+││                           └─ @plover · medium ─┘                           │ │                                     ││
+││                                                                            │ │ Agent     @dunlin                   ││
+││                           ┌─ Look for the sam… ┐    ┏━ > Check the retr… ┓ │ │ Model     minimax-m3.1-flash        ││
+││ ──────────────────────────┤ ✓ done             ├─┬──┨ ● needs you        ┃ │ │ Provider  ollama-cloud              ││
+││                           └─ @kestrel · medium ┘ │  ┗━ @dunlin · medium ━┛ │ │ Effort    medium                    ││
+││                                                  │                         │ │ Spend     not reported              ││
+││                                                  │  ┌─ Check the log wr… ┐ │ │                                     ││
+││                                                  └──┤ ◐ working          │ │ │ Needs you                           ││
+││                                                     └─ @kestrel · medium ┘ │ │ Its turn was lost, and the runner   ││
+││                                                                            │ │ cannot tell how it ended.           ││
+││ ┌─ Write a test tha… ┐                                                     │ │ The run waits for an answer         ││
+││ ┤ ◒ cut short        │                                                     │ │ (talaria workflow resolve).         ││
+││ └─ @curlew · medium ─┘                                                     │ │                                     ││
+││                                                                            │ │ Why it was added                    ││
+││                                                                            │ │ The search found the same pattern   ││
+││                                                                            │ │ here. It has not hung yet, but it   ││
+││                                                                            │ │ can.                                ││
+││                                                                            │ │                                     ││
+││                                                                            │ │ Assignment                          ││
+││                                                                            │ │ Show whether the retry timer can    ││
+││                                                                            │ │ lose a wake-up between its check    ││
+││                                                                            │ │ and its sleep.                      ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││← earlier                                                                   │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│● @dunlin needs you on “Check the retry timer” · o opens its session                                                  │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · i Hide inspector · Tab Agents · Esc Close                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

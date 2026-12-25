@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ approvals-twice                 │ Pieces  3/3 done                        │ Tokens  344.8k of 2.0M                   │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━────────────────────────────────   │
+│ Took 4m40s                      │ nothing left to do                      │ $0.54 of $5.00 · 3 unpriced              │
+│[Swarm] Map  Agents                                                                        Round ◂ Start 1 2 3 [End] ▸│
+│Coordinator  All three pieces are in and agree; I verified the cited lines myself. No rival path survives, so I synth…│
+│┌─ Trace deferred-vs-direct approvals race ──────────────────────────────────────────────────────────────────────────┐│
+││ ✓ done  piece p1-deferred-race · @tracer · round 1                                       o opens @tracer’s session ││
+││ Result                                                  │ Model and effort                                         ││
+││ CONFIRMED, with one refinement at step 5                │ minimax-m3.1-flash on ollama-cloud                       ││
+││ (schedule-level re-trigger is immediate; the second     │ medium effort                                            ││
+││ wire call waits for the first flight to finish via      │                                                          ││
+││ 'again', so the wire separation is one local round      │ Spend                                                    ││
+││ trip, ~1ms). All state is single-task sequential (&mut  │ 52.8k tokens · cost unknown                              ││
+││ FleetTask in one serve loop), so this is                │                                                          ││
+││ loop-iteration ordering, not a data race.               │ What happened                                            ││
+││                                                         │ 2m17s   result · @tracer                                 ││
+││ STEP 1 (read starts, started=t0): the serve loop in     │ 37s     started                                          ││
+││ crates/talaria-app/src/fleet/service.rs:941-944 pumps,  │ 37s     added · coordinator                              ││
+││ and schedule.rs:138 stamps the start.                   │                                                          ││
+││ STEP 2 (fetch within the gap creates deferred[t0+2]):   │                                                          ││
+││ fetch_approvals service.rs:1196-1212. or_insert keeps   │                                                          ││
+││ the earliest deadline.                                  │                                                          ││
+││ STEP 3 (fetch at/after t0+2, before timers removes      │                                                          ││
+││ deferred, passes the check, triggers directly; NO       │                                                          ││
+││ clear): the guard is false, so it falls to '_ =>        │                                                          ││
+││ self.schedule.trigger(work, CLASS_PROMPT, now)'         │                                                          ││
+││ (:1210). This branch never touches deferred.            │                                                          ││
+││ STEP 4: pump dispatches the new request.                │                                                          ││
+││ STEP 5: timers() finds the entry that is still there    │                                                          ││
+││ and triggers again without a look at the gap.           │                                                          ││
+││                                                         │                                                          ││
+││ Assignment                                              │                                                          ││
+││ Read-only investigation, make no edits. In this         │                                                          ││
+││ Talaria Rust repo, trace                                │                                                          ││
+│└──────────────────────────────────────────────────────────────────────────────────────────────────────── 1–27 of 55 ┘│
+│                                                                                                                      │
+│↑↓ Scroll · ←→ Piece · [ Back a round · o Session                                                                     │
+│v Result · r Replay · Tab Map · Esc Back                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

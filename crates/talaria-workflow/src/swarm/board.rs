@@ -83,6 +83,9 @@ pub enum Post {
         reason: String,
         answer: String,
     },
+    /// A type a later version writes. Nothing here writes it, and a reader passes over it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Read the complete lines after byte `offset`, and return them with the offset to continue

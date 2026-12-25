@@ -119,7 +119,86 @@ resume then goes on where it stopped:
 A gateway that cannot be reached is another matter. As for every agent, Talaria tries again for two minutes and then
 ends the run with exit 3. A resume goes on from there too.
 
-The turns show in the workflow view and in the journal as ordinary agents, named `coordinator #2` or `@parser p3`.
+In the journal the turns are ordinary agents, named `coordinator #2` or `@parser p3`.
+
+## Watch it
+
+`/workflows <run-folder>` opens a run with a swarm on the **Swarm** tab: a honeycomb with the coordinator and the goal
+in the middle and a cell for each member around it. Tab goes on to the **Map** of the pieces and to the list of
+**Agents**. The inspector beside the first two tells about what is selected. It needs 80 columns.
+
+- **The middle** says how the run stands, or how many pieces are done. Its border fills with them.
+- **A cell** shows the piece its member works on or did last, and a mark for every piece it has had. A member keeps its
+  seat for the whole run. A tag says what happened in this round, `new work` or `just reported`, or what the member has
+  to do with the selected piece: it `gave it a result`, or `it waits for this`.
+- **Faint cells** are free seats. They disappear when the swarm can start no more sessions.
+- **The line below** says what was said last.
+- In a small window the cells get smaller, down to a mark and a name. If they still do not fit, the border says how
+  many members are out of view and how many of those need you. `●` before a name means that the member needs you for
+  another piece than the one shown.
+
+Whoever needs you is named in a line above the keys, on every page and also while you look at an earlier round. In a low
+window the rest gives way to this line: first the keys and the tabs, then the row with the time and the counts. The
+keys at the foot are the ones you have bound, and one that is not bound is left out.
+
+If the run ended because a turn [could not be started](#what-you-get-back), or because its budget was used up, the
+member is shown as `stopped`, and the inspector and its page say why. A resume goes on with that turn.
+
+The page of the goal has the whole command that lets a stopped run go on, in every round and also when the swarm has its
+answer. After a used-up budget the command names the budget that ran out, and its `N` is for the whole run, so it has to
+be more than what was spent. If the journal does not say which budget it was, the page has a command for each. The line
+above the keys has the command too, or says that it is on that page when the window is too narrow.
+
+A dot travels from the middle to a cell when the coordinator gives out new work, and back when a result arrives. With
+[reduced motion](../configuration.md) nothing moves.
+
+On the map, the goal and the coordinator come first, and then one column for each round that added pieces. New pieces
+are marked with the round. A line runs from each piece to what came from it or needs it. Where a piece needs several
+others, their lines meet in front of it; if they cannot all be drawn, the others get a card that says `↗ Reference`.
+
+Enter opens the **page** of a cell or card. It starts with what counts most, and the inspector shows the start of the
+same text. For the goal that is the answer, or why there is none. For the coordinator it is what it said last, then its
+questions and its earlier rounds. For a piece it is the result once there is one, with what was not done. The
+assignment, why the coordinator added it, what it starts from, and its model, effort and spend follow. The coordinator
+and the members call a piece by its id, so the inspector and the page name that too.
+
+When the swarm ends and you have not moved the selection since the view opened, it goes from the coordinator to the goal,
+which is the same cell on the honeycomb, and the inspector shows the answer. A selection you moved stays, and the line
+below the honeycomb says that the goal has the answer.
+
+`Spend not reported` means that a turn has begun and the gateway has not said yet what it used.
+
+| Key | On the honeycomb and the map | On a page |
+| --- | --- | --- |
+| Arrow keys | Go to the nearest cell or card. On the map, Right goes to what follows and Left to what the piece came from | Up and Down scroll, Left and Right go to the next card |
+| `[` and `]` | Look at the round before or after. The run goes on meanwhile | The same |
+| Home and End | The start, and the pieces that were added last | The top and the end of the page |
+| Space | On the honeycomb: the next piece this member has had. On the map: fold what came only from this card, or show it again. The card says how many pieces it hides | On the honeycomb: the same |
+| `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | The same |
+| `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same |
+| `o` | Open the agent's session | The same |
+| `i` | Hide or show the inspector | |
+| Tab | Swarm, Map, Agents, and again from the start. Agents is the list that every other run shows. There you can steer and stop one | The same |
+
+With the mouse, a click selects a cell or a card, and a second click on a cell opens its page. The side between two
+cells belongs to the one whose colour it has. The mouse is off until you set `mouse = true` under `[ui]` in the
+[configuration](../configuration.md), or use `/layout mouse` for one session.
+
+New pieces do not move the selection, and folds stay as they are. Only a second swarm of the same run takes over the
+screen and the selection when it opens, unless a page is open or an earlier round is on the screen. Closing the view and
+opening it again unfolds everything and shows the newest round. Times are counted from the start of the run. An
+earlier round shows the pieces as the board had them then, and the use of the turns that had ended.
+
+A run stays on the list of agents if you were steering an agent, reading one or answering a question when the swarm
+opened. After a resume the view shows what was used without the budget, because the journal does not record the budget
+of a resume.
+
+To see the view without a gateway or a model:
+
+```sh
+cargo run -p talaria-tui --example swarm_view                # a recorded swarm
+cargo run -p talaria-tui --example swarm_view -- RUN_FOLDER  # one of your own runs, from its start
+```
 
 ## The board
 

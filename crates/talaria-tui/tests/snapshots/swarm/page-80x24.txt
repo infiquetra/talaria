@@ -1,0 +1,24 @@
+┌ Swarm run · shutdown-hang ───────────────────────────────────────────────────┐
+│◐ Round 8 · 55m00s  7/10 done · 1 needs you · 2 working · 1 more   892.0k/2.0M│
+│ Swarm [Map] Agents                              Round ◂ 0 1 2 3 4 5 6 7 [8] ▸│
+│The fast test holds in 38 of 38 runs, which is enough. Three pieces are still…│
+│┌─ Check the retry timer ────────────────────────────────────────────────────┐│
+││ ● needs you  piece timer · @dunlin · round 7     o opens @dunlin’s session ││
+││ Needs you                                                                  ││
+││ Its turn was lost, and the runner cannot tell how it ended.                ││
+││ The run waits for an answer (talaria workflow resolve).                    ││
+││                                                                            ││
+││ Assignment                                                                 ││
+││ Show whether the retry timer can lose a wake-up between its check and its  ││
+││ sleep.                                                                     ││
+││                                                                            ││
+││ Done when                                                                  ││
+││ A forced order hangs it, or you can say why it cannot.                     ││
+││                                                                            ││
+││ Why it was added in round 7                                                ││
+││ The search found the same pattern here. It has not hung yet, but it can.   ││
+│└──────────────────────────────────────────────────────────────── 1–13 of 33 ┘│
+│● @dunlin needs you on “Check the retry timer” · o opens its session          │
+│↑↓ Scroll · ←→ Piece · [ Back a round · o Session                             │
+│p Pause · X Stop · Tab Agents · Esc Back                                      │
+└──────────────────────────────────────────────────────────────────────────────┘

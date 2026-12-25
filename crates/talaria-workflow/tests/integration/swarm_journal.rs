@@ -1055,6 +1055,22 @@ async fn the_board_reader_continues_from_a_byte_offset() {
     assert!(board::read_from(&growing, 0).is_err());
 }
 
+#[test]
+fn a_line_of_a_later_version_does_not_stop_the_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(board::FILE);
+    let known = json!({"v": 1, "n": 1, "swarm": 1, "after": "a", "by": "runner", "type": "started",
+        "piece": "p1", "worker": "@one", "try": 1, "call": "c"});
+    let later = json!({"v": 1, "n": 2, "swarm": 1, "after": "a", "by": "@verifier", "type": "checked",
+        "piece": "p1", "runs": [{"exit": 0}]});
+    std::fs::write(&path, format!("{known}\n{later}\n{known}\n")).unwrap();
+    let (lines, _) = board::read_from(&path, 0).unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], lines[2]);
+    assert_eq!((lines[1].n, lines[1].by.as_str()), (2, "@verifier"));
+    assert_eq!(lines[1].post, Post::Unknown);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_without_a_swarm_has_no_board() {
     let script = source("return await agent('hello', {label:'one'});");

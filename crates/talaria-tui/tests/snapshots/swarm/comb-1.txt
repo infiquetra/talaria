@@ -1,0 +1,24 @@
+┌ Swarm run · crowd ───────────────────────────────────────────────────────────┐
+│◐ Round 1 · 21m00s  0/1 done · 1 working                             1.0k/2.0M│
+│[Swarm] Map  Agents                                            Round ◂ 0 [1] ▸│
+│Everyone takes one part.                                                      │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││                 ▁▁▁▁▁▁▁▁▁▁▁▁▁                 │ │ Check part 1 of the      ││
+││                ╱             ╲                │ │ parser                   ││
+││  ▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁  │ │ ◐ working · round 1      ││
+││ ╱  > @heron   ╲               ╱             ╲ │ │ piece p0                 ││
+││╱Check part 1 o…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲│ │                          ││
+││╲   ◐ working   ╱ Coordinator ╲               ╱│ │ Agent     @heron         ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check every pa…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Model     minimax-m3.1-f ││
+││ ╱             ╲  0 of 1 done  ╱             ╲ │ │           lash           ││
+││╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲│ │ Provider  ollama-cloud   ││
+││╲               ╱             ╲               ╱│ │ Effort    medium         ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Spend     not reported   ││
+││               ╲               ╱               │ │                          ││
+││                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱                │ │ … Enter shows all        ││
+││Coordinator  1 new piece for @heron            │ │                          ││
+│└───────────────────────────────────────────────┘ └──────────────────────────┘│
+│                                                                              │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close          │
+└──────────────────────────────────────────────────────────────────────────────┘

@@ -51,6 +51,9 @@ impl Overview {
         if !state.connected {
             notices.push(("Journal only · gateway disconnected".into(), Tone::Warning));
         }
+        if let Some(problem) = state.swarm.no_map() {
+            notices.push((missing_map(problem), Tone::Warning));
+        }
         let room = usize::from(inner.height)
             .saturating_sub(17 + notices.len())
             .clamp(1, FAILED_LISTED);
@@ -218,6 +221,11 @@ impl Overview {
             put(self.top, 3 + index as u16, notice, style(*tone), buf);
         }
     }
+}
+
+/// Why a run with a swarm shows only its agents.
+pub(super) fn missing_map(problem: &str) -> String {
+    format!("The map of the swarm is missing: {problem}")
 }
 
 pub(super) fn run_elapsed(state: &ProgressState) -> Option<String> {

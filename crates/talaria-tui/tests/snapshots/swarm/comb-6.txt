@@ -1,0 +1,24 @@
+┌ Swarm run · crowd ───────────────────────────────────────────────────────────┐
+│◐ Round 1 · 21m00s  2/6 done · 1 needs you · 3 working               3.0k/2.0M│
+│[Swarm] Map  Agents                                            Round ◂ 0 [1] ▸│
+│Everyone takes one part.                                                      │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││                 ▁▁▁▁▁▁▁▁▁▁▁▁▁                 │ │ Check part 1 of the      ││
+││                ╱   @dunlin   ╲                │ │ parser                   ││
+││  ▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check part 5 o…╲▁▁▁▁▁▁▁▁▁▁▁▁▁  │ │ ✓ done · round 1         ││
+││ ╱  > @heron   ╲   ◐ working   ╱   @plover   ╲ │ │ piece p0                 ││
+││╱Check part 1 o…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check part 2 o…╲│ │                          ││
+││╲    ✓ done     ╱ Coordinator ╲    ✓ done     ╱│ │ Agent     @heron         ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check every pa…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Model     minimax-m3.1-f ││
+││ ╱  @kestrel   ╲  2 of 6 done  ╱   @curlew   ╲ │ │           lash           ││
+││╱Check part 3 o…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check part 4 o…╲│ │ Provider  ollama-cloud   ││
+││╲   ◐ working   ╱   @avocet   ╲  ● needs you  ╱│ │ Effort    medium         ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Check part 6 o…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Spend     1.0k tokens    ││
+││               ╲   ◐ working   ╱               │ │           cost unknown   ││
+││                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱                │ │                          ││
+││@plover  Part 2 is as the specification says.  │ │ … Enter shows all        ││
+│└───────────────────────────────────────────────┘ └──────────────────────────┘│
+│● @curlew needs you on “Check part 4 of the parser” · a goes there            │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close          │
+└──────────────────────────────────────────────────────────────────────────────┘
