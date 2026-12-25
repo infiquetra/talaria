@@ -178,7 +178,7 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
     if !ask.held.is_empty() {
         text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
     }
-    text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run (talaria workflow resolve).");
+    text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
 }
 
 pub(super) fn verdict(answer: Decision) -> &'static str {
@@ -331,9 +331,15 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
     };
     let Some(piece) = id.and_then(|id| facts.board.piece(id)) else {
         let is_asking = facts.coordinator() == Standing::NeedsYou;
-        if let Some(ask) = facts.board.asked.as_ref().filter(|_| is_asking) {
+        let question = facts.board.question(facts.agents).filter(|_| is_asking);
+        if let Some((ask, episode)) = question {
             text.section("Needs you");
             asks(ask, text);
+            text.quiet("Answer with Alt+A, or with this command:");
+            text.plain(&format!(
+                "talaria workflow resolve {} --key {} --attempt 0 --episode {episode} --resolution rerun",
+                facts.state.progress.run.run_id, ask.key
+            ));
         }
         let budget = budget.filter(|_| facts.coordinator() == Standing::Stopped);
         return why(held_up.or(budget), text);

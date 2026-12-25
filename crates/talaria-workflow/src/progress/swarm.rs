@@ -386,7 +386,9 @@ impl Board {
             Some(ended) if ended.outcome == SwarmOutcome::Done => return Standing::Done,
             Some(_) => return Standing::Failed,
             None if self.is_held_up(None, agents) => return Standing::Stopped,
-            None if self.asked.is_some() && !self.over(agents) => return Standing::NeedsYou,
+            None if self.question(agents).is_some() && !self.over(agents) => {
+                return Standing::NeedsYou;
+            }
             None => {}
         }
         let latest = agents.and_then(|agents| {
@@ -407,6 +409,14 @@ impl Board {
         } else {
             Standing::Waiting
         }
+    }
+
+    /// What the swarm waits for the person to decide, with the episode to answer. The board has the
+    /// question also when the swarm could not go on for another reason and nobody was asked.
+    pub fn question(&self, agents: Option<&RunProgress>) -> Option<(&Asked, u32)> {
+        let asked = self.asked.as_ref()?;
+        let (key, episode) = agents?.question()?;
+        (key == asked.key).then_some((asked, episode))
     }
 
     /// The agent of the coordinator's latest turn.

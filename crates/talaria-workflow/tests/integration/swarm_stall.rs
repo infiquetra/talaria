@@ -7,7 +7,9 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use talaria_workflow::{
     engine::{AgentOutcome, AgentRequest, BudgetSnapshot, RunOutcome},
-    journal::{ParkedCall, Record, Resolution, ResolutionSource, replay_parked},
+    journal::{
+        OpenQuestion, ParkedCall, Record, Resolution, ResolutionSource, RunJournal, replay_parked,
+    },
     swarm::{
         Asked, Decision, SwarmOutcome,
         board::Post,
@@ -128,7 +130,7 @@ fn progress_ledger_stall_counter_triggers_replan_at_two_and_parks_on_repeat() {
     play.plans(json!({"pieces": [piece("p3", "@w", &[])]}));
     assert!(play.replanned());
     play.round(json!({}));
-    assert!(!play.replanned(), "it was told once to try something else");
+    assert!(play.replanned(), "and it is told again");
     assert!(play.asked().is_none());
     play.round(json!({}));
     // The piece of the last reply is there, and does not start.
@@ -261,6 +263,91 @@ fn a_swarm_that_asks_lets_its_workers_end_and_fail_closes_it() {
         assert_eq!(closed.result["plan"], "Out of ideas.");
         assert_eq!(closed.result["pieces"][2]["outcome"], Value::Null);
     }
+}
+
+/// A worker of the next round is still at work when the swarm asks. It ends, nothing starts, and its
+/// result is new to the coordinator once the person has answered.
+#[test]
+fn a_worker_that_ends_while_the_swarm_asks_is_read_afterwards() {
+    let nothing = || json!({"summary": "Nothing.", "not_done": []});
+    let mut play = Play::new(json!({"stall": 1}));
+    play.plans(json!({"pieces": [piece("a", "@a", &[]), piece("b", "@b", &[])]}));
+    play.end("@a a", nothing());
+    play.plans(json!({"pieces": [piece("slow", "@slow", &[])]}));
+    assert!(play.asked().is_none(), "b is still out");
+    play.end("@b b", nothing());
+    play.plans(json!({"pieces": [piece("more", "@m", &[])]}));
+    assert_eq!(play.asked().unwrap().held, ["more"]);
+    assert_eq!(play.labels(), ["@slow slow"]);
+    play.end(
+        "@slow slow",
+        json!({"summary": "It is slow.", "not_done": []}),
+    );
+    assert!(play.labels().is_empty() && play.asked().is_some());
+    play.answer(Decision::Rerun, ResolutionSource::Operator);
+    assert_eq!(play.labels(), ["coordinator #4", "@m more"]);
+    let news = play.running[0]
+        .prompt
+        .split("## New results")
+        .nth(1)
+        .unwrap();
+    assert!(news.contains("It is slow."), "{news}");
+}
+
+/// The coordinator says that it is done while a worker is still out. It ends at its next turn, so
+/// there is nothing to ask.
+#[test]
+fn a_swarm_that_says_done_is_not_asked_about() {
+    let nothing = || json!({"summary": "Nothing.", "not_done": []});
+    let mut play = Play::new(json!({"stall": 1}));
+    play.plans(json!({"pieces": [piece("a", "@a", &[]), piece("b", "@b", &[])]}));
+    play.end("@a a", nothing());
+    play.plans(json!({"pieces": [piece("slow", "@slow", &[])]}));
+    play.end("@b b", nothing());
+    play.plans(json!({"done": true, "answer": "It is a."}));
+    assert!(play.asked().is_none());
+    play.end("@slow slow", nothing());
+    play.plans(json!({"done": true, "answer": "It is a."}));
+    assert_eq!(play.closed().outcome, SwarmOutcome::Done);
+}
+
+/// Another budget is a wish to go on, so the count begins again.
+#[test]
+fn a_larger_budget_begins_the_count_again() {
+    let left = |tokens_total, tokens_spent| BudgetSnapshot {
+        tokens_total: Some(tokens_total),
+        tokens_spent,
+        ..BudgetSnapshot::default()
+    };
+    let charter = charter(json!({"stall": 1}));
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter, Some(left(1000, 0)));
+    let mut ends = |turn, spent, says| {
+        swarm.read_budget(Some(spent));
+        swarm.update(turn, &AgentOutcome::Completed(says));
+        assert!(swarm.asking().is_none(), "{turn}");
+    };
+    ends(
+        1,
+        left(1000, 100),
+        json!({"pieces": [piece("a", "@a", &[])]}),
+    );
+    ends(2, left(1000, 800), json!({"summary": "Nothing."}));
+    // A round without progress, and the last work there is money for.
+    ends(
+        3,
+        left(1000, 900),
+        json!({"pieces": [piece("b", "@b", &[])]}),
+    );
+    ends(4, left(1000, 950), json!({"answer": "Half."}));
+    let actions = swarm.change_budget(left(10_000, 950));
+    let Some(Action::Start(request)) = actions.iter().find(|a| matches!(a, Action::Start(_)))
+    else {
+        panic!("{actions:?}")
+    };
+    assert!(!request.prompt.contains(NEWS));
+    swarm.read_budget(Some(left(10_000, 1000)));
+    swarm.update(5, &AgentOutcome::Completed(json!({"plan": "Wait for b."})));
+    assert!(swarm.asking().is_none(), "b is still at work");
 }
 
 /// With only a final turn left there is nothing to decide.
@@ -473,4 +560,104 @@ fn abort_asks_again_on_a_resume_and_fail_does_not() {
         }
         assert_eq!(questions(&harness), (2, 2));
     });
+}
+
+/// The answers cannot be read any more. The run ends, as it does for a parked agent, and does not
+/// wait for good. The harness stops at the error of the journal, which is what ended the run.
+#[test]
+#[should_panic(expected = "No such file or directory")]
+fn a_question_ends_with_the_journal() {
+    paused(async {
+        let (harness, script) = asking();
+        let breaks = async {
+            until_recorded(&harness.dir, || open_question(&harness).is_some()).await;
+            std::fs::remove_dir_all(harness.dir.path().join("resolutions")).unwrap();
+        };
+        let ended = beside(breaks, async {
+            tokio::select! {
+                ended = drive(&harness, &script, WHOLE) => panic!("{ended:?}"),
+                () = a_minute() => panic!("it still waits"),
+            }
+        });
+        ended.await;
+    });
+}
+
+/// A kill came between the line of the answer and the end of its file. The answer counts, and
+/// nobody is told that it does not.
+#[test]
+fn an_answer_that_was_taken_is_not_called_late() {
+    paused(async {
+        let (harness, script) = asking();
+        assert!(go(&harness, &script, WHOLE).await.is_none());
+        let asked = open_question(&harness).unwrap();
+        answer(&harness, Resolution::Rerun);
+        assert!(go(&harness, &script, WHOLE).await.is_some());
+        harness
+            .dir
+            .request_resolution(&asked.key, 0, 0, Resolution::Rerun)
+            .unwrap();
+        let opened = RunJournal::open(harness.dir.clone(), &script).await;
+        let (_, _, warnings) = opened.unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+    });
+}
+
+/// Nobody waits for an answer once the run or the swarm has ended, and a resume waits again.
+#[test]
+fn a_question_is_open_only_while_somebody_waits_for_the_answer() {
+    let (harness, script) = asking();
+    paused(async {
+        assert!(go(&harness, &script, WHOLE).await.is_none());
+    });
+    let records: Vec<Record> = harness.records().into_iter().map(|l| l.record).collect();
+    let ended = |kind: Value, budget: Value| -> Record {
+        serde_json::from_value(json!({"t": "engine", "event": {"event": "agent_finished",
+            "call_id": {"digest": "d", "occurrence": 0}, "completion_seq": 9, "outcome": kind, "budget": budget}}))
+        .unwrap()
+    };
+    let budget = serde_json::to_value(BudgetSnapshot::default()).unwrap();
+    let finished = || -> Record {
+        serde_json::from_value(json!({"t": "run_finished", "outcome": "completed",
+            "summary": {"completed": 0, "failed": 0, "skipped": 0, "parked": 0, "unfinished": 0}}))
+        .unwrap()
+    };
+    for (what, record, is_open) in [
+        ("the run ended", finished(), false),
+        (
+            "a turn could not start",
+            ended(
+                json!({"kind": "not_started", "reason": "r"}),
+                budget.clone(),
+            ),
+            false,
+        ),
+        (
+            "the budget stopped a turn",
+            ended(json!({"kind": "stopped", "reason": "r"}), budget.clone()),
+            false,
+        ),
+        (
+            "a worker ended",
+            ended(json!({"kind": "completed"}), budget),
+            true,
+        ),
+        (
+            "an agent beside it was stopped",
+            ended(json!({"kind": "stopped", "reason": "r"}), Value::Null),
+            true,
+        ),
+    ] {
+        let mut question = OpenQuestion::default();
+        for record in records.iter().chain([&record]) {
+            question.apply(record);
+        }
+        assert_eq!(question.get().is_some(), is_open, "{what}");
+        question.apply(&Record::RunResumed {
+            script_sha256: String::new(),
+            resume_count: 1,
+            budget_tokens: None,
+        });
+        assert!(question.get().is_some(), "{what}, and then resumed");
+    }
 }

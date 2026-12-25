@@ -26,7 +26,7 @@ pub(super) struct Reply {
     pub pieces: Vec<Order>,
     pub done: bool,
     pub answer: String,
-    pub met: Vec<usize>,
+    pub met: Vec<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -1,5 +1,5 @@
 use super::{swarm::Execution, *};
-use crate::engine::{CallId, EngineConfig, EngineEvent, ReplayEntry, ReplayLog};
+use crate::engine::{CallId, EngineConfig, EngineEvent, OutcomeKind, ReplayEntry, ReplayLog};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -166,6 +166,41 @@ pub enum JournalNotice {
         label: String,
         session_id: String,
     },
+}
+/// The question that a swarm waits on, read from a run's lines one after another. An execution works
+/// on one swarm at a time, so there is one at most.
+#[derive(Clone, Debug, Default)]
+pub struct OpenQuestion {
+    /// Its key and episode, until it is answered.
+    asked: Option<(String, u32)>,
+    /// Nobody listens to an answer: the run ended, or its budget or a turn that could not start ended
+    /// the swarm. A resume asks again.
+    dropped: bool,
+}
+impl OpenQuestion {
+    pub fn apply(&mut self, record: &Record) {
+        match record {
+            Record::HostStarted { key, episode, .. } => self.asked = Some((key.clone(), *episode)),
+            Record::HostFinished { .. } => self.asked = None,
+            Record::RunResumed { .. } => self.dropped = false,
+            Record::RunFinished { .. } => self.dropped = true,
+            Record::Engine {
+                event:
+                    Some(EngineEvent::AgentFinished {
+                        outcome: OutcomeKind::Stopped { .. } | OutcomeKind::NotStarted { .. },
+                        // Only a turn of a swarm has it.
+                        budget: Some(_),
+                        ..
+                    }),
+                ..
+            } => self.dropped = true,
+            _ => {}
+        }
+    }
+    pub fn get(&self) -> Option<(&str, u32)> {
+        let asked = self.asked.as_ref().filter(|_| !self.dropped);
+        asked.map(|(key, episode)| (key.as_str(), *episode))
+    }
 }
 /// What a swarm asked the person last under one key.
 #[derive(Clone, Debug)]
@@ -427,6 +462,7 @@ pub(crate) struct Index {
     pub calls: BTreeMap<String, CallHistory>,
     /// What the swarms asked the person, by key.
     pub asks: BTreeMap<String, AskHistory>,
+    question: OpenQuestion,
     pub execution: u32,
     pub started: BTreeSet<CallId>,
     pub encountered: BTreeSet<String>,
@@ -455,9 +491,10 @@ impl Index {
             (h.intent()?.0 == call).then_some((key.as_str(), outcome, line.seq))
         })
     }
-    /// The questions that nobody has answered, with the time they were asked.
+    /// The question that waits for an answer, with the time it was asked.
     fn open_asks(&self) -> Vec<(i64, ParkedCall)> {
-        let open = self.asks.iter().filter(|(_, ask)| ask.is_open());
+        let key = self.question.get().map(|(key, _)| key);
+        let open = self.asks.iter().filter(|(at, _)| Some(at.as_str()) == key);
         open.map(|(key, ask)| (ask.at_ms, ask.parked(key)))
             .collect()
     }
@@ -513,6 +550,7 @@ impl Index {
         }
         line.record.validate(n)?;
         self.check_ask(&line.record, n)?;
+        self.question.apply(&line.record);
         for r in line.record.refs() {
             blobs::check_size(dir, r, n)?;
         }

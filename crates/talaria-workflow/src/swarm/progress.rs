@@ -44,17 +44,13 @@ impl Progress {
         (late && self.is_over(is_there)).then_some(quiet)
     }
 
-    /// Whether this warning is the first: from here on the coordinator has to try something else.
-    pub fn is_first(&self, quiet: u32) -> bool {
-        self.limit.is_some_and(|limit| quiet == limit.div_ceil(2))
-    }
-
     fn is_over(&self, mut is_there: impl Iterator<Item = bool>) -> bool {
         self.round > 0 && is_there.by_ref().take(self.round).all(|there| there)
     }
 
     /// A coordinator turn could be used. `is_read` says for each piece it knew whether it has read
-    /// the result, and `new` how many it handed out. Whether the person has to be asked now.
+    /// the result, and `new` how many it handed out. Whether the person has to
+    /// be asked now, which is only so at the end of a round.
     pub fn turn(
         &mut self,
         questions: &[Question],
@@ -81,7 +77,7 @@ impl Progress {
         if news || is_over || self.round == 0 {
             self.round = is_read.count() + new;
         }
-        self.limit.is_some_and(|limit| self.quiet >= limit)
+        is_over && self.limit.is_some_and(|limit| self.quiet >= limit)
     }
 
     /// The person wants it to go on.

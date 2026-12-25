@@ -7,7 +7,11 @@ use crate::{
 };
 use crossterm::event::KeyCode::{Char, Down, End, Enter, Esc};
 use serde_json::json;
-use talaria_workflow::{engine::AgentOutcome, progress::swarm_view::Focus};
+use talaria_workflow::{
+    engine::AgentOutcome,
+    journal::{Record, RecordLine},
+    progress::swarm_view::Focus,
+};
 
 const SIZES: [(u16, u16); 3] = [(120, 40), (80, 24), (60, 20)];
 
@@ -309,7 +313,21 @@ fn a_swarm_that_asks_is_named_like_an_agent_that_does() {
             said.contains("The swarm made no progress in 1 round"),
             "{said}"
         );
+        assert!(said.contains("Answer with Alt+A"), "{said}");
     }
+    // The board has the question also when the swarm could not go on anyway and nobody was asked.
+    let mut told = told;
+    let asked = |line: &RecordLine| matches!(line.record, Record::HostStarted { .. });
+    let at = told.journal.iter().position(asked).unwrap();
+    told.journal.remove(at);
+    for line in &mut told.journal[at..] {
+        line.seq -= 1;
+    }
+    for moment in &mut told.moments {
+        moment.journal -= usize::from(moment.journal > at);
+    }
+    let seat = Seat::first(&told, "coordinator #2", 120, 40);
+    assert!(!seat.text().contains("needs you"), "{}", seat.text());
 }
 
 /// The footer has one row. An id that is cut there is no use to anybody.

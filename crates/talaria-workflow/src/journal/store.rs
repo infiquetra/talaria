@@ -649,6 +649,8 @@ impl RunJournal {
         let mut changed = self.changed.subscribe();
         let mut is_told = false;
         loop {
+            // A journal that failed takes no answer any more.
+            self.check()?;
             let known = self
                 .index
                 .lock()
@@ -747,9 +749,9 @@ impl RunJournal {
                         .get(&r.key)
                         .cloned();
                     if let Some(ask) = ask {
-                        // Its lines are the question's, and the rest is as for a call.
+                        let place = (r.attempt, r.episode);
                         if ask.is_open()
-                            && (r.attempt, r.episode) == (0, ask.episode)
+                            && place == (0, ask.episode)
                             && r.resolution != Resolution::UseReply
                         {
                             self.append(Record::HostFinished {
@@ -759,7 +761,8 @@ impl RunJournal {
                                 source: ResolutionSource::Operator,
                             })
                             .await?;
-                        } else {
+                        } else if ask.is_open() || place != (0, ask.episode) {
+                            // Otherwise a kill came between the line and the end of its file.
                             warnings.push(JournalWarning::StaleResolution { key: r.key.clone() });
                         }
                         self.remove_resolution(path).await?;

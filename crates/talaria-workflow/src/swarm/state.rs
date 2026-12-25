@@ -256,6 +256,8 @@ impl Swarm {
         let mut actions = Vec::new();
         if let (Some(funds), Some(share)) = (&mut self.funds, self.charter.held_back) {
             funds.change(left, share);
+            // Whoever pays for more work wants it to go on.
+            self.progress.again();
             // Also if the turn that works now was told of an earlier change.
             (self.refilled, self.told) = (true, false);
             if self.paused.take().is_some() {
@@ -360,7 +362,7 @@ impl Swarm {
             }
         };
         let last = self.last.take();
-        let replan = (self.warned.take()).is_some_and(|quiet| self.progress.is_first(quiet));
+        let replan = self.warned.take().is_some();
         match last {
             Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
             Some(Final::Budget) if self.ending.is_none() => {
@@ -473,7 +475,9 @@ impl Swarm {
         let new = pieces.len();
         self.met = self.met(&reply);
         let is_read = (self.pieces.iter()).map(|piece| piece.result.is_some() && !piece.unread);
-        self.stalled = self.progress.turn(&self.questions, &self.met, is_read, new);
+        let is_stalled = self.progress.turn(&self.questions, &self.met, is_read, new);
+        // One that says done ends as soon as the last work is in.
+        self.stalled = is_stalled && !reply.done;
         self.pieces.extend(pieces);
         self.remark = (reply.done && busy).then_some(Remark::NotDoneYet);
         if reply.done && !busy {
@@ -487,7 +491,8 @@ impl Swarm {
     /// a turn costs more than the slip.
     fn met(&self, reply: &Reply) -> Vec<usize> {
         let criteria = 1..=self.charter.criteria.len();
-        let met: BTreeSet<_> = (reply.met.iter().copied())
+        let numbers = reply.met.iter().filter_map(Value::as_u64);
+        let met: BTreeSet<_> = (numbers.filter_map(|number| usize::try_from(number).ok()))
             .filter(|number| criteria.contains(number))
             .collect();
         met.into_iter().collect()
