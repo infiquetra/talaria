@@ -3158,3 +3158,141 @@ fn a_question_that_comes_while_a_session_opens_waits_for_the_outcome() {
     assert!(rig.reply_to_gateway(&asked).is_error);
     editor.disconnect();
 }
+
+/// The snapshot of a session in which these are already waiting for an answer.
+fn snapshot_with_waiting(prompts: Value) -> Value {
+    let mut snapshot = capabilities_fixture::mock_gateway::recorded_resume_snapshot();
+    snapshot["session_id"] = json!(SESSION_ID);
+    // Taken before anything this gateway sends.
+    snapshot["last_sequence"] = json!(0);
+    snapshot["prompts"] = prompts;
+    snapshot
+}
+
+fn load(editor: &mut Editor, id: u64) {
+    editor.request(
+        id,
+        "session/load",
+        json!({"sessionId": SESSION_ID, "cwd": CWD, "mcpServers": []}),
+    );
+    assert_eq!(session_id(&editor.result(id)), SESSION_ID);
+}
+
+#[test]
+fn a_loaded_session_asks_the_approval_that_was_already_waiting_once() {
+    let waiting = || {
+        snapshot_with_waiting(json!([{
+            "kind": "approval", "prompt_id": "waiting", "execution_generation": 1,
+            "command": "ls -a", "description": "List the fixture folder",
+            "choices": ["once", "deny"], "timeout_s": 60,
+        }]))
+    };
+    for event_too in [false, true] {
+        let rig = Rig::new();
+        let mut editor = rig.editor(false);
+        rig.gateway.push_method_result_after(
+            "session.resume",
+            Duration::from_millis(700),
+            waiting(),
+        );
+        editor.request(
+            2,
+            "session/load",
+            json!({"sessionId": SESSION_ID, "cwd": CWD, "mcpServers": []}),
+        );
+        let _ = rig.seen("session.resume", 0);
+        if event_too {
+            rig.approval("waiting", 60.0);
+        }
+        let _ = editor.result(2);
+        let asked = editor.server_request("session/request_permission");
+        let call = &asked["params"]["toolCall"];
+        assert_eq!(call["toolCallId"], "waiting");
+        assert_eq!(call["title"], "List the fixture folder");
+        assert_eq!(call["rawInput"]["command"], "ls -a");
+        // Loaded again while it is open, and once more after the answer.
+        rig.gateway.push_method_result("session.resume", waiting());
+        load(&mut editor, 3);
+        select_permission(&mut editor, &asked, "allow_once");
+        rig.assert_decision(0, "waiting", "once");
+        rig.gateway.push_method_result("session.resume", waiting());
+        load(&mut editor, 4);
+        editor.disconnect();
+        let asked = editor
+            .frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/request_permission")
+            .count();
+        assert_eq!(asked, 1);
+        assert_eq!(rig.gateway.requests("approval.respond").len(), 1);
+    }
+}
+
+#[test]
+fn closing_the_editor_leaves_open_what_waited_before_it_came() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(true);
+    rig.gateway.push_method_result(
+        "session.resume",
+        snapshot_with_waiting(json!([
+            {
+                "kind": "approval", "prompt_id": "before", "execution_generation": 1,
+                "command": "ls", "choices": ["once", "deny"], "timeout_s": 1,
+            },
+            {
+                "kind": "clarify", "prompt_id": "which", "execution_generation": 1,
+                "question": "Which region?", "choices": ["east", "west"], "timeout_s": 1,
+            },
+        ])),
+    );
+    load(&mut editor, 2);
+    let mut asked = [(); 2].map(|()| {
+        let request = editor.until("a waiting request", |frame| {
+            frame["method"].is_string() && frame.get("id").is_some()
+        });
+        request["method"].as_str().map(str::to_owned)
+    });
+    asked.sort();
+    assert_eq!(
+        asked.each_ref().map(Option::as_deref),
+        [
+            Some("elicitation/create"),
+            Some("session/request_permission")
+        ]
+    );
+    // Past its limit, which is for Hermes to keep.
+    std::thread::sleep(Duration::from_millis(1_500));
+    rig.approval("during", 60.0);
+    let _ = editor.server_request("session/request_permission");
+    editor.disconnect();
+    rig.assert_decision(0, "during", "deny");
+    assert_eq!(rig.gateway.requests("approval.respond").len(), 1);
+    assert!(rig.gateway.requests("clarify.respond").is_empty());
+}
+
+#[test]
+fn a_loaded_session_asks_the_question_that_was_already_waiting() {
+    for elicitation in [true, false] {
+        let rig = Rig::new();
+        let mut editor = rig.editor(elicitation);
+        rig.gateway.push_method_result(
+            "session.resume",
+            snapshot_with_waiting(json!([{
+                "kind": "clarify", "prompt_id": "which", "execution_generation": 1,
+                "question": "Which region?", "choices": ["east", "west"],
+            }])),
+        );
+        load(&mut editor, 2);
+        if elicitation {
+            let form = editor.server_request("elicitation/create");
+            assert_eq!(form["params"]["message"], "Which region?");
+        } else {
+            // Another viewer may be about to answer it, so loading must not skip it.
+            editor.until("a notice about the open question", |frame| {
+                chunk(frame, SESSION_ID).is_some_and(|text| text.contains("Which region?"))
+            });
+            editor.disconnect();
+            assert!(rig.gateway.requests("clarify.respond").is_empty());
+        }
+    }
+}
