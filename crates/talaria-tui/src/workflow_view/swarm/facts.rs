@@ -181,13 +181,20 @@ impl<'a> Facts<'a> {
         )
     }
 
+    /// How far a swarm got that did not get done. A later final turn went on from an earlier one.
+    pub(super) fn answer_so_far(&self) -> Option<&'a str> {
+        let mut rounds = self.board.rounds.iter().rev();
+        rounds.find_map(|round| round.answer.as_deref())
+    }
+
     fn goal(&self) -> Row {
         use SwarmOutcome::{Done, Stuck};
+        let no_answer = (self.answer_so_far()).map_or("no answer", |_| "unfinished");
         match self.board.ended.as_ref().map(|ended| ended.outcome) {
             Some(Done) => Row::new('✓', "answered", Tone::Success),
-            Some(Stuck) => Row::new('✗', "no answer", Tone::Failure),
+            Some(Stuck) => Row::new('✗', no_answer, Tone::Failure),
             None if !self.state.swarm.looks_back() && self.halt().is_some() => {
-                Row::new('!', "no answer", Tone::Warning)
+                Row::new('!', no_answer, Tone::Warning)
             }
             None => Row::new('◇', "open", Tone::Muted),
         }

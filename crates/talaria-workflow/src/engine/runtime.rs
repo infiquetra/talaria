@@ -296,6 +296,8 @@ struct State<'a> {
     swarms: u32,
     /// Recorded swarm deliveries handed out so far.
     swarm_index: usize,
+    /// Recorded changes of the budget handed out so far.
+    change_index: usize,
     /// Why the run opens no more swarms.
     no_swarms: Option<Refusal>,
     /// Why the budget kept an agent from work in this execution.
@@ -562,26 +564,36 @@ impl<'a> State<'a> {
     fn budget_now(&self) -> Option<BudgetSnapshot> {
         Some(self.backend.budget()).filter(|budget| valid_budget(*budget))
     }
-    /// Tell the open swarm of a budget that was changed at this place of the recorded run. Past
+    /// Tell the open swarm of each budget that was changed at this place of the recorded run. Past
     /// its end, this resume can have been given another one.
     fn budget_changes(&mut self) -> Vec<Action> {
-        let replay = &self.config.swarm_replay;
-        let here = self.swarm_index;
-        let known = replay.changes.iter().filter(|(place, _)| *place == here);
-        let mut changes: Vec<_> = known.map(|(_, left)| *left).collect();
-        if here == replay.delivered.len() && self.next_swarm().is_none() {
-            changes.extend(self.budget_now());
-        }
         let mut actions = Vec::new();
-        for left in changes {
-            if let Some(open) = &mut self.swarm
-                && open.rules.has_other_budget(&left)
-            {
-                actions.extend(open.rules.change_budget(left));
-                let swarm = open.number;
-                self.emit(EngineEvent::SwarmBudget { swarm, left });
-            }
+        let replay = &self.config.swarm_replay;
+        while let Some((swarm, place, left)) = replay.changes.get(self.change_index)
+            && (*swarm, *place) == (self.swarms, self.swarm_index)
+        {
+            self.change_index += 1;
+            actions.extend(self.change_budget(*left));
         }
+        let at_the_end = self.change_index == replay.changes.len()
+            && self.swarm_index == replay.delivered.len()
+            && self.next_swarm().is_none();
+        if at_the_end
+            && let Some(left) = self.budget_now()
+            && let Some(open) = &self.swarm
+            && open.rules.has_other_budget(&left)
+        {
+            actions.extend(self.change_budget(left));
+        }
+        actions
+    }
+    fn change_budget(&mut self, left: BudgetSnapshot) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.change_budget(left);
+        self.emit(EngineEvent::SwarmBudget { swarm, left });
         actions
     }
     /// The recorded swarm that has still to open again.
@@ -1091,6 +1103,7 @@ pub async fn run(
         swarm: None,
         swarms: 0,
         swarm_index: 0,
+        change_index: 0,
         no_swarms: None,
         over_budget: None,
         fatal: None,

@@ -225,8 +225,10 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
         swarm.charter.most_turns() + 1 - swarm.sessions,
         swarm.charter.most_turns(),
     );
+    // How many turns the charter allows before the final one, unless this is it.
+    let before_final = (swarm.last.is_none()).then(|| swarm.charter.most_turns() - swarm.sessions);
     if let Some(funds) = &swarm.funds {
-        now.push_str(&funds.told(swarm.ended));
+        now.push_str(&funds.told(swarm.ended, before_final));
     }
     if swarm.refilled {
         now.push_str("The person changed the budget to these numbers. Go on with what is open.\n");

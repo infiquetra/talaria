@@ -1946,7 +1946,11 @@ async fn execute_inner(
         RunOutcome::Completed { result } if exhausted => OutcomeFile {
             v: 1,
             outcome: "budget_exhausted".into(),
-            result: Some(result),
+            // `parallel` makes null of a swarm that the budget ended.
+            result: Some(match paused {
+                Some(paused) if result.is_null() => paused,
+                _ => result,
+            }),
             error: None,
             reason: gate.budget_stop().or(budget_reason),
             finished_at_ms: 0,

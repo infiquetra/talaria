@@ -106,8 +106,8 @@ pub struct SwarmReplay {
     pub delivered: Vec<ReplayEntry>,
     /// What the budget read at each of these ends.
     pub budgets: Vec<Option<BudgetSnapshot>>,
-    /// Each change of the budget, with how many turns had ended before it.
-    pub changes: Vec<(usize, BudgetSnapshot)>,
+    /// Each change of the budget, with the swarm it was for and how many turns had ended before it.
+    pub changes: Vec<(u32, usize, BudgetSnapshot)>,
     /// Every call that was started. Until all swarms are open again, a call that is not among them
     /// is an edit of what the last swarm was built on.
     pub known: HashSet<CallId>,

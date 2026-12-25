@@ -4344,6 +4344,25 @@ fn a_swarm_on_a_small_budget_ends_with_its_answer_so_far_and_goes_on_with_a_larg
     assert!(new.iter().any(|p| p.contains(told)), "{new:#?}");
 }
 
+/// `parallel` turns the error of the swarm into null, and that is no result to end with.
+#[test]
+fn a_swarm_that_the_budget_ended_inside_parallel_still_shows_its_answer() {
+    let swarm = SWARM.replacen("({", "({budget: {held_back: 0.5}, ", 1);
+    let body = format!("return (await parallel([() => {swarm}]))[0];");
+    let (h, mut request) = swarm_harness(&body);
+    let half = swarm_plan(json!([]), false, "Not the layout.");
+    let piece = swarm_plan(json!([swarm_piece("p1", "@one", "look")]), false, "");
+    h.wire.answer("Coordinator turn 1", &piece);
+    h.wire.answer("Coordinator turn 2", &half);
+    request.budget_tokens = Some(20);
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 4, "{:?}", exit.problems);
+    let outcome = outcome_file(&folder);
+    assert_eq!(outcome["result"]["answer"], "Not the layout.", "{outcome}");
+}
+
 #[test]
 fn a_workers_leftover_edits_are_listed_and_a_swarm_turn_is_not_restarted() {
     let (h, request) = swarm_harness(&format!(

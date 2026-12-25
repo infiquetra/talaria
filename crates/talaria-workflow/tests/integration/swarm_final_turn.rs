@@ -448,3 +448,158 @@ fn a_larger_budget_goes_on_after_the_final_turn_and_pays_nothing_twice() {
         }
     }
 }
+
+fn changes(harness: &Harness) -> Vec<Option<u64>> {
+    let changed = |record| match record {
+        Record::Engine {
+            event: Some(EngineEvent::SwarmBudget { left, .. }),
+            ..
+        } => Some(left.tokens_total),
+        _ => None,
+    };
+    let lines = harness.records().into_iter();
+    lines.filter_map(|line| changed(line.record)).collect()
+}
+
+/// A resume whose budget is still too small, or that was killed at once, and then another one. Each
+/// change counts once, so the final turn still comes, and the first answer is not lost.
+#[test]
+fn budgets_changed_one_after_another_count_once_each() {
+    let swarm = SWARM.replace("{at_once: 3}", "{at_once: 3, held_back: 0.4}");
+    let script = source(&format!("return {swarm};"));
+    for (first, kill) in [(500, false), (2000, true), (900, true)] {
+        paused(async {
+            let harness = harness_in_turn(&script);
+            // Nothing is ever found, so only the budget ends it.
+            let small = Once(Meter::new(560), Arc::default());
+            assert!(go(&harness, &script, WHOLE, &small).await.is_some());
+            let lines = harness.records().len();
+            let meter = Once(small.0.raised_to(first), small.1.clone());
+            if kill {
+                // Until the change is on disk, and no turn after it has ended.
+                for more in 1.. {
+                    assert!(more < 60, "the change was never written");
+                    if !changes(&harness).is_empty() {
+                        break;
+                    }
+                    let until = Until::Killed(harness.records().len() - lines + more);
+                    assert!(go(&harness, &script, until, &meter).await.is_none());
+                }
+            } else {
+                let ended = go(&harness, &script, WHOLE, &meter).await;
+                assert!(
+                    matches!(ended, Some(RunOutcome::Failed { .. })),
+                    "{ended:?}"
+                );
+            }
+            // 800 are left of 1300, so 320 are kept, and work ends at 980.
+            let raised = Once(small.0.raised_to(1300), small.1.clone());
+            let ended = go(&harness, &script, WHOLE, &raised).await;
+            let what = format!("{first}, killed: {kill}");
+            assert!(
+                matches!(&ended, Some(RunOutcome::Completed { result }) if result["answer"] == "It is b."),
+                "{what}: {ended:?}"
+            );
+            let mut told = changes(&harness);
+            told.dedup();
+            assert_eq!(told, [Some(first), Some(1300)], "{what}");
+            assert!(asked(&harness).values().all(|times| *times == 1), "{what}");
+            // And once more from the journal alone.
+            let again = go(&harness, &script, WHOLE, &raised).await;
+            assert_eq!(again, ended, "{what}");
+        });
+    }
+}
+
+/// The first swarm uses its last turn just as the budget runs out, and the budget is changed then.
+/// That is no news for the second one.
+#[test]
+fn a_change_for_one_swarm_is_not_told_to_the_next() {
+    let swarm = SWARM.replace("{at_once: 3}", "{at_once: 3, held_back: 0.4, turns: 5}");
+    let script = source(&format!("await {swarm}; return {swarm};"));
+    paused(async {
+        let harness = harness_in_turn(&script);
+        let small = Once(Meter::new(560), Arc::default());
+        assert!(go(&harness, &script, WHOLE, &small).await.is_some());
+        for (total, completes) in [(500, false), (3000, true), (3000, true), (4000, true)] {
+            let gate = Once(small.0.raised_to(total), small.1.clone());
+            let ended = go(&harness, &script, WHOLE, &gate).await;
+            let completed = matches!(ended, Some(RunOutcome::Completed { .. }));
+            assert_eq!(completed, completes, "{total}: {ended:?}");
+        }
+    });
+}
+
+/// The answer of a final turn stays until a newer one takes its place.
+#[test]
+fn an_answer_survives_a_larger_budget_that_is_used_up_too() {
+    let left = |total, spent| tokens(total, spent);
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter(json!({})), Some(left(1000, 0)));
+    ends(&mut swarm, 1, left(1000, 900), &hands_out(&["a"]));
+    ends(
+        &mut swarm,
+        2,
+        left(1000, 950),
+        &says(json!({"answer": "Half."})),
+    );
+    assert!(swarm.paused().is_some());
+    swarm.change_budget(left(2000, 950));
+    ends(&mut swarm, 3, left(2000, 960), &says(json!("hm")));
+    ends(&mut swarm, 4, left(2000, 2001), &reports());
+    ends(&mut swarm, 5, left(2000, 2001), &hands_out(&["b"]));
+    assert!(swarm.paused().is_some());
+    assert_eq!(swarm.so_far("")["answer"], "Half.");
+}
+
+/// The last of the turns and the held-back share at once: no larger budget would help.
+#[test]
+fn the_last_of_the_turns_is_named_before_the_budget() {
+    let left = |spent| tokens(1000, spent);
+    let charter = charter(json!({"turns": 3}));
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter, Some(left(0)));
+    ends(&mut swarm, 1, left(100), &hands_out(&["a"]));
+    let actions = ends(&mut swarm, 2, left(900), &reports());
+    let brief = &starts(&actions)[0].prompt;
+    assert!(
+        brief.contains("because no turns are left after it"),
+        "{brief}"
+    );
+    // It has nothing to plan any more.
+    assert!(!brief.contains("Plan the work to fit"), "{brief}");
+    let actions = ends(&mut swarm, 3, left(950), &says(json!({"answer": "Half."})));
+    assert_eq!(closed(&actions).unwrap().outcome, SwarmOutcome::Stuck);
+    assert!(swarm.paused().is_none());
+}
+
+/// The budget is raised while the final turn works: nothing starts beside it, so no result comes
+/// that nobody reads.
+#[test]
+fn nothing_starts_beside_a_final_turn() {
+    let left = |total, spent| tokens(total, spent);
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter(json!({})), Some(left(1000, 0)));
+    let actions = ends(&mut swarm, 1, left(1000, 900), &hands_out(&["a"]));
+    assert_eq!(labels(&actions), ["coordinator #2"]);
+    assert!(starts(&swarm.change_budget(left(1200, 900))).is_empty());
+    let half = says(json!({"answer": "Half."}));
+    let actions = ends(&mut swarm, 2, left(1200, 1000), &half);
+    assert_eq!(labels(&actions), ["coordinator #3", "@a a"]);
+    let brief = &starts(&actions)[0].prompt;
+    assert!(brief.contains("The person changed the budget"), "{brief}");
+    assert!(brief.contains("> Half."), "{brief}");
+}
+
+/// The turns can be the smaller limit.
+#[test]
+fn no_more_turns_are_promised_than_the_charter_allows() {
+    let left = |spent| tokens(1_000_000, spent);
+    let charter = charter(json!({"turns": 6}));
+    let (mut swarm, _) = Swarm::open_with(1, vec![], charter, Some(left(0)));
+    ends(&mut swarm, 1, left(100), &hands_out(&["a"]));
+    let actions = ends(&mut swarm, 2, left(200), &reports());
+    let brief = &starts(&actions)[0].prompt;
+    assert!(
+        brief.contains("Turns left, yours included: 4 of 6."),
+        "{brief}"
+    );
+    assert!(brief.contains("room for about 3 more turns"), "{brief}");
+}

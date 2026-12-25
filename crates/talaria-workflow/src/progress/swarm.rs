@@ -44,6 +44,8 @@ pub struct Round {
     pub questions: Vec<Question>,
     /// Why the turn could not be used.
     pub refused: Option<String>,
+    /// How far the swarm got, from a final turn that could not say that the work is done.
+    pub answer: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,12 +205,13 @@ impl Board {
                 plan,
                 questions,
                 refused,
-                ..
+                answer,
             } => self.rounds.push(Round {
                 call: line.after.clone(),
                 plan: plan.clone(),
                 questions: questions.clone(),
                 refused: refused.clone(),
+                answer: answer.clone(),
             }),
             Post::Piece {
                 piece,

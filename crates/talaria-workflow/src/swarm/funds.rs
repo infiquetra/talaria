@@ -65,8 +65,9 @@ impl Funds {
             })
     }
 
-    /// What the coordinator is told after `ended` turns.
-    pub fn told(&self, ended: u32) -> String {
+    /// What the coordinator is told after `ended` turns, when `most` can come before its final one.
+    /// The final turn has nothing to plan.
+    pub fn told(&self, ended: u32, most: Option<u32>) -> String {
         let (now, turns) = (&self.now, f64::from(ended.max(1)));
         let mut out = String::new();
         let mut room = f64::INFINITY;
@@ -99,7 +100,11 @@ impl Funds {
                 room = room.min((left - self.kept.1).max(0.0) / each);
             }
         }
-        if ended > 0 && room.is_finite() {
+        if ended > 0
+            && room.is_finite()
+            && let Some(most) = most
+        {
+            let room = room.min(most.into());
             let _ = writeln!(
                 out,
                 "At that rate there is room for about {room:.0} more turns before the final one, yours included. Plan the work to fit."

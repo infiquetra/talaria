@@ -257,6 +257,31 @@ fn a_run_without_its_answer_says_why_and_how_it_goes_on() {
     assert!(!said.contains("--budget-tokens"), "{said}");
 }
 
+/// The final turn could not finish the work, but what it found is worth reading.
+#[test]
+fn the_goal_shows_how_far_a_swarm_got() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    charter.turns = Some(3);
+    let mut told = Teller::open("short", charter);
+    let pieces = json!([{"piece": "p1", "worker": "@heron", "title": "Look", "from": "goal",
+        "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}]);
+    let first = story::plans("Look.", json!([]), pieces);
+    told.end(1.0, "coordinator #1", 1_000, first);
+    told.end(2.0, "@heron p1", 1_000, story::found("Not here."));
+    let half = json!({"plan": "Out of turns.", "answer": "Not in the layout."});
+    told.end(3.0, "coordinator #2", 1_000, story::done(half));
+    let told = told.finish(3.0, "completed_with_failures");
+    for (width, height) in SIZES {
+        let mut seat = Seat::first(&told, "finished", width, height);
+        seat.go(Focus::Goal);
+        seat.press(Enter);
+        let rows = page(&seat);
+        assert_eq!(rows[..2], ["✗ unfinished", "Why it was not finished"]);
+        let at = row(&rows, "The answer so far");
+        assert_eq!(rows[at + 1], "Not in the layout.");
+    }
+}
+
 /// The footer has one row. An id that is cut there is no use to anybody.
 #[test]
 fn a_command_that_does_not_fit_is_not_cut() {

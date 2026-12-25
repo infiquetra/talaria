@@ -149,6 +149,8 @@ pub struct Swarm {
     paused: Option<String>,
     /// The budget was changed and no coordinator turn has made use of that yet.
     pub(super) refilled: bool,
+    /// The coordinator's current turn was told so.
+    told: bool,
     pub(super) plan: String,
     pub(super) questions: Vec<Question>,
     pub(super) pieces: Vec<Piece>,
@@ -189,6 +191,7 @@ impl Swarm {
             last: None,
             paused: None,
             refilled: false,
+            told: false,
             plan: String::new(),
             questions: Vec::new(),
             pieces: Vec::new(),
@@ -279,7 +282,7 @@ impl Swarm {
         let (refused, new) = match taken {
             Ok(new) => {
                 self.misses = 0;
-                self.refilled = false;
+                self.refilled &= !self.told;
                 (None, new)
             }
             Err(why) => {
@@ -299,7 +302,8 @@ impl Swarm {
                 (Some(why), 0)
             }
         };
-        match self.last.take() {
+        let last = self.last.take();
+        match last {
             Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
             Some(Final::Budget) if self.ending.is_none() => {
                 // Paused, unless the budget was raised while this turn worked.
@@ -309,8 +313,8 @@ impl Swarm {
             _ => {}
         }
         let is_over = matches!(self.ending, Some((SwarmOutcome::Done, _)));
-        let answer =
-            (!is_over && refused.is_none() && !self.answer.is_empty()).then(|| self.answer.clone());
+        let is_final = last.is_some() && !is_over && refused.is_none();
+        let answer = (is_final && !self.answer.is_empty()).then(|| self.answer.clone());
         actions.push(post(
             COORDINATOR,
             Post::Planned {
@@ -382,7 +386,6 @@ impl Swarm {
             return Err("you handed out nothing while nothing is running: hand out a piece, or say done and give the answer".into());
         }
         self.plan = clip(reply.plan.trim(), TEXT_LIMIT);
-        self.answer.clear();
         self.questions = questions;
         let new = pieces.len();
         self.pieces.extend(pieces);
@@ -431,11 +434,15 @@ impl Swarm {
     /// it hands out could not start.
     fn take_final(&mut self, reply: &Reply, questions: Result<Vec<Question>, String>) -> usize {
         self.plan = clip(reply.plan.trim(), TEXT_LIMIT);
-        self.answer = clip(reply.answer.trim(), ANSWER_LIMIT);
+        // An answer from before the budget was raised is better than none.
+        let answered = !reply.answer.trim().is_empty();
+        if answered {
+            self.answer = clip(reply.answer.trim(), ANSWER_LIMIT);
+        }
         self.remark = None;
         let Ok(questions) = questions else { return 0 };
         self.questions = questions;
-        if reply.done && !self.answer.is_empty() && self.questions.iter().all(|q| !q.open) {
+        if reply.done && answered && self.questions.iter().all(|q| !q.open) {
             self.end(SwarmOutcome::Done, "the coordinator gave its answer".into());
         }
         0
@@ -610,7 +617,8 @@ impl Swarm {
     fn fill_seats(&mut self, actions: &mut Vec<Action>) {
         let seats = self.charter.at_once as usize;
         let most = self.charter.most_turns();
-        if self.paused.is_some() {
+        // A final turn was told that nothing starts beside it, also if the budget was raised since.
+        if self.paused.is_some() || self.last.is_some() {
             return;
         }
         let low = self.funds.as_ref().and_then(Funds::low);
@@ -637,10 +645,11 @@ impl Swarm {
             self.rounds += 1;
             self.sessions += 1;
             // A swarm that was recorded without this limit had no final turn of this kind.
-            self.last = match low {
-                Some(_) => Some(Final::Budget),
-                None => (self.charter.turns == Some(self.sessions)).then_some(Final::Turns),
-            };
+            // After the last of the turns no budget helps, so that is the reason to name.
+            self.last = (self.charter.turns == Some(self.sessions))
+                .then_some(Final::Turns)
+                .or(low.as_ref().map(|_| Final::Budget));
+            self.told = self.refilled;
             let role = &self.charter.roles.coordinator;
             let mut request = role.request(
                 format!("coordinator #{}", self.rounds),

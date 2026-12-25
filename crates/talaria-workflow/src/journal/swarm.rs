@@ -85,6 +85,7 @@ enum Item {
         left: Option<BudgetSnapshot>,
     },
     Budget {
+        swarm: u32,
         left: BudgetSnapshot,
     },
 }
@@ -93,7 +94,7 @@ impl Item {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Ended { call: a, .. }, Self::Ended { call: b, .. }) => a == b,
-            (Self::Budget { left: a }, Self::Budget { left: b }) => a == b,
+            (Self::Budget { .. }, Self::Budget { .. }) => self == other,
             (
                 Self::Opened {
                     swarm: a,
@@ -202,7 +203,10 @@ impl SwarmLog {
                 budget: budget.clone(),
                 left: *left,
             }),
-            EngineEvent::SwarmBudget { left, .. } => Some(Item::Budget { left: *left }),
+            EngineEvent::SwarmBudget { swarm, left } => Some(Item::Budget {
+                swarm: *swarm,
+                left: *left,
+            }),
             EngineEvent::AgentFinished {
                 call_id,
                 completion_seq: Some(_),
@@ -441,7 +445,10 @@ impl Index {
                     });
                     replay.budgets.push(*left);
                 }
-                Item::Budget { left } => replay.changes.push((replay.delivered.len(), *left)),
+                Item::Budget { swarm, left } => {
+                    let place = replay.delivered.len();
+                    replay.changes.push((*swarm, place, *left));
+                }
             }
         }
         Ok(replay)
@@ -505,7 +512,7 @@ impl Board {
             } => self
                 .ledger
                 .opened(*swarm, workflow_path.clone(), charter.clone(), *left),
-            Item::Budget { left } => self.ledger.budget(*left),
+            Item::Budget { left, .. } => self.ledger.budget(*left),
             Item::Ended { call, kind, left } => {
                 let turn = index.swarms.turns.get(call).ok_or_else(|| {
                     JournalError::Swarm(format!("swarm turn {call} never started"))
