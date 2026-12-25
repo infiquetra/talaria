@@ -110,7 +110,7 @@ impl<'a> Facts<'a> {
             ),
             Completed | CompletedWithFailures => return None,
         };
-        let resume = format!("talaria workflow resume {}", run.run_id);
+        let resume = self.state.resume_command();
         if run.state != BudgetExhausted {
             return Some(Halt {
                 short,

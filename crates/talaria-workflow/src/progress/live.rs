@@ -173,6 +173,8 @@ pub struct ProgressState {
     pub pending_controls: PendingControls,
     pub run_suffix: Option<String>,
     pub no_live_runner: bool,
+    /// ` --runs-dir <path>` for a command, when the run is not in the usual folder.
+    pub runs_flag: String,
     runner_alive: Option<bool>,
     pub scheduler: Option<SchedulerSnapshot>,
     pub waits: HashMap<String, WaitView>,
@@ -227,6 +229,11 @@ impl EvidenceView {
     }
 }
 impl ProgressState {
+    /// The command that lets the run go on.
+    pub fn resume_command(&self) -> String {
+        let id = &self.progress.run.run_id;
+        format!("talaria workflow resume{} {id}", self.runs_flag)
+    }
     pub fn blank(manifest: &crate::journal::Manifest) -> Self {
         Self::new(RunProgress::from_records(manifest, &[]))
     }
@@ -264,6 +271,7 @@ impl ProgressState {
             pending_controls: PendingControls::default(),
             run_suffix: None,
             no_live_runner: false,
+            runs_flag: String::new(),
             runner_alive: None,
             scheduler: None,
             waits: HashMap::new(),
