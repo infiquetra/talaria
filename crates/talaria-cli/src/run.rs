@@ -552,8 +552,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     terminal: InlineTerminal<W>,
     composer: Composer,
     prompts: PromptStack,
-    /// The text in the message box was begun while the answer to an approval was being sent.
-    typed_ahead: bool,
+    typed_ahead: TypedAhead,
     question_rows: Option<talaria_tui::prompts::QuestionRows>,
     configure_prompts: PromptStack,
     status: Option<StatusCommandService>,
@@ -1489,6 +1488,15 @@ enum KeyWhileAnswering {
     ToMessageBox,
     Ignored,
     ToCard,
+}
+
+/// Whether the text in the message box was begun while the answer to an approval was being sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypedAhead {
+    No,
+    Yes,
+    /// Yes, and the person was told that Enter did not send it.
+    Told,
 }
 
 /// Text goes to the message box, so nothing typed is lost. What could answer the next card stays
@@ -5166,14 +5174,26 @@ impl<W: io::Write> TuiScreen<W> {
                     return vec![UserAction::ToggleTasks];
                 }
                 // Text begun while an approval was being sent may be the password for the card
-                // that followed it. It stays in the message box until the person clears it.
-                if self.typed_ahead
-                    && (self.prompts.approval_on_its_way() || self.prompts.secret_waiting())
+                // that followed it. It stays in the message box until the person clears it. That
+                // card may still be on its way, so without one the first Enter only says so.
+                if self.typed_ahead != TypedAhead::No
                     && self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::Submit)
                 {
-                    let mut actions = Vec::new();
-                    Self::close_palette(&mut actions);
-                    return actions;
+                    let card = self.prompts.approval_on_its_way() || self.prompts.secret_waiting();
+                    let first = self.typed_ahead == TypedAhead::Yes;
+                    if card || first || key.kind == KeyKind::Repeat {
+                        let mut actions = Vec::new();
+                        Self::close_palette(&mut actions);
+                        if !card && first {
+                            self.typed_ahead = TypedAhead::Told;
+                            let enter = self.keymap.label(Action::Submit);
+                            actions.push(UserAction::Notice(format!(
+                                "Not sent: you began this text before Hermes had your approval. Press {} again to send it as a message.",
+                                enter.as_deref().unwrap_or("Enter")
+                            )));
+                        }
+                        return actions;
+                    }
                 }
                 if let Some(mut actions) = Self::handle_prompt_stack_key(
                     &mut self.prompts,
@@ -6874,7 +6894,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.sync_agents(view);
         self.sync_prompts(view, now);
         if self.composer.is_empty() && !self.composer.is_collecting_burst() {
-            self.typed_ahead = self.prompts.approval_on_its_way();
+            self.typed_ahead = if self.prompts.approval_on_its_way() {
+                TypedAhead::Yes
+            } else {
+                TypedAhead::No
+            };
         }
         self.sync_configure_prompts(view, now);
         self.sync_confirmation_focus(view, now);
@@ -9556,7 +9580,7 @@ fn session(
             prompts
         },
         question_rows: None,
-        typed_ahead: false,
+        typed_ahead: TypedAhead::No,
         configure_prompts: PromptStack::new(),
         status,
         external: ExternalDisplay::default(),
@@ -12907,6 +12931,8 @@ mod tests {
         let (mut screen, state, mut now) = screen_while_answering(&home);
         type_text(&mut screen, &state, "go on", apart, &mut now);
         let idle = opened_fixture(|_| {});
+        let _ = key_sheet_press(&mut screen, &idle, plain_key(KeyCode::Enter), now);
+        now += Duration::from_secs(1);
         let actions = key_sheet_press(&mut screen, &idle, plain_key(KeyCode::Enter), now);
         assert!(submits(&actions), "an ordinary message is sent");
 
@@ -12916,6 +12942,65 @@ mod tests {
         type_text(&mut screen, &idle, "go on", apart, &mut now);
         let actions = key_sheet_press(&mut screen, &asking, plain_key(KeyCode::Enter), now);
         assert!(submits(&actions), "a message begun earlier is sent");
+    }
+
+    /// Hermes has the answer to the approval, and the card that asks for the password has not come
+    /// yet. Nothing tells a password from a message then, so Enter has to be pressed twice.
+    #[test]
+    fn a_password_typed_ahead_is_not_sent_between_the_approval_and_its_card() {
+        let submits = |actions: &[UserAction]| {
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Submit(_)))
+        };
+        let apart = Duration::from_millis(100);
+        let home = tempfile::tempdir().expect("home");
+        let (mut screen, state, mut now) = screen_while_answering(&home);
+        type_text(&mut screen, &state, "hunter2", apart, &mut now);
+
+        let acknowledged = opened_fixture(|_| {});
+        let actions = key_sheet_press(&mut screen, &acknowledged, plain_key(KeyCode::Enter), now);
+        assert!(!submits(&actions), "the password was sent as a message");
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, UserAction::Notice(text) if text.contains("Press Enter again"))
+            ),
+            "the person is told why nothing was sent"
+        );
+        assert_eq!(screen.composer.text(), "hunter2", "nothing typed is lost");
+        // Holding the key down, or letting it go, is not a second press.
+        for kind in [
+            crossterm::event::KeyEventKind::Repeat,
+            crossterm::event::KeyEventKind::Release,
+        ] {
+            let mut key = plain_key(KeyCode::Enter);
+            key.kind = kind;
+            let actions = key_sheet_press(&mut screen, &acknowledged, key, now);
+            assert!(!submits(&actions), "{kind:?}");
+        }
+
+        // The card comes: now Enter never sends it, however often it is pressed.
+        let mut asking = opened_fixture(|_| {});
+        asking.masked = vec![sudo_request()];
+        for _ in 0..3 {
+            now += Duration::from_secs(1);
+            let actions = key_sheet_press(&mut screen, &asking, plain_key(KeyCode::Enter), now);
+            assert!(!submits(&actions), "the password was sent as a message");
+        }
+
+        // The next text was not typed ahead, so one Enter sends it.
+        for _ in 0.."hunter2".len() {
+            let _ = key_sheet_press(
+                &mut screen,
+                &acknowledged,
+                plain_key(KeyCode::Backspace),
+                now,
+            );
+        }
+        now += Duration::from_secs(1);
+        type_text(&mut screen, &acknowledged, "go on", apart, &mut now);
+        let actions = key_sheet_press(&mut screen, &acknowledged, plain_key(KeyCode::Enter), now);
+        assert!(submits(&actions), "an ordinary message is sent");
     }
 
     #[test]
@@ -15029,7 +15114,7 @@ mod tests {
             composer: Composer::new(keymap.clone()),
             prompts: talaria_tui::prompts::PromptStack::new(),
             question_rows: None,
-            typed_ahead: false,
+            typed_ahead: super::TypedAhead::No,
             configure_prompts: talaria_tui::prompts::PromptStack::new(),
             status: None,
             external: super::ExternalDisplay::default(),
@@ -16300,7 +16385,7 @@ mod tests {
             composer: Composer::new(keymap.clone()),
             prompts: talaria_tui::prompts::PromptStack::new(),
             question_rows: None,
-            typed_ahead: false,
+            typed_ahead: super::TypedAhead::No,
             configure_prompts: talaria_tui::prompts::PromptStack::new(),
             status: None,
             external: super::ExternalDisplay::default(),
