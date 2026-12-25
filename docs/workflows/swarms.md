@@ -55,9 +55,43 @@ execution. That agent runs again on the resume, and the goal may need its answer
 
 A run works on one swarm at a time. Ordinary agents can work beside it.
 
+## Write a charter with /swarm
+
+A charter is a file that describes one swarm: the goal, when it is done, the two roles and the limits. In a session,
+type `/swarm` and what you want to find out:
+
+```text
+/swarm Find out why the footer is drawn twice.
+```
+
+Talaria writes a whole charter from that sentence and shows it. This asks no model and costs nothing. The coordinator
+gets the session's model and effort, the workers the default tier of [`staffing.toml`](staffing.md), and the rest has
+defaults. What is still missing or wrong is said at its row, for example "Choose an effort."
+
+Move with the arrow keys and press Enter to change a row. The keys for the selected row are at the bottom, and `?` shows
+[all of them](../keybindings.md#swarm-charter).
+
+- **Works on** names the commit that the workers get. It also says how many changed files in your folder are not in that
+  commit: the swarm does not see them. Commit first what it should know, and open the draft again to see the new commit.
+- **Coordinator** and **Workers** open a page with the model, the effort and the tools of the role. You choose from the
+  models that the gateway offers and from your tiers. Without a gateway, type `<model> on <provider>`.
+- **Check it** and **Start it** are the two commands that show the charter once more and start the swarm. Enter copies
+  one, if your terminal lets programs write to the clipboard. This version starts a swarm only from a shell. The start
+  command has the revision of the file in it, so it starts exactly what you see. It appears when nothing is missing.
+
+Every change is saved at once, in a private file under `~/.talaria/drafts`. If another program changed that file in the
+meantime, Talaria leaves it alone and goes on in a new file, and says so. If a draft cannot be saved, the screen says
+why, and the next key tries again.
+
+`/swarm` alone lists your drafts, or starts an empty one if there are none. `/swarm path/to/file.charter.json` copies a
+charter from elsewhere into the drafts folder, unchanged, and opens the copy. To delete a draft, delete its file.
+
+You can only write a charter in a session on this machine, not over a [remote gateway](../remote-gateways.md).
+
 ## Start one from a charter
 
-A `.charter.json` file is one swarm that you approve before it starts, as you approve a [Hyper plan](hyper.md):
+A `.charter.json` file is one swarm that you approve before it starts, as you approve a [Hyper plan](hyper.md). You can
+[write it on a screen](#write-a-charter-with-swarm) or by hand:
 
 ```json
 {

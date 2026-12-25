@@ -2,6 +2,29 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A step that can fail before the work begins has to report like the work
+
+**Evidence.** The charter screen saves every change, one save at a time. With the drafts folder gone, the draft said
+"saving" for ever and no later change was written (`a_draft_that_cannot_be_saved_stays_until_it_is` in the
+[tests of the service](../../crates/talaria-app/src/swarm_charter/tests.rs)).
+
+**Mechanism.** The save had its own result, and the draft waited for it. Opening the folder came before the save and
+failed with the general error of the job, which only the chat showed.
+
+**Generalizable rule.** When something waits for a result, every way out of the job has to give that result. Test the
+failure of the first step, not only that of the step with the name.
+
+## 2026-12-25 — The test terminal takes the colour of an underline for inverse text
+
+**Evidence.** Pictures of a real screen, made from the cells of the `vt100` crate, showed all text dark on light. The
+program had sent `ESC[38;5;7;49m ESC[58;5;7m`, which has no inverse in it.
+
+**Mechanism.** `ESC[58;…m` sets the colour of an underline. `vt100` 0.16 does not know 58 and reads what follows as
+attributes of their own: 5 is blink, and 7 is inverse.
+
+**Generalizable rule.** Do not conclude anything about colours or inverse text from this emulator before you have looked
+at the bytes. For a picture, take `ESC[58;…m` out first.
+
 ## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
 
 **Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent

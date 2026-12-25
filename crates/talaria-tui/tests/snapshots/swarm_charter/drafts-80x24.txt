@@ -1,0 +1,24 @@
+┌ Swarm charters ──────────────────────────────────────────────────────────────┐
+│ 3 drafts                                            ~/.config/talaria/drafts │
+│ > approvals-twice                                                  2 min ago │
+│     This folder is the source of Talaria, a Rust terminal client. Its fleet… │
+│   slow-start                                           ● needs you · 3 h ago │
+│     Find out why the first screen takes 900 ms.                              │
+│   from-elsewhere                                    ● needs you · 4 days ago │
+│     from-elsewhere.charter.json cannot be edited here: it has more in it     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ↑↓ Move · Enter Open · Ctrl+N New · ? All keys · Esc Chat                    │
+└──────────────────────────────────────────────────────────────────────────────┘

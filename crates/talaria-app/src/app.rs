@@ -225,6 +225,7 @@ pub enum LinkView {
 pub enum UserAction {
     SecondOpinion(u64, OpinionInput),
     HivecodePlan(crate::hivecode_plan::Input),
+    SwarmCharter(crate::swarm_charter::Input),
     /// In a workflow agent's session opened from the run view: go back to the session the
     /// person came from and open the run view again.
     WorkflowAgentBack,
@@ -746,6 +747,16 @@ pub trait Screen: ComposerDeadline + StatusHost {
             RawEdit::Failed("The external editor is unavailable.".to_string()),
         ))
     }
+    /// The same for one text of a swarm charter.
+    fn edit_swarm_charter(
+        &mut self,
+        request: crate::swarm_charter::EditorRequest,
+    ) -> Option<(crate::swarm_charter::EditorTarget, RawEdit)> {
+        Some((
+            request.target,
+            RawEdit::Failed("The external editor is unavailable.".to_string()),
+        ))
+    }
     fn sync_providers(&mut self, _view: Option<ProvidersView>) {}
     fn provider_secret(&self, _effect: &ProvidersEffect) -> Option<Zeroizing<String>> {
         None
@@ -1126,6 +1137,7 @@ pub struct AppState {
     pub(crate) workflow_runs_dir: PathBuf,
     pub hivecode: crate::hivecode::HivecodeService,
     planner: crate::hivecode_plan::Planner,
+    pub(crate) charters: crate::swarm_charter::Charters,
     opinion: Option<Box<Opinion>>,
     hivecode_requests: std::collections::HashMap<SessionId, u64>,
     /// Where the per-session switch is saved; none in tests.
@@ -1726,6 +1738,7 @@ impl AppState {
             skin_preview: None,
             hivecode: crate::hivecode::HivecodeService::default(),
             planner: crate::hivecode_plan::Planner::default(),
+            charters: crate::swarm_charter::Charters::default(),
             opinion: None,
             hivecode_requests: std::collections::HashMap::new(),
             hivecode_file: None,
@@ -2058,7 +2071,12 @@ impl AppState {
                     .collect()
             }),
             fleet_counts: self.status_counts,
-            hivecode_plan: plan_owner(self).and_then(|owner| self.planner.view(&owner)),
+            hivecode_plan: plan_owner(self).and_then(|owner| {
+                let charter = self.charters.view(&owner);
+                charter
+                    .map(crate::hivecode_plan::Surface::Charter)
+                    .or_else(|| self.planner.view(&owner))
+            }),
             second_opinion: self
                 .opinion
                 .as_deref()
@@ -2607,6 +2625,7 @@ pub enum AppMessage {
         outcome: Result<Value, talaria_core::commands::ErrorView>,
     },
     HivecodePlan(crate::hivecode_plan::Finished),
+    SwarmCharter(crate::swarm_charter::Finished),
     SecondOpinion(Box<OpinionReply>),
     HivecodeNotice {
         text: String,
@@ -3101,7 +3120,8 @@ pub enum AppEffect {
         service: Option<Arc<crate::memory::MemoryService>>,
         effects: Vec<talaria_core::memory::MemoryEffect>,
     },
-    CopyMemorySetup(String),
+    /// Request a clipboard copy.
+    CopyText(String),
     /// Request a clipboard copy of a finished assistant reply.
     CopyReply {
         text: String,
@@ -3359,6 +3379,9 @@ pub enum AppEffect {
     HivecodePlanOpenEditor {
         request: crate::hivecode_plan::EditorRequest,
     },
+    SwarmCharter(crate::swarm_charter::Job),
+    /// Open one text of a swarm charter in the external editor.
+    SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
     /// Read the local runs folder for runs that started at or after `since_ms`.
     HivecodeScan {
@@ -5105,6 +5128,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
         | AppMessage::HivecodePlan(_)
+        | AppMessage::SwarmCharter(_)
         | AppMessage::SecondOpinion(_)
         | AppMessage::BackgroundDone { .. }
         | AppMessage::DoctorFacts(_)
@@ -6293,6 +6317,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             let owner = plan_owner(state);
             let reply = state.planner.finish(owner.as_ref(), finished);
             planner_reply(state, reply)
+        }
+        AppMessage::SwarmCharter(finished) => {
+            let owner = plan_owner(state);
+            state.charters.finish(owner.as_ref(), finished)
         }
         AppMessage::ConfigFindings { profile, findings } => {
             if profile != state.profile {
@@ -7869,7 +7897,7 @@ fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) 
                 },
                 None,
             )),
-            MemoryEffect::CopyText(text) => result.push(AppEffect::CopyMemorySetup(text)),
+            MemoryEffect::CopyText(text) => result.push(AppEffect::CopyText(text)),
             effect => remote.push(effect),
         }
     }
@@ -8878,6 +8906,9 @@ fn local_effect(
     if action == LocalAction::SecondOpinion {
         return begin_opinion(state);
     }
+    if action == LocalAction::Swarm {
+        return swarm_command(state, &argument);
+    }
     if action == LocalAction::Hivecode {
         if let Some(path) = crate::hivecode_plan::import_argument(&argument) {
             let Some(owner) = plan_owner(state) else {
@@ -9780,6 +9811,10 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let reply = state.planner.input(&owner, input);
             planner_reply(state, reply)
         }
+        UserAction::SwarmCharter(input) => match plan_owner(state) {
+            Some(owner) => state.charters.input(&owner, input),
+            None => crate::swarm_charter::lost(input),
+        },
         UserAction::VoiceRecord if state.client_voice_config.backend == "client-bridge" => {
             if state.switching {
                 return Vec::new();
@@ -10901,8 +10936,43 @@ fn plan_owner(state: &AppState) -> Option<RowKey> {
 #[cfg(test)]
 impl AppState {
     pub(crate) fn setup_test_planner(&mut self, home: &Path) -> std::io::Result<()> {
-        self.planner.setup(home)
+        self.planner.setup(home)?;
+        self.charters.setup(home)
     }
+}
+
+/// Hyper's plans and the charters of swarms share a folder.
+fn setup_drafts(
+    planner: &mut crate::hivecode_plan::Planner,
+    charters: &mut crate::swarm_charter::Charters,
+    home: &Path,
+) -> Result<(), String> {
+    planner
+        .setup(home)
+        .and_then(|()| charters.setup(home))
+        .map_err(|error| format!("Cannot open the drafts folder: {error}"))
+}
+
+fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
+    let (Some(owner), Some(folder)) = (plan_owner(state), new_session_folder(state)) else {
+        return vec![notice_lines(
+            "A swarm charter needs an attached local session.",
+        )];
+    };
+    let (model, provider) = session_model(state).unwrap_or_default();
+    let effort = state.effort.as_deref();
+    let session = crate::swarm_charter::Session {
+        owner,
+        folder,
+        home: state.home.clone(),
+        route: talaria_workflow::swarm::charter::draft::DraftRoute {
+            model,
+            provider,
+            effort: effort.and_then(crate::swarm_charter::read_effort),
+            tier: None,
+        },
+    };
+    state.charters.command(session, argument)
 }
 
 fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
@@ -20816,7 +20886,7 @@ fn apply<S: Screen>(
                     }
                 });
             }
-            AppEffect::CopyMemorySetup(text) => screen.copy_provider_text(&text),
+            AppEffect::CopyText(text) => screen.copy_provider_text(&text),
             AppEffect::CopyReply { text } => screen.copy_mcp_text(&text),
             AppEffect::CronNotice(text) => {
                 state.model_notice_counter = state.model_notice_counter.saturating_add(1);
@@ -22340,6 +22410,19 @@ fn apply<S: Screen>(
                     AppMessage::HivecodePlan(job.run_with_client(client).await)
                 });
             }
+            AppEffect::SwarmCharter(job) => {
+                let service = state.service.as_ref();
+                let client = service.and_then(SessionService::client).cloned();
+                executor.send_later(async move { AppMessage::SwarmCharter(job.run(client).await) });
+            }
+            AppEffect::SwarmCharterOpenEditor(request) => {
+                if let Some((target, result)) = screen.edit_swarm_charter(request) {
+                    let input = crate::swarm_charter::Input::EditorReturned { target, result };
+                    let _ = executor
+                        .sender
+                        .send(AppMessage::User(UserAction::SwarmCharter(input)));
+                }
+            }
             AppEffect::HivecodePlanOpenEditor { request } => {
                 if let Some((target, result)) = screen.edit_hivecode_plan_field(request) {
                     let _ = executor
@@ -22847,11 +22930,9 @@ fn apply<S: Screen>(
                         .hivecode_file
                         .as_ref()
                         .and_then(|file| file.path().parent())
-                    && let Err(error) = state.planner.setup(home)
+                    && let Err(error) = setup_drafts(&mut state.planner, &mut state.charters, home)
                 {
-                    screen.commit_lines(vec![format!(
-                        "Cannot open the Hyper planner's draft folder: {error}"
-                    )]);
+                    screen.commit_lines(vec![error]);
                 }
                 screen.forget_provider_secret();
                 screen.forget_mcp_secrets();
@@ -25400,11 +25481,9 @@ async fn run_inner<S: Screen>(
     // replaced by the next change.
     if let Some(home) = talaria_workflow::staffing::talaria_home() {
         if !state.remote_gateway
-            && let Err(error) = state.planner.setup(&home)
+            && let Err(error) = setup_drafts(&mut state.planner, &mut state.charters, &home)
         {
-            setup.notices.push(format!(
-                "Cannot open the Hyper planner's draft folder: {error}"
-            ));
+            setup.notices.push(error);
         }
         let path = home.join(crate::hivecode_files::MODE_FILE);
         if let Ok(mut saved) = crate::hivecode_files::ModeFile::read(&path) {

@@ -74,6 +74,10 @@ fn one_sentence_is_a_whole_draft() {
     assert_eq!(ready.tokens, 500_000);
     assert_eq!(ready.charter.goal, GOAL);
     assert_eq!(missing(&draft), []);
+    // One that was made of a longer goal has nothing in it that the goal does not say.
+    let long = Draft::new(&format!("{GOAL}\nChange nothing."), &session(), None);
+    let about = shown(&long.rows()).pop().unwrap();
+    assert_eq!(about, "Description|the beginning of the goal");
     // The reader is told where the route came from.
     let kept: Value = serde_json::from_str(&draft.text()).unwrap();
     assert_eq!(kept["roles"]["worker"]["ladder"][0][0]["tier"], "cheap");
@@ -302,5 +306,181 @@ fn the_name_follows_the_goal_until_somebody_writes_another() {
     assert_eq!(
         (draft.name.as_str(), draft.description.as_str()),
         ("mine", "My own.")
+    );
+}
+
+/// What the screen says at the rows, and how many problems the file has.
+fn told(draft: &Draft) -> (Vec<(Setting, String)>, usize) {
+    let found = draft.check().err().map_or(0, |problems| problems.len());
+    (draft.problems(), found)
+}
+
+#[test]
+fn a_problem_is_said_at_its_row_in_plain_words() {
+    assert_eq!(told(&draft_with(STAFFING)), (vec![], 0));
+    let (problems, _) = told(&Draft::new("", &DraftRoute::default(), None));
+    let model = "Choose a model. Choose an effort.";
+    let expected = [
+        (Setting::Goal, "Say what the swarm should find out."),
+        (Setting::Coordinator, model),
+        (Setting::Workers, model),
+        (Setting::Description, "Say in one line what it is for."),
+    ];
+    let expected = expected.map(|(setting, text)| (setting, text.to_owned()));
+    assert_eq!(problems, expected);
+
+    // Each change breaks one row.
+    type Change = fn(&mut Draft);
+    let cases: [(Change, Setting, &str); 17] = [
+        (
+            |draft| draft.goal = "x".repeat(20_001),
+            Setting::Goal,
+            "Make it shorter: at most 20,000 characters.",
+        ),
+        (
+            |draft| draft.criteria.clear(),
+            Setting::DoneMeans,
+            "Say when it is done: add a criterion.",
+        ),
+        (
+            |draft| draft.criteria[1] = " ".into(),
+            Setting::DoneMeans,
+            "Criterion 2 is empty.",
+        ),
+        (
+            |draft| draft.criteria[2] = draft.criteria[0].clone(),
+            Setting::DoneMeans,
+            "Criterion 3 says the same as criterion 1.",
+        ),
+        (
+            |draft| draft.criteria[0] = "x".repeat(1_001),
+            Setting::DoneMeans,
+            "Criterion 1 is too long: at most 1,000 characters.",
+        ),
+        (
+            |draft| draft.criteria = (0..51).map(|at| at.to_string()).collect(),
+            Setting::DoneMeans,
+            "At most 50 criteria.",
+        ),
+        (
+            |draft| draft.roles.coordinator.ladder.clear(),
+            Setting::Coordinator,
+            "Choose a model.",
+        ),
+        (
+            |draft| draft.roles.worker.ladder[0][0].provider.clear(),
+            Setting::Workers,
+            "Choose a model.",
+        ),
+        (
+            |draft| draft.roles.worker.ladder[0][0].tier = Some(String::new()),
+            Setting::Workers,
+            "Choose a model.",
+        ),
+        (
+            |draft| draft.roles.worker.tools.clear(),
+            Setting::Workers,
+            "Choose at least one tool.",
+        ),
+        (
+            |draft| draft.roles.worker.tools.push("a b".into()),
+            Setting::Workers,
+            "A tool is there twice or is no tool. Choose them again.",
+        ),
+        (
+            |draft| draft.budget.at_once = 40,
+            Setting::AtOnce,
+            "Choose 1 to 16.",
+        ),
+        (
+            |draft| draft.budget.tokens = None,
+            Setting::Tokens,
+            "Choose 1 or more.",
+        ),
+        (
+            |draft| draft.budget.turns = 1,
+            Setting::Turns,
+            "Choose 2 to 500.",
+        ),
+        (
+            |draft| draft.budget.held_back = 0.51,
+            Setting::KeptBack,
+            "Choose 0 to 50%.",
+        ),
+        (
+            |draft| draft.budget.stall = 0,
+            Setting::NoProgress,
+            "Choose 1 to 50.",
+        ),
+        (
+            |draft| draft.name = ".x y".into(),
+            Setting::Name,
+            "Use 1 to 64 letters, digits, dots, dashes or underscores, and no dot at the start.",
+        ),
+    ];
+    for (change, setting, text) in cases {
+        let mut draft = draft_with(STAFFING);
+        change(&mut draft);
+        assert_eq!(told(&draft), (vec![(setting, text.to_owned())], 1));
+    }
+}
+
+#[test]
+fn a_number_has_the_limits_that_the_file_has() {
+    use Setting::{AtOnce, KeptBack, NoProgress, Tokens, Turns};
+    assert_eq!(Setting::Goal.limits(), None);
+    for setting in [AtOnce, Tokens, Turns, KeptBack, NoProgress] {
+        let (least, most) = setting.limits().unwrap();
+        let has = |number: u64| {
+            let mut draft = draft_with(STAFFING);
+            draft.set_number(setting, number);
+            assert_eq!(draft.number(setting), Some(number), "{setting:?}");
+            draft.check().is_ok()
+        };
+        assert!(has(least) && has(most), "{setting:?}");
+        assert!(least == 0 || !has(least - 1), "{setting:?}");
+        assert!(most == u64::MAX || !has(most + 1), "{setting:?}");
+    }
+}
+
+/// The screen offers another model for a role as long as this is true.
+#[test]
+fn a_role_may_have_as_many_models_as_the_reader_takes() {
+    let with = |models: usize| {
+        let mut draft = draft_with(STAFFING);
+        let route = |at| DraftRoute {
+            model: format!("m{at}"),
+            ..session()
+        };
+        draft.roles.worker.ladder = vec![(0..models).map(route).collect()];
+        draft
+    };
+    let problem = |draft: &Draft| told(draft).0.pop().unwrap().1;
+    for models in 1..=9 {
+        let is_taken = with(models).check().is_ok();
+        assert_eq!(Draft::takes_models(models), is_taken, "{models}");
+    }
+    assert!(Draft::takes_models(1) && !Draft::takes_models(100));
+
+    let is_single = !Draft::takes_models(2);
+    let expect = |text: &'static str| match is_single {
+        true => "Only one model for now. Take the others out.",
+        false => text,
+    };
+    assert_eq!(
+        problem(&with(100)),
+        expect("Too many models. Take some out.")
+    );
+    let mut twice = with(2);
+    twice.roles.worker.ladder[0][1].model = "m0".into();
+    assert_eq!(
+        problem(&twice),
+        expect("A model is there twice. Take one out.")
+    );
+    let mut steps = with(1);
+    steps.roles.worker.ladder.push(vec![session()]);
+    assert_eq!(
+        problem(&steps),
+        expect("A model for a second try is not possible yet. Take it out.")
     );
 }

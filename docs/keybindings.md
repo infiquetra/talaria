@@ -73,6 +73,26 @@ above keeps that meaning.
 | O | Open the session of the selected agent. |
 | I | Hide or show the inspector. |
 
+## Swarm charter
+
+The screen that [`/swarm`](workflows/swarms.md#write-a-charter-with-swarm) opens. Its keys are fixed. The keys for the
+selected row are at the bottom of the screen.
+
+| Key | What it does |
+|---|---|
+| Up, Down | Move between the rows, or between the drafts of the list. |
+| Enter | Change the row, open a role, add a criterion on "Done means", or copy a command. In a list: open the draft. |
+| Left, Right | Less or more of a number or of an effort. On a model, when a role has several: move it to an earlier or a later place. |
+| 0 to 9 | Type a number. |
+| Space | On the tools of a role: take or leave a tool. |
+| Ctrl+N | Add a criterion. In the list of drafts: start a new draft. |
+| Ctrl+D | Ask to remove the selected criterion or model. Enter confirms. |
+| Ctrl+E | Open the text in your editor. |
+| Tab | While you write the goal: apply it. In the list of models: choose for this role or for both. |
+| S | Go to the command that starts the swarm. |
+| ? | Show all keys. |
+| Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. |
+
 ## Workflow results screen
 
 L in the run view, or on a run in the run list that `/workflows` opens, shows that run's

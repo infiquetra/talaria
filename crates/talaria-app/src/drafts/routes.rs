@@ -160,12 +160,12 @@ pub(crate) fn parse_route(text: &str) -> Option<(String, String)> {
 
 /// What a loaded draft learns about its profile's routes. It stays with that draft: profiles
 /// list different providers, so a catalogue is never shared between drafts.
-pub(crate) struct LoadedRoutes {
-    pub(crate) prices: PriceBook,
+pub struct LoadedRoutes {
+    pub prices: PriceBook,
     /// `None` when the gateway did not answer in time.
-    pub(crate) catalog: Option<Catalog>,
-    pub(crate) staffing: Option<StaffingTable>,
-    pub(crate) zone: DisplayZone,
+    pub catalog: Option<Catalog>,
+    pub staffing: Option<StaffingTable>,
+    pub zone: DisplayZone,
 }
 
 impl LoadedRoutes {

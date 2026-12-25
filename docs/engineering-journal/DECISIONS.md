@@ -4,6 +4,28 @@
 
 ## 2026-12-25
 
+### One sentence is a whole charter, and the file is the draft
+
+**Decision.** `/swarm <goal>` writes a complete `.charter.json` from the goal, the session's model and the default tier,
+and opens it ([`swarm_charter.rs`](../../crates/talaria-app/src/swarm_charter.rs)). It asks no model. There is no draft
+beside the file: every change is written at once, and the screen shows the start command only for the revision that is on
+the disk. What is wrong comes from the reader of the file, and
+[`problems.rs`](../../crates/talaria-workflow/src/swarm/charter/problems.rs) says it in plain words at a row.
+
+**Rationale.** A person approves the bytes of a file. A form with a state of its own could show something else than what
+they approve. Rules in the form could disagree with those of the reader, so the form has none. It even asks the reader
+whether a role may have one more model.
+
+**Consequence.** A half-written charter is a file too, and `talaria workflow check` shows it. When another program
+changed the file, the screen goes on in a new one, so neither version is lost. A new rule of the reader without its own
+words still reaches the screen, in the reader's words.
+
+**Rejected.** A model that writes the first draft: it costs tokens and time before the person has seen what a charter is.
+A Save key: a person could approve an older revision than the one they see. Merging with a file that changed: nobody
+could say which charter they approve.
+
+**Revisit when.** Talaria starts the swarm itself. Then the two commands leave the screen.
+
 ### A swarm opens on a honeycomb of its members
 
 **Decision.** The first tab of a run with a swarm is a honeycomb with the coordinator and the goal in the middle and a

@@ -36,7 +36,7 @@ pub(crate) struct Chosen {
     pub(crate) scope: usize,
 }
 
-pub(crate) struct RoutePicker {
+pub struct RoutePicker {
     /// The route there is now.
     model: String,
     provider: String,
@@ -93,7 +93,7 @@ impl RoutePicker {
     }
 
     /// The shape the shared picker frame draws.
-    pub(crate) fn view(&self) -> PickerView<'_> {
+    pub fn view(&self) -> PickerView<'_> {
         PickerView {
             browse: Some(BrowseView {
                 scope: ListScope::Configured,
@@ -115,12 +115,16 @@ impl RoutePicker {
     }
 
     /// Which of the scopes a route chosen now would apply to.
-    pub(crate) fn scope(&self) -> usize {
+    pub fn scope(&self) -> usize {
         self.scope
     }
 
+    pub fn scopes(&self) -> Vec<&'static str> {
+        self.scopes.iter().map(|scope| scope.label).collect()
+    }
+
     /// How much a chosen route would change, in words.
-    pub(crate) fn note(&self) -> &str {
+    pub fn note(&self) -> &str {
         &self.note
     }
 

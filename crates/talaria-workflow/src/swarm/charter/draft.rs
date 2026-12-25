@@ -7,7 +7,8 @@ use serde_json::Value;
 use super::{
     AT_ONCE, Charter, HELD_BACK, Role, Roles, Route, STALL,
     file::{self, CharterFile, Strict},
-    rows::{self, Row},
+    problems::{self, Part},
+    rows::{self, Row, Setting},
 };
 use crate::{
     engine::Effort,
@@ -166,6 +167,56 @@ impl Draft {
     pub fn rows(&self) -> Vec<Row> {
         rows::of(self)
     }
+
+    /// The same as [`Self::check`] at the rows of the draft, for somebody who never sees the file.
+    pub fn problems(&self) -> Vec<(Setting, String)> {
+        problems::of(self)
+    }
+
+    /// Those of a role, one by one, with the part of the role that each is about.
+    pub fn role_problems(&self, role: Setting) -> Vec<(Part, String)> {
+        problems::of_role(self, role)
+    }
+
+    /// The number of a row that has one, `KeptBack` in percent.
+    pub fn number(&self, setting: Setting) -> Option<u64> {
+        let budget = &self.budget;
+        match setting {
+            Setting::AtOnce => Some(budget.at_once.into()),
+            Setting::Tokens => budget.tokens,
+            Setting::Turns => Some(budget.turns.into()),
+            Setting::KeptBack => Some((budget.held_back * 100.0).round() as u64),
+            Setting::NoProgress => Some(budget.stall.into()),
+            _ => None,
+        }
+    }
+
+    pub fn set_number(&mut self, setting: Setting, number: u64) {
+        let budget = &mut self.budget;
+        let small = u32::try_from(number).unwrap_or(u32::MAX);
+        match setting {
+            Setting::AtOnce => budget.at_once = small,
+            Setting::Tokens => budget.tokens = Some(number),
+            Setting::Turns => budget.turns = small,
+            Setting::KeptBack => budget.held_back = number as f64 / 100.0,
+            Setting::NoProgress => budget.stall = small,
+            _ => {}
+        }
+    }
+
+    /// Whether a role may have that many models. The reader decides it, so nobody is offered what
+    /// it refuses.
+    pub fn takes_models(count: usize) -> bool {
+        let route = |at: usize| DraftRoute {
+            model: format!("m{at}"),
+            provider: "p".into(),
+            effort: Some(Effort::High),
+            tier: None,
+        };
+        let mut draft = Self::new("g", &route(0), None);
+        draft.roles.worker.ladder = vec![(0..count).map(route).collect()];
+        draft.check().is_ok()
+    }
 }
 
 /// Whether everything in `read` is also in `kept`.
@@ -206,7 +257,7 @@ fn name(goal: &str) -> String {
     }
 }
 
-fn description(goal: &str) -> String {
+pub(super) fn description(goal: &str) -> String {
     shorten(goal.lines().next().unwrap_or_default().trim(), DESCRIPTION)
 }
 

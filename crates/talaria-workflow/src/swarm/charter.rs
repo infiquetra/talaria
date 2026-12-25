@@ -4,6 +4,7 @@
 
 pub mod draft;
 pub mod file;
+pub mod problems;
 pub mod rows;
 
 use serde::{Deserialize, Serialize};
@@ -22,9 +23,9 @@ const STALL: u32 = 4;
 const MOST_STALL: u64 = 50;
 const HELD_BACK: f64 = 0.15;
 const MOST_HELD_BACK: f64 = 0.5;
-const GOAL_LIMIT: usize = 20_000;
+pub const GOAL_LIMIT: usize = 20_000;
 const CRITERIA: usize = 50;
-const CRITERION_LIMIT: usize = 1_000;
+pub const CRITERION_LIMIT: usize = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Charter {

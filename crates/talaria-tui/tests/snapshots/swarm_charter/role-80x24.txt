@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│┌ Workers ───────────────────────────────────────────────────────────────────┐│
+││  Model        small-model-1.1                                              ││
+││               on provider-two                                              ││
+││> Effort        low [medium] high                                           ││
+││  Tools        file, terminal                                               ││
+││                                                                            ││
+││  Price        not listed                                                   ││
+││  Taken from   tier cheap                                                   ││
+││  At a limit   waits for the provider                                       ││
+││                                                                            ││
+││  Gets its piece, the results it needs and its own earlier reports, not     ││
+││  this chat.                                                                ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│                                                                              │
+│ ↑↓ Move · ←→ Less or more effort                                             │
+│ ? All keys · Esc Charter                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘

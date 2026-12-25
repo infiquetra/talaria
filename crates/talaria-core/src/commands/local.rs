@@ -26,6 +26,7 @@ pub enum LocalAction {
     SecondOpinion,
     /// Send plain prompts to the talaria-workflows skill.
     Hivecode,
+    Swarm,
     /// Open the gateway health check.
     Doctor,
     Providers(crate::providers::OpenTarget),
@@ -515,6 +516,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "swarm",
+        aliases: &[],
+        summary: "Set up a swarm that finds something out",
+        args_hint: "[<goal>|<file>.charter.json]",
+        takes_argument: true,
+        action: LocalAction::Swarm,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "kanban",
         aliases: &[],
         summary: "View a shared task board",
@@ -729,6 +739,7 @@ const LISTED: &[&str] = &[
     "workflows",
     "second-opinion",
     "hyper",
+    "swarm",
     "doctor",
     "rewind",
     "rollback",

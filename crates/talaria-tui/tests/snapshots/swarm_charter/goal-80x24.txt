@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│┌ Goal ──────────────────────────────────────────────────────────────────────┐│
+││This folder is the source of Talaria, a Rust terminal client. Its fleet     ││
+││view lists all sessions of a gateway. For a session that waits for          ││
+││approvals it asks the gateway which approvals wait, and two such requests   ││
+││for one session should be at least 2 seconds apart. Now and then two of     ││
+││them go out about 1 millisecond apart. Find out how that can happen.        ││
+││Nothing may be changed; this is only about finding the cause.               ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││415 of 20,000 characters                                                    ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│ All that the swarm knows of what you want. It does not see this chat.        │
+│ Tab Apply · Enter New line · Ctrl+E Your editor · Esc Cancel                 │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

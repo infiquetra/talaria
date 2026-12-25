@@ -4,12 +4,15 @@
 use serde_json::json;
 use talaria_core::text::grouped;
 
-use super::draft::{Draft, DraftBudget, DraftRole, DraftRoles, DraftRoute};
+use super::{
+    MOST_AT_ONCE, MOST_HELD_BACK, MOST_STALL, MOST_TURNS,
+    draft::{self, Draft, DraftBudget, DraftRole, DraftRoles, DraftRoute},
+};
 
 const NOT_SET: &str = "not set";
 
 /// In the order of the rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Setting {
     Goal,
     DoneMeans,
@@ -40,6 +43,28 @@ impl Setting {
             Self::Description => "Description",
         }
     }
+
+    /// The least and the most of a number, `KeptBack` in percent. The reader has the same.
+    pub fn limits(self) -> Option<(u64, u64)> {
+        match self {
+            Self::AtOnce => Some((1, MOST_AT_ONCE)),
+            Self::Tokens => Some((1, u64::MAX)),
+            Self::Turns => Some((2, MOST_TURNS)),
+            Self::KeptBack => Some((0, (MOST_HELD_BACK * 100.0) as u64)),
+            Self::NoProgress => Some((1, MOST_STALL)),
+            _ => None,
+        }
+    }
+
+    /// The limits in words, such as "1 to 16".
+    pub fn range(self) -> Option<String> {
+        let (least, most) = self.limits()?;
+        let sign = if self == Self::KeptBack { "%" } else { "" };
+        Some(match most {
+            u64::MAX => format!("{least} or more"),
+            _ => format!("{least} to {most}{sign}"),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +84,7 @@ pub struct Line {
 }
 
 /// Every field by its name, so that a new setting does not compile until it has its row.
-pub(super) fn of(draft: &Draft) -> Vec<Row> {
+pub(super) fn of(charter: &Draft) -> Vec<Row> {
     let Draft {
         name,
         description,
@@ -79,7 +104,7 @@ pub(super) fn of(draft: &Draft) -> Vec<Row> {
                 held_back,
                 stall,
             },
-    } = draft;
+    } = charter;
     let agents = match at_once {
         1 => "1 agent at a time".to_owned(),
         many => format!("{many} agents at the same time"),
@@ -87,11 +112,11 @@ pub(super) fn of(draft: &Draft) -> Vec<Row> {
     let rounds = if *stall == 1 { "round" } else { "rounds" };
     let asks = format!("asks you after {stall} {rounds} without progress");
     let budget = tokens.map(|tokens| format!("{} tokens", grouped(tokens)));
-    let same = !goal.trim().is_empty() && description == goal;
-    let about = if same {
-        "the same as the goal"
-    } else {
-        description
+    let about = match goal.trim() {
+        "" => description,
+        whole if whole == description => "the same as the goal",
+        whole if draft::description(whole) == *description => "the beginning of the goal",
+        _ => description,
     };
     vec![
         written(Setting::Goal, goal),

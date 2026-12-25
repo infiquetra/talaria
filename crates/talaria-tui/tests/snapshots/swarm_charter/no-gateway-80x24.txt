@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                  ● 2 rows need you │
+│┌ Coordinator · Model ───────────────────────────────────────────────────────┐│
+││Offline: the model catalogue is unavailable. Routes already in the charter  ││
+││are kept. Type <model> on <provider> and press Enter to set one by hand.    ││
+││Staffing tiers                                                              ││
+││> cheap · small-model-1.1 on provider-two                                   ││
+││Apply to: This role · Applies to 1 role · Tab changes scope                 ││
+││Route > <model> on <provider>                                               ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│                                                                              │
+│ Enter Apply · Tab Scope · Ctrl+U Clear · Esc Cancel                          │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

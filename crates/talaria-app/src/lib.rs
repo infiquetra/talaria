@@ -53,6 +53,7 @@ pub mod sessions;
 pub mod side;
 pub mod side_connection;
 pub mod subagents;
+pub mod swarm_charter;
 pub mod switch;
 pub mod theme_file;
 pub mod usage_limit;
