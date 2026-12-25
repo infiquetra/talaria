@@ -231,12 +231,20 @@ async fn run_async(mut options: Options) -> u8 {
         bench_replay: None,
         no_ensure: true,
     };
+    // One listener for the whole command. A new one for each wait would miss an interrupt that
+    // arrives between two waits, or together with something else that ends the wait.
+    let Ok(mut interrupt) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+    else {
+        output_error(options.json, "Could not listen for an interrupt.", 1);
+        return 1;
+    };
     let opened = tokio::select! {
         result = ConnectionService::open(&launch, &home, None) => match result {
             Ok(opened) => opened,
             Err(error) => { output_error(options.json, &error.what, 1); return 1; }
         },
-        _ = tokio::signal::ctrl_c() => { output_error(options.json, "interrupted", 130); return 130; }
+        _ = interrupt.recv() => { output_error(options.json, "interrupted", 130); return 130; }
     };
     options.profile = opened.profile_name.clone();
     let endpoint = match discover_with(
@@ -337,7 +345,7 @@ async fn run_async(mut options: Options) -> u8 {
             return exit;
         }
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = interrupt.recv() => {
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                     service.close().await;
                     if busy {
