@@ -91,6 +91,9 @@ const SKIPPED_IN_NOTE: usize = 5;
 /// How many lines of what git said a doubt repeats; the rest are counted.
 const LINES_IN_DOUBT: usize = 8;
 
+/// Lists the index: `<mode> <id> <stage>`, a tab and the path, in the order of the paths.
+const INDEX: [&str; 3] = ["ls-files", "-z", "--stage"];
+
 impl SavedWork {
     /// A plain clause saying what the snapshot lacks or may lack, or `None` when it lacks nothing.
     pub fn skipped_note(&self) -> Option<String> {
@@ -264,6 +267,12 @@ fn build_output(folder: &Folder) -> Vec<Vec<u8>> {
     judged.into_keys().collect()
 }
 
+/// The paths among the entries of [`INDEX`] that are a commit in another repository.
+fn submodules(index: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let paths = index.iter().filter_map(|entry| submodule_path(entry));
+    paths.map(<[u8]>::to_vec).collect()
+}
+
 /// Whether the folder at `path` is a repository of its own. Git would run in it to see whether it
 /// changed, and read configuration there that an agent wrote.
 fn is_repository(path: &Path) -> bool {
@@ -346,13 +355,22 @@ fn snapshot(
         ("LC_ALL", OsStr::new("C")),
     ];
     git_text(folder, &["read-tree".as_ref(), head.as_ref()], &env)?;
-    let mut submodules: Vec<Vec<u8>> = folder
-        .entries(&["ls-files", "--stage", "-z"], &env)?
-        .iter()
-        .filter_map(|entry| submodule_path(entry).map(<[u8]>::to_vec))
-        .collect();
-    // Any other is an empty folder or gone, which `git add` can tell without running git in it.
-    submodules.retain(|path| {
+    let mut repositories = submodules(&folder.entries(&INDEX, &env)?);
+    // Where the agent took a submodule out of its index, the files are ones of this repository. `git
+    // add` passes over them as long as the index of the snapshot has the submodule.
+    if let Ok(index) = folder.entries(&INDEX, &[]) {
+        let kept = submodules(&index);
+        let (kept, removed): (Vec<_>, Vec<_>) = repositories
+            .into_iter()
+            .partition(|path| kept.contains(path));
+        if !removed.is_empty() {
+            let args = ["update-index", "-z", "--force-remove", "--stdin"].map(OsStr::new);
+            success(folder.run(&args, &env, &removed.join(&0))?)?;
+        }
+        repositories = kept;
+    }
+    // Any other is no repository, which `git add` can tell without running git in it.
+    repositories.retain(|path| {
         in_folder(folder.path, path) && is_repository(&folder.path.join(os_path(path)))
     });
 
@@ -374,7 +392,7 @@ fn snapshot(
         }
     };
     let literal = |magic: &str, path: &[u8]| [magic.as_bytes(), path].concat();
-    let left_out = build_output.iter().chain(&submodules).map(|path| {
+    let left_out = build_output.iter().chain(&repositories).map(|path| {
         literal(
             ":(exclude,literal)",
             path.strip_suffix(b"/").unwrap_or(path),
@@ -384,9 +402,9 @@ fn snapshot(
         "--all",
         [b":/".to_vec()].into_iter().chain(left_out).collect(),
     )?];
-    if !submodules.is_empty() {
+    if !repositories.is_empty() {
         let args = ["update-index", "-z", "--stdin"].map(OsStr::new);
-        let updated = folder.run(&args, &env, &submodules.join(&0))?;
+        let updated = folder.run(&args, &env, &repositories.join(&0))?;
         if !updated.status.success() {
             work.doubts.push(format!(
                 "new commits in its submodules may be missing: {}",
@@ -1271,24 +1289,46 @@ mod tests {
         assert_eq!(git(&tree, &["show", ":gen/gone.env"]), "x");
     }
 
+    /// A repository with one commit, which holds `work.txt`.
+    fn repository(folder: &Path) {
+        fs::create_dir(folder).unwrap();
+        git(folder, &["init", "-q"]);
+        git(folder, &["config", "user.name", "Agent"]);
+        git(folder, &["config", "user.email", "agent@example.invalid"]);
+        write(folder, &["work.txt"]);
+        git(folder, &["add", "."]);
+        git(folder, &["commit", "-q", "-m", "work"]);
+    }
+    /// [`repository`] that the worktree's commit names, as it names a submodule.
+    fn submodule(tree: &Path) -> PathBuf {
+        let sub = tree.join("sub");
+        repository(&sub);
+        git(tree, &["add", "sub"]);
+        git(tree, &["commit", "-q", "-m", "sub"]);
+        sub
+    }
+
+    #[test]
+    fn files_in_the_place_of_a_submodule_are_saved() {
+        let (_temp, repo, tree) = fixture();
+        fs::remove_dir_all(submodule(&tree)).unwrap();
+        git(&tree, &["rm", "-q", "--cached", "sub"]);
+        write(&tree, &["sub/new.txt", "sub/staged.txt", "secret.env"]);
+        git(&tree, &["add", "-f", "sub/staged.txt", "secret.env"]);
+        let saved = save_uncommitted(&tree, "agent-saved", "m").unwrap();
+        assert_eq!(saved.skipped_note(), None);
+        assert_eq!(
+            saved_files(&repo, "agent-saved"),
+            ["secret.env", "sub/new.txt", "sub/staged.txt"]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_repository_inside_the_folder_is_named_and_starts_no_program() {
         let (temp, repo, tree) = fixture();
-        for name in ["sub", "tool"] {
-            let inside = tree.join(name);
-            fs::create_dir(&inside).unwrap();
-            git(&inside, &["init", "-q"]);
-            git(&inside, &["config", "user.name", "Agent"]);
-            git(&inside, &["config", "user.email", "agent@example.invalid"]);
-            write(&inside, &["work.txt"]);
-            git(&inside, &["add", "."]);
-            git(&inside, &["commit", "-q", "-m", "work"]);
-        }
-        // One is in the folder's commit, as a submodule is.
-        git(&tree, &["add", "sub"]);
-        git(&tree, &["commit", "-q", "-m", "sub"]);
-        let sub = tree.join("sub");
+        repository(&tree.join("tool"));
+        let sub = submodule(&tree);
         // Its own configuration names a filter, which `git status` in it runs for this file.
         let marker = temp.path().join("filter-ran");
         let filter = format!("touch '{}'; cat", marker.display());
