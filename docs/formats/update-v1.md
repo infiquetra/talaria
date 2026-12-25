@@ -24,8 +24,9 @@ reads the latest release without installing it or starting a flight recording.
 `talaria update --yes --json` adds `installed_version` and `attestation`.
 The installed version can still be behind the release when Homebrew's tap
 has yet to catch up. The attestation is `verified` when the GitHub command
-line tool verified the build, `unavailable` when the tool was missing or
-signed out, and `null` when no standalone installation was attempted.
+line tool verified the build, `unavailable` when the tool was missing,
+signed out or without a `gh attestation` command (use GitHub CLI 2.50.0 or
+newer), and `null` when no standalone installation was attempted.
 Use `--require-attestation` to stop if verification is unavailable.
 
 Installing with `--version vX.Y.Z` selects that exact standalone release and

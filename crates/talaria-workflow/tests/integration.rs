@@ -82,6 +82,8 @@ mod hermes_policy;
 mod hermes_port;
 #[path = "integration/hermes_validate.rs"]
 mod hermes_validate;
+#[path = "integration/hyper_shared_files.rs"]
+mod hyper_shared_files;
 #[path = "integration/journal_bench.rs"]
 mod journal_bench;
 #[path = "integration/journal_blobs.rs"]

@@ -59,7 +59,7 @@ pub struct CheckOptions {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Finding {
-    /// `input`, `meta`, `import`, `syntax`, `option`, `route` or `probe`.
+    /// `input`, `meta`, `import`, `syntax`, `option`, `route`, `probe`, or `files` for a Hyper plan.
     pub kind: &'static str,
     pub message: String,
     pub line: Option<u32>,

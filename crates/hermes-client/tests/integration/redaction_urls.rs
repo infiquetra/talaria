@@ -6,8 +6,9 @@
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::stopwatch::Stopwatch;
 use hermes_client::{REDACTED, Recorder, RecorderOptions, Redactor, redact_url, scan_for_secrets};
 use hermes_contract::schemas::McpOauthStartResult;
 
@@ -423,10 +424,11 @@ fn oauth_scan_ignores_prose_paths_and_encoded_markers() {
 }
 
 fn assert_url_processing_is_bounded(text: &str) {
+    // The scan only works and never waits, so CPU time shows how long it takes.
     let limit = Duration::from_secs(2);
-    let start = Instant::now();
+    let start = Stopwatch::start();
     let hits = scan_for_secrets(text);
-    assert!(start.elapsed() < limit, "URL scan took over two seconds");
+    assert!(start.work() < limit, "URL scan took over two seconds");
     assert!(
         hits.iter().any(|hit| hit.rule == "url-secret-query"),
         "URL scan did not flag input that exceeded its limit"
@@ -434,12 +436,9 @@ fn assert_url_processing_is_bounded(text: &str) {
 
     let frame = serde_json::json!({ "jsonrpc": "2.0", "id": 7, "result": text }).to_string();
     let mut redactor = Redactor::new(Vec::new()).expect("redactor");
-    let start = Instant::now();
+    let start = Stopwatch::start();
     let redacted = redactor.redact_inbound(&frame);
-    assert!(
-        start.elapsed() < limit,
-        "URL redaction took over two seconds"
-    );
+    assert!(start.work() < limit, "URL redaction took over two seconds");
     assert!(redacted.frame.is_some());
 }
 

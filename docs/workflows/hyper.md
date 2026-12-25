@@ -96,6 +96,27 @@ If adding the session ID makes a JSON plan too large, shorten the source and imp
 again. If a Markdown file fits but its JSON representation would be too large, Talaria
 sends the whole text to the session lead to prepare a draft for your review.
 
+### Two assignments that change the same file
+
+Every assignment with `file` or `terminal` works in its own worktree, so two that change the same
+file clash only when their branches are joined. Talaria warns when two assignments that can run at
+the same time may both change a file: on the approval screen, in the chat review and in
+`talaria workflow check`. The warning names the file and the assignments. It never refuses a plan
+and changes no exit code. Make one assignment depend on the other, give the file to one of them, or
+approve the plan as it is.
+
+Talaria knows the files from the text of the assignments. The clearest way is one line in the
+prompt, by path from the repository root, with a slash after a folder:
+
+```text
+Files to change: src/parser.rs, tests/parser/
+```
+
+The workflow skill asks the lead to write that line. Without it, Talaria goes by the words around
+each path: "add a flag to src/cli.rs" counts, "follow the pattern in src/cli.rs" does not. That
+finds only some of the clashes, and none in files that no prompt names, such as a lockfile. No
+warning does not mean no clash.
+
 The draft is a `.plan.json` file. To check a draft without starting any subagent, use
 `talaria workflow check <plan-path> --json`. The report includes the reviewed file's
 `plan_revision`. To launch that revision, use

@@ -4,6 +4,22 @@
 
 ## 2026-12-25
 
+### Live checks can run against stock Hermes with a scripted model
+
+**Decision.** [`tools/hermes-lab`](../../tools/hermes-lab/README.md) starts stock Hermes at a release tag in
+a home folder of its own, with a scripted model behind it, and runs `smoke-phase1` and `live-tests` there. A
+person starts it. No schedule or workflow runs it, and it does not follow Hermes releases. A pass is feedback
+for a developer. It never counts as release evidence or as an operator check.
+
+**Rationale.** Trying a newer Hermes needed the operator's gateway, profile and paid model. The breaks that
+matter are in timing, wording and defaults, which the generated contract does not show. On first use it found
+a live test that would have turned a confirmation off in the operator's profile.
+
+**Rejected.** Running the suites that compare the screen with one named provider and model: a script under
+that name proves nothing about them. A patched or mocked gateway: the point is what Hermes really does.
+
+**Revisit when.** The live checks need an answer that a rule cannot work out from the conversation.
+
 ### The Hermes contract is generated without builders
 
 **Decision.** `contract_gen.py` runs cargo-typify with `--no-builder` and refuses output that
@@ -18,6 +34,23 @@ attributes and the wire format did not change. A struct literal also fails to co
 required field arrives, where a builder failed at run time.
 
 **Revisit when.** Hermes parameters gain so many optional fields that literals become hard to read.
+
+### Hyper reads the files of an assignment from its text
+
+**Decision.** The warning about a file that two parallel assignments may both change takes the files from the
+prompts. The workflow skill asks the lead for one line, `Files to change: <paths>`. Without that line, the words
+around a path decide, and a path in an unclear sentence counts only beside an assignment that surely changes it.
+It is a hint: it refuses nothing and changes no exit code.
+
+**Rationale.** A new field in the plan would reject older Talaria versions, which refuse unknown fields. Measured on
+invented plans with clashes marked by their writer, which the code had not seen: with the line it found 13 of 15
+clashes with 1 false alarm in 30 plans; without it, 6 of 17 with 1 false alarm in 40 plans. The word lists were
+tuned on these plans afterwards, so the numbers in the test are higher and say less.
+
+**Rejected.** Warning about every path that two assignments name: most are only read. A judgement by a model: it
+costs money for a hint.
+
+**Revisit when.** The plan format changes for another reason. Then files get a field.
 
 ### The macOS suite runs in five parts
 

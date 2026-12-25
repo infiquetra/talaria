@@ -2,19 +2,30 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
-## 2026-12-25 — `core.hooksPath=/dev/null` does not stop every Git hook
+## 2026-12-25 — A live check that waits for a heading must also wait for what is under it
 
-**Evidence.** From Git's source and release notes, not from a run: Git 2.43 is what the tests use. Git 2.54
-runs a hook that the configuration names with `hook.<name>.command`. `list_hooks` in `hook.c` adds those
-hooks first and only then looks into the hooks folder.
+**Evidence.** In the Hermes lab `new_ask_quit_resume_roundtrip` failed in 2 of 5 runs against Hermes v1.0.0
+and 3 of 5 against v1.1.1. It waited for `Resumed:` and then read the screen once, when only the heading was
+drawn. Waiting for the question and its answer passed 12 of 12.
 
-**Mechanism.** `core.hooksPath` moves the folder. A hook in the configuration is in no folder.
-`hook.<name>.enabled=false` switches one off, and older versions ignore that setting.
-`a_program_is_switched_off_whatever_its_name_is` in the
-[worktree module](../../crates/talaria-workflow/src/worktree/git.rs) checks that Talaria sets it for each.
+**Mechanism.** Talaria draws the heading of a resumed session one frame before its history. A gateway that
+answers in milliseconds puts the read between the two more often than a slow one.
 
-**Generalizable rule.** What keeps Git from starting programs in a folder somebody else wrote to depends on
-Git's version. Read the release notes for new settings that name a program.
+**Generalizable rule.** Wait for the text a check is about, not for something that is drawn near it.
+
+## 2026-12-25 — Ask a helper program whether it has a command before reading its failure
+
+**Evidence.** `talaria update` stopped on Ubuntu 24.04, because GitHub CLI 2.45 has no `gh attestation`
+(#1071). The released 2.4.0, 2.23.0 and 2.45.0 exit 1 for `gh attestation --help`; 2.48.0, 2.50.0 and 2.80.0
+exit 0. `gh help attestation` is no use: 2.45.0 exits 0 there too.
+
+**Mechanism.** `gh attestation verify` exits 1 both when the command is missing and when it rejects a file. One
+failure means "cannot check", the other "do not install". The probe has the same trap: 2.48.0 to 2.80.0 exit 1 for
+`gh attestation --help` when their configuration cannot be read. `gh --version` then fails too, so it tells the two
+apart.
+
+**Generalizable rule.** When one exit code covers "unsupported" and "refused", probe for the feature first, check that
+the program works at all before you believe "missing", and stop on every other failure.
 
 ## 2026-12-25 — A short time limit in a test measures the machine unless it names its opposite
 
@@ -58,6 +69,20 @@ one waiting for the answer holds that last sender.
 
 **Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
 lost while the other side is on its way out.
+
+## 2026-12-25 — `core.hooksPath=/dev/null` does not stop every Git hook
+
+**Evidence.** From Git's source and release notes, not from a run: Git 2.43 is what the tests use. Git 2.54
+runs a hook that the configuration names with `hook.<name>.command`. `list_hooks` in `hook.c` adds those
+hooks first and only then looks into the hooks folder.
+
+**Mechanism.** `core.hooksPath` moves the folder. A hook in the configuration is in no folder.
+`hook.<name>.enabled=false` switches one off, and older versions ignore that setting.
+`a_program_is_switched_off_whatever_its_name_is` in the
+[worktree module](../../crates/talaria-workflow/src/worktree/git.rs) checks that Talaria sets it for each.
+
+**Generalizable rule.** What keeps Git from starting programs in a folder somebody else wrote to depends on
+Git's version. Read the release notes for new settings that name a program.
 
 ## 2026-12-25 — `git add` runs `git status` inside every submodule
 

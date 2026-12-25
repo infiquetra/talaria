@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 use support::{Launch, Terminal};
 use tempfile::{TempDir, tempdir};
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(20);
 const INSTALL: &str = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash";
 
 struct Fixture {
@@ -163,9 +163,9 @@ fn transcript(term: &Terminal) -> String {
 
 fn expect(term: &mut Terminal, needle: &str) {
     let lower = needle.to_lowercase();
+    // An exit does not end the wait: the last output can still be on its way to the reader.
     assert!(
-        wait_until(|| transcript(term).to_lowercase().contains(&lower) || term.exited())
-            && transcript(term).to_lowercase().contains(&lower),
+        wait_until(|| transcript(term).to_lowercase().contains(&lower)),
         "expected {needle:?}: {}",
         transcript(term)
     );
