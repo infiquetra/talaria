@@ -45,7 +45,7 @@ refuses with exit code 2. Resume or stop such a run first.
 The plan reads the log Git keeps of everything an agent's folder had checked out (its `HEAD`
 reflog), the branch Talaria made for the agent, and the branches Talaria
 [saved uncommitted work](worktrees.md#saving-work-an-agent-left-uncommitted) to. Every commit
-the agent made in its folder then has one of two places:
+that the log shows the agent making then has one of two places:
 
 - A branch, a tag or a remote branch holds it, or an agent's folder still has it checked out.
   The plan lists it, to join or as saved, and `--json` names the branch. What a completed agent
@@ -54,6 +54,10 @@ the agent made in its folder then has one of two places:
   `on_no_branch`. These are usually older versions of listed commits, left by an amend, a rebase
   or a reset, so they do not make the plan incomplete. Talaria does not check that: look at any
   you do not recognise. The text output names the first five of each agent and counts the rest.
+
+There are two exceptions. A commit that another agent started from is counted, not listed. And a
+commit that the log has, but does not show anyone making, is marked `maker unknown` where it is
+listed; when it is not listed, a note names its branch. Both are explained below.
 
 Git deletes commits on no branch in time. `talaria workflow worktrees remove` does not keep a
 folder because of them, and removing the folder takes away the log that names them. So before you
@@ -89,10 +93,11 @@ Notes:
 
 Look at such a commit before you join it. `--json` lists them as `from_incomplete_agents`.
 
-A commit is marked `maker unknown`, and a note says how many there are, when no log shows who made
-it or that an agent took it over. The same goes for one that another tool or `git update-ref` put
-on an agent's branch, because the log then does not say where it came from. Such a commit is listed
-under that agent, unless the log of another agent shows that it was made there.
+A commit is marked `maker unknown`, and a note says how many there are, when no agent's log shows
+that it was made in that agent's folder. That goes for commits of yours that an agent took over,
+and for work of an agent that its log does not tell of as made: `git subtree add`, a reset to a
+commit from `git commit-tree`, or another tool that moved the branch. Such a commit is listed under
+the agent that had it, unless the log of another agent shows that it was made there.
 
 When an agent started from a commit that already holds another agent's work, that work is not
 listed again. The text output then says how many commits are in which starting commit.
@@ -107,13 +112,15 @@ each with its reason:
 
 Commits that an agent took over from elsewhere count as its work. If it merged your branch,
 fast-forwarded to it or reset to it, commits of yours that are newer than its starting commit
-are listed under that agent.
+are listed under that agent, marked `maker unknown`.
 
 While a rebase is stopped in a folder, a rewritten commit and its original may both be listed. A
 note names the agent, and the branch if Git does.
 
-A branch the agent only checked out, and committed nothing to, is not its work. If commits there
-are in nobody's list, a note names the branch and says how many.
+A branch the agent only checked out is not its work. If commits there are in nobody's list and no
+log shows who made them, one note names the branch, or the commit when no branch holds it, with the
+agents that had it checked out and how many commits there are. Most often these are your own newer
+commits, but look at them: work of an agent is among them when its log does not tell of it as made.
 
 The plan does not look at:
 

@@ -54,12 +54,20 @@ unknown: a claim that gives way to a clear one and never names a maker. The
 random check had missed the last two messages because it read them by the same
 rules. It now notes after each command whether the commit had been there before.
 
+The list still had a mistake: `rebase (reset): 'onto': Merge branch …` is a new merge
+commit. `reset: moving to …` can also be the only entry for a new commit, after `git
+subtree add` for example. So the plan no longer depends on the list being right. It
+marks every commit that no log shows being made, or names its branch in a note. A test
+changes entries of known commits at random and accepts less knowledge, but no commit
+under another agent, or left out, without a word.
+
 **Generalizable rule.** Do not decide for a person that work is obsolete: name it,
 say what it usually is, and let them look. When a check sorts things, make it ask
 where each one went, not only that none is missing. When its rules need a third
 exception, look for the one rule they are exceptions to. Give input that is not
 recognised a meaning of its own, not that of the most common case. And check a
-reader against what happened, not against a second copy of its rules.
+reader against what happened, not against a second copy of its rules. Where a list of
+known inputs can be wrong, make a mistake in it visible and test that.
 
 ## 2026-12-24 — Jobs that share a cache key save the build of whichever ends first
 
