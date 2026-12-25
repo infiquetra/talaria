@@ -785,6 +785,12 @@ fn five_hundred_rows_inside_budget() {
         fastest <= Duration::from_millis(2),
         "every key waits: {fastest:?}"
     );
+    for now_ms in 202..=2202 {
+        assert!(
+            state.update(CapInput::Tick, now_ms).is_empty(),
+            "idle effect at {now_ms}"
+        );
+    }
 }
 
 #[test]
