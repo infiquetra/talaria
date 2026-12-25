@@ -392,24 +392,13 @@ impl<'a> Claims<'a> {
         Ok(taken)
     }
 
-    /// Say of each share which commits no log tells of, and which an agent made that did not
-    /// complete although one that did gets them.
+    /// Say of each share which commits no log shows being made, however the agent came to them,
+    /// and which an agent made that did not complete although one that did gets them.
     fn name_makers(&self, order: &[usize], works: &[Work], shares: &mut [Share]) {
-        let told = works.iter().flatten().flatten().filter(|line| line.told);
-        let told: BTreeSet<&str> = told.flat_map(|line| ids(&line.commits)).collect();
-        // What a log comes to without saying how, whoever took it over later.
+        // What a log comes to without saying how.
         let steps = self.agents.iter().flat_map(|agent| &agent.tree.steps);
         let unclear = steps.filter(|(step, _)| *step == Step::Unclear);
         let unclear: BTreeSet<&str> = unclear.map(|(_, id)| id.as_str()).collect();
-        let mut unsure = unclear.clone();
-        for [own, ..] in works {
-            let of = |told| {
-                let lines = own.iter().filter(move |line| line.told == told);
-                lines.flat_map(|line| ids(&line.commits))
-            };
-            let told: BTreeSet<&str> = of(true).collect();
-            unsure.extend(of(false).filter(|id| !told.contains(id)));
-        }
         // Agents can make the same commit. One that completed comes first here.
         let mut makers: BTreeMap<&str, &Claimant> = BTreeMap::new();
         for agent in order.iter().map(|&agent| &self.agents[agent]) {
@@ -428,9 +417,7 @@ impl<'a> Claims<'a> {
             }
         }
         for (agent, share) in self.agents.iter().zip(shares) {
-            let unknown = share.made().filter(|id| {
-                !told.contains(id) || (unsure.contains(id) && !makers.contains_key(id))
-            });
+            let unknown = share.made().filter(|id| !self.made.contains(id));
             share.maker_unknown = unknown.map(str::to_owned).collect();
             let from = share.made().filter_map(|id| Some((id, makers.get(id)?)));
             let from = from.filter(|(_, maker)| agent.completed() && !maker.completed());
@@ -444,33 +431,27 @@ impl<'a> Claims<'a> {
         }
     }
 
-    /// What to say about commits an agent's folder had checked out that have no place in the
-    /// plan: they were there without the agent.
-    pub fn looked_at(&self, tree: &AgentTree, who: &str) -> Result<Vec<String>, String> {
+    /// The commits an agent's folder had checked out that have no place in the plan, by the
+    /// branch or the commit it had there. No log shows them being made.
+    pub fn looked_at(&self, tree: &AgentTree) -> Result<Vec<(String, Vec<String>)>, String> {
         let seen = tree.steps.iter().rev().filter(|(s, _)| *s == Step::Seen);
         let seen: Vec<&str> = seen.map(|(_, id)| id.as_str()).collect();
-        let all = rev_list(self.repo, &seen, &self.starts)?;
-        let mut missing: BTreeSet<&str> = ids(&all).filter(|id| !self.has(id)).collect();
-        let mut notes = Vec::new();
+        // What another agent started from has a place only if it was counted there.
+        let start = [tree.starting_commit.as_str()];
+        let all = rev_list(self.repo, &seen, &start)?;
+        let missing = ids(&all).filter(|id| !self.listed.contains(*id));
+        let mut missing: BTreeSet<String> = missing.map(str::to_owned).collect();
+        let mut looked = Vec::new();
         for id in seen {
             if !missing.contains(id) {
                 continue;
             }
-            let before = missing.len();
-            for commit in rev_list(self.repo, &[id], &self.starts)? {
-                missing.remove(commit.id.as_str());
-            }
+            let there = rev_list(self.repo, &[id], &start)?;
+            let there = ids(&there).filter_map(|id| missing.take(id)).collect();
             let which = holder(self.repo, id, &[], &self.saved)?
                 .map_or_else(|| format!("commit {id}"), |name| format!("branch {name}"));
-            let left_out = match before - missing.len() {
-                1 => "1 commit there was not made in its folder, so this plan leaves it out"
-                    .to_owned(),
-                many => format!(
-                    "{many} commits there were not made in its folder, so this plan leaves them out"
-                ),
-            };
-            notes.push(format!("agent {who} had {which} checked out; {left_out}"));
+            looked.push((which, there));
         }
-        Ok(notes)
+        Ok(looked)
     }
 }

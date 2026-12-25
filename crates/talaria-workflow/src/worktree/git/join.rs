@@ -274,7 +274,12 @@ fn step(action: &str) -> Step {
         ("abort", what) if what.starts_with("returning to ") || what == "updating HEAD" => {
             Some(Step::Seen)
         }
-        ("reset", what) if what.starts_with('\'') => Some(Step::Taken),
+        // The merge commit after a reset is written behind the name the reset went to.
+        ("reset", what) if what.starts_with('\'') => Some(if what.contains("': ") {
+            Step::Made
+        } else {
+            Step::Taken
+        }),
         ("pick" | "reword" | "edit" | "squash" | "fixup" | "merge" | "continue" | "skip", _)
             if rebase =>
         {

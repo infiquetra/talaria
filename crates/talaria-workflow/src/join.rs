@@ -346,6 +346,8 @@ fn sort(
     }));
 
     let mut agents = Vec::new();
+    // What several agents had checked out gets one note.
+    let mut left_out: Vec<(String, Vec<String>, BTreeSet<String>)> = Vec::new();
     for (tree, share) in trees.iter().zip(shares) {
         let call = call_of(tree);
         let agent = call
@@ -362,16 +364,27 @@ fn sort(
         match share.maker_unknown.len() {
             0 => {}
             1 => notes.push(format!(
-                "1 commit listed under agent {who} was only checked out there or on its branch; no agent's log shows who made it"
+                "no agent's log shows who made 1 commit listed under agent {who}"
             )),
             many => notes.push(format!(
-                "{many} commits listed under agent {who} were only checked out there or on its branch; no agent's log shows who made them"
+                "no agent's log shows who made {many} commits listed under agent {who}"
             )),
         }
         let mut problems = tree.problems.clone();
         problems.extend(share.problems);
-        match claims.looked_at(tree, who) {
-            Ok(looked) => notes.extend(looked),
+        match claims.looked_at(tree) {
+            Ok(looked) => {
+                for (which, commits) in looked {
+                    let same = left_out.iter_mut().find(|(there, ..)| *there == which);
+                    if let Some((_, who_looked, all)) = same {
+                        who_looked.push(who.to_owned());
+                        all.extend(commits);
+                    } else {
+                        let all = BTreeSet::from_iter(commits);
+                        left_out.push((which, vec![who.to_owned()], all));
+                    }
+                }
+            }
             Err(error) => problems.push(format!(
                 "cannot read the commits its folder had checked out: {error}"
             )),
@@ -390,6 +403,19 @@ fn sort(
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
         });
     }
+    notes.extend(left_out.iter().map(|(which, who, commits)| {
+        let agents = match who.as_slice() {
+            [first @ .., last] if !first.is_empty() => {
+                format!("agents {} and {last}", first.join(", "))
+            }
+            one => format!("agent {}", one.concat()),
+        };
+        let (count, them) = match commits.len() {
+            1 => ("1 commit".to_owned(), "it"),
+            many => (format!("{many} commits"), "them"),
+        };
+        format!("{agents} had {which} checked out; no agent's log shows who made {count} there, so this plan leaves {them} out")
+    }));
     if has_stash {
         notes.push(
             "the repository has stash entries; this plan did not look at them, so check `git stash list` for work of this run"

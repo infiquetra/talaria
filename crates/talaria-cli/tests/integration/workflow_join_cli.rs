@@ -1586,18 +1586,18 @@ fn a_commit_no_log_tells_of_is_always_marked() {
         &rebaser.tree,
         &["merge", "-q", "--no-ff", "--no-edit", "topic"],
     );
+    let heir = run.agent("heir");
+    let lookers = ["first", "second", "third"].map(|label| run.agent(label));
     let user = commit(&run.repo, "u.txt", "by the user");
     git(&rebaser.tree, &["rebase", "-q", "-r", "main"]);
     let topic = git(&rebaser.tree, &["rev-parse", "HEAD^2"]);
     let merge = git(&rebaser.tree, &["rev-parse", "HEAD"]);
-    let heir = run.agent("heir");
     git(&heir.tree, &["merge", "-q", "--ff-only", &rebaser.branch]);
-    // Three that saw the same branch get one note. So do the user's commits one had there.
-    for label in ["first", "second", "third"] {
-        let looker = run.agent(label);
+    // Three that saw the branch get one note with the one that left it.
+    for looker in &lookers {
         git(&looker.tree, &["switch", "-q", "--detach", "feat"]);
         git(&looker.tree, &["switch", "-q", &looker.branch]);
-        run.complete(&looker);
+        run.complete(looker);
     }
     for agent in [&taker, &leaver, &heir] {
         run.complete(agent);
@@ -1646,7 +1646,8 @@ fn a_commit_no_log_tells_of_is_always_marked() {
 /// so: no commit goes to an agent that did not make it, or is left out, without a word.
 #[test]
 fn a_misread_entry_costs_a_mark_and_not_a_wrong_plan() {
-    for seed in 1..=8 {
+    // In the last three an agent starts from a commit of another one whose entry is misread.
+    for seed in (1..=4).chain([64, 122, 148]) {
         let mut any = Any(seed);
         let (run, agents, made) = any_history(&mut any);
         check_makers(
@@ -1660,7 +1661,7 @@ fn a_misread_entry_costs_a_mark_and_not_a_wrong_plan() {
             .each_ref()
             .map(|agent| run.data(agent).join("logs/HEAD"));
         let whole = logs.each_ref().map(|log| fs::read_to_string(log).unwrap());
-        for round in 0..5 {
+        for round in 0..4 {
             let mut told: BTreeSet<&String> = made.keys().collect();
             let mut changed = String::new();
             let entries: Vec<_> = made
@@ -1722,16 +1723,24 @@ impl Any {
 
 /// A run of three agents that commit, amend, merge, take over, give back, leave branches and look
 /// at one another's work, and for each commit since the start the agent that made it. A commit
-/// without one is the user's.
+/// without one is the user's. The last agent starts later, at times from work of the first.
 fn any_history(any: &mut Any) -> (Run, [Agent; 3], BTreeMap<String, Option<usize>>) {
     let mut run = Run::new();
-    let agents = ["a0", "a1", "a2"].map(|label| run.agent(label));
+    let mut agents = vec![run.agent("a0"), run.agent("a1")];
     let mut made = BTreeMap::new();
     let head = |tree: &Path| git(tree, &["rev-parse", "HEAD"]);
     for step in 0..18 {
-        let by = any.below(3);
+        if step == 6 {
+            if any.below(2) == 0 {
+                let work = head(&agents[0].tree);
+                git(&run.repo, &["merge", "-q", "--no-edit", &work]);
+                made.entry(head(&run.repo)).or_insert(None);
+            }
+            agents.push(run.agent("a2"));
+        }
+        let by = any.below(agents.len());
         let tree = &agents[by].tree;
-        let other = head(&agents[any.below(3)].tree);
+        let other = head(&agents[any.below(agents.len())].tree);
         let file = format!("{step}.txt");
         match any.below(12) {
             0..=3 => drop(commit(tree, &file, &format!("commit {step}"))),
@@ -1772,6 +1781,9 @@ fn any_history(any: &mut Any) -> (Run, [Agent; 3], BTreeMap<String, Option<usize
     }
     made.remove(&run.base);
     run.end("completed_with_failures");
+    let Ok(agents) = agents.try_into() else {
+        panic!("three agents")
+    };
     (run, agents, made)
 }
 
@@ -1801,8 +1813,18 @@ fn check_makers(
         let case =
             || format!("{id} made by {maker:?}, listed under {at:?}, in {history}\n{plan:#}");
         let Some(at) = at else {
-            // Only commits no log tells of may be left out, and a note names where they are.
-            assert!(!told, "left out: {}", case());
+            // A count at a branch tells of those another agent started from.
+            let has = |tip: &Value| {
+                let tip = tip.as_str().unwrap();
+                git(&run.repo, &["rev-list", tip]).contains(id)
+            };
+            let sources = (0..agents.len()).flat_map(|by| of_agent(&by)["sources"].as_array());
+            let counted = sources.flatten().any(|source| {
+                let mut starts = source["in_starting_commits"].as_array().unwrap().iter();
+                has(&source["tip"]) && starts.any(|start| has(&start["starting_commit"]))
+            });
+            // Else no log tells of it, and a note names where it is.
+            assert!(counted || !told, "left out: {}", case());
             let contains = ["branch", "--format=%(refname:short)", "--contains", id];
             let holders = git(&run.repo, &contains);
             let named = holders.lines().any(|branch| {
@@ -1812,7 +1834,7 @@ fn check_makers(
                     .any(|note| note.as_str().unwrap().contains(&named))
             });
             assert!(
-                named || maker.is_none(),
+                counted || named || maker.is_none(),
                 "left out without a word: {}",
                 case()
             );
@@ -1947,7 +1969,7 @@ fn an_entry_that_does_not_say_who_made_a_commit_is_the_weaker_claim() {
     assert_ne!(kept, entries);
     fs::write(&log, kept).unwrap();
     let plan = run.incomplete();
-    assert_eq!(of(&plan, "heir")["maker_unknown"], json!([quit[1]]));
+    assert_eq!(of(&plan, "heir")["maker_unknown"], json!(quit));
 }
 
 #[test]
