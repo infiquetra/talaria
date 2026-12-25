@@ -936,12 +936,7 @@ fn a_diff_built_to_be_slow_to_compare_does_not_hold_up_the_rewind_screen() {
         cut_note: None,
     };
     let mut view = diff_screen(&doc);
-    // The work this thread does, not the time a busy machine takes to let it run.
-    let cpu_time = || {
-        let used = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-        std::time::Duration::try_from(used).expect("CPU time")
-    };
-    let started = cpu_time();
+    let started = crate::stopwatch::Stopwatch::start();
     for scroll in [0, 3000, usize::MAX] {
         view.diff_scroll = scroll;
         let buf = draw(&view, 80, 24);
@@ -951,7 +946,7 @@ fn a_diff_built_to_be_slow_to_compare_does_not_hold_up_the_rewind_screen() {
                 .any(|row| row.contains("!!!!") || row.contains("????"))
         );
     }
-    let took = cpu_time() - started;
+    let took = started.work();
     println!("three draws: {took:?}");
     let seconds = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
         6

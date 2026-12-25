@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A message sent while its receiver is being dropped may be neither read nor dropped
+
+**Evidence.** `journal_crash_points::every_crash_point_is_safe` hung for 13 minutes in one full check. The
+debugger showed the second `stop_and_wait` of the journal writer waiting for an answer from a thread that
+had ended. A loop that starts a writer and stops it twice froze in 6 of 6 tries, after 7,461 to 164,257
+rounds. With the change it ran 3,000,000 rounds.
+
+**Mechanism.** `finish` stops the writer, and dropping the journal stops it again. The thread answered the
+first request and then dropped its tokio receiver. An unbounded `send` first counts the message and then
+stores it. When the receiver is dropped between the two, `send` still succeeds, and the message stays in
+the channel until the last sender goes. The sender inside it for the answer therefore stays alive, and the
+one waiting for the answer holds that last sender.
+
+**Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
+lost while the other side is on its way out.
+
 ## 2026-12-24 — A folder's reflog, not its branch, says what an agent committed there
 
 **Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)

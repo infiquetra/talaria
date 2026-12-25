@@ -46,7 +46,7 @@ futures-util = { workspace = true, features = ["sink"] }
 http.workspace = true
 proptest.workspace = true
 ratatui.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["time"] }
 serde_json.workspace = true
 vte.workspace = true
 talaria-tui.workspace = true

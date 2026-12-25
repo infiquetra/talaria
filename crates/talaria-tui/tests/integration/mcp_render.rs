@@ -195,14 +195,12 @@ fn opens_without_waiting_and_idles() {
     let area = Rect::new(0, 0, 120, 40);
     let mut buffer = Buffer::empty(area);
     draw_mcp(&current, &|_| 0, area, &mut buffer);
-    let mut elapsed = Vec::new();
+    let mut draws = crate::stopwatch::Samples::default();
     for _ in 0..20 {
-        let started = Instant::now();
-        draw_mcp(&current, &|_| 0, area, &mut buffer);
-        elapsed.push(started.elapsed());
+        draws.time(|| draw_mcp(&current, &|_| 0, area, &mut buffer));
     }
-    elapsed.sort();
-    assert!(elapsed[10] < Duration::from_millis(50));
+    assert!(draws.work_at(10) < Duration::from_millis(50));
+    assert!(draws.fastest() < Duration::from_millis(50));
 }
 
 #[test]
