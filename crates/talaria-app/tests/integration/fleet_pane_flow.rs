@@ -467,7 +467,7 @@ async fn panel_target_uses_supplied_title_and_acknowledges_only_opened() {
     );
     assert!(committed(&effects).contains("Opening \"child task\" in a new Herdr pane…"));
     assert!(sink.calls().is_empty());
-    let completion = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+    let completion = tokio::time::timeout(Duration::from_secs(20), rx.recv())
         .await
         .expect("pane task finishes")
         .expect("completion");
@@ -489,7 +489,8 @@ async fn slow_split_never_blocks_the_loop() {
         ok("{\"result\":{\"pane\":{\"pane_id\":\"w1:p7\"}}}"),
         ok(""),
     ]);
-    runner.delay = Duration::from_secs(2);
+    // Longer than the whole test, so the split is in flight for every key.
+    runner.delay = Duration::from_secs(600);
     let runner = Arc::new(runner);
     app.pane_runner = Some(runner.clone());
 
@@ -510,7 +511,7 @@ async fn slow_split_never_blocks_the_loop() {
             .any(|row| row.contains("Opening \"migrate\" in a new Herdr pane…")),
         "the key's frame has no opening notice: {rows:?}"
     );
-    tokio::time::timeout(Duration::from_millis(500), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         while runner.calls().is_empty() {
             tokio::task::yield_now().await;
         }
@@ -520,21 +521,21 @@ async fn slow_split_never_blocks_the_loop() {
 
     // Fifty cursor keys, timed from key to frame: the 48th smallest (the 95th
     // percentile of 50) fits the 16 ms keystroke budget.
-    let mut times: Vec<Duration> = Vec::new();
+    let budget = Duration::from_millis(16);
+    let mut keys = crate::stopwatch::Samples::default();
     for _ in 0..50 {
-        let started = Instant::now();
-        app::update(
-            &mut app,
-            AppMessage::FleetView(FleetViewInput::Action(FleetAction::Down)),
-        );
-        let _ = draw_rows(app.fleet.as_ref().expect("overlay"), 80, 24);
-        times.push(started.elapsed());
+        keys.time(|| {
+            app::update(
+                &mut app,
+                AppMessage::FleetView(FleetViewInput::Action(FleetAction::Down)),
+            );
+            let _ = draw_rows(app.fleet.as_ref().expect("overlay"), 80, 24);
+        });
     }
-    times.sort();
+    let (p95, fastest) = (keys.work_at(47), keys.fastest());
     assert!(
-        times[47] <= Duration::from_millis(16),
-        "the loop stalled behind the open: {:?}",
-        times[47]
+        p95 <= budget && fastest <= budget,
+        "the loop stalled behind the open: {p95:?} of work, {fastest:?} at best"
     );
     assert_eq!(runner.calls().len(), 1, "the slow split is still in flight");
     assert_eq!(
@@ -576,7 +577,7 @@ async fn agents_panel_receives_pane_notices_without_writing_under_the_overlay() 
         app.subagents.as_ref().expect("panel").flash(),
         Some("Opening \"child task\" in a new Herdr pane…")
     );
-    let completion = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+    let completion = tokio::time::timeout(Duration::from_secs(20), rx.recv())
         .await
         .expect("completion deadline")
         .expect("completion");

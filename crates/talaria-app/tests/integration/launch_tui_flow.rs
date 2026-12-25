@@ -259,16 +259,17 @@ fn launch_runs_off_the_ui_task() {
     let area = Rect::new(0, 0, 80, 24);
     let mut buffer = Buffer::empty(area);
     let chord = talaria_tui::keys::KeyChord::parse("tab", KeyContext::Fleet).expect("tab");
-    let mut samples = Vec::new();
+    let budget = Duration::from_millis(16);
+    let mut keys = crate::stopwatch::Samples::default();
     for _ in 0..20 {
-        let started = Instant::now();
-        let _ = dialog.handle_key(chord.clone());
-        dialog.draw(dialog.area(area), &mut buffer);
-        samples.push(started.elapsed());
+        keys.time(|| {
+            let _ = dialog.handle_key(chord.clone());
+            dialog.draw(dialog.area(area), &mut buffer);
+        });
     }
-    samples.sort();
-    let p95 = samples[18];
-    assert!(p95 <= Duration::from_millis(16), "keystroke p95 {p95:?}");
+    let (p95, fastest) = (keys.work_at(18), keys.fastest());
+    assert!(p95 <= budget, "keystroke p95 {p95:?}");
+    assert!(fastest <= budget, "every key waits: {fastest:?}");
 }
 
 #[tokio::test]

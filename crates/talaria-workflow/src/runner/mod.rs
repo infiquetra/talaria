@@ -5,7 +5,7 @@ pub mod control;
 pub mod evidence;
 pub mod execute;
 mod files;
-mod leftover;
+pub(crate) mod leftover;
 #[cfg(feature = "mock")]
 pub mod mock_support;
 mod recording;
@@ -23,6 +23,7 @@ pub use execute::{
 };
 #[cfg(feature = "mock")]
 pub use execute::{run_new_with_services, run_resume_with_services};
+pub use leftover::CallEnding;
 pub use resolver::FilesystemResolver;
 pub use runs::{
     FindError, RunAttention, RunStatus, RunSummary, discover_runs, discover_runs_since, find_run,

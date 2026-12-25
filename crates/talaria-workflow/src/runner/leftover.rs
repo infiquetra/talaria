@@ -37,17 +37,52 @@ pub struct LeftoverFolder {
 /// How long one `git status` may run before it is killed.
 const STATUS_LIMIT: Duration = Duration::from_secs(20);
 
-/// What the journal says about one call: where it ran and how it ended.
-struct Call<'a> {
-    call_id: &'a CallId,
-    label: &'a str,
-    cwd: Option<&'a str>,
-    isolated: bool,
-    /// False once a `call_finished` record says it completed in full.
-    ended_badly: bool,
+/// How one agent call ended, by its last record in the journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallEnding {
+    /// It completed in full.
+    Completed,
+    /// It completed because it ran out of steps, so its work is partial.
+    CutShort,
+    Failed,
+    Stopped,
+    Skipped,
+    /// The run ended without a record of how the call ended.
+    Unfinished,
+}
+impl CallEnding {
+    fn of(outcome: &CallOutcome) -> Self {
+        match outcome {
+            CallOutcome::Completed {
+                cut_short: None, ..
+            } => Self::Completed,
+            CallOutcome::Completed { .. } => Self::CutShort,
+            CallOutcome::Skipped => Self::Skipped,
+            CallOutcome::Failed { .. } | CallOutcome::FailedWithReport { .. } => Self::Failed,
+            CallOutcome::Stopped { .. } => Self::Stopped,
+        }
+    }
+    /// Whether the agent may have left work it did not finish.
+    fn badly(self) -> bool {
+        !matches!(self, Self::Completed | Self::Skipped)
+    }
 }
 
-fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
+/// What the journal says about one call: where it ran and how it ended.
+pub(crate) struct Call<'a> {
+    pub call_id: &'a CallId,
+    pub label: &'a str,
+    cwd: Option<&'a str>,
+    pub isolated: bool,
+    pub ending: CallEnding,
+    /// The journal sequence number of the call's last start.
+    pub started: u64,
+    /// The journal sequence number of its end, which orders the agents as they finished.
+    pub finished: Option<u64>,
+}
+
+pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
     let mut calls: BTreeMap<&str, Call<'_>> = BTreeMap::new();
     for record in records {
         match &record.record {
@@ -65,19 +100,16 @@ fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
                         label,
                         cwd: launch.cwd.as_deref(),
                         isolated: launch.isolation == Some(Isolation::Worktree),
-                        ended_badly: true,
+                        ending: CallEnding::Unfinished,
+                        started: record.seq,
+                        finished: None,
                     },
                 );
             }
             Record::CallFinished { key, outcome, .. } => {
                 if let Some(call) = calls.get_mut(key.as_str()) {
-                    call.ended_badly = match outcome {
-                        CallOutcome::Completed { cut_short, .. } => cut_short.is_some(),
-                        CallOutcome::Skipped => false,
-                        CallOutcome::Failed { .. }
-                        | CallOutcome::FailedWithReport { .. }
-                        | CallOutcome::Stopped { .. } => true,
-                    };
+                    call.ending = CallEnding::of(outcome);
+                    call.finished = Some(record.seq);
                 }
             }
             _ => {}
@@ -125,7 +157,7 @@ pub(crate) fn leftover_folders(
             continue;
         };
         let mut saved_branch = None;
-        if call.ended_badly {
+        if call.ending.badly() {
             let branch = crate::worktree::saved_branch_name(
                 run_id,
                 &call.call_id.digest,
@@ -161,7 +193,7 @@ pub(crate) fn leftover_folders(
         });
     }
     let mut in_place: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for call in calls.iter().filter(|c| !c.isolated && c.ended_badly) {
+    for call in calls.iter().filter(|c| !c.isolated && c.ending.badly()) {
         if let Some(path) = call.cwd.filter(|path| !inside(path)) {
             let agents = in_place.entry(path).or_default();
             if !agents.iter().any(|a| a == call.label) {

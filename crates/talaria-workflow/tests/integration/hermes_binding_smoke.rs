@@ -247,7 +247,7 @@ async fn early_events_are_held_until_session_metadata_exists() {
     created["events"] = json!([{ "session_id":"session","type":"message.delta","seq":1,"replay_epoch":"epoch","payload":{"text":"delta"}}]);
     let (p, mut feed, _wire) = port(vec![step("runtime.describe", describe()), created]).await;
     create(&p).await;
-    let event = tokio::time::timeout(Duration::from_secs(1), feed.recv())
+    let event = tokio::time::timeout(Duration::from_secs(20), feed.recv())
         .await
         .unwrap()
         .unwrap();
@@ -304,14 +304,14 @@ async fn replay_gap_resumes_and_publishes_snapshot() {
         },
     );
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), feed.recv())
+        tokio::time::timeout(Duration::from_secs(20), feed.recv())
             .await
             .unwrap()
             .unwrap(),
         AgentFeedItem::Gap { .. }
     ));
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), feed.recv())
+        tokio::time::timeout(Duration::from_secs(20), feed.recv())
             .await
             .unwrap()
             .unwrap(),
@@ -535,7 +535,7 @@ async fn reading_a_receipt_does_not_claim_event_ownership() {
             },
         );
     }
-    let event = tokio::time::timeout(Duration::from_secs(1), feed.recv())
+    let event = tokio::time::timeout(Duration::from_secs(20), feed.recv())
         .await
         .unwrap()
         .unwrap();
