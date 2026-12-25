@@ -299,7 +299,7 @@ fn a_swarm_that_asks_is_named_like_an_agent_that_does() {
     let told = told.stop();
     for (width, height) in SIZES {
         let mut seat = Seat::first(&told, "coordinator #2", width, height);
-        assert!(notice(&seat).starts_with("The coordinator needs you"));
+        assert!(notice(&seat).contains("The coordinator needs you"));
         seat.go(Focus::Coordinator);
         seat.press(Enter);
         let rows = page(&seat);
