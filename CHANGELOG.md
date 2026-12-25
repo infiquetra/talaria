@@ -19,11 +19,13 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 - `talaria update` no longer stops on systems whose GitHub CLI is too old to check where a build comes from, such as Ubuntu 24.04. It checks the SHA-256 checksum, says that provenance was not checked and which GitHub CLI you need, and goes on. With `--require-attestation` it still stops.
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
+- With Hermes 1.1, a background result that is answered in the same turn as your prompt is shown as a note from Hermes. Before, it looked like a message you had written.
 - A card that asks for a sudo password, a secret or a vault code no longer disappears while Hermes still waits for the answer, and an answered card no longer comes back. This could happen when two requests were handled at the same moment.
 - A request for a password, a secret or a vault code that comes while you switch to its session is shown when the session opens. Before, it could be missed, and Hermes waited for an answer nobody was asked for.
 - Over a remote connection, a message sent right after another no longer waits for the first to be acknowledged. It arrives one network round trip sooner, for example 80 ms.
 - A message or a permission answer sent at the very moment an outside agent exits is now refused with "Agent process exited." Before, it could in rare cases wait forever, and no other outside agent could be used until Talaria was restarted.
 - With Talaria as the agent of an editor, an approval or a question that comes while a session is being opened or loaded now reaches the editor. Before, it could be lost, and Hermes waited until its own time limit.
+- While Talaria shows "reconnecting…" it no longer keeps a processor core busy. The same could happen with a status command set and no session open.
 - An outside agent that stops reading what Talaria sends no longer holds up the other outside agents. After a minute its row says that a message is waiting, and you can cancel the turn.
 - Three settings offer the choices Hermes 1.1 has, and a tool server that Hermes will not change says why.
 - When an editor loads a session in which Hermes already waits for an approval or an answer, the editor now asks it. An editor that cannot show questions gets a notice instead.

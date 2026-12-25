@@ -445,6 +445,7 @@ fn inline_scenarios(result: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
     let queue = QueueView {
         waiting_ages: Default::default(),
         rows: vec![QueuedRow {
+            display_kind: None,
             admission_id: AdmissionId("a".into()),
             input_id: SubmissionId("input-a".into()),
             text: "Review the changes".into(),

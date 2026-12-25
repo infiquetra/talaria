@@ -529,6 +529,13 @@ impl AttachmentsState {
         effects
     }
 
+    /// Forget what waits for a tick. Without a session nothing can come of it, and a deadline
+    /// that no tick moves would wake the application again at once.
+    pub fn drop_deadlines(&mut self) {
+        self.mention.close();
+        self.clipboard_started = None;
+    }
+
     /// Next state deadline, supplied to the application loop without reading a clock.
     pub fn next_deadline(&self) -> Option<Instant> {
         let clipboard = self
