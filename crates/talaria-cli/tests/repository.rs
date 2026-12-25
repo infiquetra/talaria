@@ -187,11 +187,24 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
             "{name} must run parts {parts}"
         );
         let slice = format!("--partition slice:${{{{ matrix.part }}}}/{of}\n");
-        assert_eq!(text.matches(&slice).count(), 1, "{name} must split in {of}");
-        assert_eq!(text.matches("--partition").count(), 1, "{name} splits once");
+        // Linux runs the tests that read documents apart from the others, in the same parts.
+        let (runs, check) = match name {
+            "tests-linux" => (2, format!("sh tools/ci/check-parts.sh {of} documents\n")),
+            _ => (1, format!("sh tools/ci/check-parts.sh {of}\n")),
+        };
+        assert_eq!(
+            text.matches(&slice).count(),
+            runs,
+            "{name} must split in {of}"
+        );
+        assert_eq!(
+            text.matches("--partition").count(),
+            runs,
+            "{name} splits once"
+        );
         // Each job lists its own build and compares the parts with the whole suite.
         assert!(
-            text.contains(&format!("sh tools/ci/check-parts.sh {of}\n")),
+            text.contains(&check),
             "{name} must check that its {of} parts add up"
         );
     }
@@ -200,7 +213,7 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
     assert!(PARTS_LEAVE_OUT.contains(RUNS_IN_CHECKS));
     let step = format!(
         "      - name: Test that a legacy method does not compile as a native one\n        \
-         if: steps.scope.outputs.docs_only != 'true'\n        \
+         if: steps.scope.outputs.documents_only != 'true'\n        \
          run: cargo nextest run -p hermes-client --test integration -E 'test(={RUNS_IN_CHECKS})'\n"
     );
     assert!(job("checks").contains(&step), "checks must run it: {step}");
@@ -218,10 +231,18 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
     // which ones are current, and before anything measures.
     let stale = linux.find(
         "cargo test --workspace --no-run --message-format=json-render-diagnostics |\n            \
+         tee \"$RUNNER_TEMP/build.json\" |\n            \
          python3 -I tools/ci/drop_stale_binaries.py \"$CARGO_TARGET_DIR/debug\"\n",
     );
     assert!(environment < stale && stale < linux.find("sh tools/ci/check-parts.sh"));
     assert!(linux.contains("          set -euo pipefail\n"));
+    // Every other test is watched, so one that starts to read documents must join the list.
+    let embeds = linux.find("python3 -I tools/ci/documents.py check \"$RUNNER_TEMP/build.json\"\n");
+    let watched = linux.find(&format!(
+        "python3 -I tools/ci/documents.py watch \\\n            \
+         cargo nextest run --workspace -E \"not (test(={RUNS_IN_CHECKS}) | $documents)\" "
+    ));
+    assert!(stale < embeds && embeds < watched);
     assert!(
         job("coverage").contains(
             "run: python3 -I tools/ci/merge_coverage.py --parts 3 --floor 82 \
@@ -591,31 +612,6 @@ fn prepush_script_matches_the_ubuntu_pull_request_checks() {
     }
 }
 
-/// Path patterns a pull request may change without running the Rust checks.
-const DOCS_ONLY_PATTERNS: &[&str] = &["docs/handoff/2026-11-11-v0-9/*"];
-
-/// Places a check reads: Rust sources and tests, tools, and the pages whose links are tested.
-const CHECKED_PLACES: &[&str] = &[
-    "crates",
-    "tools",
-    ".github/actions",
-    "Cargo.toml",
-    "README.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "docs/privacy.md",
-    "CHANGELOG.md",
-    "llms.txt",
-    "docs/00-index.md",
-    "docs/guide.md",
-    "docs/keybindings.md",
-    "docs/configuration.md",
-    "docs/migrating-from-0.6.5.md",
-    "docs/release-notes",
-    ":(exclude)tools/ci/change-scope.sh",
-    ":(exclude)crates/talaria-cli/tests/repository.rs",
-];
-
 const TRUSTED_CLASSIFY: &[&str] = &[
     r#"BASE_SHA=$(git show-ref --verify --hash "refs/remotes/origin/$BASE_REF")"#,
     r#"classifier="$RUNNER_TEMP/change-scope.sh""#,
@@ -627,10 +623,6 @@ const TRUSTED_CLASSIFY: &[&str] = &[
 fn private_reporting_uses_the_repository_security_advisories() {
     let root = workspace_root();
     for file in ["docs/privacy.md", "SECURITY.md"] {
-        assert!(
-            CHECKED_PLACES.contains(&file),
-            "{file} needs the full checks"
-        );
         assert!(
             !read_repo_file(&root, file).trim().is_empty(),
             "empty {file}"
@@ -650,37 +642,8 @@ fn private_reporting_uses_the_repository_security_advisories() {
 }
 
 #[test]
-fn docs_only_fast_path_keeps_the_required_checks_reporting() {
+fn a_change_of_documents_keeps_the_required_checks_reporting() {
     let root = workspace_root();
-    let script = read_repo_file(&root, "tools/ci/change-scope.sh");
-    let listed: Vec<&str> = script
-        .lines()
-        .map(str::trim)
-        .filter_map(|line| line.strip_suffix(") ;;"))
-        .collect();
-    assert_eq!(
-        listed, DOCS_ONLY_PATTERNS,
-        "tools/ci/change-scope.sh lists different docs-only patterns"
-    );
-
-    for pattern in DOCS_ONLY_PATTERNS {
-        let prefix = pattern
-            .strip_suffix("/*")
-            .unwrap_or_else(|| panic!("{pattern} must name a whole directory"));
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["grep", "-lF", "-e", prefix, "--"])
-            .args(CHECKED_PLACES)
-            .output()
-            .unwrap_or_else(|_| panic!("git could not run"));
-        let named = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            named.trim().is_empty(),
-            "{prefix} is named by files a check reads, so it is not docs-only:\n{named}"
-        );
-    }
-
     for workflow in [".github/workflows/ci.yml", ".github/workflows/bench.yml"] {
         let text = read_repo_file(&root, workflow);
         for command in TRUSTED_CLASSIFY {
@@ -707,10 +670,31 @@ fn docs_only_fast_path_keeps_the_required_checks_reporting() {
         }
     }
 
+    // A change of documents runs the tests that read them, on both systems, in one part each.
+    let ci = read_repo_file(&root, ".github/workflows/ci.yml");
+    for (name, text) in ci_jobs(&ci) {
+        let step = text
+            .split("\n      - ")
+            .find(|step| step.starts_with("name: Test what reads documents\n"));
+        if matches!(name, "tests-macos" | "tests-linux") {
+            let step = step.unwrap_or_else(|| panic!("{name} must test what reads documents"));
+            assert!(step.contains(
+                "        if: steps.scope.outputs.documents_only == 'true' && matrix.part == 1\n"
+            ));
+            assert!(
+                step.lines()
+                    .any(|line| line.trim_start().trim_start_matches("run: ")
+                        == "python3 -I tools/ci/documents.py run"),
+                "{name}: {step}"
+            );
+        } else {
+            assert!(step.is_none(), "{name} must not repeat them");
+        }
+    }
+
     // A job-level condition is decided before the matrix expands, so a skipped matrix job
     // never reports under the two required names. `always()` is the one that cannot skip,
     // and without it a failed job above would skip this one, which counts as passed.
-    let ci = read_repo_file(&root, ".github/workflows/ci.yml");
     let required_job = ci
         .split_once("\n  rust-check:\n")
         .and_then(|(_, rest)| rest.split_once("\n  rust-coverage:\n"))
