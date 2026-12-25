@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
-use smoke::clock::SystemClock;
+use smoke::clock::{Clock, ManualClock, SystemClock};
 use smoke::config::{Phase2aConfig, SmokeConfig, launch_line, launch_line_env};
 use smoke::report::StepOutcome;
 use smoke::scrub::Scrubber;
@@ -408,9 +408,15 @@ fn run(cli: &Cli) -> Result<u8, String> {
     println!("talaria: {binary_label}");
     println!("{terminal_name}: {}", scrubber.scrub(&terminal.version()));
 
-    let clock = SystemClock::new();
+    // The tests answer every read at once from a script, so there is nothing to wait for.
+    let clock: Box<dyn Clock> = if std::env::var("SMOKE_TEST_CLOCK").as_deref() == Ok("manual") {
+        Box::new(ManualClock::new())
+    } else {
+        Box::new(SystemClock::new())
+    };
+    let clock = clock.as_ref();
     let report = match suite {
-        Suite::Phase1 => run_smoke(terminal, &clock, &config, &stop),
+        Suite::Phase1 => run_smoke(terminal, clock, &config, &stop),
         Suite::Phase2a => {
             let seed = seed.unwrap_or(0);
             let scratch = scratch_for(&config.temp_root, seed);
@@ -419,13 +425,13 @@ fn run(cli: &Cli) -> Result<u8, String> {
             let cfg2 = Phase2aConfig {
                 tmux: cli.tmux.clone(),
             };
-            run_smoke_2a(terminal, &tmux, &clock, &config, &cfg2, &stop)
+            run_smoke_2a(terminal, &tmux, clock, &config, &cfg2, &stop)
         }
-        Suite::Phase2b => run_smoke_2b(terminal, &clock, &config, &stop),
-        Suite::Phase3 => run_smoke_3(terminal, &clock, &config, &stop),
+        Suite::Phase2b => run_smoke_2b(terminal, clock, &config, &stop),
+        Suite::Phase3 => run_smoke_3(terminal, clock, &config, &stop),
         Suite::Phase4a => run_smoke_4a(
             terminal,
-            &clock,
+            clock,
             &config,
             &Phase4aConfig {
                 empty_home_parent: config.temp_root.clone(),
@@ -434,7 +440,7 @@ fn run(cli: &Cli) -> Result<u8, String> {
         ),
         Suite::Phase5 => smoke::run_smoke_5(
             terminal,
-            &clock,
+            clock,
             &config,
             &smoke::Phase5Config {
                 profile: cli.profile.clone(),
@@ -445,7 +451,7 @@ fn run(cli: &Cli) -> Result<u8, String> {
         ),
         Suite::Phase4b => smoke::suite4b::run_smoke_4b(
             terminal,
-            &clock,
+            clock,
             &config,
             &smoke::suite4b::Phase4bConfig {
                 empty_home_parent: config.temp_root.clone(),

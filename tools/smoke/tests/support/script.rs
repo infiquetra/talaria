@@ -178,7 +178,7 @@ pub struct WriteFile {
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub on: Input,
-    pub matches: Regex,
+    pub matches: Pattern,
     pub once: bool,
     pub remember: Option<String>,
     /// The rule's own fields first, then each `then` entry.
@@ -323,11 +323,35 @@ fn parse_write_in_scratch(object: &Value) -> Result<Option<WriteFile>, String> {
     }))
 }
 
+/// A regular expression that is built when a rule first needs it. The fake executable reads the
+/// whole script on every call and needs few of its rules.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    source: String,
+    built: std::sync::OnceLock<std::sync::Arc<Regex>>,
+}
+
+impl Pattern {
+    fn new(source: String) -> Pattern {
+        Pattern {
+            source,
+            built: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn get(&self) -> &Regex {
+        self.built.get_or_init(|| {
+            cached_regex(&self.source)
+                .unwrap_or_else(|error| panic!("the rule '{}': {error}", self.source))
+        })
+    }
+}
+
 static REGEX_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::BTreeMap<String, Regex>>,
+    std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<Regex>>>,
 > = std::sync::OnceLock::new();
 
-fn cached_regex(pattern: &str) -> Result<Regex, String> {
+fn cached_regex(pattern: &str) -> Result<std::sync::Arc<Regex>, String> {
     let cache =
         REGEX_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
     let mut map = cache
@@ -336,7 +360,9 @@ fn cached_regex(pattern: &str) -> Result<Regex, String> {
     if let Some(found) = map.get(pattern) {
         return Ok(found.clone());
     }
-    let compiled = Regex::new(pattern).map_err(|e| format!("bad regular expression: {e}"))?;
+    let compiled = std::sync::Arc::new(
+        Regex::new(pattern).map_err(|e| format!("bad regular expression: {e}"))?,
+    );
     map.insert(pattern.to_owned(), compiled.clone());
     Ok(compiled)
 }
@@ -344,7 +370,7 @@ fn cached_regex(pattern: &str) -> Result<Regex, String> {
 fn parse_rule(object: &Value) -> Result<Rule, String> {
     let on = Input::parse(&text_field(object, "on")?.ok_or("a rule needs 'on'")?)?;
     let pattern = text_field(object, "matches")?.ok_or("a rule needs 'matches'")?;
-    let matches = cached_regex(&pattern)?;
+    let matches = Pattern::new(pattern);
     let mut stages = vec![parse_stage(object)?];
     if let Some(Value::Array(more)) = field(object, "then") {
         for entry in more {
@@ -369,6 +395,14 @@ impl Script {
             .panes
             .insert(SECOND.to_owned(), PaneScript::default());
         script
+    }
+
+    /// Build the pattern of every rule, so that a mistake in one is found at once.
+    pub fn checked(self) -> Result<Script, String> {
+        for rule in self.panes.values().flat_map(|pane| &pane.rules) {
+            cached_regex(&rule.matches.source)?;
+        }
+        Ok(self)
     }
 
     pub fn parse(json: &str) -> Result<Script, String> {
@@ -566,7 +600,7 @@ impl Machine {
             if rule.on != input || (rule.once && state.used[index]) {
                 continue;
             }
-            if let Some(found) = rule.matches.captures(text) {
+            if let Some(found) = rule.matches.get().captures(text) {
                 // `$0` is the whole typed text, not just the part that matched.
                 let mut caps = vec![text.to_owned()];
                 caps.extend((1..found.len()).map(|i| {
