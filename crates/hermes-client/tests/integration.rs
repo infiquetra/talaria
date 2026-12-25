@@ -14,6 +14,8 @@ mod mock_kanban;
 mod remote_round_trip;
 #[path = "support/replay_mock.rs"]
 mod replay_mock;
+#[path = "../../talaria-tui/tests/support/stopwatch.rs"]
+mod stopwatch;
 #[path = "support/mod.rs"]
 mod support;
 use support::mock_rest;

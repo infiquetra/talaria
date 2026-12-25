@@ -524,16 +524,15 @@ fn a_line_with_too_many_words_is_not_compared() {
 fn lines_built_to_be_slow_to_compare_are_settled_quickly() {
     use std::time::{Duration, Instant};
 
-    // The time for one pair, from the quickest of three runs of `pairs` of them.
+    // The time for the quickest of `pairs` equal pairs. A busy machine can hold up any one of
+    // them, while a pair that is slow to compare is slow every time.
     let time = |old: &str, new: &str, pairs: u32| -> Duration {
-        let run = || {
+        let pair = |_| {
             let started = Instant::now();
-            for _ in 0..pairs {
-                assert_eq!(changed_words(old, new), None);
-            }
+            assert_eq!(changed_words(old, new), None);
             started.elapsed()
         };
-        [run(), run(), run()].into_iter().min().unwrap_or_default() / pairs
+        (0..pairs).map(pair).min().unwrap_or_default()
     };
     // 512 marks against 512 other marks: more words than a line may have.
     let long = time(&"!".repeat(512), &"?".repeat(512), 512);

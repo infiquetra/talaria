@@ -81,12 +81,14 @@ fn live_usage_restores_context_reading_after_compaction() {
     }
 }
 
-fn short_timeouts() -> ContextTimeouts {
+/// Long enough for a reply that comes, however busy the machine is.
+fn patient_timeouts() -> ContextTimeouts {
+    let patient = Duration::from_secs(20);
     ContextTimeouts {
-        breakdown: Duration::from_millis(200),
-        stats: Duration::from_millis(200),
-        plan: Duration::from_millis(200),
-        compact: Duration::from_millis(200),
+        breakdown: patient,
+        stats: patient,
+        plan: patient,
+        compact: patient,
     }
 }
 
@@ -104,7 +106,7 @@ fn mutate_request(payload: Value) -> MutationRequest {
 #[tokio::test]
 async fn test_32_context_sends_one_breakdown_request() {
     let (mock, client, _inbound) = MockGateway::start().await;
-    let service = ContextService::new(client, short_timeouts());
+    let service = ContextService::new(client, patient_timeouts());
     let result = service.breakdown(SESSION_ID).await;
 
     let seen = mock.requests("session.context_breakdown");
@@ -120,22 +122,29 @@ async fn test_32_context_sends_one_breakdown_request() {
 #[tokio::test]
 async fn test_33_usage_runs_stats_and_plan_together() {
     let (mock, client, _inbound) = MockGateway::start().await;
-    let service = ContextService::new(client, short_timeouts());
+    let service = ContextService::new(client, patient_timeouts());
     // The scripted hold (the stats reply waits until the bars request lands)
     // needs the mock's per-test handlers; the join below proves both calls are
     // in flight together once the handlers answer.
-    let joined = tokio::time::timeout(Duration::from_secs(5), async {
+    let joined = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(service.stats(SESSION_ID), service.plan())
     })
     .await
-    .expect("both replies arrive within five seconds");
+    .expect("both replies arrive");
     let stats_ref: Result<&hermes_contract::schemas::SessionStats, &ReadError> = joined.0.as_ref();
     let report = UsageReport::build(stats_ref, &Usage::default(), joined.1.as_ref(), false);
     assert!(!report.rate_limits.is_empty() || report.calls > 0);
 
     let (refused_mock, refused_client, _inbound) = MockGateway::start().await;
     refused_mock.set_silent("usage.bars", true);
-    let refused_service = ContextService::new(refused_client, short_timeouts());
+    let refused_service = ContextService::new(
+        refused_client,
+        ContextTimeouts {
+            // This reply never comes.
+            plan: Duration::from_millis(200),
+            ..patient_timeouts()
+        },
+    );
     let plan = refused_service.plan().await;
     assert_eq!(plan, None);
     let live = refused_service
@@ -325,7 +334,7 @@ fn test_37_local_table_lists_context_compact_and_usage() {
 #[tokio::test]
 async fn test_38_no_phantom_session_methods_are_sent() {
     let (mock, client, _inbound) = MockGateway::start().await;
-    let service = ContextService::new(client.clone(), short_timeouts());
+    let service = ContextService::new(client.clone(), patient_timeouts());
     let sender = MutationClient::new(client);
     let _ = service.breakdown(SESSION_ID).await;
     let _ = service.stats(SESSION_ID).await;

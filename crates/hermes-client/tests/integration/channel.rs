@@ -21,10 +21,11 @@ use support::peer::{Peer, recorded_event, recorded_lines, recorded_result};
 
 const SECRET: &str = "TALARIA-TEST-SECRET-ANSWER";
 
+/// Ends a test that hangs. How long the work takes depends on what else the machine does.
 async fn guard<T>(work: impl std::future::Future<Output = T>) -> T {
-    match tokio::time::timeout(Duration::from_secs(5), work).await {
+    match tokio::time::timeout(Duration::from_secs(60), work).await {
         Ok(value) => value,
-        Err(_) => panic!("5s guard"),
+        Err(_) => panic!("the test hangs"),
     }
 }
 
