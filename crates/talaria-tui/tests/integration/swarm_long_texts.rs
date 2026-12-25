@@ -306,6 +306,7 @@ fn a_swarm_that_asks_is_named_like_an_agent_that_does() {
         assert!(notice(&seat).contains("The coordinator needs you"));
         seat.go(Focus::Coordinator);
         seat.press(Enter);
+        seat.state.runs_flag = " --runs-dir /else".into();
         let rows = page(&seat);
         let at = row(&rows, "Needs you");
         let said = rows[at + 1..].join(" ");
@@ -313,7 +314,8 @@ fn a_swarm_that_asks_is_named_like_an_agent_that_does() {
             said.contains("The swarm made no progress in 1 round"),
             "{said}"
         );
-        assert!(said.contains("Answer with Alt+A"), "{said}");
+        assert!(said.contains("Answer it in the fleet view"), "{said}");
+        assert!(said.contains("--runs-dir /else"), "{said}");
     }
     // The board has the question also when the swarm could not go on anyway and nobody was asked.
     let mut told = told;

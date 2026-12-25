@@ -172,7 +172,9 @@ as `parked`, and waiting costs nothing and has no time limit. Answer with Alt+A 
 | `abort` | The run ends, exit 3. That is no answer, so a resume asks again |
 
 With `--on-unknown fail` the swarm ends as with `fail`, without asking. It does not ask either when only a final turn is
-left, because no more work could start.
+left, because no more work could start, or when the coordinator has just said that it is done and waits for the last
+worker. If it hands out more work after that, the question comes then. A resume with another budget begins the count
+again.
 
 ## When the budget or the turns run out
 

@@ -311,6 +311,22 @@ fn a_swarm_that_says_done_is_not_asked_about() {
     assert_eq!(play.closed().outcome, SwarmOutcome::Done);
 }
 
+/// It says done, and then goes on after all. The question was only put off.
+#[test]
+fn saying_done_does_not_avoid_the_question() {
+    let nothing = || json!({"summary": "Nothing.", "not_done": []});
+    let mut play = Play::new(json!({"stall": 1}));
+    play.plans(json!({"pieces": [piece("a", "@a", &[]), piece("b", "@b", &[])]}));
+    play.end("@a a", nothing());
+    play.plans(json!({"pieces": [piece("c", "@c", &[]), piece("d", "@d", &[])]}));
+    play.end("@b b", nothing());
+    play.plans(json!({"done": true, "answer": "It is a."}));
+    assert!(play.asked().is_none());
+    play.end("@c c", nothing());
+    play.plans(json!({"pieces": [piece("e", "@e", &[])]}));
+    assert_eq!(play.asked().unwrap().held, ["e"], "d is still out");
+}
+
 /// Another budget is a wish to go on, so the count begins again.
 #[test]
 fn a_larger_budget_begins_the_count_again() {

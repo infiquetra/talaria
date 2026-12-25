@@ -12,6 +12,8 @@ pub(super) struct Progress {
     pub limit: Option<u32>,
     /// Rounds that ended without progress, one after another.
     quiet: u32,
+    /// That was one round too many, and the person has not been asked yet.
+    is_due: bool,
     /// How many of the pieces belong to this round or an earlier one. It is over once a
     /// coordinator turn that could be used has read the results of all of them. So workers that
     /// end one by one make one round.
@@ -28,6 +30,7 @@ impl Progress {
         Self {
             limit,
             quiet: 0,
+            is_due: false,
             round: 0,
             opened: BTreeMap::new(),
             closed: BTreeSet::new(),
@@ -50,7 +53,7 @@ impl Progress {
 
     /// A coordinator turn could be used. `is_read` says for each piece it knew whether it has read
     /// the result, and `new` how many it handed out. Whether the person has to
-    /// be asked now, which is only so at the end of a round.
+    /// be asked: from the end of the last round on, until something moves.
     pub fn turn(
         &mut self,
         questions: &[Question],
@@ -70,18 +73,19 @@ impl Progress {
         }
         let is_over = self.is_over(is_read.clone());
         if news {
-            self.quiet = 0;
+            self.again();
         } else if is_over {
             self.quiet += 1;
+            self.is_due = self.limit.is_some_and(|limit| self.quiet >= limit);
         }
         if news || is_over || self.round == 0 {
             self.round = is_read.count() + new;
         }
-        is_over && self.limit.is_some_and(|limit| self.quiet >= limit)
+        self.is_due
     }
 
-    /// The person wants it to go on.
+    /// Something moved, or the person wants it to go on.
     pub fn again(&mut self) {
-        self.quiet = 0;
+        (self.quiet, self.is_due) = (0, false);
     }
 }

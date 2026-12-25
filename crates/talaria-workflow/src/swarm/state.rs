@@ -476,7 +476,8 @@ impl Swarm {
         self.met = self.met(&reply);
         let is_read = (self.pieces.iter()).map(|piece| piece.result.is_some() && !piece.unread);
         let is_stalled = self.progress.turn(&self.questions, &self.met, is_read, new);
-        // One that says done ends as soon as the last work is in.
+        // One that says done ends as soon as the last work is in. If it goes on instead, the
+        // question comes then.
         self.stalled = is_stalled && !reply.done;
         self.pieces.extend(pieces);
         self.remark = (reply.done && busy).then_some(Remark::NotDoneYet);

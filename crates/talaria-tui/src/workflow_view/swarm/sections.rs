@@ -335,11 +335,8 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
         if let Some((ask, episode)) = question {
             text.section("Needs you");
             asks(ask, text);
-            text.quiet("Answer with Alt+A, or with this command:");
-            text.plain(&format!(
-                "talaria workflow resolve {} --key {} --attempt 0 --episode {episode} --resolution rerun",
-                facts.state.progress.run.run_id, ask.key
-            ));
+            text.quiet("Answer it in the fleet view, or with this command:");
+            text.plain(&facts.state.resolve_command(&ask.key, episode));
         }
         let budget = budget.filter(|_| facts.coordinator() == Standing::Stopped);
         return why(held_up.or(budget), text);
