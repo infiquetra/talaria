@@ -482,7 +482,7 @@ fn no_branch(check: &CheckResult, search: Option<SearchEnd>, start: &str) -> Str
             "The check gives different answers for the same files: it passed {passed} of {} times. {nobody}",
             passed + failed
         ),
-        Some(SearchEnd::MoreThanFiles) => "The check passed on these files, and fails on the commit that would become the branch, which has the same ones. So it depends on more than the files, such as the history, and what the search found cannot be relied on. No branch was made.".into(),
+        Some(SearchEnd::MoreThanFiles) => "The check passed on these files, and fails on the commit that would become the branch, which has the same ones. So it depends on more than the files, such as the history, or it can give two answers for the same files. What the search found cannot be relied on. No branch was made.".into(),
         Some(SearchEnd::NoAnswer) => format!(
             "The check {how}, which says nothing about anybody's work. So the search stopped, and no branch was made. The same command goes on from there."
         ),

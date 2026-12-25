@@ -305,7 +305,7 @@ fn a_check_that_reads_more_than_the_files_makes_no_branch_that_it_failed_on() {
     let check = "! git log --format=%s | grep ^WIP";
     let text = join(&run, &["--check", check, "--find-failing"], 1);
     let start = format!(
-        "The check passed on these files, and fails on the commit that would become the branch, which has the same ones. So it depends on more than the files, such as the history, and what the search found cannot be relied on. No branch was made.\nLog: {}\nThe joined files are in ",
+        "The check passed on these files, and fails on the commit that would become the branch, which has the same ones. So it depends on more than the files, such as the history, or it can give two answers for the same files. What the search found cannot be relied on. No branch was made.\nLog: {}\nThe joined files are in ",
         log(&run, 6).display()
     );
     assert!(text.starts_with(&start), "{text}");
