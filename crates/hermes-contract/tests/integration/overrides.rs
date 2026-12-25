@@ -107,12 +107,11 @@ fn archived_truncated_is_written_only_when_present() {
     use hermes_contract::overrides::TranscriptMessageOverride;
     use hermes_contract::schemas::TranscriptMessage;
 
-    let message = TranscriptMessage::try_from(
-        TranscriptMessage::builder()
-            .role("assistant")
-            .archived_truncated(Some(true)),
-    )
-    .expect("builder supplies every required field");
+    let message: TranscriptMessage = serde_json::from_value(serde_json::json!({
+        "role": "assistant",
+        "archived_truncated": true,
+    }))
+    .expect("row decodes");
     let value = serde_json::to_value(&message).expect("row serialises");
     assert_eq!(value["archived_truncated"], serde_json::json!(true));
     let back: TranscriptMessage = serde_json::from_value(value).expect("row round-trips");

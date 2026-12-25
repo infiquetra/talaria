@@ -1210,7 +1210,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
                 self.assertNotIn('"origin/$BASE_REF"', script)
                 self.assertNotIn("origin/$BASE_REF:", script)
                 self.assertIn("set -euo pipefail", script)
-                self.assertNotIn("docs_only=true", script)
+                self.assertNotIn("documents_only=true", script)
                 self.assertNotRegex(script, r"\|\|\s*(true|printf)")
         self.assertEqual(scripts[0], scripts[1])
         ci = _workflow_source("ci.yml")
@@ -1244,10 +1244,6 @@ class ChangeScopeTrustTests(unittest.TestCase):
 
     def test_rewritten_working_tree_script_cannot_skip_rust_checks(self) -> None:
         real_script = (_repo_root() / "tools/ci/change-scope.sh").read_text()
-        pattern = re.search(r"(?m)^\s+(\S+?)/\*\) ;;$", real_script)
-        self.assertIsNotNone(pattern, "change-scope.sh lost its docs-only pattern")
-        assert pattern is not None
-        docs_prefix = pattern.group(1)
         script = _classify_script(_workflow_source("ci.yml"))
         self.assertEqual(script, _classify_script(_workflow_source("bench.yml")))
 
@@ -1266,7 +1262,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
             rust = repo / "src/lib.rs"
             rust.parent.mkdir()
             rust.write_text("pub fn kept() {}\n")
-            docs = repo / docs_prefix / "note.md"
+            docs = repo / "docs/note.md"
             docs.parent.mkdir(parents=True)
             docs.write_text("base\n")
             _git(repo, "add", ".")
@@ -1274,7 +1270,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
             _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
             _git(repo, "checkout", "-b", "poison")
-            scope.write_text("#!/bin/sh\nprintf 'docs_only=true\\n'\n")
+            scope.write_text("#!/bin/sh\nprintf 'documents_only=true\\n'\n")
             rust.write_text("pub fn changed() {}\n")
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "rewrite the classifier and edit Rust")
@@ -1285,7 +1281,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(poisoned.stdout, "docs_only=true\n")
+            self.assertEqual(poisoned.stdout, "documents_only=true\n")
 
             status, recorded = self._run_classifier(repo, temp, script, "main")
             self.assertEqual(
@@ -1293,7 +1289,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
                 0,
                 "trusted extraction must succeed when the base blob exists",
             )
-            self.assertEqual(recorded.splitlines(), ["docs_only=false"])
+            self.assertEqual(recorded.splitlines(), ["documents_only=false"])
             extracted = (temp / "runner-main" / "change-scope.sh").read_text()
             self.assertEqual(extracted, real_script)
             self.assertNotEqual(extracted, scope.read_text())
@@ -1305,18 +1301,18 @@ class ChangeScopeTrustTests(unittest.TestCase):
             _git(repo, "commit", "-m", "docs only")
             status, recorded = self._run_classifier(repo, temp / "docs", script, "main")
             self.assertEqual(status, 0)
-            self.assertEqual(recorded.splitlines(), ["docs_only=true"])
+            self.assertEqual(recorded.splitlines(), ["documents_only=true"])
 
             status, recorded = self._run_classifier(
                 repo, temp / "missing", script, "missing-base"
             )
             self.assertNotEqual(status, 0)
-            self.assertNotIn("docs_only=true", recorded)
+            self.assertNotIn("documents_only=true", recorded)
 
     def _repo_with_colliding_origin_main_tag(self, temp: Path) -> tuple[Path, str, str]:
         """Remote-tracking main stays on the real classifier; tag origin/main is poison."""
         real_script = (_repo_root() / "tools/ci/change-scope.sh").read_text()
-        poison = "#!/bin/sh\nprintf 'docs_only=true\\n'\n"
+        poison = "#!/bin/sh\nprintf 'documents_only=true\\n'\n"
         repo = temp / "repo"
         subprocess.run(
             ["git", "init", "-b", "main", str(repo)],
@@ -1357,7 +1353,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
             self.assertEqual(_git_text(repo, "rev-parse", "origin/main"), tag)
             status, recorded = self._run_classifier(repo, temp, script, "main")
             self.assertEqual(status, 0, "the remote-tracking branch exists")
-            self.assertEqual(recorded.splitlines(), ["docs_only=false"])
+            self.assertEqual(recorded.splitlines(), ["documents_only=false"])
             extracted = (temp / "runner-main" / "change-scope.sh").read_text()
             self.assertEqual(extracted, real_script)
             self.assertNotEqual(extracted, poison)
@@ -1392,7 +1388,7 @@ class ChangeScopeTrustTests(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
             status, recorded = self._run_classifier(repo, temp / "tag-only", script, "main")
             self.assertNotEqual(status, 0)
-            self.assertNotIn("docs_only=true", recorded)
+            self.assertNotIn("documents_only=true", recorded)
 
 
 if __name__ == "__main__":
