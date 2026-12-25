@@ -41,9 +41,11 @@ that flag. See the [update result and exit codes](formats/update-v1.md).
 - **Standalone** verifies the archive against the release's SHA-256 checksum.
   That verifies the download matches the list. To verify who built it,
   Talaria also runs `gh attestation verify` when the GitHub command line tool
-  is installed and signed in. A failed verification stops the update. If the
-  tool is missing or signed out, Talaria prints a notice and continues unless
-  you require an attestation.
+  is installed and signed in. Use GitHub CLI 2.50.0 or newer: some Linux
+  distributions package one that has no `gh attestation` command. A failed
+  verification stops the update. If the tool is missing, signed out or has no
+  such command, Talaria prints a notice and continues unless you require an
+  attestation.
 - **Source builds** stay in place. Run `git pull && cargo build --release`
   in the checkout, or install a standalone release archive.
 
@@ -91,7 +93,8 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 Verify its build provenance, unpack it, and install the program into a directory
-on your path:
+on your path. `gh attestation verify` needs GitHub CLI 2.50.0 or newer, so check
+`gh --version` if your distribution packaged it:
 
 ```bash
 gh attestation verify 'talaria-<version>-<target>.tar.gz' --repo infiquetra/talaria

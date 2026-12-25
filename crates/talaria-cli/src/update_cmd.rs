@@ -40,6 +40,10 @@ const ATTESTATION: Failure = Failure::operation(
     "Could not verify build provenance.",
     "Install the GitHub CLI, run gh auth login and verify the release attestation.",
 );
+const OLD_GH: Failure = Failure::operation(
+    "Could not verify build provenance. This GitHub CLI has no attestation command.",
+    "Upgrade the GitHub CLI to 2.50.0 or newer, then run the update again.",
+);
 const SMOKE: Failure = Failure::operation(
     "The executable failed its version check.",
     "Check the installed version and the release for this platform.",
@@ -528,6 +532,30 @@ async fn attest(gh: &Path, archive: &Path, required: bool) -> Result<&'static st
         }
         eprintln!("GitHub CLI unavailable or signed out. Build provenance was not checked.");
         return Ok("unavailable");
+    }
+    // Distribution packages can be older than the attestation command. gh exits 1 for a command
+    // it does not know, but also when it cannot read its configuration. Then it cannot print its
+    // version either. Whatever does not clearly say "missing" stops the update.
+    let mut probe = Command::new(gh);
+    probe
+        .env("GH_HOST", "github.com")
+        .args(["attestation", "--help"]);
+    match gh_status(&mut probe).await {
+        Ok(status) if status.success() => {}
+        Ok(status) if status.code() == Some(1) => {
+            let works = gh_status(Command::new(gh).arg("--version")).await;
+            if !works.is_ok_and(|status| status.success()) {
+                return Err(ATTESTATION);
+            }
+            if required {
+                return Err(OLD_GH);
+            }
+            eprintln!(
+                "This GitHub CLI has no attestation command. Build provenance was not checked. Upgrade to GitHub CLI 2.50.0 or newer to check it."
+            );
+            return Ok("unavailable");
+        }
+        _ => return Err(ATTESTATION),
     }
     let mut verify = Command::new(gh);
     verify
