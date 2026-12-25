@@ -184,7 +184,7 @@ fn only_a_question_or_a_criterion_for_the_first_time_is_progress() {
         (
             "no such criterion",
             json!({}),
-            json!({"met": [0, 3, 99]}),
+            json!({"met": [-1, 0, 1.5, "2", 3, 99]}),
             false,
         ),
         ("opened and closed at once", json!({}), at_once, false),
