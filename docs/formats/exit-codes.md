@@ -32,14 +32,14 @@ function that selects its status.
 | `attach` | 1 | No matching session or the gateway was unavailable. | [not_found_and_ambiguous_texts_and_exit_codes](../../crates/talaria-cli/tests/integration/attach_cli.rs) |
 | `attach` | 2 | Ambiguous session, missing terminal or invalid arguments. | [not_found_and_ambiguous_texts_and_exit_codes](../../crates/talaria-cli/tests/integration/attach_cli.rs) |
 | `print` | 0 | The turn completed. | [new_session_one_turn_completed](../../crates/talaria-app/tests/integration/headless_flow.rs) |
-| `print` | 1 | The turn failed or its outcome is unknown. Check before retrying. | [link_failure_by_phase](../../crates/talaria-app/src/headless/run.rs) |
+| `print` | 1 | The turn failed or its outcome is unknown. Hermes 1.1 also stops the turn when the connection drops. Check before retrying. | [link_failure_by_phase](../../crates/talaria-app/src/headless/run.rs) |
 | `print` | 2 | Invalid input or options. | [usage_errors_leave_stdout_empty](../../crates/talaria-cli/tests/integration/print_process.rs) |
 | `print` | 3 | The session needs input. | [blocked_session_refused_before_submit](../../crates/talaria-app/src/headless/run.rs) |
 | `print` | 4 | No turn started. It is safe to retry. | [json_mode_one_object_on_failure](../../crates/talaria-cli/tests/integration/print_process.rs) |
 | `print` | 5 | The token budget was exceeded. The turn may have stopped part-way. Do not retry automatically. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `print` | 124 | The time limit expired. | [stop_while_reading_stdin](../../crates/talaria-cli/tests/integration/print_process.rs) |
 | `print` | 129 | Hangup signal. | [print_and_stream_stop_codes](../../crates/talaria-cli/tests/docs.rs) |
-| `print` | 130 | The turn was interrupted or the queued prompt was withdrawn. | [stop_while_reading_stdin](../../crates/talaria-cli/tests/integration/print_process.rs) |
+| `print` | 130 | The turn was interrupted, by you or by another client, or the queued prompt was withdrawn. | [stop_while_reading_stdin](../../crates/talaria-cli/tests/integration/print_process.rs) |
 | `print` | 143 | Termination signal. | [sigterm_interrupts_own_turn_only](../../crates/talaria-app/tests/integration/headless_flow.rs) |
 | `stream` | 0 | Input ended after a successful turn. | [one_turn_record_sequence](../../crates/talaria-app/tests/integration/headless_stream.rs) |
 | `stream` | 1 | The turn failed or its outcome is unknown. | [failed_turn_ends_run](../../crates/talaria-app/tests/integration/headless_stream.rs) |
