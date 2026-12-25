@@ -16,7 +16,7 @@ use super::{
 use crate::{
     engine::{
         AgentOutcome, BudgetReadings, BudgetSnapshot, CallId, EngineEvent, OutcomeKind,
-        RecordedSwarm, ReplayEntry, RunOutcomeKind, SwarmReplay,
+        RecordedSwarm, ReplayEntry, RunOutcomeKind, SwarmReplay, Told,
     },
     swarm::{
         SwarmTurn, board,
@@ -84,9 +84,9 @@ enum Item {
         kind: OutcomeKind,
         left: Option<BudgetSnapshot>,
     },
-    Budget {
+    Told {
         swarm: u32,
-        left: BudgetSnapshot,
+        told: Told,
     },
 }
 impl Item {
@@ -94,7 +94,7 @@ impl Item {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Ended { call: a, .. }, Self::Ended { call: b, .. }) => a == b,
-            (Self::Budget { .. }, Self::Budget { .. }) => self == other,
+            (Self::Told { .. }, Self::Told { .. }) => self == other,
             (
                 Self::Opened {
                     swarm: a,
@@ -203,9 +203,17 @@ impl SwarmLog {
                 budget: budget.clone(),
                 left: *left,
             }),
-            EngineEvent::SwarmBudget { swarm, left } => Some(Item::Budget {
+            EngineEvent::SwarmBudget { swarm, left } => Some(Item::Told {
                 swarm: *swarm,
-                left: *left,
+                told: Told::Budget(*left),
+            }),
+            EngineEvent::SwarmAnswered {
+                swarm,
+                answer,
+                source,
+            } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Answer(*answer, *source),
             }),
             EngineEvent::AgentFinished {
                 call_id,
@@ -445,9 +453,9 @@ impl Index {
                     });
                     replay.budgets.push(*left);
                 }
-                Item::Budget { swarm, left } => {
+                Item::Told { swarm, told } => {
                     let place = replay.delivered.len();
-                    replay.changes.push((*swarm, place, *left));
+                    replay.told.push((*swarm, place, *told));
                 }
             }
         }
@@ -512,7 +520,10 @@ impl Board {
             } => self
                 .ledger
                 .opened(*swarm, workflow_path.clone(), charter.clone(), *left),
-            Item::Budget { left, .. } => self.ledger.budget(*left),
+            Item::Told { told, .. } => match told {
+                Told::Budget(left) => self.ledger.budget(*left),
+                Told::Answer(answer, source) => self.ledger.answered(*answer, *source),
+            },
             Item::Ended { call, kind, left } => {
                 let turn = index.swarms.turns.get(call).ok_or_else(|| {
                     JournalError::Swarm(format!("swarm turn {call} never started"))

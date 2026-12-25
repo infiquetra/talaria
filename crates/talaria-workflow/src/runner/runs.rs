@@ -11,7 +11,10 @@ use serde_json::Value;
 
 use crate::{
     engine::WorkJoin,
-    journal::{JournalError, JournalReader, Manifest, RecordLine, START_LOCK, start_lock_held},
+    journal::{
+        JournalError, JournalReader, Manifest, OpenQuestion, RecordLine, START_LOCK,
+        start_lock_held,
+    },
     tokens::{CacheTracker, recover_stored_cache},
 };
 
@@ -471,12 +474,14 @@ impl Fold {
         let mut keys = BTreeSet::new();
         let mut finished = BTreeSet::new();
         let mut parked = BTreeSet::new();
+        let mut question = OpenQuestion::default();
         let mut money = BTreeMap::new();
         let mut costs: BTreeMap<(String, u64), CallCost> = BTreeMap::new();
         let mut unknown_money = false;
         let mut settled = false;
         let mut cache = CacheTracker::new();
         for line in records {
+            question.apply(&line.record);
             let record = serde_json::to_value(&line.record)?;
             let kind = record["t"].as_str().unwrap_or_default();
             let key = record["key"].as_str().unwrap_or_default();
@@ -585,7 +590,8 @@ impl Fold {
         }
         folded.finished = u32::try_from(finished.len()).unwrap_or(u32::MAX);
         folded.total = keys.len().try_into().unwrap_or(u32::MAX);
-        folded.parked = parked.len().try_into().unwrap_or(u32::MAX);
+        let waiting = parked.len() + usize::from(question.get().is_some());
+        folded.parked = waiting.try_into().unwrap_or(u32::MAX);
         if settled && !unknown_money {
             let total: f64 = money.values().sum();
             if total.is_finite() {

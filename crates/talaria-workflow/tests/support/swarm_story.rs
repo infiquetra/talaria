@@ -9,7 +9,7 @@ use talaria_workflow::{
     engine::{AgentOutcome, AgentRequest, CutShort},
     journal::{Manifest, RecordLine},
     swarm::{
-        board::Line,
+        board::{Line, Post},
         charter::Charter,
         state::{Action, Swarm},
     },
@@ -207,6 +207,11 @@ impl Teller {
         for action in actions {
             match action {
                 Action::Post { by, post } => {
+                    if let Post::Asked(ask) = &post {
+                        let record = json!({"t": "host_started", "key": ask.key, "episode": 0,
+                            "swarm": self.number, "cause": ask.cause, "reason": ask.reason});
+                        self.record(minute, record);
+                    }
                     self.lines += 1;
                     self.story.board.push(Line {
                         v: 1,

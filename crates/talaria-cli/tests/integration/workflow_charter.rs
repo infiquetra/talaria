@@ -137,6 +137,7 @@ fn a_person_sees_the_routes_and_limits_with_the_revision() {
         "coordinator: scripted-model on scripted, effort high · tools file",
         "worker: scripted-model on scripted, effort low · tools file, terminal",
         "limits: 100000 tokens (the last 15000 for the final answer), 60 turns, 2 agents at the same time",
+        "asks you after 4 rounds without progress",
     ] {
         assert!(told.lines().any(|seen| seen == line), "{line}\n{told}");
     }
@@ -230,4 +231,98 @@ fn a_charter_that_runs_out_of_turns_shows_its_answer_so_far() {
     let shown = String::from_utf8(ended.stdout).unwrap();
     let told = "the swarm used all of its 2 turns before the work was done; the answer says how far it got.\nThe answer so far:\nNot the layout.\nResult:\n";
     assert!(shown.contains(told), "{shown}");
+}
+
+/// The swarm goes in circles, so the run waits. The list says so, and the command that the run
+/// prints answers it.
+#[test]
+fn a_swarm_that_goes_in_circles_waits_for_the_answer_of_a_person() {
+    let piece = |id: &str| {
+        json!({"piece": id, "worker": "@w", "title": format!("Look {id}"), "why": "It may be it.",
+        "from": "goal", "needs": [], "brief": "Look.", "done_when": "It is seen."})
+    };
+    let mut charter = charter();
+    charter["budget"]["stall"] = json!(1);
+    let draft = Draft::new(&charter);
+    let told = transcript(&draft.check(&[]));
+    let asks = "asks you after 1 round without progress";
+    assert!(told.lines().any(|line| line == asks), "{told}");
+    let revision = draft.revision();
+    let gateway = &draft.place.gateway;
+    for (turn, answer) in [
+        ("Coordinator turn 1", plan(&[piece("a")], false, "")),
+        ("Coordinator turn 2", plan(&[piece("b")], false, "")),
+        (
+            "You are @w",
+            json!({"summary": "Nothing.", "not_done": []}).to_string(),
+        ),
+    ] {
+        gateway.end_turn(turn, Ok(answer.as_str()));
+    }
+    let waiting = draft.run(&["--detach", "--json", "--charter-revision", &revision]);
+    assert!(waiting.status.success(), "{}", transcript(&waiting));
+    let started: Value = serde_json::from_slice(&waiting.stdout).unwrap();
+    let folder = PathBuf::from(started["run_dir"].as_str().unwrap());
+    let list = || {
+        let listed = draft.place.workflow(&["list", "--json"]).output().unwrap();
+        serde_json::from_slice::<Value>(&listed.stdout).unwrap()[0].clone()
+    };
+    draft
+        .place
+        .wait_for("the question", || list()["status"] == "parked");
+    assert_eq!(list()["parked"], 1);
+    let log = fs::read_to_string(folder.join("runner.log")).unwrap_or_default();
+    let journal = fs::read_to_string(folder.join("journal.jsonl")).unwrap();
+    let asked = journal.lines().find(|line| line.contains("host_started"));
+    let asked: Value = serde_json::from_str(asked.unwrap()).unwrap();
+    let key = asked["key"].as_str().unwrap();
+    // Only an agent that was stopped can be answered with its next reply.
+    let run = folder.file_name().unwrap().to_str().unwrap();
+    let resolve = |how: &str| {
+        let mut command = draft.place.workflow(&["resolve", run, "--key", key]);
+        command.args(["--attempt", "0", "--episode", "0", "--resolution", how]);
+        command.output().unwrap()
+    };
+    assert!(!resolve("use-reply").status.success());
+    let answered = resolve("fail");
+    assert!(
+        answered.status.success(),
+        "{}\n{log}",
+        transcript(&answered)
+    );
+    draft.place.wait_for_outcome(&folder);
+    let outcome: Value =
+        serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(outcome["outcome"], "completed_with_failures", "{outcome}");
+    let reason = "the swarm is stuck: the swarm made no progress in 1 round: no question was closed and no criterion was met, and you ended it";
+    assert_eq!(outcome["reason"], reason);
+    // The piece that was held back never cost anything.
+    assert_eq!(gateway.requests("session.create").len(), 3);
+}
+
+/// Where nobody will answer, the swarm ends with what it has instead of waiting.
+#[test]
+fn on_unknown_fail_answers_a_swarm_too() {
+    let piece = json!({"piece": "a", "worker": "@w", "title": "Look", "why": "", "from": "goal",
+        "needs": [], "brief": "Look.", "done_when": "It is seen."});
+    let mut again = piece.clone();
+    again["piece"] = json!("b");
+    let mut charter = charter();
+    charter["budget"]["stall"] = json!(1);
+    let draft = Draft::new(&charter);
+    let revision = draft.revision();
+    let gateway = &draft.place.gateway;
+    gateway.end_turn("Coordinator turn 1", Ok(&plan(&[piece], false, "")));
+    gateway.end_turn("Coordinator turn 2", Ok(&plan(&[again], false, "")));
+    gateway.end_turn(
+        "You are @w",
+        Ok(r#"{"summary": "Nothing.", "not_done": []}"#),
+    );
+    let ended = draft.run(&["--on-unknown", "fail", "--charter-revision", &revision]);
+    assert_eq!(ended.status.code(), Some(5), "{}", transcript(&ended));
+    let shown = String::from_utf8(ended.stdout).unwrap();
+    assert!(
+        shown.contains("and the run was started with --on-unknown fail"),
+        "{shown}"
+    );
 }

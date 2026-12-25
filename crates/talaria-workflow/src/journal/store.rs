@@ -1,13 +1,17 @@
 use super::{
-    replay::{CallHistory, Index},
+    replay::{AskHistory, CallHistory, Index},
     run_dir::{ResolutionFile, private_file},
     swarm::Board,
     *,
 };
-use crate::engine::{CallId, EngineConfig, EngineEvent, RunOutcomeKind};
+use crate::{
+    engine::{Answered, CallId, EngineConfig, EngineEvent, RunOutcomeKind},
+    swarm::{Asked, Decision},
+};
 use std::{
     fs::{self, File},
     io::{Seek, SeekFrom},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -342,6 +346,7 @@ impl RunJournal {
             e,
             EngineEvent::SwarmOpened { .. }
                 | EngineEvent::SwarmBudget { .. }
+                | EngineEvent::SwarmAnswered { .. }
                 | EngineEvent::AgentFinished { .. }
         ) && self.index.lock().map_err(io_error)?.swarms.any()
         {
@@ -601,6 +606,93 @@ impl RunJournal {
             changed.changed().await.map_err(|_| JournalError::Closed)?;
         }
     }
+    async fn remove_resolution(&self, path: PathBuf) -> Result<(), JournalError> {
+        tokio::task::spawn_blocking(move || {
+            fs::remove_file(&path)?;
+            if let Some(parent) = path.parent() {
+                run_dir::sync_dir(parent)?;
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .await
+        .map_err(io_error)?
+        .map_err(Into::into)
+    }
+    /// Ask the person what a swarm does now, and wait for as long as it takes. A question that an
+    /// earlier execution asked is not written again.
+    pub(crate) async fn ask(
+        self: &Arc<Self>,
+        swarm: u32,
+        ask: Asked,
+    ) -> Result<Answered, JournalError> {
+        let known = self
+            .index
+            .lock()
+            .map_err(io_error)?
+            .asks
+            .get(&ask.key)
+            .cloned();
+        // An abort ended the execution that took it. Any other one asks again.
+        let dropped =
+            |known: &AskHistory| known.is_aborted() && known.execution != self.execution();
+        let episode = (known.as_ref()).map_or(0, |known| known.episode + u32::from(dropped(known)));
+        if known.as_ref().is_none_or(dropped) {
+            self.append(Record::HostStarted {
+                key: ask.key.clone(),
+                episode,
+                swarm,
+                cause: ask.cause,
+                reason: ask.reason.clone(),
+            })
+            .await?;
+        }
+        let mut changed = self.changed.subscribe();
+        let mut is_told = false;
+        loop {
+            // A journal that failed takes no answer any more.
+            self.check()?;
+            let known = self
+                .index
+                .lock()
+                .map_err(io_error)?
+                .asks
+                .get(&ask.key)
+                .cloned();
+            let known = known.ok_or(JournalError::Closed)?;
+            if let Some((resolution, source)) = known.answer {
+                return Ok(match resolution {
+                    Resolution::Rerun => Ok((Decision::Rerun, source)),
+                    Resolution::Abort => Err("operator aborted the run".into()),
+                    _ => Ok((Decision::Fail, source)),
+                });
+            }
+            if self.dir.manifest().on_unknown == OnUnknown::Fail {
+                self.append(Record::HostFinished {
+                    key: ask.key.clone(),
+                    episode,
+                    resolution: Resolution::Fail,
+                    source: ResolutionSource::Policy,
+                })
+                .await?;
+                continue;
+            }
+            if !std::mem::replace(&mut is_told, true) {
+                let parked = known.parked(&ask.key);
+                self.notice(JournalNotice::NeedsOperator {
+                    key: parked.key,
+                    label: parked.label,
+                    attempt: parked.attempt,
+                    episode: parked.episode,
+                    cause: parked.cause,
+                    session_id: None,
+                    admission_id: None,
+                    detail: parked.detail,
+                });
+                self.ensure_polling();
+            }
+            changed.changed().await.map_err(|_| JournalError::Closed)?;
+        }
+    }
     async fn poll_resolutions(&self) -> Result<Vec<JournalWarning>, JournalError> {
         let folder = self.dir.path().join("resolutions");
         let files = tokio::task::spawn_blocking(move || {
@@ -649,6 +741,33 @@ impl RunJournal {
                     warnings.push(warning);
                 }
                 Ok(r) => {
+                    let ask = self
+                        .index
+                        .lock()
+                        .map_err(io_error)?
+                        .asks
+                        .get(&r.key)
+                        .cloned();
+                    if let Some(ask) = ask {
+                        let place = (r.attempt, r.episode);
+                        if ask.is_open()
+                            && place == (0, ask.episode)
+                            && r.resolution != Resolution::UseReply
+                        {
+                            self.append(Record::HostFinished {
+                                key: r.key.clone(),
+                                episode: r.episode,
+                                resolution: r.resolution,
+                                source: ResolutionSource::Operator,
+                            })
+                            .await?;
+                        } else if ask.is_open() || place != (0, ask.episode) {
+                            // Otherwise a kill came between the line and the end of its file.
+                            warnings.push(JournalWarning::StaleResolution { key: r.key.clone() });
+                        }
+                        self.remove_resolution(path).await?;
+                        continue;
+                    }
                     let h = self.history(&r.key)?;
                     let consumed=h.records.iter().any(|l|matches!(&l.record,Record::CallResolved{attempt,episode,..} if *attempt==r.attempt && *episode==r.episode));
                     let parked = matches!(h.last().map(|l|&l.record),Some(Record::CallAttention{attempt,episode,..}) if *attempt==r.attempt && *episode==r.episode);
@@ -669,15 +788,7 @@ impl RunJournal {
                     } else if !consumed {
                         warnings.push(JournalWarning::StaleResolution { key: r.key.clone() });
                     }
-                    tokio::task::spawn_blocking(move || {
-                        fs::remove_file(&path)?;
-                        if let Some(parent) = path.parent() {
-                            run_dir::sync_dir(parent)?;
-                        }
-                        Ok::<_, std::io::Error>(())
-                    })
-                    .await
-                    .map_err(io_error)??;
+                    self.remove_resolution(path).await?;
                     self.index
                         .lock()
                         .map_err(io_error)?

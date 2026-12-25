@@ -102,8 +102,8 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         (format!("{{{good}, budget: {{held_back: '15%'}}}}"), "`budget.held_back` must be a number from 0 to 0.5"),
         (format!("{{{good}, budget: {{turns: 1}}}}"), "`budget.turns` must be a whole number from 2 to 500"),
         (format!("{{{good}, budget: {{turns: 501}}}}"), "`budget.turns` must be a whole number from 2 to 500"),
-        (format!("{{{good}, budget: {{agents: 5}}}}"), "unknown option `budget.agents`; allowed: at_once, turns, held_back"),
-        (format!("{{{good}, budget: {{stall: 2}}}}"), "`budget.stall` is not supported yet"),
+        (format!("{{{good}, budget: {{agents: 5}}}}"), "unknown option `budget.agents`; allowed: at_once, turns, held_back, stall"),
+        (format!("{{{good}, budget: {{stall: 0}}}}"), "`budget.stall` must be a whole number from 1 to 50"),
         (format!("{{{good}, budget: {{wait_minutes: 2}}}}"), "`budget.wait_minutes` is not supported yet"),
         (format!("{{{good}, budget: {{at_once: 0}}}}"), "`budget.at_once` must be a whole number from 1 to 16"),
         (format!("{{{good}, budget: {{at_once: 1.5}}}}"), "`budget.at_once` must be a whole number from 1 to 16"),
@@ -433,7 +433,11 @@ async fn a_coordinator_that_never_finishes_ends_at_the_turn_limit() {
         .map(|(l, v)| (l.as_str(), v.clone(), 1))
         .collect();
     let backend = answers(&rules);
-    let (outcome, _) = run(&format!("return await {};", swarm("")), backend.clone()).await;
+    let (outcome, _) = run(
+        &format!("return await {};", swarm(", budget: {stall: 50}")),
+        backend.clone(),
+    )
+    .await;
     let result = result(outcome);
     assert_eq!(result["status"], "stuck", "{result}");
     assert!(
@@ -587,7 +591,11 @@ async fn a_brief_stays_bounded() {
         .map(|(l, v)| (l.as_str(), v.clone(), 1))
         .collect();
     let backend = answers(&rules);
-    let (outcome, _) = run(&format!("return await {};", swarm("")), backend.clone()).await;
+    let (outcome, _) = run(
+        &format!("return await {};", swarm(", budget: {stall: 50}")),
+        backend.clone(),
+    )
+    .await;
     assert_eq!(result(outcome)["status"], "done");
     for request in backend.requests() {
         let size = request.prompt.chars().count();
