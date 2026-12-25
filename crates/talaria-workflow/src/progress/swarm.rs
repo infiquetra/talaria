@@ -310,7 +310,7 @@ impl Board {
                     answer: answer.clone(),
                 });
             }
-            Post::Unknown => {}
+            Post::Route { .. } | Post::Unknown => {}
         }
     }
 

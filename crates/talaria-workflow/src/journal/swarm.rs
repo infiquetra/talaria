@@ -22,6 +22,7 @@ use crate::{
         SwarmTurn, board,
         board::{Ledger, Written},
         charter::Charter,
+        route::TurnEnd,
     },
 };
 use std::{
@@ -83,6 +84,7 @@ enum Item {
         call: CallId,
         kind: OutcomeKind,
         left: Option<BudgetSnapshot>,
+        end: Option<Box<TurnEnd>>,
     },
     Told {
         swarm: u32,
@@ -207,6 +209,10 @@ impl SwarmLog {
                 swarm: *swarm,
                 told: Told::Budget(*left),
             }),
+            EngineEvent::SwarmResumed { swarm } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Resumed,
+            }),
             EngineEvent::SwarmAnswered {
                 swarm,
                 answer,
@@ -220,10 +226,12 @@ impl SwarmLog {
                 completion_seq: Some(_),
                 outcome: kind,
                 budget,
+                end,
             } if self.is_turn(call_id) && had_outcome(kind) => Some(Item::Ended {
                 call: call_id.clone(),
                 kind: kind.clone(),
                 left: *budget,
+                end: end.clone(),
             }),
             _ => None,
         }
@@ -446,12 +454,18 @@ impl Index {
                     budget: budget.clone(),
                     left: *left,
                 }),
-                Item::Ended { call, kind, left } => {
+                Item::Ended {
+                    call,
+                    kind,
+                    left,
+                    end,
+                } => {
                     replay.delivered.push(ReplayEntry {
                         call_id: call.clone(),
                         outcome: self.swarm_outcome(dir, call, kind)?,
                     });
                     replay.budgets.push(*left);
+                    replay.ends.push(end.clone());
                 }
                 Item::Told { swarm, told } => {
                     let place = replay.delivered.len();
@@ -523,13 +537,23 @@ impl Board {
             Item::Told { told, .. } => match told {
                 Told::Budget(left) => self.ledger.budget(*left),
                 Told::Answer(answer, source) => self.ledger.answered(*answer, *source),
+                Told::Resumed => {
+                    self.ledger.resumed();
+                    Ok(Written::default())
+                }
             },
-            Item::Ended { call, kind, left } => {
+            Item::Ended {
+                call,
+                kind,
+                left,
+                end,
+            } => {
                 let turn = index.swarms.turns.get(call).ok_or_else(|| {
                     JournalError::Swarm(format!("swarm turn {call} never started"))
                 })?;
-                self.ledger
-                    .ended(turn, call, &index.swarm_outcome(dir, call, kind)?, *left)
+                let outcome = index.swarm_outcome(dir, call, kind)?;
+                let end = end.as_deref().cloned();
+                self.ledger.ended(turn, call, &outcome, *left, end)
             }
         }
     }

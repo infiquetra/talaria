@@ -202,6 +202,9 @@ impl AdmissionGate for PausingGate {
     fn budget(&self) -> BudgetSnapshot {
         self.inner.budget()
     }
+    fn limited_until_ms(&self, launch: &ResolvedLaunch) -> Option<i64> {
+        self.inner.limited_until_ms(launch)
+    }
     fn retry_after_failure(
         &self,
         request: &AgentRequest,

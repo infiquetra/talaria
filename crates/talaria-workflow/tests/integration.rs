@@ -208,6 +208,8 @@ mod swarm_budget;
 mod swarm_charter_file;
 #[path = "integration/swarm_edges.rs"]
 mod swarm_edges;
+#[path = "integration/swarm_fallback.rs"]
+mod swarm_fallback;
 #[path = "integration/swarm_final_turn.rs"]
 mod swarm_final_turn;
 #[path = "integration/swarm_journal.rs"]

@@ -167,22 +167,16 @@ impl CharterFile {
 }
 
 fn staffed(role: &Role) -> String {
-    let route = match role.ladder.first().and_then(|step| step.first()) {
-        Some(Route::Full {
-            model,
-            provider,
-            effort,
-        }) => {
-            let effort = json!(effort);
-            format!(
-                "{model} on {provider}, effort {}",
-                effort.as_str().unwrap_or_default()
-            )
-        }
-        Some(Route::Tier(tier)) => format!("tier {tier}"),
-        None => "no route".into(),
-    };
-    format!("{route} · tools {}", role.tools.join(", "))
+    let mut routes = role.routes().iter().map(Route::named);
+    let mut line = routes.next().unwrap_or_else(|| "no route".into());
+    let others: Vec<_> = routes.collect();
+    if !others.is_empty() {
+        line.push_str(&format!(
+            " · if it cannot go on: {}",
+            others.join(", then ")
+        ));
+    }
+    format!("{line} · tools {}", role.tools.join(", "))
 }
 
 /// JSON in which no object has a key twice. Otherwise a reader could approve the first of two

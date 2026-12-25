@@ -253,7 +253,8 @@ impl<'a> Facts<'a> {
 
     /// How many turns the swarm started, the coordinator's included.
     pub(super) fn turns(&self) -> usize {
-        self.state.swarm.turns(&self.state.progress).count()
+        let turns = self.state.swarm.turns(&self.state.progress);
+        turns.filter(|agent| !agent.unpaid).count()
     }
 
     pub(super) fn most_turns(&self) -> usize {

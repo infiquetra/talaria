@@ -79,6 +79,8 @@ struct WireState {
     answers: Vec<(String, String)>,
     /// What agents do, by a part of the prompt.
     works: Vec<(String, Work)>,
+    /// The models whose usage limit is reached.
+    limited: BTreeSet<String>,
 }
 #[derive(Clone)]
 struct Session {
@@ -91,6 +93,8 @@ struct Session {
     stopped: bool,
     unknown_resolved: bool,
     answer: Option<String>,
+    /// The provider stops it: the usage limit of its model is reached.
+    limited: bool,
 }
 struct CountingWire {
     inner: Arc<Mutex<WireState>>,
@@ -110,6 +114,9 @@ impl CountingWireFactory {
     fn answer(&self, part: &str, text: &str) {
         let mut state = self.inner.lock().unwrap();
         state.answers.push((part.into(), text.into()));
+    }
+    fn limit(&self, model: &str) {
+        self.inner.lock().unwrap().limited.insert(model.into());
     }
     /// The agent whose prompt contains `part` does `work` in its folder and then answers.
     fn work(&self, part: &str, work: impl Fn(&Path) + Send + Sync + 'static) {
@@ -233,7 +240,7 @@ fn receipt(session_id: &str, session: &Session, status: &str, include_result: bo
         "interrupted"
     } else if session.stopped {
         "cancelled"
-    } else if overflow {
+    } else if overflow || session.limited {
         "failed"
     } else {
         "completed"
@@ -247,6 +254,12 @@ fn receipt(session_id: &str, session: &Session, status: &str, include_result: bo
         value["usage"] = json!({"input_tokens":8,"output_tokens":2,"total_tokens":10});
         if overflow {
             value["result"]["failure_reason"] = json!("context_overflow");
+            value["result"]["completed"] = json!(false);
+            value["result"]["failed"] = json!(true);
+        }
+        if session.limited {
+            value["result"]["failure_reason"] = json!("rate_limit");
+            value["result"]["failure_resets_at"] = json!(4_000_000_000_i64);
             value["result"]["completed"] = json!(false);
             value["result"]["failed"] = json!(true);
         }
@@ -330,6 +343,9 @@ impl Wire for CountingWire {
                             stopped: false,
                             unknown_resolved: false,
                             answer: None,
+                            limited: params["model"]
+                                .as_str()
+                                .is_some_and(|model| state.limited.contains(model)),
                         };
                         state.sessions.insert(id.clone(), session);
                         state.requests.insert(request_id, id.clone());
@@ -4484,6 +4500,123 @@ fn approved_charter(h: &Harness) -> talaria_workflow::swarm::charter::file::Char
     let path = h.root.join("cause.charter.json");
     fs::write(&path, charter.to_string()).unwrap();
     talaria_workflow::swarm::charter::file::read(&path, None).unwrap()
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The workers of this charter may go on with the coordinator's model.
+fn charter_with_a_fallback(h: &Harness) -> talaria_workflow::swarm::charter::file::CharterFile {
+    let mut charter = approved_charter(h);
+    let other = charter.charter.roles.coordinator.ladder[0][0].clone();
+    charter.charter.roles.worker.ladder[0].push(other);
+    charter
+}
+
+/// A worker commits, writes on and is stopped by its provider's limit. The next one goes on with
+/// the model that the charter names after it, and finds both.
+#[test]
+fn a_limit_in_the_middle_of_a_piece_loses_nothing_of_it() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    h.wire.answer(
+        "Coordinator turn 1",
+        &swarm_plan(json!([swarm_piece("p1", "@one", "look")]), false, ""),
+    );
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    h.wire
+        .answer("You are @one", r#"{"summary":"Seen.","not_done":[]}"#);
+    h.wire.limit("alternate-model");
+    h.wire.work("You are @one", |folder| {
+        fs::write(folder.join("committed.txt"), "one").unwrap();
+        git(folder, &["add", "committed.txt"]);
+        git(folder, &["commit", "-q", "-m", "half of it"]);
+        fs::write(folder.join("not-committed.txt"), "two").unwrap();
+    });
+    let mut charter = charter_with_a_fallback(&h);
+    let first = charter.charter.roles.worker.ladder[0].first_mut();
+    if let Some(talaria_workflow::swarm::charter::Route::Full { provider, .. }) = first {
+        *provider = "other".into();
+    }
+    request.approved_charter = Some(Box::new(charter));
+    let repo = request.cwd.clone();
+    let mut two = roster(true);
+    let mut other = two["providers"][0].clone();
+    other["slug"] = json!("other");
+    two["providers"].as_array_mut().unwrap().push(other);
+    let worker = Worker::start(Start::New(request), services_with(&h.wire, two));
+    let folder = run_folder(&worker);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let result = outcome_file(&folder)["result"].clone();
+    assert_eq!(result["pieces"][0]["outcome"], "completed", "{result}");
+    let models: Vec<_> = h
+        .wire
+        .frames()
+        .iter()
+        .filter(|f| f.method == "session.create")
+        .map(|f| f.params["model"].as_str().unwrap().to_owned())
+        .collect();
+    let (one, other) = ("scripted-model", "alternate-model");
+    assert_eq!(models, [one, other, one, one]);
+    let brief = h.wire.frames().into_iter().find_map(|f| {
+        let text = f.params.get("text")?.as_str()?;
+        text.contains("## What was begun before")
+            .then(|| text.to_owned())
+    });
+    let brief = brief.expect("the second try was not told of the first");
+    for (command, file) in [
+        ("`git log HEAD..", "committed.txt"),
+        ("`git diff HEAD...", "not-committed.txt"),
+    ] {
+        let branch = brief.split(command).nth(1).expect(&brief);
+        let branch = branch.split('`').next().unwrap();
+        let there = git(&repo, &["ls-tree", "--name-only", branch]);
+        assert!(there.lines().any(|name| name == file), "{branch}: {there}");
+    }
+    let board = fs::read_to_string(folder.join("board.jsonl")).unwrap();
+    let moved = board
+        .lines()
+        .filter(|line| line.contains(r#""type":"route""#));
+    assert_eq!(moved.count(), 1, "{board}");
+}
+
+/// One route that cannot be used is no reason to refuse a role that has another.
+#[test]
+fn a_swarm_starts_when_every_role_has_one_route_that_works() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    let mut charter = charter_with_a_fallback(&h);
+    let ladder = &mut charter.charter.roles.worker.ladder[0];
+    if let talaria_workflow::swarm::charter::Route::Full { model, .. } = &mut ladder[0] {
+        *model = "gone".into();
+    }
+    h.wire.answer(
+        "Coordinator turn 1",
+        &swarm_plan(json!([swarm_piece("p1", "@one", "look")]), false, ""),
+    );
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    h.wire
+        .answer("You are @one", r#"{"summary":"Seen.","not_done":[]}"#);
+    request.approved_charter = Some(Box::new(charter));
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, events) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let said = diagnostics_of(&events);
+    let told = |text: &String| text.contains("the swarm's worker: model 'gone'");
+    assert!(said.iter().any(told), "{said:?}");
+    assert_eq!(sessions(&h), 3);
+    let board = fs::read_to_string(folder.join("board.jsonl")).unwrap();
+    assert!(board.contains(r#""reason":"not_usable""#), "{board}");
 }
 
 /// A charter's run that was killed while its first worker was at work.

@@ -1,10 +1,13 @@
 use super::{replay::CallHistory, *};
 use crate::{
     engine::{
-        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, Isolation,
+        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, CallId, Isolation,
         RecoveredReport,
     },
-    swarm::Asked,
+    swarm::{
+        Asked,
+        route::{NOT_USABLE, TurnEnd},
+    },
 };
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -70,6 +73,8 @@ struct Inner<P, T, L, G> {
     retry: RetryPolicy,
     retried: std::sync::Mutex<std::collections::BTreeSet<String>>,
     queued: std::sync::Mutex<std::collections::BTreeSet<(String, u32)>>,
+    /// The turns of a swarm that ended without a start, because another route is open.
+    given_back: std::sync::Mutex<std::collections::BTreeMap<CallId, TurnEnd>>,
     /// Closes once the newest call has joined the admission queue, or needs no place in it.
     newest: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
 }
@@ -97,6 +102,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate>
                 retry,
                 retried: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 queued: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                given_back: std::sync::Mutex::default(),
                 newest: std::sync::Mutex::new(None),
             }),
         }
@@ -198,6 +204,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             if let (Some(call), AgentOutcome::Failed { reason }) = (&turn, &outcome) {
                 match inner.journal.turn_answered(call) {
                     Ok(true) => {}
+                    Ok(false) if inner.gave_back(call).is_some() => {}
                     Ok(false) => {
                         return AgentOutcome::NotStarted {
                             reason: reason.clone(),
@@ -221,15 +228,17 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     }
     fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
         crate::engine::needs_budget(&self.budget())?;
-        routes.iter().try_for_each(|request| {
-            let refused =
-                |error| format!("the route of the {} cannot be used: {error}", request.label);
-            self.inner
-                .resolver
-                .resolve(request)
-                .map(|_| ())
-                .map_err(refused)
-        })
+        let check = |request: &AgentRequest| self.inner.resolver.resolve(request).map(|_| ());
+        let (problems, _) = crate::swarm::charter::usable(routes, check);
+        match problems.first() {
+            None => Ok(()),
+            Some((label, error)) => {
+                Err(format!("the route of the {label} cannot be used: {error}"))
+            }
+        }
+    }
+    fn turn_end(&self, turn: &AgentRequest) -> Option<TurnEnd> {
+        self.inner.turn_end(turn)
     }
 }
 fn abort_journal(e: JournalError) -> AgentOutcome {
@@ -249,6 +258,70 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             return Ok(Ok(launch));
         }
         Ok(self.resolver.resolve(request))
+    }
+    /// How this turn of a swarm ended without a start, for another route to go on with.
+    fn gave_back(&self, call: &CallId) -> Option<TurnEnd> {
+        let given_back = self.given_back.lock().ok()?;
+        given_back.get(call).cloned()
+    }
+    /// End a turn that cannot start on its route, although the swarm has another one open.
+    async fn give_back(
+        &self,
+        request: &AgentRequest,
+        (key, attempt): (&str, u32),
+        (failure, until_ms): (&str, Option<i64>),
+        reason: String,
+    ) -> Result<AgentOutcome, JournalError> {
+        let end = TurnEnd {
+            failure: Some(failure.into()),
+            until_ms,
+            unpaid: true,
+            given_back: failure != NOT_USABLE,
+            ..TurnEnd::default()
+        };
+        self.given_back
+            .lock()
+            .map_err(io_error)?
+            .insert(request.call_id.clone(), end);
+        self.finish_call(key, attempt, 0, AgentOutcome::Failed { reason })
+            .await
+    }
+    /// What a swarm goes on by after this turn, from what Hermes said about it.
+    fn turn_end(&self, turn: &AgentRequest) -> Option<TurnEnd> {
+        let at_ms = super::now_ms();
+        let given_back = self.gave_back(&turn.call_id);
+        let was_started = given_back.is_none();
+        let mut end = TurnEnd {
+            at_ms,
+            ..given_back.unwrap_or_default()
+        };
+        let Some((_, history)) = self.journal.turn_history(&turn.call_id) else {
+            return Some(end);
+        };
+        let (_, launch, _, _) = history.intent()?;
+        let settled = history.turns(self.journal.dir().path()).ok()?;
+        let text =
+            |last: &SettledTurn, field: &str| last.result_meta[field].as_str().map(str::to_owned);
+        if was_started
+            && let Some(last) = settled.last()
+            && let Some(failure) = text(last, "failure_reason")
+        {
+            let resets_at = last.result_meta["failure_resets_at"].as_f64();
+            let resets_at = resets_at.map(|seconds| (seconds * 1000.0) as i64);
+            end.until_ms = resets_at
+                .or_else(|| self.gate.limited_until_ms(launch))
+                .filter(|until| *until > at_ms);
+            end.failure = Some(failure);
+        }
+        // An earlier attempt of the same call may have worked, and this one not.
+        let used = history.used_tokens();
+        end.unpaid = used == Some(false) || used.is_none() && !was_started;
+        // Only what was cut off is gone on with.
+        if end.failure.is_some() && launch.isolation.is_some() && history.had_session() {
+            let run_id = self.journal.dir().run_id().as_str();
+            end.branch = Some(crate::worktree::call_branch_name(run_id, &turn.call_id));
+        }
+        Some(end)
     }
     /// A gate refusal ends the call as stopped when the budget caused it. Nothing may follow a
     /// skipped finish, and a swarm's turn has to run on a later resume, so it fails instead.
@@ -600,6 +673,14 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     } else {
                         h.attempt()
                     };
+                if request
+                    .swarm
+                    .as_ref()
+                    .is_some_and(|turn| turn.spare.is_some())
+                {
+                    let why = (NOT_USABLE, None);
+                    return self.give_back(&request, (&key, attempt), why, reason).await;
+                }
                 return self
                     .finish_call(&key, attempt, 0, AgentOutcome::Failed { reason })
                     .await;
@@ -702,6 +783,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     .remove(&(key.clone(), attempt));
                 permit = match decision {
                     GateDecision::Proceed(p) => Some(p),
+                    GateDecision::GiveBack { failure, until_ms } => {
+                        let (why, id) = ((failure, until_ms), (&*key, attempt));
+                        return self.give_back(&request, id, why, GIVEN_BACK.into()).await;
+                    }
                     GateDecision::Skip => {
                         return self
                             .finish_call(&key, attempt, 0, self.skipped(&request))
@@ -954,6 +1039,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 }
                 match decision {
                     GateDecision::Proceed(p) => permit = Some(p),
+                    GateDecision::GiveBack { failure, until_ms } => {
+                        let (why, id) = ((failure, until_ms), (&*key, attempt));
+                        return self.give_back(&request, id, why, GIVEN_BACK.into()).await;
+                    }
                     GateDecision::Abort { reason } => return Ok(AgentOutcome::Abort { reason }),
                     GateDecision::Skip if reason == GateReason::Fresh => {
                         return self
@@ -1890,10 +1979,13 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
             "model",
             "provider",
             "failure_reason",
+            "failure_resets_at",
             "error",
         ] {
             if let Some(v) = result.get(field) {
-                if matches!(field, "failure_reason" | "error") && !v.is_string() {
+                if matches!(field, "failure_reason" | "error") && !v.is_string()
+                    || field == "failure_resets_at" && !v.is_number()
+                {
                     continue;
                 }
                 meta.insert(
@@ -1925,6 +2017,9 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
     }
 }
 
+/// Why a turn that never started ended, when the swarm goes on with another route.
+const GIVEN_BACK: &str =
+    "not started, because its route is limited; the swarm goes on with another one";
 /// Starts every journal note about work found on a route the run was not following; the run
 /// result lists these.
 pub const ROUTE_WARNING: &str = "runner: untracked work: ";

@@ -36,6 +36,8 @@ struct Lane {
     in_flight: u32,
     pause: Option<(Option<OffsetDateTime>, PauseCause)>,
     forced: BTreeMap<String, u64>,
+    /// The models whose usage limit slowed it down. The others only wait until it goes on.
+    limited: BTreeSet<String>,
 }
 #[derive(Default)]
 struct Profile {
@@ -51,6 +53,8 @@ struct Waiting {
     label: String,
     lane: LaneId,
     model: String,
+    /// The swarm has another route for it.
+    spare: bool,
     reason: Option<WaitReason>,
     tx: oneshot::Sender<GateDecision>,
 }
@@ -70,6 +74,9 @@ struct State {
     unmetered: BTreeSet<String>,
     subscribers: Vec<mpsc::UnboundedSender<TimedEvent>>,
     journal_error: Option<String>,
+}
+fn in_ms(at: OffsetDateTime) -> i64 {
+    (at.unix_timestamp_nanos() / 1_000_000) as i64
 }
 pub(super) fn later(now: OffsetDateTime, duration: Duration) -> OffsetDateTime {
     time::SignedDuration::try_from(duration)
@@ -225,6 +232,7 @@ impl Inner {
             in_flight: 0,
             pause: None,
             forced: BTreeMap::new(),
+            limited: BTreeSet::new(),
         })
     }
     fn event(&self, s: &mut State, event: SchedulerEvent) {
@@ -341,6 +349,12 @@ impl Inner {
         lane.width = (from / 2).max(1);
         let to = lane.width;
         if !silent {
+            if lane.pause.is_none() && lane.forced.is_empty() {
+                lane.limited.clear();
+            }
+            if reason != "overloaded" {
+                lane.limited.insert(launch.model.clone());
+            }
             lane.forced
                 .entry(launch.model.clone())
                 .and_modify(|n| *n = n.saturating_add(1))
@@ -487,6 +501,41 @@ impl Inner {
             inner.wake.notify_one();
         })
     }
+    /// Why a turn that could go on elsewhere does not wait here, and until when that holds.
+    fn give_back(&self, s: &mut State, w: &Waiting) -> Option<GateDecision> {
+        if !w.spare {
+            return None;
+        }
+        let now = self.clock.now();
+        let lane = self.lane(s, &w.lane);
+        let paused = lane.pause.as_ref().map(|(_, cause)| *cause);
+        let slowed =
+            lane.limited.contains(&w.model) && (paused.is_some() || !lane.forced.is_empty());
+        let limit = self.limit(&w.lane, &w.model, now);
+        let failure = match paused {
+            Some(PauseCause::OutOfCredit) => "billing",
+            _ if limit.is_some() || slowed => "rate_limit",
+            _ => return None,
+        };
+        let until_ms = limit.flatten().map(in_ms);
+        Some(GateDecision::GiveBack { failure, until_ms })
+    }
+    /// Until when the roster says that this model is limited, if it says so.
+    fn limit(
+        &self,
+        lane: &LaneId,
+        model: &str,
+        now: OffsetDateTime,
+    ) -> Option<Option<OffsetDateTime>> {
+        match self
+            .rosters
+            .cached(&lane.0)?
+            .availability(&lane.1, model, now)
+        {
+            Availability::Limited { until, .. } => Some(until),
+            _ => None,
+        }
+    }
     fn wait_reason(&self, s: &mut State, w: &Waiting) -> Option<WaitReason> {
         let now = self.clock.now();
         let l = self.lane(s, &w.lane);
@@ -578,6 +627,12 @@ impl Inner {
                 });
                 continue;
             }
+            if self.reached(s).is_none()
+                && let Some(decision) = self.give_back(s, &w)
+            {
+                let _ = w.tx.send(decision);
+                continue;
+            }
             let cause = self
                 .reached(s)
                 .map(|budget| SkipCause::BudgetReached { budget })
@@ -651,6 +706,7 @@ impl AdmissionGate for Scheduler {
             launch.provider.clone().unwrap_or_default(),
         );
         let model = launch.model.clone();
+        let spare = request.swarm.as_ref().is_some_and(|turn| turn.can_move());
         Box::pin(async move {
             let (rx, seq) = {
                 let mut s = inner.lock();
@@ -676,6 +732,7 @@ impl AdmissionGate for Scheduler {
                     label,
                     lane: id,
                     model,
+                    spare,
                     reason: None,
                     tx,
                 });
@@ -694,6 +751,13 @@ impl AdmissionGate for Scheduler {
     }
     fn budget(&self) -> BudgetSnapshot {
         Scheduler::budget(self)
+    }
+    fn limited_until_ms(&self, launch: &ResolvedLaunch) -> Option<i64> {
+        let lane = (launch.profile.clone(), launch.provider.clone()?);
+        let limit = self
+            .inner
+            .limit(&lane, &launch.model, self.inner.clock.now());
+        limit.flatten().map(in_ms)
     }
     fn retry_after_failure(
         &self,
@@ -718,6 +782,8 @@ impl AdmissionGate for Scheduler {
         self.inner
             .failure(&mut s, (&key, attempt, last.turn), launch, reason, false);
         let allowed = matches!(reason, "rate_limit" | "upstream_rate_limit" | "overloaded")
+            // Another route goes on at once, so nobody waits for this one.
+            && !request.swarm.as_ref().is_some_and(|turn| turn.can_move())
             && self.inner.reached(&s).is_none()
             && s.journal_error.is_none()
             && !self

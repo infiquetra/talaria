@@ -1,0 +1,256 @@
+//! Which route of a role a turn starts on. A route is closed by what Hermes said about a turn that
+//! failed on it, by its code and never by its words, and opens again at the time Hermes gave.
+//!
+//! It reads no clock: the time is the one recorded with the last turn that ended.
+
+use serde::{Deserialize, Serialize};
+
+use super::charter::Route;
+
+/// The code for a route that cannot even be started, such as one that nobody is signed in to.
+pub(crate) const NOT_USABLE: &str = "not_usable";
+/// Why a role goes back to a route that is better placed in its list.
+pub(crate) const OPEN_AGAIN: &str = "open_again";
+
+/// What is known of a turn that ended, besides its outcome. It is recorded with that end, so a
+/// resume chooses the same routes again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TurnEnd {
+    /// When it ended, in milliseconds since 1970.
+    pub at_ms: i64,
+    /// Hermes' code for the failure, or one of Talaria's for a turn that never started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// When the limit ends, if anybody said so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    /// No model worked on it, so it is no turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unpaid: bool,
+    /// It only waited for its route and was taken back. So it has not failed there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub given_back: bool,
+    /// The branch of its folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// Where a turn goes from its route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Move {
+    /// To another route of the same step.
+    Sideways,
+    /// A move that a later version writes.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How much a failure closes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    /// The model, until the limit ends.
+    Limited,
+    /// Everything of the provider, until somebody puts it right or Hermes' time for it is over.
+    Provider,
+    /// The model, until somebody puts it right.
+    Model,
+    /// Nothing. Only the piece that failed goes on elsewhere.
+    Nothing,
+}
+
+/// `None` for a failure that another route would not help with.
+fn closes(failure: &str) -> Option<Closes> {
+    Some(match failure {
+        "rate_limit" | "upstream_rate_limit" => Closes::Limited,
+        "billing"
+        | "auth"
+        | "auth_permanent"
+        | "region_blocked"
+        | "upstream_blocked"
+        | "provider_policy_blocked"
+        | "invalid_provider" => Closes::Provider,
+        "model_not_found" | "model_entitlement" | NOT_USABLE => Closes::Model,
+        "overloaded" | "server_error" | "timeout" => Closes::Nothing,
+        _ => return None,
+    })
+}
+
+/// Why a turn left its route, in words that fit after "because".
+pub fn because(reason: &str) -> &str {
+    match reason {
+        "rate_limit" | "upstream_rate_limit" => "its usage limit is reached",
+        "billing" => "its provider is out of credit",
+        "auth" | "auth_permanent" => "its sign-in does not work",
+        "region_blocked" | "upstream_blocked" | "provider_policy_blocked" => {
+            "its provider refuses the request"
+        }
+        "model_not_found" | "model_entitlement" | "invalid_provider" => "the account cannot use it",
+        NOT_USABLE => "it cannot be used now",
+        "overloaded" => "its provider is overloaded",
+        "server_error" => "its provider had an error",
+        "timeout" => "its provider did not answer in time",
+        OPEN_AGAIN => "the first choice is open again",
+        other => other,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Closed {
+    route: Route,
+    /// Every model of the provider is closed.
+    provider: bool,
+    reason: String,
+    until_ms: Option<i64>,
+}
+
+impl Closed {
+    fn has_unknown_end(&self) -> bool {
+        self.until_ms.is_none() && matches!(&*self.reason, "rate_limit" | "upstream_rate_limit")
+    }
+}
+
+/// The routes that are closed now.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Closures {
+    closed: Vec<Closed>,
+    now_ms: i64,
+}
+
+/// The state of the other routes that a turn could take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spare {
+    /// One is open, so a turn does not wait for its own.
+    Open,
+    /// The role lists others, and none is open for it. So it waits for its own, unless that one
+    /// cannot be used at all.
+    Closed,
+}
+
+/// The route that a turn takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Choice {
+    /// Its place in the role's list.
+    pub route: usize,
+    /// What there is besides it. `None` if the role lists no other.
+    pub spare: Option<Spare>,
+}
+
+impl Closures {
+    /// A turn ended at this time. A clock can be set back, and then the later time counts.
+    pub fn now(&mut self, at_ms: i64) {
+        self.now_ms = self.now_ms.max(at_ms);
+    }
+
+    /// A turn failed on this route. Whether another route could do better.
+    pub fn failed(&mut self, route: &Route, end: &TurnEnd) -> bool {
+        let failure = end.failure.as_deref().unwrap_or_default();
+        let Some(closes) = closes(failure) else {
+            return false;
+        };
+        if closes != Closes::Nothing {
+            let known = self.closed.iter().find(|closed| closed.route == *route);
+            let known = known.and_then(|closed| closed.until_ms);
+            let until_ms = end.until_ms.or(known).filter(|until| *until > self.now_ms);
+            self.closed.retain(|closed| closed.route != *route);
+            self.closed.push(Closed {
+                route: route.clone(),
+                provider: closes == Closes::Provider,
+                reason: failure.into(),
+                until_ms,
+            });
+        }
+        true
+    }
+
+    fn closed(&self, route: &Route) -> Option<&Closed> {
+        let covers = |closed: &&Closed| match (&closed.route, route) {
+            (
+                Route::Full {
+                    model, provider, ..
+                },
+                Route::Full {
+                    model: other,
+                    provider: its,
+                    ..
+                },
+            ) => provider == its && (closed.provider || model == other),
+            (one, other) => one == other,
+        };
+        let is_closed = |closed: &&Closed| closed.until_ms.is_none_or(|until| until > self.now_ms);
+        self.closed.iter().filter(is_closed).find(covers)
+    }
+
+    /// Why a route is closed, and until when if that is known.
+    pub fn why(&self, route: &Route) -> Option<(&str, Option<i64>)> {
+        let closed = self.closed(route)?;
+        Some((&closed.reason, closed.until_ms))
+    }
+
+    /// The first open route of the list that this work has not failed on.
+    pub fn open(&self, routes: &[Route], failed: &[usize]) -> Option<Choice> {
+        let left = (0..routes.len()).filter(|at| !failed.contains(at));
+        let mut open = left.filter(|at| self.closed(&routes[*at]).is_none());
+        let route = open.next()?;
+        let spare = match open.next() {
+            Some(_) => Some(Spare::Open),
+            None => (routes.len() > 1).then_some(Spare::Closed),
+        };
+        Some(Choice { route, spare })
+    }
+
+    /// The route to take when none is open. One whose limit has no known end may be open already;
+    /// of the others the first to open is best. `None` if the work failed on all of them.
+    pub fn least_closed(&self, routes: &[Route], failed: &[usize]) -> Option<Choice> {
+        let rank = |at: &usize| match self.closed(&routes[*at]) {
+            Some(closed) if closed.has_unknown_end() => (0, 0),
+            Some(Closed {
+                until_ms: Some(until),
+                ..
+            }) => (1, *until),
+            _ => (2, 0),
+        };
+        let left = (0..routes.len()).filter(|at| !failed.contains(at));
+        let route = left.min_by_key(rank)?;
+        let spare = (routes.len() > 1).then_some(Spare::Closed);
+        Some(Choice { route, spare })
+    }
+
+    /// Where work goes on that failed on some of the routes. If only a limit keeps it from the
+    /// others, it waits there. What a person has to put right first is no way to go on.
+    pub fn after_failure(&self, routes: &[Route], failed: &[usize]) -> Option<Choice> {
+        self.open(routes, failed).or_else(|| {
+            self.least_closed(routes, failed).filter(|choice| {
+                self.closed(&routes[choice.route])
+                    .is_some_and(|closed| closed.until_ms.is_some() || closed.has_unknown_end())
+            })
+        })
+    }
+
+    /// The run was resumed. What only a person can put right may be right now.
+    pub fn resumed(&mut self) {
+        self.closed.retain(|closed| closed.until_ms.is_some());
+    }
+    pub fn wait_for_a_person(&self) -> bool {
+        self.closed.iter().any(|closed| closed.until_ms.is_none())
+    }
+}
+
+/// Whether both name the same model of the same provider. Hermes writes some models in the form
+/// that the provider wants: without the vendor in front, or with hyphens for dots.
+pub(crate) fn same_model(a: (&str, &str), b: (&str, &str)) -> bool {
+    let model = |name: &str| {
+        let bare = name.rsplit('/').next().unwrap_or(name);
+        bare.trim().to_lowercase().replace('.', "-")
+    };
+    let provider = |name: &str| {
+        let name = name.trim().to_lowercase();
+        name.strip_prefix("custom:").unwrap_or(&name).to_owned()
+    };
+    let (one, other) = (provider(a.1), provider(b.1));
+    // Hermes can call a provider that a person added only `custom`, and then nothing tells which.
+    let same_provider = one == other || one == "custom" || other == "custom";
+    model(a.0) == model(b.0) && same_provider
+}

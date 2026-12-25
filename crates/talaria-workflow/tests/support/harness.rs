@@ -359,6 +359,7 @@ pub fn rule(
         duration: elapsed(delay_ms),
         hold: hold.map(str::to_owned),
         settlement_lost: false,
+        meta: json!(null),
     }
 }
 impl Harness {

@@ -78,17 +78,9 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     later["files"] = json!({"allowed": ["src/"]});
     later["verifier"] = json!({"checks": {}});
     later["roles"]["verifier"] = json!({});
-    for limit in ["usd", "wait_minutes"] {
-        later["budget"][limit] = json!(1);
-    }
+    later["budget"]["usd"] = json!(1);
     let found = problems(&later);
-    for name in [
-        "files",
-        "verifier",
-        "roles.verifier",
-        "budget.usd",
-        "budget.wait_minutes",
-    ] {
+    for name in ["files", "verifier", "roles.verifier", "budget.usd"] {
         let told = format!("`{name}` is not supported yet; this Talaria could not keep to it");
         assert!(found.iter().any(|p| p == &told), "{name}: {found:#?}");
     }
@@ -100,7 +92,7 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
         ),
         (
             json!([[route, route]]),
-            "a fallback in `roles.worker.ladder`",
+            "`roles.worker.ladder` names m-1 on p, effort high after the same model",
         ),
     ] {
         let mut charter = charter();
