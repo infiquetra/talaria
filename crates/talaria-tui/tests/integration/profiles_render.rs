@@ -828,19 +828,20 @@ fn keystroke_budget_holds_for_two_hundred_rows() {
         // Best of three rounds; each round times 200 selection moves.
         let mut best_p95 = Duration::MAX;
         let mut best_worst = Duration::MAX;
+        let mut fastest = Duration::MAX;
         for _ in 0..3 {
-            let mut samples = Vec::with_capacity(200);
+            let mut samples = crate::stopwatch::Samples::default();
             for _ in 0..200 {
-                let start = crate::stopwatch::Stopwatch::start();
-                let _ = machine.update(ProfilesInput::Key(KeyAction::Down), 0);
-                let view = machine.view();
-                let mut buf = ratatui::buffer::Buffer::empty(area);
-                let _ = draw(&view, area, &mut buf);
-                samples.push(start.work());
+                samples.time(|| {
+                    let _ = machine.update(ProfilesInput::Key(KeyAction::Down), 0);
+                    let view = machine.view();
+                    let mut buf = ratatui::buffer::Buffer::empty(area);
+                    let _ = draw(&view, area, &mut buf);
+                });
             }
-            samples.sort();
-            let p95 = samples[189];
-            let worst = samples[199];
+            fastest = fastest.min(samples.fastest());
+            let p95 = samples.work_at(189);
+            let worst = samples.most_work();
             best_p95 = best_p95.min(p95);
             best_worst = best_worst.min(worst);
         }
@@ -851,6 +852,10 @@ fn keystroke_budget_holds_for_two_hundred_rows() {
         assert!(
             best_worst < Duration::from_millis(50),
             "worst {best_worst:?} exceeds the allowance"
+        );
+        assert!(
+            fastest < Duration::from_millis(16),
+            "every key waits: {fastest:?}"
         );
     }
 }

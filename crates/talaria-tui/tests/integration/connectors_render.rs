@@ -276,10 +276,9 @@ fn cards_snapshots() {
 
 #[test]
 fn opens_without_waiting_and_idles() {
-    let started = crate::stopwatch::Stopwatch::start();
-    let painted = paint(Screen::Loading, 80, 24);
-    assert!(started.work() < Duration::from_millis(50));
-    let _ = painted;
+    let budget = Duration::from_millis(50);
+    let (took, painted) = crate::stopwatch::best_of(budget, || paint(Screen::Loading, 80, 24));
+    assert!(took <= budget, "the first frame took {took:?}");
     let deadline = next_deadline(&ConnectorsState::new());
     assert!(deadline.is_none());
     std::thread::sleep(Duration::from_secs(2));

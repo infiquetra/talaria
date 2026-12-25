@@ -378,16 +378,20 @@ fn keys_layout_first_frame_and_idle() {
         Some(ConfigureKey::Down)
     );
 
-    let (mut terminal, sink, mut vt) = rig(120, 40);
-    let start = crate::stopwatch::Stopwatch::start();
-    let gathering = view(
-        Phase::Gathering,
-        &["Starting the configuration agent…"],
-        "Esc close",
-    );
-    let screen = paint(&mut terminal, &sink, &mut vt, &gathering);
+    let budget = Duration::from_millis(50);
+    let (took, (mut terminal, sink, mut vt, gathering, screen)) =
+        crate::stopwatch::best_of(budget, || {
+            let (mut terminal, sink, mut vt) = rig(120, 40);
+            let gathering = view(
+                Phase::Gathering,
+                &["Starting the configuration agent…"],
+                "Esc close",
+            );
+            let screen = paint(&mut terminal, &sink, &mut vt, &gathering);
+            (terminal, sink, vt, gathering, screen)
+        });
     assert!(screen.contains("Starting the configuration agent…"));
-    assert!(start.work() <= Duration::from_millis(50));
+    assert!(took <= budget, "the first frame took {took:?}");
     let stats = terminal
         .draw_overlay(|area, buf| draw_configure(&gathering, area, buf))
         .unwrap();

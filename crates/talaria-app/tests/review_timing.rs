@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use gh_stub::{HeldGh, write_arg_stub};
 use git_fixture::{GitRepo, git_available};
-use stopwatch::Stopwatch;
+use stopwatch::Samples;
 use talaria_app::review::gh::GhRunner;
 use talaria_app::review::pr_status::{PrDemand, PrStatusNotice, PrStatusService};
 use talaria_app::review::service::ReviewService;
@@ -215,30 +215,34 @@ fn keystroke_budget_while_gh_sleeps() {
     });
     let theme = ToolTheme::default();
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
-    let mut samples: Vec<Duration> = Vec::with_capacity(200);
+    let mut samples = Samples::default();
     for index in 0..200 {
-        let started = Stopwatch::start();
-        let _ = service.update(ReviewInput::Key(if index % 2 == 0 {
-            ReviewKey::Down
-        } else {
-            ReviewKey::Up
-        }));
-        let view = service.view().expect("the review is open");
-        terminal
-            .draw(|frame| draw_review(&view, &theme, frame.area(), frame.buffer_mut()))
-            .expect("draw");
-        samples.push(started.work());
+        samples.time(|| {
+            let _ = service.update(ReviewInput::Key(if index % 2 == 0 {
+                ReviewKey::Down
+            } else {
+                ReviewKey::Up
+            }));
+            let view = service.view().expect("the review is open");
+            terminal
+                .draw(|frame| draw_review(&view, &theme, frame.area(), frame.buffer_mut()))
+                .expect("draw");
+        });
     }
     assert!(!gh.ended(), "gh was held open for every key");
     gh.release();
     refresh.join().expect("the refresh ends");
-    samples.sort();
-    let worst = samples.last().copied().unwrap_or_default();
-    let p95 = samples[(samples.len() as f64 * 0.95) as usize];
+    let (p95, worst, fastest) = (samples.work_at(190), samples.most_work(), samples.fastest());
     println!(
-        "keystroke p95: {} ms, worst: {} ms",
+        "keystroke p95: {} ms, worst: {} ms, fastest: {} ms",
         p95.as_millis(),
-        worst.as_millis()
+        worst.as_millis(),
+        fastest.as_millis()
+    );
+    assert!(
+        fastest <= Duration::from_millis(16),
+        "every key waits: {} ms",
+        fastest.as_millis()
     );
     assert!(
         p95 <= Duration::from_millis(16),
