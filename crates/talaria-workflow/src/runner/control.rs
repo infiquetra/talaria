@@ -4,13 +4,14 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    task::Poll,
     time::{Duration, Instant},
 };
 
-use futures::future::BoxFuture;
+use futures::{future::BoxFuture, poll};
 use serde_json::Value;
 use tokio::sync::Notify;
 
@@ -39,6 +40,58 @@ struct PauseState {
     paused: AtomicBool,
     stopping: AtomicBool,
     changed: Notify,
+    line: Mutex<Line>,
+    /// A turn joined the queue, or left the line.
+    moved: Notify,
+}
+/// The turns that wait for admission, by the order in which they asked. A pause sends every
+/// turn out of the scheduler's queue, and each joins it again when the engine next looks at it.
+#[derive(Default)]
+struct Line {
+    next: u64,
+    waiting: BTreeSet<u64>,
+    /// Those of them that are not in the scheduler's queue.
+    outside: BTreeSet<u64>,
+}
+/// A turn's number in the line, given back when the turn is admitted or cancelled.
+struct Ticket {
+    state: Arc<PauseState>,
+    number: u64,
+}
+impl Ticket {
+    fn take(state: &Arc<PauseState>) -> Self {
+        let mut line = state.line();
+        let number = line.next;
+        line.next += 1;
+        line.waiting.insert(number);
+        line.outside.insert(number);
+        Self {
+            state: state.clone(),
+            number,
+        }
+    }
+    fn has_earlier_outside(&self) -> bool {
+        let line = self.state.line();
+        line.outside.first().is_some_and(|n| *n < self.number)
+    }
+    /// The turn is in the scheduler's queue, until the next pause or resume.
+    fn joined(&self) {
+        self.state.line().outside.remove(&self.number);
+        self.state.moved.notify_waiters();
+    }
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut line = self.state.line();
+        line.waiting.remove(&self.number);
+        line.outside.remove(&self.number);
+        self.state.moved.notify_waiters();
+    }
+}
+impl PauseState {
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 impl PausingGate {
     pub fn new(inner: impl AdmissionGate) -> Self {
@@ -48,6 +101,8 @@ impl PausingGate {
                 paused: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 changed: Notify::new(),
+                line: Mutex::default(),
+                moved: Notify::new(),
             }),
             run_dir: None,
         }
@@ -79,7 +134,9 @@ impl PausingGate {
         requested
     }
     pub fn set_paused(&self, paused: bool) {
+        let mut line = self.state.line();
         if self.state.paused.swap(paused, Ordering::SeqCst) != paused {
+            line.outside = line.waiting.clone();
             self.state.changed.notify_waiters();
         }
     }
@@ -104,16 +161,36 @@ impl AdmissionGate for PausingGate {
         let gate = self.clone();
         let request = request.clone();
         let launch = launch.clone();
+        let ticket = Ticket::take(&gate.state);
         Box::pin(async move {
             loop {
                 let changed = gate.state.changed.notified();
-                tokio::pin!(changed);
+                let moved = gate.state.moved.notified();
+                tokio::pin!(changed, moved);
                 changed.as_mut().enable();
+                moved.as_mut().enable();
                 if gate.holds() {
                     changed.await;
                     continue;
                 }
-                let decision = tokio::select! {biased;_=changed=>continue,decision=gate.inner.acquire(&request,&launch,reason)=>decision};
+                // The engine can be looking at its turns one by one when the run goes on, so a
+                // later turn can get here first. It lets the earlier ones join before it.
+                if ticket.has_earlier_outside() {
+                    tokio::select! { () = changed => {}, () = moved => {} }
+                    continue;
+                }
+                let admission = gate.inner.acquire(&request, &launch, reason);
+                tokio::pin!(admission);
+                let joining = poll!(&mut admission);
+                ticket.joined();
+                let decision = match joining {
+                    Poll::Ready(decision) => decision,
+                    Poll::Pending => tokio::select! {
+                        biased;
+                        () = changed => continue,
+                        decision = &mut admission => decision,
+                    },
+                };
                 if gate.holds() {
                     drop(decision);
                     continue;
@@ -1379,5 +1456,150 @@ mod gate_tests {
             "{refused:?}"
         );
         assert!(!dir.path().join("control/pause.json").exists());
+    }
+}
+
+#[cfg(test)]
+mod resume_order_tests {
+    use super::*;
+    use crate::{engine::CallId, journal::GateDecision};
+
+    /// A queue that a turn joins at its first poll, as in the scheduler, and leaves when dropped.
+    #[derive(Clone, Default)]
+    struct Queue(Arc<Mutex<Vec<String>>>);
+
+    struct Joined(Queue, String);
+    impl Drop for Joined {
+        fn drop(&mut self) {
+            self.0.0.lock().unwrap().retain(|label| *label != self.1);
+        }
+    }
+
+    impl Queue {
+        fn labels(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl AdmissionGate for Queue {
+        fn acquire(
+            &self,
+            request: &AgentRequest,
+            _: &ResolvedLaunch,
+            _: GateReason,
+        ) -> BoxFuture<'static, GateDecision> {
+            let (queue, label) = (self.clone(), request.label.clone());
+            Box::pin(async move {
+                queue.0.lock().unwrap().push(label.clone());
+                let _joined = Joined(queue, label);
+                std::future::pending().await
+            })
+        }
+        fn budget(&self) -> BudgetSnapshot {
+            BudgetSnapshot::default()
+        }
+    }
+
+    fn turn(gate: &PausingGate, label: &str) -> BoxFuture<'static, GateDecision> {
+        let request = AgentRequest {
+            call_id: CallId {
+                digest: label.into(),
+                occurrence: 0,
+            },
+            label: label.into(),
+            phase: None,
+            prompt: "p".into(),
+            schema: None,
+            report_file: None,
+            tier: None,
+            model: None,
+            provider: None,
+            effort: None,
+            profile: None,
+            toolsets: None,
+            skills: None,
+            isolation: None,
+            max_turns: None,
+            workflow_path: vec![],
+        };
+        let launch = ResolvedLaunch {
+            profile: "fixture".into(),
+            model: "m".into(),
+            provider: None,
+            effort: None,
+            toolsets: vec![],
+            skills: vec![],
+            max_turns: None,
+            isolation: None,
+            cwd: None,
+        };
+        gate.acquire(&request, &launch, GateReason::Fresh)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_resume_between_two_looks_keeps_the_order() {
+        let queue = Queue::default();
+        let gate = PausingGate::new(queue.clone());
+        gate.set_paused(true);
+        let (mut first, mut second) = (turn(&gate, "first"), turn(&gate, "second"));
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut second).is_pending());
+        assert!(queue.labels().is_empty(), "a paused run admits nobody");
+
+        // The run goes on just after the engine has looked at the first turn.
+        assert!(poll!(&mut first).is_pending());
+        gate.set_paused(false);
+        assert!(poll!(&mut second).is_pending());
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut second).is_pending());
+        assert_eq!(queue.labels(), ["first", "second"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_short_pause_keeps_the_order_of_the_queue() {
+        let queue = Queue::default();
+        let gate = PausingGate::new(queue.clone());
+        let (mut first, mut second) = (turn(&gate, "first"), turn(&gate, "second"));
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut second).is_pending());
+        assert_eq!(queue.labels(), ["first", "second"]);
+
+        // Paused and resumed before the engine looks again, and it looks at the second one first.
+        gate.set_paused(true);
+        gate.set_paused(false);
+        assert!(poll!(&mut second).is_pending());
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut second).is_pending());
+        assert_eq!(queue.labels(), ["first", "second"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_cancelled_turn_holds_nobody_up_after_a_resume() {
+        let queue = Queue::default();
+        let gate = PausingGate::new(queue.clone());
+        gate.set_paused(true);
+        let (mut first, mut second) = (turn(&gate, "first"), turn(&gate, "second"));
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut second).is_pending());
+        gate.set_paused(false);
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let waker = futures::task::waker(Arc::new(Count(woken.clone())));
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        let before = woken.load(Ordering::SeqCst);
+        drop(first);
+        assert!(
+            woken.load(Ordering::SeqCst) > before || queue.labels() == ["second"],
+            "the next turn is told that it can join"
+        );
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(queue.labels(), ["second"]);
+    }
+
+    struct Count(Arc<std::sync::atomic::AtomicUsize>);
+    impl futures::task::ArcWake for Count {
+        fn wake_by_ref(count: &Arc<Self>) {
+            count.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
