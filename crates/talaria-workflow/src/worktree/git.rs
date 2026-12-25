@@ -533,31 +533,57 @@ impl GitWorktrees {
                 )
             })
         };
+        // Talaria ended while Git made this folder. No agent has worked in it.
+        let unfinished = existing.as_ref().is_some_and(|side| side.making);
         if present(&folder) {
             if !self.owns_folder(&folder, &repo, &branch) {
                 return Err(foreign());
             }
-            if existing.is_none() {
-                let side = Sidecar {
+            match existing {
+                Some(side) if unfinished => {
+                    // Git locks a folder until it is whole. Without a lock this fails.
+                    let _ = run(
+                        &repo,
+                        &["worktree".as_ref(), "unlock".as_ref(), folder.as_os_str()],
+                    );
+                    checked(
+                        &folder,
+                        &[
+                            "reset".as_ref(),
+                            "--hard".as_ref(),
+                            "--quiet".as_ref(),
+                            side.base_commit.as_ref(),
+                        ],
+                    )
+                    .map_err(|error| {
+                        format!("cannot finish worktree {}: {error}", folder.display())
+                    })?;
+                    recover(&Sidecar {
+                        making: false,
+                        ..side
+                    })?;
+                }
+                Some(_) => {}
+                None => recover(&Sidecar {
                     call_digest: digest.into(),
                     occurrence,
                     branch,
                     base_commit: text(&folder, &["rev-parse".as_ref(), "HEAD".as_ref()])?,
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
-                };
-                recover(&side)?;
+                    making: false,
+                })?,
             }
         } else {
             let branch_exists = Self::branch_exists(&repo, &branch)?;
-            if existing.is_some() && !branch_exists {
+            if existing.is_some() && !branch_exists && !unfinished {
                 return Err(format!(
                     "worktree for call {call} was lost: folder and branch are both missing (sidecar at {})",
                     file.display()
                 ));
             }
             fs::create_dir_all(self.directory()).map_err(|e| e.to_string())?;
-            let side = match existing {
+            let mut side = match existing {
                 Some(side) => side,
                 None => Sidecar {
                     call_digest: digest.into(),
@@ -576,19 +602,18 @@ impl GitWorktrees {
                     )?,
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
+                    making: !branch_exists,
                 },
             };
             let result = if branch_exists {
                 Self::prune_if_registered(&repo, &folder)?;
-                checked(
-                    &repo,
-                    &[
-                        "worktree".as_ref(),
-                        "add".as_ref(),
-                        folder.as_os_str(),
-                        branch.as_ref(),
-                    ],
-                )
+                let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
+                if unfinished {
+                    // Git keeps its lock on the place of a folder that it did not finish.
+                    args.extend::<[&OsStr; 2]>(["--force".as_ref(), "--force".as_ref()]);
+                }
+                args.extend::<[&OsStr; 2]>([folder.as_os_str(), branch.as_ref()]);
+                checked(&repo, &args)
             } else {
                 side.publish(&file)?;
                 checked(
@@ -614,6 +639,7 @@ impl GitWorktrees {
                     folder.display()
                 ));
             }
+            side.making = false;
             recover(&side)?;
         }
         let folder = canonical(&folder)?;
