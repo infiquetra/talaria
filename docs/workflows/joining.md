@@ -139,7 +139,7 @@ Commits: 41 landed, 1 set aside, 0 left out, 0 saved.
 Set aside:
   parser-fix (1 commit): the check passed without it and failed with it (2 of 2 each), after 11 others
     9c1f7be20d34 on talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/6f0e…-0
-    Log: /home/me/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/check-8.log
+    Log: ~/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/check-8.log
 ```
 
 - **How it looks.** It checks the commit the branch starts from first. Then it halves: it checks the first
