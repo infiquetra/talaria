@@ -3,7 +3,8 @@ use crate::{
     swarm_comb::{crowd, poll},
     swarm_story::{Story, approvals, shutdown},
     swarm_view::{
-        Seat, ascii, keys_shown, many, notice, pretty_eq, resolved, seat_with, show, text,
+        Seat, ascii, keys_shown, many, notice, one_piece, pretty_eq, resolved, seat_with, show,
+        stuck, text,
     },
 };
 use crossterm::event::KeyCode::{
@@ -16,9 +17,12 @@ use talaria_tui::{
     theme::{ColorDepth, surfaces::ViewStyles},
     workflow_view::WorkflowView,
 };
-use talaria_workflow::progress::{
-    ProgressEffect,
-    swarm_view::{Focus, Tab},
+use talaria_workflow::{
+    progress::{
+        ProgressEffect,
+        swarm_view::{Focus, Tab},
+    },
+    swarm::board::Post,
 };
 
 const SIZES: [(u16, u16); 3] = [(120, 40), (80, 24), (60, 20)];
@@ -159,6 +163,36 @@ fn who_needs_a_person_stands_out_in_the_team() {
     let dunlin = seat.find("@dunlin  ");
     assert_eq!(buffer[(dunlin.x, dunlin.y)].fg, colour("● needs you  "));
     assert_ne!(colour("● needs you  "), colour("@plover  "));
+}
+
+/// Every place says of a swarm that did not get done what the page of its goal says.
+#[test]
+fn the_coordinator_of_an_unfinished_swarm_is_not_said_to_have_nothing() {
+    let mut paused = one_piece();
+    paused.breaks_off(2.0, "budget_exhausted");
+    let stuck = stuck().finish(6.0, "completed_with_failures");
+    for (mut told, what, without) in [
+        (stuck, "finished", "Found no answer"),
+        (paused.stop(), "broken off", "Planned 1 round"),
+    ] {
+        let row = |told: &Story| {
+            let seat = on(Tab::Team, told, what, (120, 40));
+            row_with(&list(&seat), "Coordinator").to_owned()
+        };
+        assert!(row(&told).contains(without), "{}", row(&told));
+        let rounds = told.board.iter_mut().rev().map(|line| &mut line.post);
+        let mut answers = rounds.filter_map(|post| match post {
+            Post::Planned { answer, .. } => Some(answer),
+            _ => None,
+        });
+        *answers.next().unwrap() = Some("Not in the layout.".into());
+        assert!(row(&told).contains("Answer unfinished"), "{}", row(&told));
+        let mut goal = Seat::first(&told, what, 120, 40);
+        goal.go(Focus::Goal);
+        row_with(&inspector(&goal), "unfinished");
+        assert!(!goal.text().contains("an answer"), "{}", goal.text());
+        assert!(!goal.text().contains("no answer"), "{}", goal.text());
+    }
 }
 
 #[test]

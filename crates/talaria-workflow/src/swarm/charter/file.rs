@@ -8,11 +8,8 @@ use serde::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{Charter, FileRules, Reader, Role, Route};
+use super::{Charter, FileRules, Reader, draft::Draft, rows::Row};
 use crate::{hivecode_plan, staffing::StaffingTable};
-
-/// How much of the goal and of each criterion [`CharterFile::terms`] shows.
-const SHOWN: usize = 200;
 
 /// A charter whose bytes had this revision.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,15 +28,18 @@ pub fn is_charter_path(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".charter.json"))
 }
 
-/// Read and check a charter. Every problem is reported, not only the first. `staffing` helps to
-/// word them and never decides anything.
 pub fn read(path: &Path, staffing: Option<&StaffingTable>) -> Result<CharterFile, Vec<String>> {
-    let text = crate::runner::resolver::read_script(path)
-        .map_err(|error| vec![format!("cannot read the charter: {error}")])?;
-    parse(&text, staffing)
+    parse(&text(path)?, staffing)
 }
 
-fn parse(text: &str, staffing: Option<&StaffingTable>) -> Result<CharterFile, Vec<String>> {
+pub fn text(path: &Path) -> Result<String, Vec<String>> {
+    crate::runner::resolver::read_script(path)
+        .map_err(|error| vec![format!("cannot read the charter: {error}")])
+}
+
+/// Check a charter. Every problem is reported, not only the first. `staffing` helps to word them
+/// and never decides anything.
+pub fn parse(text: &str, staffing: Option<&StaffingTable>) -> Result<CharterFile, Vec<String>> {
     let revision = hivecode_plan::revision(text.as_bytes());
     let top = match serde_json::from_str(text) {
         Ok(Strict(Value::Object(top))) => top,
@@ -123,71 +123,15 @@ impl CharterFile {
         )
     }
 
-    /// What is approved, one line each. The caller makes the text safe for a terminal.
-    pub fn terms(&self) -> Vec<String> {
-        let one_line = |text: &str| {
-            let words: Vec<&str> = text.split_whitespace().collect();
-            let line = words.join(" ");
-            match line.chars().count().saturating_sub(SHOWN) {
-                0 => line,
-                more => {
-                    let shown: String = line.chars().take(SHOWN).collect();
-                    format!("{shown}… ({more} more characters; read the file)")
-                }
-            }
-        };
-        let mut lines = vec![format!("goal: {}", one_line(&self.charter.goal))];
-        for criterion in &self.charter.criteria {
-            lines.push(format!("done when: {}", one_line(criterion)));
-        }
-        let roles = &self.charter.roles;
-        lines.push(format!("coordinator: {}", staffed(&roles.coordinator)));
-        lines.push(format!("worker: {}", staffed(&roles.worker)));
-        let kept = match self.charter.held_back {
-            Some(share) if share > 0.0 => format!(
-                " (the last {:.0} for the final answer)",
-                self.tokens as f64 * share
-            ),
-            _ => String::new(),
-        };
-        lines.push(format!(
-            "limits: {} tokens{kept}, {} turns, {} agents at the same time",
-            self.tokens,
-            self.charter.most_turns(),
-            self.charter.at_once
-        ));
-        if let Some(rounds) = self.charter.stall {
-            lines.push(format!(
-                "asks you after {rounds} {} without progress",
-                if rounds == 1 { "round" } else { "rounds" }
-            ));
-        }
-        lines
+    /// What is approved, made from what will run.
+    pub fn rows(&self) -> Vec<Row> {
+        Draft::from(self).rows()
     }
-}
-
-fn staffed(role: &Role) -> String {
-    let route = match role.ladder.first().and_then(|step| step.first()) {
-        Some(Route::Full {
-            model,
-            provider,
-            effort,
-        }) => {
-            let effort = json!(effort);
-            format!(
-                "{model} on {provider}, effort {}",
-                effort.as_str().unwrap_or_default()
-            )
-        }
-        Some(Route::Tier(tier)) => format!("tier {tier}"),
-        None => "no route".into(),
-    };
-    format!("{route} · tools {}", role.tools.join(", "))
 }
 
 /// JSON in which no object has a key twice. Otherwise a reader could approve the first of two
 /// goals, and the run would take the second.
-struct Strict(Value);
+pub(super) struct Strict(pub(super) Value);
 
 impl<'de> Deserialize<'de> for Strict {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
