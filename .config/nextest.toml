@@ -30,7 +30,6 @@ filter = """
     | test(/keystroke_with_list_open_stays_in_budget/)
     | test(/app_wiring_and_config/)
     | test(/slow_split_never_blocks_the_loop/)
-    | test(/first_frame_within_50ms_without_network/)
     | test(/records_flushed_within_50ms/)
     | test(/slow_or_failing_herdr_never_blocks/)
     | test(/launch_runs_off_the_ui_task/)
@@ -38,12 +37,8 @@ filter = """
   ))
   | (package(talaria-tui) & (
     test(/five_hundred_rows_inside_budget/)
-    | test(/keys_layout_first_frame_and_idle/)
-    | test(/opens_without_waiting_and_idles/)
-    | test(/fifty_jobs_within_budget/)
     | test(/input_thread_not_created_without_a_terminal/)
     | test(/read_probe_reply_stops_at_marker_or_deadline/)
-    | test(/keystroke_budget_holds_for_two_hundred_rows/)
   ))
   | (package(hermes-client) & (
     test(/audio_relay::/) | test(/provider_counts_concurrency/)

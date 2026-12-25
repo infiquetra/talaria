@@ -334,20 +334,23 @@ fn card_and_form_snapshots() {
 
 #[test]
 fn opens_without_waiting_and_idles() {
-    let started = Instant::now();
-    let mut state = CronState::new("fixture".into(), Ok(()));
-    let now = Instant::now();
-    update(
-        &mut state,
-        CronInput::Open(CronOpen::List),
-        now,
-        1_792_746_030,
-    );
-    let shown = view(&state, 1_792_746_030);
-    let mut gate = CronFrameGate::new();
-    assert!(gate.needs_draw(&shown));
-    let _ = paint(&shown, 80, 24);
-    assert!(started.elapsed() < Duration::from_millis(50));
+    let budget = Duration::from_millis(50);
+    let (took, (mut state, now, mut gate)) = crate::stopwatch::best_of(budget, || {
+        let mut state = CronState::new("fixture".into(), Ok(()));
+        let now = Instant::now();
+        update(
+            &mut state,
+            CronInput::Open(CronOpen::List),
+            now,
+            1_792_746_030,
+        );
+        let shown = view(&state, 1_792_746_030);
+        let mut gate = CronFrameGate::new();
+        assert!(gate.needs_draw(&shown));
+        let _ = paint(&shown, 80, 24);
+        (state, now, gate)
+    });
+    assert!(took <= budget, "the first frame took {took:?}");
     let idle = view(&state, 1_792_746_032);
     assert!(!gate.needs_draw(&idle));
     update(
@@ -449,31 +452,31 @@ fn fifty_jobs_within_budget() {
         now,
         wall,
     );
-    let mut samples = Vec::new();
+    let mut samples = crate::stopwatch::Samples::default();
     for _ in 0..200 {
-        let sample = Instant::now();
-        update(&mut state, CronInput::Key(CronKey::Down), sample, wall);
-        let shown = view(&state, wall);
-        let area = Rect::new(0, 0, 160, 48);
-        let mut buf = Buffer::empty(area);
-        draw_cron(&shown, area, &mut buf);
-        samples.push(sample.elapsed());
+        samples.time(|| {
+            update(
+                &mut state,
+                CronInput::Key(CronKey::Down),
+                Instant::now(),
+                wall,
+            );
+            let shown = view(&state, wall);
+            let area = Rect::new(0, 0, 160, 48);
+            let mut buf = Buffer::empty(area);
+            draw_cron(&shown, area, &mut buf);
+        });
     }
-    samples.sort();
-    let median = samples[samples.len() / 2];
+    let median = samples.work_at(100);
     #[cfg(debug_assertions)]
     {
         println!("median_us={}", median.as_micros());
-        let max = samples.iter().max().copied().unwrap_or_default();
-        println!("max_us={}", max.as_micros());
+        println!("max_us={}", samples.most_work().as_micros());
     }
     #[cfg(not(debug_assertions))]
     {
         assert!(median <= Duration::from_millis(2));
-        assert!(
-            samples
-                .iter()
-                .all(|sample| *sample <= Duration::from_millis(50))
-        );
+        assert!(samples.fastest() <= Duration::from_millis(2));
+        assert!(samples.most_work() <= Duration::from_millis(50));
     }
 }

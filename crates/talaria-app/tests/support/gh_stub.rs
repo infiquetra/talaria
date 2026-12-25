@@ -146,3 +146,39 @@ fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
+
+/// A stub that stays in every call until it is released, or for 30 seconds.
+pub struct HeldGh {
+    /// The stub program to pass to `GhRunner::with_binary`.
+    pub program: PathBuf,
+    dir: PathBuf,
+}
+
+impl HeldGh {
+    pub fn new(dir: &Path) -> Self {
+        let place = shell_quote(&dir.to_string_lossy());
+        let script = format!(
+            "#!/bin/sh\ncd {place} || exit 1\n: > started\nturns=0\n\
+             while [ ! -e release ] && [ $turns -lt 300 ]; do sleep 0.1; turns=$((turns + 1)); done\n\
+             : > ended\n"
+        );
+        Self {
+            program: write_script(dir, "gh-held", &script),
+            dir: dir.to_owned(),
+        }
+    }
+
+    /// Whether a call has begun.
+    pub fn started(&self) -> bool {
+        self.dir.join("started").exists()
+    }
+
+    /// Whether a call has come to its end.
+    pub fn ended(&self) -> bool {
+        self.dir.join("ended").exists()
+    }
+
+    pub fn release(&self) {
+        std::fs::write(self.dir.join("release"), "").expect("release gh");
+    }
+}
