@@ -408,7 +408,15 @@ async fn backstop_rediscovers_profiles() {
 #[tokio::test]
 async fn waiting_session_reads_pending_approvals() {
     let home = home();
-    let (gateway, handle) = start(home.path(), FleetConfig::scaled_for_tests());
+    // Far longer than a busy machine delays a call, so that a gap seen here is the gap kept.
+    let gap = Duration::from_secs(1);
+    let cfg = FleetConfig {
+        approvals_gap: gap,
+        call_timeout: Duration::from_secs(20),
+        connect_timeout: Duration::from_secs(20),
+        ..FleetConfig::scaled_for_tests()
+    };
+    let (gateway, handle) = start(home.path(), cfg);
     gateway.set_live_session_ids(["local-3f2a"]);
     gateway.set_fleet_session("fixture", session("local-3f2a", "waiting", 4));
     gateway.set_fleet_approvals("fixture", "local-3f2a", vec![approval("a1b2")]);
@@ -432,10 +440,12 @@ async fn waiting_session_reads_pending_approvals() {
             .any(|item| item.id.key.session_id == "local-3f2a"),
         "the approval is queued"
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = wait_for(&handle, Duration::from_secs(20), |_| {
+        gateway.requests("approval.pending").len() >= 3
+    })
+    .await;
     let reads = gateway.requests("approval.pending");
-    assert!(reads.len() >= 2, "the waiting session is read again");
-    let gap = FleetConfig::scaled_for_tests().approvals_gap;
+    assert!(reads.len() >= 3, "the waiting session is read again");
     for pair in reads.windows(2) {
         assert!(
             pair[1].at.saturating_duration_since(pair[0].at) >= gap / 2,

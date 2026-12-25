@@ -1207,7 +1207,10 @@ impl FleetTask {
                     .entry(key)
                     .or_insert(started + self.cfg.approvals_gap);
             }
-            _ => self.schedule.trigger(work, CLASS_PROMPT, now),
+            _ => {
+                self.deferred.remove(&key);
+                self.schedule.trigger(work, CLASS_PROMPT, now);
+            }
         }
     }
 
@@ -1929,6 +1932,34 @@ mod tests {
             FleetConfig::default(),
             commands,
         )
+    }
+
+    /// A read put off until the gap has passed goes when another one starts first. Otherwise the
+    /// same approvals are read twice in a row.
+    #[test]
+    fn a_read_of_approvals_takes_the_place_of_one_put_off() {
+        let mut task = task();
+        task.tag = Some((1, 1));
+        task.live
+            .insert("default".into(), ((1, 1), HashSet::from(["s1".into()])));
+        let key = RowKey {
+            profile: "default".into(),
+            session_id: "s1".into(),
+        };
+        let work = Work::Approvals(key.clone());
+        let now = Instant::now();
+        let first = now - task.cfg.approvals_gap;
+        task.fetch_approvals(key.clone(), first);
+        assert_eq!(task.schedule.next(first), Some((work.clone(), false)));
+        task.schedule.finish(&work, first);
+
+        task.fetch_approvals(key.clone(), first + Duration::from_millis(1));
+        assert!(!task.schedule.busy(&work), "too soon, so put off");
+        task.fetch_approvals(key, now);
+        assert_eq!(task.schedule.next(now), Some((work.clone(), false)));
+        task.timers();
+        task.schedule.finish(&work, now);
+        assert!(!task.schedule.busy(&work), "read a second time");
     }
 
     /// Everything a connection can leave waiting, all of it due already.
