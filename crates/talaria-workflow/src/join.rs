@@ -1,5 +1,6 @@
 //! The plan for joining a finished run: which commits its agents left, which of them can be
-//! joined, and what each agent's folder holds. Making a plan changes nothing.
+//! joined, and what each agent's folder holds. Making a plan changes nothing. Joining is in
+//! [`join_pieces`], which knows nothing of runs; [`Selection`] makes its pieces out of a plan.
 
 use crate::{
     runner::{
@@ -17,9 +18,19 @@ use std::{
     time::SystemTime,
 };
 
+mod check;
 mod claims;
+mod pieces;
+mod record;
+mod run;
+mod select;
 
 pub use crate::worktree::{Commit, FolderContents};
+pub use pieces::{
+    CheckResult, Clash, JoinRequest, Joined, NotJoined, Piece, Place, SetAside, join_pieces,
+};
+pub use run::{HeldRun, Progress, Slot, at_work, slot};
+pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names};
 
 /// Why there is no plan.
 #[derive(Debug, PartialEq, Eq)]
@@ -146,6 +157,18 @@ pub struct JoinPlan {
     pub notes: Vec<String>,
     /// False when something could not be read, so that work may be missing here.
     pub complete: bool,
+    #[serde(skip)]
+    pub began: Began,
+}
+
+/// What tells apart what was there before a run and what came while it went on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Began {
+    /// When it started, in seconds since 1970.
+    pub at: i64,
+    /// The commit its first agent started from. It is `None` when nothing is left of that agent:
+    /// a later one can have started from its work.
+    pub from: Option<String>,
 }
 
 /// The plan for the finished run in `run_dir`.
@@ -154,6 +177,12 @@ pub fn plan(run_dir: &Path) -> Result<JoinPlan, JoinError> {
     if runner_alive(run_dir).map_err(|e| unreadable(format!("cannot test the run's lock: {e}")))? {
         return Err(JoinError::Running);
     }
+    plan_of(run_dir)
+}
+
+/// The plan for a run whose lock is free, or held by the caller.
+fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
+    let unreadable = JoinError::Unreadable;
     let summary = summarize_folder(run_dir);
     let status = summary.status;
     match status {
@@ -184,6 +213,7 @@ pub fn plan(run_dir: &Path) -> Result<JoinPlan, JoinError> {
     }
     let forgotten = may_be_forgotten(&survey, summary.started_at_ms);
     let mut plan = sort(run_id, status, survey, &known);
+    plan.began.at = summary.started_at_ms / 1000;
     plan.complete &= forgotten.is_none();
     plan.notes.splice(0..0, forgotten);
     plan.notes.extend(untracked_work(&records));
@@ -254,6 +284,15 @@ fn sort(
             starting_commits.push(tree.starting_commit.clone());
         }
     }
+    let isolated = known.iter().filter(|(_, call)| call.isolated);
+    let first = isolated.min_by_key(|(_, call)| call.started);
+    let began = Began {
+        at: 0,
+        from: trees
+            .first()
+            .filter(|tree| first.is_some_and(|(name, _)| *name == tree.call))
+            .map(|tree| tree.starting_commit.clone()),
+    };
     // The sort is stable, so agents without a recorded end stay in the order they started.
     trees.sort_by_key(|tree| {
         call_of(tree)
@@ -435,6 +474,7 @@ fn sort(
         agents,
         notes,
         complete,
+        began,
     }
 }
 

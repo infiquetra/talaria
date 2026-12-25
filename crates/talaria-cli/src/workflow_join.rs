@@ -1,9 +1,9 @@
-//! `talaria workflow join`: show how a finished run's work would be joined. It only reads: no
-//! branch, folder or file is changed.
+//! `talaria workflow join`: show how a finished run's work would be joined. That only reads: no
+//! branch, folder or file is changed. With `--check` or `--no-check` it joins the work.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use clap::Args;
@@ -11,7 +11,7 @@ use serde::Serialize;
 use talaria_workflow::{
     join::{
         Commit, FolderContents, JoinAgent, JoinError, JoinPlan, Purpose, SavedBecause,
-        incomplete_ending, plan,
+        agent_names as raw_names, incomplete_ending, plan,
     },
     runner::{self, CallEnding, FindError, RunStatus},
 };
@@ -22,8 +22,13 @@ use crate::{
     workflow::safe,
 };
 
+mod run;
+
 /// Show how to join the work of a finished run: the commits its agents left, in the order the
-/// agents finished, and what each agent's folder still holds. Changes nothing.
+/// agents finished, and what each agent's folder still holds. That changes nothing.
+///
+/// With --check or --no-check, join the commits listed under "To join" into one new branch. It is
+/// never pushed or merged, and your checkout and your branches stay as they are.
 #[derive(Clone, Debug, Args)]
 pub struct JoinArgs {
     /// The finished run whose work to look at.
@@ -35,6 +40,38 @@ pub struct JoinArgs {
     /// Use this runs directory instead of the configured one.
     #[arg(long, value_parser = required_path)]
     pub runs_dir: Option<PathBuf>,
+    /// Join, and create the branch only when this shell command succeeds on the result. It runs
+    /// code the agents wrote.
+    #[arg(long, value_name = "COMMAND", value_parser = required_text, group = "joining")]
+    #[arg(conflicts_with = "json", help_heading = "Joining")]
+    pub check: Option<String>,
+    /// Join without a check.
+    #[arg(
+        long,
+        group = "joining",
+        conflicts_with = "json",
+        help_heading = "Joining"
+    )]
+    pub no_check: bool,
+    /// Join the saved work of this agent as well: its commits if it did not complete, and its
+    /// uncommitted changes. Can be given more than once.
+    #[arg(long, value_name = "AGENT", value_parser = required_text)]
+    #[arg(requires = "joining", help_heading = "Joining")]
+    pub include: Vec<String>,
+    /// Leave the work of this agent out. Can be given more than once.
+    #[arg(long, value_name = "AGENT", value_parser = required_text)]
+    #[arg(requires = "joining", help_heading = "Joining")]
+    pub skip: Vec<String>,
+    /// The commit the branch starts from. Needed when the agents started from different ones.
+    #[arg(long, value_name = "COMMIT", value_parser = required_text)]
+    #[arg(requires = "joining", help_heading = "Joining")]
+    pub base: Option<String>,
+    /// Join although the plan is incomplete, so that work may be missing from the branch.
+    #[arg(long, requires = "joining", help_heading = "Joining")]
+    pub accept_incomplete: bool,
+    /// Start without asking.
+    #[arg(long, short, requires = "joining", help_heading = "Joining")]
+    pub yes: bool,
 }
 
 const FORMAT: &str = "talaria.workflow-join-plan.v1";
@@ -50,12 +87,18 @@ struct Document<'a> {
     plan: &'a JoinPlan,
 }
 
+/// Write to standard error. There may be nobody left to read it, which must not change how the
+/// command ends.
+fn tell(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
+}
+
 fn fail(text: impl std::fmt::Display, code: u8) -> u8 {
-    eprintln!("{}", safe(&text.to_string()));
+    tell(&format!("{}\n", safe(&text.to_string())));
     code
 }
 
-pub fn execute(args: JoinArgs) -> u8 {
+pub async fn execute(args: JoinArgs) -> u8 {
     let runs = runner::runs_dir(args.runs_dir.as_deref());
     let dir = match runner::find_run(&runs, &args.target) {
         Ok(dir) => dir,
@@ -68,15 +111,11 @@ pub fn execute(args: JoinArgs) -> u8 {
         .unwrap_or_default();
     let plan = match plan(&dir) {
         Ok(plan) => plan,
-        Err(error) => {
-            let code = if matches!(error, JoinError::Unreadable(_)) {
-                1
-            } else {
-                2
-            };
-            return fail(refusal(&run_id, &error), code);
-        }
+        Err(error) => return fail(refusal(&run_id, &error), refusal_code(&error)),
     };
+    if args.no_check || args.check.is_some() {
+        return run::execute(&args, &dir, &plan).await;
+    }
     let body = if args.json {
         match serde_json::to_string(&Document {
             format: FORMAT,
@@ -95,9 +134,27 @@ pub fn execute(args: JoinArgs) -> u8 {
     }
 }
 
+/// Why nobody else can work on the run in `dir` now, when that is a join of it.
+pub(crate) fn at_work(dir: &Path) -> Option<String> {
+    let run = dir.file_name().unwrap_or_default().to_string_lossy();
+    talaria_workflow::join::at_work(dir).then(|| {
+        format!("a join of run {run} is at work; wait until it is done, or stop it where it runs")
+    })
+}
+
+fn refusal_code(error: &JoinError) -> u8 {
+    if matches!(error, JoinError::Unreadable(_)) {
+        1
+    } else {
+        2
+    }
+}
+
 fn refusal(run_id: &str, error: &JoinError) -> String {
     let why = match error {
-        JoinError::Running => "is still running".to_owned(),
+        JoinError::Running => {
+            "is still running, or another command such as a join is working on it".to_owned()
+        }
         JoinError::NotFinished(RunStatus::Interrupted) => {
             "was interrupted and its agents may still be working at Hermes; resume or stop it first"
                 .to_owned()
@@ -129,27 +186,9 @@ fn names<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
     shown.join(", ")
 }
 
-/// What to call each agent, in the plan's order: its label, with the start of its worktree's
-/// name when another agent has the same label or it has none.
+/// The names of the plan's agents, as the terminal may show them.
 fn agent_names(plan: &JoinPlan) -> Vec<String> {
-    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
-    for agent in &plan.agents {
-        *uses
-            .entry(agent.agent.as_deref().unwrap_or(""))
-            .or_default() += 1;
-    }
-    plan.agents
-        .iter()
-        .map(|agent| {
-            let (digest, occurrence) = agent.call.split_once('-').unwrap_or((&agent.call, "0"));
-            let call = format!("{}-{occurrence}", digest.get(..8).unwrap_or(digest));
-            match agent.agent.as_deref() {
-                Some(label) if uses.get(label) == Some(&1) => safe(label),
-                Some(label) => safe(&format!("{label} [{call}]")),
-                None => safe(&format!("[{call}]")),
-            }
-        })
-        .collect()
+    raw_names(plan).iter().map(|name| safe(name)).collect()
 }
 
 /// Why a source's commits are saved, as it stands behind the agent's name.
@@ -329,8 +368,8 @@ fn folder_lines(plan: &JoinPlan, names_of: &[String]) -> String {
     text
 }
 
-fn plan_text(plan: &JoinPlan) -> String {
-    let names_of = agent_names(plan);
+/// The run, how many commits are to be joined, and where they start.
+fn headline(plan: &JoinPlan) -> String {
     let with_work = plan
         .agents
         .iter()
@@ -349,7 +388,7 @@ fn plan_text(plan: &JoinPlan) -> String {
             names(many.iter().map(|commit| short(commit)))
         ),
     };
-    let mut text = format!(
+    format!(
         "Run {} ({}): {}\n",
         safe(&plan.run_id),
         plan.run_status.label(),
@@ -362,7 +401,20 @@ fn plan_text(plan: &JoinPlan) -> String {
                 plural(with_work, "agent"),
             )
         }
-    );
+    )
+}
+
+/// What of the plan could not be read, one line for each agent.
+fn problems(plan: &JoinPlan) -> Vec<String> {
+    let agents = plan.agents.iter().zip(agent_names(plan));
+    agents
+        .filter_map(|(agent, name)| Some(format!("{name}: {}", safe(agent.problem.as_deref()?))))
+        .collect()
+}
+
+fn plan_text(plan: &JoinPlan) -> String {
+    let names_of = agent_names(plan);
+    let mut text = headline(plan);
     let to_join = commit_lines(&sources(plan, &names_of, Purpose::Join), usize::MAX);
     if !to_join.is_empty() {
         text.push_str("\nTo join, in the order the agents finished:\n");
@@ -441,13 +493,8 @@ fn plan_text(plan: &JoinPlan) -> String {
         }
     }
     text.push('\n');
-    let problems: Vec<String> = plan
-        .agents
-        .iter()
-        .zip(&names_of)
-        .filter_map(|(agent, name)| Some(format!("{name}: {}", safe(agent.problem.as_deref()?))))
-        .collect();
     if !plan.complete {
+        let problems = problems(plan);
         text.push_str("This plan is incomplete: some of the run's work could not be read.");
         text.push_str(if problems.is_empty() {
             " The notes say which.\n"
@@ -465,7 +512,7 @@ fn plan_text(plan: &JoinPlan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use talaria_workflow::join::{CommitCounts, Source};
+    use talaria_workflow::join::{Began, CommitCounts, Source};
 
     fn agent(label: Option<&str>, digest: char, commits: usize) -> JoinAgent {
         JoinAgent {
@@ -511,6 +558,7 @@ mod tests {
             agents,
             notes: Vec::new(),
             complete: true,
+            began: Began::default(),
         }
     }
 

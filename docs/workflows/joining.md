@@ -2,18 +2,18 @@
 
 Agents that run with `isolation: 'worktree'` each work in a folder and on a branch of their
 own. A run with thirty such agents leaves thirty branches. `talaria workflow join` finds what
-they left and prints a plan for putting it together:
+they left, prints a plan for putting it together, and makes one checked branch of it when you ask:
 
 ```bash
-talaria workflow join <run-id>
-talaria workflow join --json <run-id>
+talaria workflow join <run-id>                          # the plan; changes nothing
+talaria workflow join <run-id> --check 'cargo test'     # one branch that passed this check
 ```
 
-The command only reads. It changes no branch, folder or file of the run or the repository, with
-[two small exceptions](#what-it-writes) inside Git's own data. It starts no agent and does not
-contact Hermes. It prints the plan and stops there. To combine the commits, use Git yourself, or
-[apply one branch at a time](worktrees.md#applying-a-branch-to-your-checkout) from the results
-screen. `--runs-dir <folder>` looks for the run in another runs folder.
+Look at the plan first. It changes no branch, folder or file of the run or the repository, with
+[two small exceptions](#what-it-writes) inside Git's own data. Neither form starts an agent or
+contacts Hermes. To take over a single branch instead,
+[apply it](worktrees.md#applying-a-branch-to-your-checkout) from the results screen.
+`--runs-dir <folder>` looks for the run in another runs folder.
 
 ```text
 Run 01JB2X9Q4M8Z7K3T5V6W8Y0A1C (completed with failures): 3 commits from 2 agents to join, starting from 8ee27f60d823.
@@ -33,6 +33,81 @@ Agent folders:
 
 This is a plan. Nothing was changed.
 ```
+
+## Join the work
+
+With `--check '<command>'` Talaria merges the commits listed under **To join**, one agent after the
+other in the order of the plan, in a folder of its own. It then runs your command there once, on the
+result. Only when that succeeds it creates the branch `talaria/joined/<run-id>-<number>`. It never
+pushes, never moves a branch that exists, and leaves your checkout and your branches alone. Merge the
+new branch yourself when you like it. `--no-check` joins without a check.
+
+The check runs code the agents wrote, as you, on your computer. So Talaria shows what it is about to do
+and asks. In a script, say `--yes`. The check has no time limit. Git variables such as `GIT_DIR` are
+taken out of its environment, and what it leaves running in its process group is ended with it.
+
+When the check starts, Talaria says which file its output goes to. The check cannot ask you anything. If
+it tries to on the terminal, as `sudo` or `ssh` do for a password, it is ended and has failed, and the
+report says why. A program that starts a process group of its own, such as `timeout 5 …`, is not noticed
+when it asks, and waits until its own limit.
+
+```text
+Joined the work of 3 of 4 agents. The check passed.
+Branch talaria/joined/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1 is at 3108930c08ba. It is not pushed and not merged.
+Commits: 3 landed, 1 set aside, 0 left out, 1 saved.
+
+Set aside:
+  multiply: conflicts in calc.py (also changed by subtract)
+    3dd24b7f1f78 on talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/6f0e…-0
+
+Saved, not joined:
+  divide (failed): 0d573a92670e on talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/91c4…-0
+```
+
+- **A conflict is an ordinary result.** An agent's work that does not fit is set aside as a whole, with
+  the files and the agents that changed them too, and the rest goes on. The exit code is then 5. When
+  Talaria cannot find out what else changed a file, for example after it was moved, it says so.
+- **A failed check makes no branch.** The exit code is 1. The report names the log and the folder with
+  the joined files, which stays for a look at it, and the command that removes the folder.
+- **Every commit has a place.** Each one the plan has to join or as saved is in the branch, set aside,
+  left out or saved. So is work that the plan does not list again because another agent started from it,
+  when it does not fit. Talaria asks Git for that at the end. If a commit is missing, it is named and the
+  exit code is 1.
+- **Other commits are only counted.** With `--base release`, for example, the branch also has the commits of
+  yours that the agents started from and `release` does not have. The report then says: `The branch also
+  brings 12 commits that were not made in an agent's worktree and are not in release.` In a join with
+  `--accept-incomplete`, it treats commits that came while the run went on as work of the agents, because
+  nobody can say who made them. The same goes for commits you made between the starts of two agents, when the
+  first of them merged the branch of the second.
+
+| Option | Effect |
+| --- | --- |
+| `--include <agent>` | Joins the saved work of this agent as well: its commits if it did not complete, and its uncommitted changes. It comes last, behind the work of the agents that completed. |
+| `--skip <agent>` | Leaves the work of this agent out. If other work is built on it, it comes in all the same, and the report says so. |
+| `--base <commit>` | Where the branch starts. Needed when the agents started from different commits. It can also be the newest commit of your own branch. With an older one, the branch also brings what lies between it and where the agents started. |
+| `--accept-incomplete` | Joins although the [plan is incomplete](#an-incomplete-plan). The exit code is then never 0, because work may be missing. |
+
+Agents go by the names in the plan. If two have the same label, add the part in brackets:
+`--skip 'fix [1a2b3c4d-0]'`.
+
+**If it is interrupted,** by Ctrl+C, a crash or a power cut, give the same command again. It goes on
+behind the last finished step and gives the same commits. While the check or a Git command of the old
+join still runs, Talaria refuses and says so. Once the branch is there, the same command
+prints the report again and runs nothing. A join after a failed check starts afresh under the next number.
+If the check itself made a branch of that name, Talaria refuses. Rename or delete it and give the same
+command again; the check does not run a second time.
+
+Nobody can resume, clean up or join the run while a join of it works. Those commands then say so. The
+records are in `joins/<number>/` in the run's folder: `join.jsonl` with the finished steps and `check.log`.
+
+In that folder Talaria opens and removes only what the join made. When a link, or a file or folder that
+is not the join's, is in the place of something it needs, Talaria leaves it alone, names it and refuses
+with exit code 2. It looks again after the check, because the check can have put it there. Move it away
+and give the same command again.
+
+Talaria merges only what Git can merge by itself. When the repository's own configuration names a merge
+program (`merge.<name>.driver`), it refuses, because an agent could have written that. Move it to your
+global configuration if it is yours.
 
 ## Which runs
 
@@ -168,7 +243,7 @@ stops after 250,000 entries for one agent, says so, and is then incomplete too.
 
 When Git cannot tell the whole story, the plan still prints. It then says that it is incomplete
 and why, and the command exits with 1. Do not remove worktrees on the strength of an incomplete
-plan. The reasons are:
+plan. A join of it is refused unless you give `--accept-incomplete`. The reasons are:
 
 - The run is so old that Git may have deleted commits its agents left on no branch. See
   [Plan a run in time](#plan-a-run-in-time).
@@ -229,8 +304,8 @@ no longer tell that it is missing.
 
 ## What it writes
 
-The command fetches nothing: in a partial clone it works with the objects that are there. Like
-every `talaria` command, it records its flight in Talaria's own folder. Git itself can write two
+The command fetches nothing: in a partial clone it works with the objects that are there. A join
+writes its merge commits, its branch, the files in its own folder and its records. Like every `talaria` command, it records its flight in Talaria's own folder. Git itself can write two
 things while it reads:
 
 - `git status` runs the filters your own Git configuration names, such as Git LFS, on files that
@@ -239,6 +314,8 @@ things while it reads:
 - In a repository with a split index (`core.splitIndex`), reading the index renews the time
   stamp of the shared index file. Its content stays the same.
 
-For scripts, `--json` prints [one object](../formats/workflow-join-plan-v1.md). The
-[exit codes](../formats/exit-codes.md) are 0 for a complete plan, 1 for an incomplete one or a
-run that cannot be read, and 2 for a run that is not finished or does not exist.
+For scripts, `--json` prints the plan as [one object](../formats/workflow-join-plan-v1.md). A join has
+no JSON report yet. The [exit codes](../formats/exit-codes.md) of a plan are 0 for a complete one, 1
+for an incomplete one or a run that cannot be read, and 2 for a run that is not finished or does not
+exist. A join ends with 0 when everything was joined and the check passed, 5 when something was set
+aside or left out, 1 when there is no branch, and 2 when it was refused or not confirmed.

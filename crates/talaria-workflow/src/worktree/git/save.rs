@@ -71,6 +71,28 @@ fn identity_configured(folder: &Folder) -> bool {
         })
 }
 
+/// Who a commit made in `folder` names when the repository has no identity configured, as variables
+/// for that command. Empty when it has one.
+pub(super) fn identity(folder: &Path) -> &'static [(&'static str, &'static str)] {
+    identity_for(&Folder {
+        path: folder,
+        env: &[],
+    })
+}
+
+fn identity_for(folder: &Folder) -> &'static [(&'static str, &'static str)] {
+    if identity_configured(folder) {
+        &[]
+    } else {
+        &[
+            ("GIT_AUTHOR_NAME", NEUTRAL_NAME),
+            ("GIT_AUTHOR_EMAIL", NEUTRAL_EMAIL),
+            ("GIT_COMMITTER_NAME", NEUTRAL_NAME),
+            ("GIT_COMMITTER_EMAIL", NEUTRAL_EMAIL),
+        ]
+    }
+}
+
 /// What one save did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedWork {
@@ -643,17 +665,10 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
         branch: Some(name),
         ..work.clone()
     };
-    let neutral = [
-        ("GIT_AUTHOR_NAME", OsStr::new(NEUTRAL_NAME)),
-        ("GIT_AUTHOR_EMAIL", OsStr::new(NEUTRAL_EMAIL)),
-        ("GIT_COMMITTER_NAME", OsStr::new(NEUTRAL_NAME)),
-        ("GIT_COMMITTER_EMAIL", OsStr::new(NEUTRAL_EMAIL)),
-    ];
-    let identity: &[(&str, &OsStr)] = if identity_configured(folder) {
-        &[]
-    } else {
-        &neutral
-    };
+    let identity: Vec<(&str, &OsStr)> = identity_for(folder)
+        .iter()
+        .map(|(name, value)| (*name, OsStr::new(*value)))
+        .collect();
     let mut commit: Option<String> = None;
     for number in 1_u64.. {
         let name = if number == 1 {
@@ -704,7 +719,7 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
                     "-",
                 ];
                 let made = folder
-                    .run(&args.map(OsStr::new), identity, message.as_bytes())
+                    .run(&args.map(OsStr::new), &identity, message.as_bytes())
                     .and_then(success)
                     .map_err(|e| format!("cannot write the saved commit: {e}"))?;
                 let made = String::from_utf8_lossy(&made).trim().to_owned();

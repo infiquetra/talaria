@@ -11,17 +11,19 @@ use std::{
 };
 use talaria_workflow::worktree::{GitWorktrees, save_agent_worktree};
 
-const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+pub(crate) const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// Git as an agent runs it, except that a read never refreshes an index: the tests compare
 /// every file before and after the command.
-fn git(folder: &Path, args: &[&str]) -> String {
+pub(crate) fn git(folder: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(folder)
         .args(["-c", "user.name=Test", "-c", "user.email=t@example.invalid"])
         .args(args.iter().map(OsStr::new))
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
     assert!(
@@ -44,11 +46,13 @@ fn git_stops(folder: &Path, args: &[&str]) {
         .arg(folder)
         .args(["-c", "user.name=Test", "-c", "user.email=t@example.invalid"])
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
     assert!(!output.status.success(), "git {args:?} did not stop");
 }
-fn commit(folder: &Path, file: &str, subject: &str) -> String {
+pub(crate) fn commit(folder: &Path, file: &str, subject: &str) -> String {
     fs::write(folder.join(file), subject).unwrap();
     git(folder, &["add", "--", file]);
     git(folder, &["commit", "-q", "-m", subject]);
@@ -56,24 +60,24 @@ fn commit(folder: &Path, file: &str, subject: &str) -> String {
 }
 
 /// One agent of a run: its worktree, the branch the run made for it, and its journal key.
-struct Agent {
-    tree: PathBuf,
-    branch: String,
+pub(crate) struct Agent {
+    pub tree: PathBuf,
+    pub branch: String,
     key: String,
 }
 
 /// A run folder and the repository it was started from.
-struct Run {
-    temp: tempfile::TempDir,
-    repo: PathBuf,
-    dir: PathBuf,
-    base: String,
+pub(crate) struct Run {
+    pub temp: tempfile::TempDir,
+    pub repo: PathBuf,
+    pub dir: PathBuf,
+    pub base: String,
     records: Vec<Value>,
     /// What the command finds in its environment beside the usual.
-    env: Vec<(&'static str, &'static str)>,
+    pub env: Vec<(&'static str, &'static str)>,
 }
 impl Run {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let (repo, dir) = (root.join("repo"), root.join("runs").join(RUN));
@@ -101,7 +105,7 @@ impl Run {
         run
     }
     /// Let the run have started this many days ago.
-    fn started(&self, days: u64) {
+    pub fn started(&self, days: u64) {
         let at = days_ago(days) * 1000;
         fs::write(
             self.dir.join("manifest.json"),
@@ -122,7 +126,7 @@ impl Run {
         fs::write(self.dir.join("journal.jsonl"), text).unwrap();
     }
     /// Start an agent in a worktree of its own.
-    fn agent(&mut self, label: &str) -> Agent {
+    pub fn agent(&mut self, label: &str) -> Agent {
         let number = self.records.len();
         let digest = format!("{number:064x}");
         let tree = GitWorktrees::new(self.dir.clone(), self.repo.clone(), RUN.into())
@@ -146,21 +150,24 @@ impl Run {
         let name = agent.tree.file_name().unwrap();
         self.repo.join(".git/worktrees").join(name)
     }
-    fn fail(&mut self, agent: &Agent) {
+    pub fn fail(&mut self, agent: &Agent) {
         self.finish(agent, json!({"kind":"failed","reason":"gave up"}));
     }
-    fn finish(&mut self, agent: &Agent, outcome: Value) {
+    pub fn finish(&mut self, agent: &Agent, outcome: Value) {
         self.record(json!({"t":"call_finished","key":agent.key,"attempt":0,
             "outcome":outcome,"turns":1}));
     }
-    fn complete(&mut self, agent: &Agent) {
+    pub fn complete(&mut self, agent: &Agent) {
         self.finish(agent, json!({"kind":"completed","value":"done"}));
     }
-    fn end(&mut self, outcome: &str) {
+    pub fn end(&mut self, outcome: &str) {
         self.record(json!({"t":"run_finished","outcome":outcome,
             "summary":{"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0}}));
     }
-    fn join_run(&self, target: &str, extra: &[&str]) -> Output {
+    pub fn join_run(&self, target: &str, extra: &[&str]) -> Output {
+        self.command(target, extra).output().unwrap()
+    }
+    pub fn command(&self, target: &str, extra: &[&str]) -> Command {
         let root = self.temp.path().canonicalize().unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
         command
@@ -175,7 +182,7 @@ impl Run {
         if let Some(profile) = crate::support::coverage_profile() {
             command.env("LLVM_PROFILE_FILE", profile);
         }
-        command.output().unwrap()
+        command
     }
     /// What the command printed, when it ended with `code` and said nothing on standard error.
     fn printed(&self, extra: &[&str], code: i32) -> String {
@@ -200,10 +207,10 @@ impl Run {
         plan
     }
 }
-fn out(output: &Output) -> String {
+pub(crate) fn out(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
-fn err(output: &Output) -> String {
+pub(crate) fn err(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
@@ -453,7 +460,7 @@ fn commits_on_switched_branches_and_detached_heads_are_found() {
 
 /// Every path of the repository and the run with what it holds and when it was written. The home
 /// folder is left out: Talaria keeps its flight recording of every command there.
-fn everything(run: &Run) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+pub(crate) fn everything(run: &Run) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     let mut found = BTreeMap::new();
     let mut folders = vec![run.repo.clone(), run.dir.clone()];
     while let Some(folder) = folders.pop() {
@@ -1791,9 +1798,9 @@ fn a_misread_entry_costs_a_mark_and_not_a_wrong_plan() {
 }
 
 /// Numbers that look random and are the same in every run.
-struct Any(u64);
+pub(crate) struct Any(pub u64);
 impl Any {
-    fn below(&mut self, end: usize) -> usize {
+    pub fn below(&mut self, end: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
