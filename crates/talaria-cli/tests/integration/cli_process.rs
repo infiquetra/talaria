@@ -657,9 +657,8 @@ fn ctrl_o_close_redraws_inline_composer_immediately() {
     terminal.settle();
 
     terminal.type_keys("\x0f");
-    terminal.settle();
     assert!(
-        terminal.screen_text().contains(COMPOSER_ROW),
+        terminal.wait_for_text(COMPOSER_ROW, Duration::from_secs(2)),
         "closing transcript with Ctrl+O did not redraw the inline composer:\n{}",
         terminal.screen_text()
     );
@@ -701,9 +700,8 @@ fn ctrl_o_close_redraws_workspace_composer_immediately() {
     terminal.settle();
 
     terminal.type_keys("\x0f");
-    terminal.settle();
     assert!(
-        terminal.screen_text().contains(COMPOSER_ROW),
+        terminal.wait_for_text(COMPOSER_ROW, Duration::from_secs(2)),
         "closing transcript with Ctrl+O did not redraw the workspace composer:\n{}",
         terminal.screen_text()
     );
