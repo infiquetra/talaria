@@ -4,6 +4,32 @@
 
 ## 2026-12-25
 
+### The Hermes contract is generated without builders
+
+**Decision.** `contract_gen.py` runs cargo-typify with `--no-builder` and refuses output that
+contains builders. Write a struct literal, or decode JSON in a test. This replaces the default
+builder mode chosen in
+[2026-10-23](#2026-10-23--generate-hermes-protocol-bindings-offline-with-narrow-schema-corrections).
+
+**Rationale.** Builders were 95,784 of the 117,843 lines in `schemas.rs`, and six call sites used
+them. Every build of the workspace waits for this crate. On four Linux cores its library build went
+from 37 to 25 seconds, and its unit-test build from 33 to 28 seconds. The types, their serde
+attributes and the wire format did not change. A struct literal also fails to compile when a new
+required field arrives, where a builder failed at run time.
+
+**Revisit when.** Hermes parameters gain so many optional fields that literals become hard to read.
+
+### The macOS suite runs in five parts
+
+**Decision.** macOS runs the suite in five parts instead of three. Linux keeps three. The parts are still
+divided by count, so they need no recorded times.
+
+**Rationale.** A macOS part was the slowest job of every full run. Replayed on the test times of four real
+runs, the slowest part's tests take 3.2 to 3.8 minutes instead of 5.3 to 5.6. Four parts would save only
+about half as much. The parts share one cache, so it does not grow.
+
+**Revisit when.** macOS jobs wait for a runner. Then three parts are enough.
+
 ### The macOS suite is not divided by crate
 
 Built and measured, not merged: the slowest macOS part would get about 1.2 minutes shorter after a change to

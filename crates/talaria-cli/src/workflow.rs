@@ -211,6 +211,9 @@ pub enum WorkflowCommand {
     /// Check a script for problems before a run: meta block, syntax, agent options and tier
     /// names. Starts no agent and does not contact the gateway.
     Check(crate::workflow_check::CheckArgs),
+    /// Show how to join a finished run's work: the commits its agents left, in order, and what
+    /// each agent's folder still holds. Changes nothing.
+    Join(crate::workflow_join::JoinArgs),
     /// List or remove the git worktrees and branches that runs keep for review.
     Worktrees(crate::workflow_worktrees::WorktreesArgs),
     /// Show the lessons earlier agents recorded about workflow runs, or record one.
@@ -1608,6 +1611,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
         WorkflowCommand::Compile(args) => compile_command::execute(args).await,
         WorkflowCommand::Check(args) => crate::workflow_check::execute(args).await,
         WorkflowCommand::Worktrees(args) => crate::workflow_worktrees::execute(args),
+        WorkflowCommand::Join(args) => crate::workflow_join::execute(args),
         WorkflowCommand::Lessons(args) => crate::workflow_lessons::execute(args),
     }
 }

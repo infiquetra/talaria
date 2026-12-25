@@ -5,6 +5,7 @@ pub mod dry_run;
 pub mod engine;
 pub mod hermes;
 pub mod hivecode_plan;
+pub mod join;
 pub mod journal;
 pub mod kanban_compile;
 #[cfg(feature = "mock")]

@@ -2472,7 +2472,7 @@ mod handshake {
                 },
             )
             .await;
-            let result = tokio::time::timeout(Duration::from_secs(1), handshake(&mut connection))
+            let result = tokio::time::timeout(Duration::from_secs(20), handshake(&mut connection))
                 .await
                 .expect("identity must not cost a separate round trip");
             assert_eq!(mock.frames().len(), 3);

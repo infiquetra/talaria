@@ -10,6 +10,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+### Added
+
+- Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing. When Git cannot tell of all the work, the plan says that it is incomplete and why, and the command exits with 1.
+
 ### Fixed
 
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
@@ -20,6 +24,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - The workflow view no longer freezes the terminal when subagents name each other as parents and a fold or a filter hides the selected one. The selection moves to their agent, or to the nearest row above it that is still shown.
 - Text you type while an approval is being sent is no longer lost. It goes to the message box. Enter and Esc still do nothing until Hermes has the answer, and so do digits and spaces until you have begun a text.
 - Agents in a workflow start in the order the script asks for them when they have to wait for a free place. Now and then a later agent took the place of an earlier one.
+- When a paused workflow goes on, its waiting agents start in the order the script asked for them. Now and then a later one could take the place of an earlier one.
 
 ## [0.9.8] - 2026-12-14
 
