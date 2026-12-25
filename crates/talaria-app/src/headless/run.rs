@@ -70,6 +70,10 @@ pub enum HeadlessInput {
     ReceiptRead(CallReply),
     CancelReplied(CallReply),
     InterruptReplied(CallReply),
+    /// The connection ended. The link dials again by itself.
+    Disconnected,
+    /// The turn went on working well after the connection was back.
+    OutlivedDisconnect,
     Gap,
     Recovered {
         own_pending_status: Option<String>,
@@ -146,6 +150,10 @@ pub struct HeadlessRun {
     prompts: BTreeMap<String, OpenPrompt>,
     answered: HashSet<(String, i64)>,
     gap_pending: bool,
+    /// The connection ended during this turn, and nothing shows that the turn outlived it.
+    disconnected: bool,
+    /// The answer as far as it has arrived. Hermes does not send it again for a stopped turn.
+    arrived: String,
     reading: ReadKind,
     cancel_sent: bool,
     interrupted: bool,
@@ -302,6 +310,8 @@ impl HeadlessRun {
             prompts: BTreeMap::new(),
             answered: HashSet::new(),
             gap_pending: false,
+            disconnected: false,
+            arrived: String::new(),
             reading: ReadKind::Completion,
             cancel_sent: false,
             interrupted: false,
@@ -434,6 +444,14 @@ impl HeadlessRun {
             HeadlessInput::ReceiptRead(reply) => self.receipt(reply),
             HeadlessInput::CancelReplied(reply) => self.cancelled(reply),
             HeadlessInput::InterruptReplied(_) => Vec::new(),
+            HeadlessInput::Disconnected => {
+                self.disconnected = true;
+                Vec::new()
+            }
+            HeadlessInput::OutlivedDisconnect => {
+                self.disconnected = false;
+                Vec::new()
+            }
             HeadlessInput::Gap => {
                 if self.phase == Phase::Submitting {
                     self.gap_pending = true;
@@ -743,10 +761,22 @@ impl HeadlessRun {
                 }
                 Vec::new()
             }
-            "message.delta" | "tool.start" | "tool.complete" => vec![HeadlessEffect::Observed {
-                event_type: kind,
-                payload,
-            }],
+            "message.delta" | "tool.start" | "tool.complete" => {
+                if kind == "message.delta" {
+                    match payload.get("text").and_then(Value::as_str) {
+                        Some(text) => self.arrived.push_str(text),
+                        // Hermes ends a part of the answer with a delta that has no text.
+                        None if !self.arrived.is_empty() && !self.arrived.ends_with("\n\n") => {
+                            self.arrived.push_str("\n\n");
+                        }
+                        None => {}
+                    }
+                }
+                vec![HeadlessEffect::Observed {
+                    event_type: kind,
+                    payload,
+                }]
+            }
             "message.start" => {
                 self.started = true;
                 if self.generation.is_none() {
@@ -1007,7 +1037,15 @@ impl HeadlessRun {
                 },
             )
         });
-        let (state, code) = judge(own_stop, status, outcome.as_deref(), result);
+        let (mut state, mut code) = judge(own_stop, status, outcome.as_deref(), result);
+        // Hermes 1.1 stops a one-shot turn whose only client disconnects. Nobody asked for that
+        // stop, so it does not count as one.
+        let dropped = self.stop.is_none() && self.disconnected && state == RunStatus::Interrupted;
+        if dropped {
+            (state, code) = (RunStatus::Failed, 1);
+            // The text of a stopped turn is a line about the stop and not the answer.
+            self.result.text = std::mem::take(&mut self.arrived).trim_end().to_owned();
+        }
         let stop_code = self.stop.map(|cause| match cause {
             StopCause::BudgetExhausted => 5,
             StopCause::Timeout => 124,
@@ -1035,6 +1073,14 @@ impl HeadlessRun {
             return self.finish(detach);
         }
         let (what, next, resume) = match state {
+            _ if dropped => (
+                "the connection to Hermes dropped, and the turn was stopped before it finished. \
+                 Hermes 1.1 stops a turn of talaria -p when its connection drops."
+                    .into(),
+                "Continue the session to get the rest; the turn may already have changed something."
+                    .into(),
+                true,
+            ),
             RunStatus::Interrupted if !self.started && !self.cancel_sent => (
                 "someone else withdrew the prompt before it ran; nothing ran.".into(),
                 "Run the command again if you still need it.".into(),
@@ -1751,6 +1797,76 @@ mod tests {
             open_prompts: Vec::new(),
         });
         assert_eq!(finish_of(&effects).expect("a finish").exit_code, 1);
+    }
+
+    /// Hermes 1.1 stops a one-shot turn whose only client disconnects. Nobody asked for that, so
+    /// it is a failure with its cause and not the exit code of a Ctrl+C.
+    #[test]
+    fn a_turn_that_hermes_stopped_after_a_lost_connection_says_so() {
+        const STOPPED: &str = "Operation interrupted: waiting for model response (1.0s elapsed).";
+        for (lost, outlived, code, text) in [
+            (false, false, 130, STOPPED),
+            (true, false, 1, "1\n2\n\n3"),
+            // The connection was back and the turn went on, so someone else stopped it later.
+            (false, true, 130, STOPPED),
+        ] {
+            let mut run = HeadlessRun::new("hello".to_string());
+            let _ = run.step(opened());
+            let _ = run.step(admitted("queued"));
+            let _ = run.step(start("adm-1"));
+            for text in [json!("1\n2"), json!(null), json!("3\n")] {
+                let _ = run.step(event(Some("adm-1"), "message.delta", json!({"text": text})));
+            }
+            if lost || outlived {
+                assert!(run.step(HeadlessInput::Disconnected).is_empty());
+            }
+            if outlived {
+                assert!(run.step(HeadlessInput::OutlivedDisconnect).is_empty());
+            }
+            let _ = run.step(event(
+                Some("adm-1"),
+                "message.complete",
+                json!({ "status": "interrupted", "outcome": "cancelled", "text": STOPPED }),
+            ));
+            let effects = run.step(HeadlessInput::ReceiptRead(CallReply::Ok(json!({
+                "status": "terminal", "result": { "interrupted": true }
+            }))));
+            let done = finish_of(&effects).expect("a finish");
+            assert_eq!(done.exit_code, code, "lost: {lost}, outlived: {outlived}");
+            assert_eq!(done.text, text);
+            let error = done.error.as_ref().expect("an error");
+            assert_eq!(error.what.contains("connection to Hermes dropped"), lost);
+            assert_eq!(done.resume_hint.as_deref(), Some(PRINT_HINT));
+        }
+    }
+
+    /// A person's own stop keeps its exit code, whatever the connection did.
+    #[test]
+    fn a_stop_after_a_lost_connection_is_still_a_stop() {
+        let mut run = HeadlessRun::new("hello".to_string());
+        let _ = run.step(opened());
+        let _ = run.step(admitted("queued"));
+        let _ = run.step(start("adm-1"));
+        let _ = run.step(HeadlessInput::Disconnected);
+        let _ = run.step(HeadlessInput::Stop(StopCause::Signal(2)));
+        let _ = run.step(event(
+            Some("adm-1"),
+            "message.complete",
+            json!({ "status": "interrupted", "outcome": "cancelled" }),
+        ));
+        let effects = run.step(HeadlessInput::ReceiptRead(CallReply::Ok(json!({
+            "status": "terminal", "result": { "interrupted": true }
+        }))));
+        let done = finish_of(&effects).expect("a finish");
+        assert_eq!(done.exit_code, 130);
+        assert!(
+            !done
+                .error
+                .as_ref()
+                .expect("an error")
+                .what
+                .contains("dropped")
+        );
     }
 
     #[test]

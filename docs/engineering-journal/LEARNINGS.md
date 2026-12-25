@@ -99,6 +99,17 @@ for a slow program first:
 Two fail beside 80 busy loops, where the program really takes longer, and run by themselves in CI:
 `bg_cmd::launch_time_budget` and `review_timing::open_to_first_list_frame_200_files`.
 
+## 2026-12-25 — A client that names its kind of session also chooses what its disconnect means
+
+**Evidence.** The connection of a running `talaria -p` was cut once per release. Stock Hermes v0.23.0 finished
+the turn and Talaria printed all of it. v1.1.1 logged `client_gone source=oneshot action=interrupt`, and Talaria
+exited 130.
+
+**Mechanism.** Hermes 1.1 takes the loss of a one-shot session's only client for its end, so that a killed run
+stops costing money. Talaria read every interrupted turn as a person's stop.
+
+**Generalizable rule.** Before you blame a person for a stop, check whether the program lost its connection.
+
 ## 2026-12-25 — A message sent while its receiver is being dropped may be neither read nor dropped
 
 **Evidence.** `journal_crash_points::every_crash_point_is_safe` hung for 13 minutes in one full check. The
