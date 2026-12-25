@@ -1031,6 +1031,33 @@ impl GitWorktrees {
                 .is_some_and(|(a, b)| a == b)
     }
 
+    /// The real path of `folder` when it is one of this run's worktrees and still a worktree of
+    /// the source repository. An agent can change both, and git would then read another folder
+    /// or write to another repository.
+    pub(crate) fn agent_folder(&self, folder: &Path) -> Result<PathBuf, String> {
+        let root = canonical(&self.directory())?;
+        let real = folder
+            .canonicalize()
+            .map_err(|e| format!("the worktree folder is gone: {e}"))?;
+        // A link to another folder in there is not this agent's worktree either.
+        if folder
+            .file_name()
+            .is_none_or(|name| real != root.join(name))
+        {
+            return Err(format!(
+                "{} is not one of this run's worktrees; nothing was saved",
+                folder.display()
+            ));
+        }
+        if !Self::is_repo_worktree(&real, &self.source_root()?) {
+            return Err(
+                "the folder is not a git worktree of the source repository; nothing was saved"
+                    .into(),
+            );
+        }
+        Ok(real)
+    }
+
     /// Look at one worktree. The second value is false when its path leaves this run's
     /// worktrees folder; such a path is never examined with git and never touched.
     fn examine(&self, repo: &Path, root: &Path, side: &Sidecar) -> (WorktreeReport, bool) {

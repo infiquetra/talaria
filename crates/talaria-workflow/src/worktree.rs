@@ -31,27 +31,16 @@ pub fn saved_branch_name(run_id: &str, digest: &str, occurrence: u32) -> String 
 
 /// Save the uncommitted work in `folder`, an agent worktree of the run in `run_dir`, to a new
 /// branch (see [`save_uncommitted`]). Only a folder inside the run's own `worktrees` folder is
-/// touched: any other folder is refused without running git in it.
+/// touched: any other folder is refused without running git in it, and nothing is written for a
+/// folder that is no longer a worktree of the repository the run was started from.
 pub fn save_agent_worktree(
     run_dir: &Path,
     folder: &Path,
     branch: &str,
     message: &str,
 ) -> Result<SavedWork, String> {
-    let root = run_dir
-        .join("worktrees")
-        .canonicalize()
-        .map_err(|e| format!("the run has no worktrees folder: {e}"))?;
-    let real = folder
-        .canonicalize()
-        .map_err(|e| format!("the worktree folder is gone: {e}"))?;
-    if real == root || !real.starts_with(&root) {
-        return Err(format!(
-            "{} is not one of this run's worktrees; nothing was saved",
-            folder.display()
-        ));
-    }
-    save_uncommitted(&real, branch, message)
+    let folder = GitWorktrees::of_run(run_dir)?.agent_folder(folder)?;
+    save_uncommitted(&folder, branch, message)
 }
 
 /// Added to a failed or stopped agent's reason when its uncommitted work was saved.
