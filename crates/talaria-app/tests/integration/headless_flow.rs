@@ -257,7 +257,8 @@ fn run_schema(options: PrintOptions, replies: &[&str], stop: Option<StopCause>) 
             }
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(run, driver).0
+            // The driver goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+            tokio::join!(biased; run, driver).0
         })
         .await
         .expect("the schema run finished")
@@ -344,7 +345,7 @@ fn budget_counts_only_new_non_cache_tokens_and_stops_before_schema_correction() 
                         json!({"admission_id":"adm-1", "outcome":"completed", "status":"complete", "text":"ok"})).await;
                 }
             };
-            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, drive).0 })
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(biased; run, drive).0 })
                 .await.expect("budgeted turn settled")
         });
         let line: Value = serde_json::from_str(&render_json(&result)).unwrap();

@@ -8,7 +8,7 @@ use talaria_workflow::{
     staffing::{Price, PriceBook, PriceValue, StaffingTable},
 };
 
-use super::PlanGraph;
+use super::graph::{PlanGraph, plan_graph};
 use crate::app::{InputCode, InputKey};
 use crate::profiles_editor::RawEdit;
 
@@ -453,9 +453,9 @@ impl Editor {
         if self
             .graph
             .as_ref()
-            .is_none_or(|graph| graph.page() != self.page)
+            .is_none_or(|graph| graph.focused().piece != self.page)
         {
-            self.graph = Some(PlanGraph::new(&self.plan, self.page));
+            self.graph = Some(plan_graph(&self.plan, self.page));
         }
         if let Err(error) = self.plan.validate() {
             self.status = Some(error);
@@ -468,7 +468,7 @@ impl Editor {
             && let Some(graph) = self.graph.as_mut()
         {
             graph.select(row);
-            let page = graph.page();
+            let page = graph.focused().piece;
             self.select_page(page);
         }
     }
@@ -674,7 +674,7 @@ impl Editor {
         self.plan = plan;
         self.update_estimates();
         if self.graph.is_some() {
-            self.graph = Some(PlanGraph::new(&self.plan, self.page));
+            self.graph = Some(plan_graph(&self.plan, self.page));
         }
         self.dirty = false;
         self.status = None;
@@ -811,7 +811,7 @@ impl Editor {
             }
             _ => return,
         }
-        let page = graph.page();
+        let page = graph.focused().piece;
         self.select_page(page);
     }
 

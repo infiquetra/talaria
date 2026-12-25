@@ -626,7 +626,7 @@ fn graph_navigation_follows_branches_and_both_incoming_edges_of_a_join() {
     assert_eq!(
         rows.iter()
             .filter(|r| r.is_reference)
-            .map(|r| r.page)
+            .map(|r| r.piece)
             .collect::<Vec<_>>(),
         [4]
     );
@@ -647,10 +647,10 @@ fn graph_navigation_follows_branches_and_both_incoming_edges_of_a_join() {
     press(&mut editor, Enter);
     assert!(editor.from_graph() && editor.graph().is_none());
     press(&mut editor, Esc);
-    assert_eq!(editor.graph().unwrap().page(), 5);
+    assert_eq!(editor.graph().unwrap().focused().piece, 5);
     plan.nodes.swap(0, 4);
     editor.refresh(plan);
-    assert_eq!(editor.graph().unwrap().page(), 1);
+    assert_eq!(editor.graph().unwrap().focused().piece, 1);
     assert_eq!(editor.plan().nodes[0].id, "finish");
 }
 

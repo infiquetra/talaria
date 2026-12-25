@@ -339,7 +339,8 @@ where
         &mut screen,
         receiver,
     );
-    tokio::join!(running, script(Loop { actions, log })).0
+    // The script goes second in every poll: see `Rig::drive_setup` in session_flow.rs.
+    tokio::join!(biased; running, script(Loop { actions, log })).0
 }
 
 /// Script the gateway for one capture: voice mode on, the start answered `recording`, and

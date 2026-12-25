@@ -1,6 +1,6 @@
 use crate::support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ratatui::{buffer::Buffer, layout::Rect};
 use serde_json::json;
@@ -770,23 +770,20 @@ fn five_hundred_rows_inside_budget() {
     );
     let area = Rect::new(0, 0, 120, 40);
     let mut buf = Buffer::empty(area);
-    let mut samples = Vec::new();
+    let mut samples = crate::stopwatch::Samples::default();
     for i in 0..200 {
-        let started = Instant::now();
-        state.update(CapInput::Key(KeyAction::Down), i + 2);
-        draw_capabilities(&state.view(), area, &mut buf);
-        samples.push(started.elapsed());
+        samples.time(|| {
+            state.update(CapInput::Key(KeyAction::Down), i + 2);
+            draw_capabilities(&state.view(), area, &mut buf);
+        });
     }
-    samples.sort_unstable();
+    let (median, worst) = (samples.work_at(100), samples.most_work());
+    assert!(median <= Duration::from_millis(2), "median {median:?}");
+    assert!(worst <= Duration::from_millis(16), "worst {worst:?}");
+    let fastest = samples.fastest();
     assert!(
-        samples[100] <= Duration::from_millis(2),
-        "median {:?}",
-        samples[100]
-    );
-    assert!(
-        samples[199] <= Duration::from_millis(16),
-        "worst {:?}",
-        samples[199]
+        fastest <= Duration::from_millis(2),
+        "every key waits: {fastest:?}"
     );
     for now_ms in 202..=2202 {
         assert!(

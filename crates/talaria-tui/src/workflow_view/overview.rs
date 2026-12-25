@@ -4,7 +4,7 @@ use super::{
     put, result_notices, selected_agent, selected_subagent, wait_text, warning_title,
     workflow_block,
 };
-use crate::theme::surfaces::ViewStyles;
+use crate::{theme::surfaces::ViewStyles, work_map::split};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -82,14 +82,7 @@ impl Overview {
         let top = Rect::new(inner.x, inner.y, inner.width, top_height);
         let footer = Rect::new(inner.x, inner.bottom() - 2, inner.width, 2);
         let body = Rect::new(inner.x, top.bottom(), inner.width, footer.y - top.bottom());
-        let inspector_width = (inner.width / 3).clamp(31, 47);
-        let map = Rect::new(
-            body.x,
-            body.y,
-            body.width - inspector_width - 1,
-            body.height,
-        );
-        let inspector = Rect::new(map.right() + 1, body.y, inspector_width, body.height);
+        let (map, inspector) = split(body, 31)?;
         Some(Self {
             map,
             inspector,

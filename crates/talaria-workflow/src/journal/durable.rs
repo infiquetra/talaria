@@ -5,7 +5,7 @@ use crate::engine::{
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::time::Instant;
+use tokio::{sync::oneshot, time::Instant};
 
 /// The refusal a port gives when it is asked to end a session it holds no subscription on. It
 /// sent nothing to the gateway.
@@ -66,7 +66,11 @@ struct Inner<P, T, L, G> {
     retry: RetryPolicy,
     retried: std::sync::Mutex<std::collections::BTreeSet<String>>,
     queued: std::sync::Mutex<std::collections::BTreeSet<(String, u32)>>,
+    /// Closes once the newest call has joined the admission queue, or needs no place in it.
+    newest: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
 }
+/// A call's place before it joins the admission queue. The next call waits until it is dropped.
+type Place = oneshot::Sender<()>;
 impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate>
     JournaledBackend<P, T, L, G>
 {
@@ -89,6 +93,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate>
                 retry,
                 retried: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 queued: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                newest: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -127,6 +132,14 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
 {
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome> {
         let inner = self.inner.clone();
+        let (place, joined) = oneshot::channel();
+        let earlier = match inner.newest.lock() {
+            Ok(mut newest) => newest.replace(joined),
+            Err(e) => {
+                let error = abort_journal(io_error(e));
+                return Box::pin(async move { error });
+            }
+        };
         Box::pin(async move {
             match tokio::time::timeout(
                 Duration::from_secs(30),
@@ -142,7 +155,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
                 Ok(Err(e)) => return abort_journal(e),
                 Ok(Ok(())) => {}
             }
-            match inner.run(request.clone()).await {
+            // The start events of several calls can reach the disk between two looks at them, so
+            // a later call can get here first. It lets the earlier one join the queue before it.
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            match inner.run(request.clone(), place).await {
                 Ok(outcome) => outcome,
                 Err(JournalError::RecordTooLarge { t, .. }) => {
                     let result = async {
@@ -497,7 +515,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         .await;
         busy
     }
-    async fn run(&self, request: AgentRequest) -> Result<AgentOutcome, JournalError> {
+    async fn run(&self, request: AgentRequest, place: Place) -> Result<AgentOutcome, JournalError> {
+        let mut place = Some(place);
         if request.report_file.is_some()
             && let Some((key, outcome, seq)) = self.journal.kept_report(&request.call_id)?
         {
@@ -576,6 +595,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 // Register in scheduler order before asynchronous journal writes can reorder calls.
                 let mut admission = self.gate.acquire(&request, &launch, GateReason::Fresh);
                 let ready = futures::poll!(&mut admission);
+                drop(place.take());
                 let report_baseline = self.report_baseline(&request, &launch).await;
                 // Keep intent durable while the admission gate holds the call.
                 self.queued
@@ -629,6 +649,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             let Some(last) = h.last() else {
                 return Err(io_error("missing call state"));
             };
+            if !matches!(last.record, Record::CallIntent { .. }) {
+                // Finished, parked or already at the gateway: this call joins no queue now.
+                drop(place.take());
+            }
             if let Record::CallFinished { outcome, .. } = &last.record {
                 return blobs::outcome(self.journal.dir().path(), outcome, last.seq);
             }
@@ -847,7 +871,13 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 } else {
                     GateReason::Reattach
                 };
-                let decision = self.gate.acquire(&request, stored_launch, reason).await;
+                let mut admission = self.gate.acquire(&request, stored_launch, reason);
+                let ready = futures::poll!(&mut admission);
+                drop(place.take());
+                let decision = match ready {
+                    std::task::Poll::Ready(decision) => decision,
+                    std::task::Poll::Pending => admission.await,
+                };
                 if reason == GateReason::Fresh {
                     self.queued
                         .lock()

@@ -581,8 +581,15 @@ fn interactive_worktree(home: &Path, repo: &GitRepo, extra: &[&str]) -> Terminal
         .spawn()
 }
 
+/// Type a line and press Enter. The text must be on the screen first: a program that reads both
+/// at once takes them for a paste, and Enter then adds a line instead of sending.
 fn type_line(terminal: &mut Terminal, text: &str) {
     terminal.type_keys(text);
+    assert!(
+        terminal.wait_for_text(text, Duration::from_secs(10)),
+        "{text:?} was not drawn:\n{}",
+        terminal.screen_text()
+    );
     std::thread::sleep(Duration::from_millis(250));
     terminal.type_keys("\r");
 }

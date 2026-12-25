@@ -10,12 +10,12 @@ use crate::mock_gateway;
 
 use std::time::{Duration, Instant};
 
-use hermes_client::{Client, InboundStream};
+use hermes_client::{CallOptions, Client, Inbound, InboundStream};
 use mock_gateway::{
     Fixture, MockGateway, SESSION_ID, fixture_events, fixture_outbound_params, next_event,
     session_event,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use talaria_app::prompts::PromptService;
 use talaria_core::session::{
     Effect, Event, PromptCell, PromptKey, SessionId, SessionState, update,
@@ -257,4 +257,51 @@ async fn clarification_fixture_sends_clarify_respond() {
     let _ = update(&mut state, session_event(&settled));
     assert_eq!(state.open_prompts().count(), 0);
     assert!(service.on_prompts_changed(&[]).is_empty());
+}
+
+/// A client reads an event that overtook a lower number as a gap and rebuilds the session, so
+/// every test that shares the mock between threads depends on this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_mock_sends_events_in_the_order_it_numbers_them() {
+    const EACH: usize = 200;
+    let (mock, client, mut inbound) = MockGateway::start().await;
+    mock.set_auto_settle(true);
+    let mock = std::sync::Arc::new(mock);
+    let mut senders = tokio::task::JoinSet::new();
+    for _ in 0..3 {
+        let mock = std::sync::Arc::clone(&mock);
+        senders.spawn(async move {
+            for _ in 0..EACH {
+                mock.send_event("message.delta", json!({"text": "x"})).await;
+            }
+        });
+    }
+    // Each answer makes the mock send `approval.settled` from its own socket task. The client
+    // outlives the task, because dropping the last one closes the stream.
+    let answers = client.clone();
+    senders.spawn(async move {
+        for index in 0..EACH {
+            let params = json!({
+                "session_id": "local-session-1", "choice": "once",
+                "prompt_id": format!("p-{index}"), "execution_generation": 1,
+            });
+            let options = CallOptions::default();
+            answers
+                .call_raw("approval.respond", params, options)
+                .await
+                .expect("answered");
+        }
+    });
+    let mut sequence = Vec::new();
+    while sequence.len() < 4 * EACH {
+        let next = tokio::time::timeout(Duration::from_secs(20), inbound.next()).await;
+        let item = next
+            .expect("the mock went quiet")
+            .expect("the stream closed");
+        if let Inbound::Event(event) = item {
+            sequence.push(event.frame.seq.expect("numbered"));
+        }
+    }
+    senders.join_all().await;
+    assert!(sequence.is_sorted(), "{sequence:?}");
 }

@@ -8,7 +8,7 @@ pub use editor::{
     BatchScope, Checklist, ChecklistRow, Confirmation, Decision, Editor, EditorHandoff,
     EffortSelector, Field, TOOLSETS,
 };
-pub use graph::{GraphRow, PlanGraph};
+pub use graph::PlanGraph;
 
 use hermes_client::{CallOptions, Client};
 use hermes_contract::{

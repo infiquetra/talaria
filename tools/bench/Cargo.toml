@@ -22,6 +22,7 @@ path = "src/bin/fake_tui.rs"
 
 [dependencies]
 portable-pty = "=0.9.0"
+rustix = { workspace = true, features = ["time"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
