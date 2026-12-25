@@ -57,6 +57,18 @@ fn run(repo: &Path, args: &[&OsStr]) -> Result<Output, String> {
 /// or apply them go without, because a partial clone has to fetch for those.
 const NO_FETCH: [(&str, &str); 2] = [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
 
+/// Variables that point git at another repository, index or object store than those of the folder
+/// it runs in. Talaria can have inherited them, for example from a Git hook.
+pub(crate) const POINTS_ELSEWHERE: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
 /// The status that tells whether an agent left something in a folder. Each entry ends with a NUL.
 /// A submodule counts when another commit is checked out in it, which git can tell without running
 /// in it.
@@ -87,6 +99,9 @@ fn hardened<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
 
 fn base_command(repo: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Command {
     let mut command = Command::new("git");
+    for name in POINTS_ELSEWHERE {
+        command.env_remove(name);
+    }
     command
         .args([
             "-c",
@@ -733,6 +748,19 @@ impl GitWorktrees {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variable_that_points_git_elsewhere_is_not_passed_on() {
+        let index = [("GIT_INDEX_FILE", OsStr::new("own"))];
+        let command = base_command(Path::new("folder"), &[], &index);
+        let set: Vec<_> = command.get_envs().collect();
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"] {
+            assert!(set.contains(&(OsStr::new(name), None)), "{name}: {set:?}");
+        }
+        // What the caller itself asks for stays.
+        let own = (OsStr::new("GIT_INDEX_FILE"), Some(OsStr::new("own")));
+        assert!(set.contains(&own), "{set:?}");
+    }
 
     #[cfg(unix)]
     #[test]

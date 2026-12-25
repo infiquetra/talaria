@@ -743,7 +743,11 @@ mod tests {
             let other = other.to_str().unwrap();
             git(tree, &["config", "--worktree", "core.worktree", other]);
         };
-        let ways: [&dyn Fn(&Path); 3] = [&gone, &own, &elsewhere];
+        let the_persons = |tree: &Path| {
+            let data = tree.ancestors().nth(3).unwrap().join("repo/.git");
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", data.display())).unwrap();
+        };
+        let ways: [&dyn Fn(&Path); 4] = [&gone, &own, &elsewhere, &the_persons];
         for (number, change) in ways.into_iter().enumerate() {
             // The run's folder is itself inside a repository, such as a home folder kept in git.
             let temp = tempfile::tempdir().unwrap();
@@ -761,7 +765,7 @@ mod tests {
             assert_eq!((refs(temp.path()), refs(&repo)), before, "case {number}");
             assert_eq!(problems.len(), 1, "case {number}: {problems:?}");
             let place = tree.to_string_lossy();
-            for part in ["agent builder", &*place, "not a git worktree of the source"] {
+            for part in ["agent builder", &*place, "nothing was saved"] {
                 assert!(problems[0].contains(part), "case {number}: {problems:?}");
             }
             assert_eq!(found.len(), 1, "case {number}");

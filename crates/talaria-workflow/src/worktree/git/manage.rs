@@ -1055,7 +1055,27 @@ impl GitWorktrees {
                     .into(),
             );
         }
+        if !Self::has_own_data(&real) {
+            return Err(
+                "the folder's .git leads to the index of another folder; nothing was saved".into(),
+            );
+        }
         Ok(real)
+    }
+
+    /// Whether the data git keeps for `folder`, its index and `HEAD`, was made for this folder: the
+    /// data of a linked worktree names its folder.
+    fn has_own_data(folder: &Path) -> bool {
+        let args = ["rev-parse", "--absolute-git-dir"].map(OsStr::new);
+        let Ok(data) = checked(folder, &args).and_then(|data| path_output(&data)) else {
+            return false;
+        };
+        fs::read(data.join("gitdir")).is_ok_and(|named| {
+            let named = data.join(os_path(named.strip_suffix(b"\n").unwrap_or(&named)));
+            named
+                .parent()
+                .is_some_and(|named| canonical(named).as_deref() == Ok(folder))
+        })
     }
 
     /// Look at one worktree. The second value is false when its path leaves this run's

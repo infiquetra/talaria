@@ -6,7 +6,7 @@ mod report;
 
 pub(crate) use git::safe_command as safe_git_command;
 pub(crate) use git::{ALL_REFS, AgentTree, Step, Survey, holder, rev_list};
-pub(crate) use git::{STATUS, submodules_hold_more};
+pub(crate) use git::{POINTS_ELSEWHERE, STATUS, submodules_hold_more};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
 
