@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ shutdown-hang                   │ Pieces  7/10 done                       │ Tokens  892.0k of 2.0M                   │
+│ ◐ Round 8                       │ ━━━━━━━━━━━━━━━━━━━─────────            │ ━━━━━━━━━━━━━━━━──────────────────────   │
+│ Elapsed 55m00s                  │ 1 needs you · 2 working · 1 cut short   │ $0.62 of $5.00 · 7 unpriced              │
+│ Swarm  Map [Team] Board                                                             Round ◂ Start 1 2 3 4 5 6 7 [8] ▸│
+│Coordinator  The fast test holds in 38 of 38 runs, which is enough. Three pieces are still out.                       │
+│┌ Team ──────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││  Member       State        Piece                                    Tokens │ │ @dunlin                             ││
+││  Coordinator  ○ waiting    Waits for results                        138.0k │ │ ● needs you · 1 piece               ││
+││  8 turns · gpt-6-sol on openai-codex · high                          $0.62 │ │                                     ││
+││                                                                            │ │ On        Check the retry timer     ││
+││  @heron       ✓ done       Trace what the queue is waiting for      275.0k │ │ Model     minimax-m3.1-flash        ││
+││  2 pieces, 2 turns · minimax-m3.1-flash on ollama-cloud · medium  no price │ │ Provider  ollama-cloud              ││
+││                                                                            │ │ Effort    medium                    ││
+││  @plover      ◐ working    Force the lost wake-up on purpose        118.0k │ │ Turns     1                         ││
+││  2 pieces, 2 turns · minimax-m3.1-flash on ollama-cloud · medium  no price │ │ Spend     not reported              ││
+││                                                                            │ │                                     ││
+││  @kestrel     ◐ working    Check the log writer                     172.0k │ │ Needs you                           ││
+││  3 pieces, 3 turns · minimax-m3.1-flash on ollama-cloud · medium  no price │ │ Its turn was lost, and the runner   ││
+││                                                                            │ │ cannot tell how it ended.           ││
+││  @curlew      ◒ cut short  Write a test that fails fast             189.0k │ │ The run waits for an answer         ││
+││  2 pieces, 2 turns · minimax-m3.1-flash on ollama-cloud · medium  no price │ │ (talaria workflow resolve).         ││
+││                                                                            │ │                                     ││
+││> @dunlin      ● needs you  Check the retry timer                         – │ │ Its pieces                          ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · medium             │ │ ● Check the retry timer             ││
+││                                                                            │ │                                     ││
+││                                                                            │ │ Got results from @kestrel.          ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│● @dunlin needs you on “Check the retry timer” · o opens its session                                                  │
+│↑↓ Move · Enter Open · [ Back a round · o Session                                                                     │
+│p Pause · X Stop · i Hide inspector · Tab Board · Esc Close                                                           │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

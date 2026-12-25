@@ -179,6 +179,16 @@ is a refusal. Resume keeps the original `launch.json` unchanged; a working-folde
 only to that execution. Staffing drift compares the stored snapshot with the current staffing table
 and prints the upstream before/after descriptions verbatim.
 
+When the agents of an approved Hyper plan are done, the runner [joins their
+work](hyper.md#the-work-at-the-end-on-one-branch) and runs the plan's check on it before it closes
+the run. It takes the check from the approved script, never from the arguments in the manifest. A
+stop request or a signal ends the check with everything it started, and the run ends as aborted.
+`resume` then replays the agents' answers and goes on with the same join: merges that were recorded
+are not made again, a check that was cut short runs again on the same commit, and a check that had
+passed does not. If the runner was killed and its check is still at work, the resumed run waits for
+it first. A check that had failed in the moment before the run was closed runs once more, as the next
+join. A run that is resumed and gets more work also makes a new join with the next number.
+
 An unknown admission parks by default. The notice contains the exact command to answer its
 key, attempt, and episode:
 
@@ -502,7 +512,11 @@ and money spend (`spend.tokens` leaves out cache reads, with `spend.cache_read_t
 journal's finish `summary` with its `refused` and `stopped` counts. A `completed_with_failures` object
 (the script returned, but at least one agent failed) has `reason`, then `failed_agents`, then
 `cut_short_agents` when any, then `result` and `summary`; a plain `completed` object lists
-`cut_short_agents` before `result` when Hermes stopped any agent at its step cap. Foreground
+`cut_short_agents` before `result` when Hermes stopped any agent at its step cap. The object of an
+approved Hyper plan that left work or has a check has `joined_work`: the `assignments` whose work was
+joined, the `branch` and its `commit`, the `check` (`command`, `passed`, `exit`, `log`), `set_aside`
+and `left_out` for work that is not in the branch, `notes` with `incomplete` when more may be missing,
+and `problem` with `join_later` when nothing could be joined. Foreground
 text prints the same lists above the result. Agents the budget
 refused or stopped appear as `agent_finished` lines with state `refused` or `stopped`, and an
 agent stopped at its step cap with state `cut short`. A [swarm](swarms.md) turn whose prompt the gateway never took has
@@ -512,7 +526,8 @@ always write human output to `runner.log`; the parent prints one detached-run ob
 
 Exit codes are 0 completed, 1 failed or unconfirmed, 2 usage or refusal, 3 aborted, 4 budget exhausted (the script
 returned, but the budget refused or stopped at least one agent), and 5 completed with failures (the script returned
-and its result is printed, but at least one agent failed or a swarm got stuck).
+and its result is printed, but at least one agent failed, a swarm got stuck, or the work of a Hyper plan was not
+joined completely or did not pass its check).
 
 ## Lessons
 

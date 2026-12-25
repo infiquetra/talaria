@@ -295,8 +295,7 @@ impl<G: Gateway> Consumer<G> {
         writer
             .append(Record::RunResumed {
                 script_sha256: dir.manifest().workflow.script_sha256.clone(),
-                resume_count,
-            })
+                resume_count, budget_tokens: None })
             .await?;
         let consumer = Self {
             dir,

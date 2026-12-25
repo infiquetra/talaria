@@ -87,7 +87,16 @@ fn the_view_of_a_swarm_follows_its_files() {
     terminal.type_keys("\t");
     shows(&mut terminal, "> Read what");
     terminal.type_keys("\t");
-    shows(&mut terminal, "Tab shows the swarm");
+    shows(&mut terminal, "1 piece, 1 turn · ");
+    shows(&mut terminal, "> @kestrel");
+    // A line that is written appears on the board, and the selected one stays selected.
+    terminal.type_keys("\t");
+    shows(&mut terminal, "f Only this member");
+    assert!(!terminal.screen_text().contains("Round 4 ──"));
+    write(&folder, &told, "coordinator #4");
+    shows(&mut terminal, "Round 4 ──");
+    terminal.type_keys("f");
+    shows(&mut terminal, "only @kestrel");
     terminal.type_keys("\t\t");
     shows(&mut terminal, "> Read what");
     terminal.type_keys("\r");
@@ -100,7 +109,7 @@ fn the_view_of_a_swarm_follows_its_files() {
     terminal.type_keys("\x1b");
     shows(&mut terminal, "Branch map");
     // A run that is over can be replayed too.
-    terminal.type_keys("\t\t");
+    terminal.type_keys("\t\t\t");
     shows(&mut terminal, "✓ answered");
     terminal.type_keys("r");
     shows(&mut terminal, "Round 1 · looking back");

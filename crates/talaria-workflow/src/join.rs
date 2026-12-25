@@ -4,11 +4,11 @@
 
 use crate::{
     runner::{
-        CallEnding, RunStatus,
+        CallEnding, RunStatus, RunSummary,
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
-    worktree::{AgentTree, GitWorktrees, Survey, UNTOUCHED},
+    worktree::{AgentTree, GitWorktrees, Survey, UNTOUCHED, older_than},
 };
 use claims::{Claimant, Claims};
 use serde::Serialize;
@@ -24,13 +24,17 @@ mod pieces;
 mod record;
 mod run;
 mod select;
+mod words;
 
 pub use crate::worktree::{Commit, FolderContents};
+pub(crate) use pieces::busy;
 pub use pieces::{
     CheckResult, Clash, JoinRequest, Joined, NotJoined, Piece, Place, SetAside, join_pieces,
 };
+pub(crate) use run::new_slot;
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
-pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names};
+pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
+pub use words::{check_failed, quoted, saved_note, why_aside};
 
 /// Why there is no plan.
 #[derive(Debug, PartialEq, Eq)]
@@ -155,6 +159,9 @@ pub struct JoinPlan {
     pub agents: Vec<JoinAgent>,
     /// What a reader should know that belongs to no listed agent's commits.
     pub notes: Vec<String>,
+    /// What the notes say of work that is not in this plan and can be the run's own.
+    #[serde(skip)]
+    pub not_in_it: Vec<String>,
     /// False when something could not be read, so that work may be missing here.
     pub complete: bool,
     #[serde(skip)]
@@ -182,15 +189,18 @@ pub fn plan(run_dir: &Path) -> Result<JoinPlan, JoinError> {
 
 /// The plan for a run whose lock is free, or held by the caller.
 fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
-    let unreadable = JoinError::Unreadable;
     let summary = summarize_folder(run_dir);
-    let status = summary.status;
-    match status {
-        RunStatus::Running | RunStatus::Starting => return Err(JoinError::Running),
-        RunStatus::Unreadable => return Err(unreadable(summary.warning.unwrap_or_default())),
-        status if !status.is_finished() => return Err(JoinError::NotFinished(status)),
-        _ => {}
+    match summary.status {
+        RunStatus::Running | RunStatus::Starting => Err(JoinError::Running),
+        RunStatus::Unreadable => Err(JoinError::Unreadable(summary.warning.unwrap_or_default())),
+        status if !status.is_finished() => Err(JoinError::NotFinished(status)),
+        _ => plan_from(run_dir, &summary),
     }
+}
+
+/// The plan for a run whose agents are done. Its own runner asks for it before the run is closed.
+pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan, JoinError> {
+    let unreadable = JoinError::Unreadable;
     let records = crate::runner::control::read_records(run_dir)
         .map_err(|e| unreadable(format!("cannot read the journal: {e}")))?;
     let survey = GitWorktrees::of_run(run_dir)
@@ -218,8 +228,8 @@ fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
     };
     known.retain(|name, _| !untouched(name));
     let forgotten = may_be_forgotten(&survey, summary.started_at_ms);
-    let mut plan = sort(run_id, status, survey, &known);
-    plan.began.at = summary.started_at_ms / 1000;
+    let began = summary.started_at_ms / 1000;
+    let mut plan = sort(run_id, summary.status, survey, &known, began);
     plan.complete &= forgotten.is_none();
     plan.notes.splice(0..0, forgotten);
     plan.notes.extend(untracked_work(&records));
@@ -272,6 +282,7 @@ fn sort(
     run_status: RunStatus,
     survey: Survey,
     known: &BTreeMap<String, Call<'_>>,
+    began_at: i64,
 ) -> JoinPlan {
     let Survey {
         repo,
@@ -279,7 +290,7 @@ fn sort(
         unusable_records,
         unrecorded_folders,
         mut unrecorded_branches,
-        has_stash,
+        stash,
         ..
     } = survey;
     let call_of = |tree: &AgentTree| known.get(&tree.call);
@@ -293,7 +304,7 @@ fn sort(
     let isolated = known.iter().filter(|(_, call)| call.isolated);
     let first = isolated.min_by_key(|(_, call)| call.started);
     let began = Began {
-        at: 0,
+        at: began_at,
         from: trees
             .first()
             .filter(|tree| first.is_some_and(|(name, _)| *name == tree.call))
@@ -392,7 +403,7 @@ fn sort(
 
     let mut agents = Vec::new();
     // What several agents had checked out gets one note.
-    let mut left_out: Vec<(String, Vec<String>, BTreeSet<String>)> = Vec::new();
+    let mut left_out: Vec<(String, Vec<String>, BTreeSet<String>, bool)> = Vec::new();
     for (tree, share) in trees.iter().zip(shares) {
         let call = call_of(tree);
         let agent = call
@@ -417,19 +428,20 @@ fn sort(
         }
         let mut problems = tree.problems.clone();
         problems.extend(share.problems);
-        match claims.looked_at(tree) {
+        match claims.looked_at(tree, began_at) {
             Ok(looked) => {
-                for (which, commits) in looked {
+                for (which, commits, new) in looked {
                     let same = left_out.iter_mut().find(|(there, ..)| *there == which);
-                    if let Some((_, who_looked, all)) = same {
+                    if let Some((_, who_looked, all, any_new)) = same {
                         // One agent can have had two sides of a branch.
                         if !who_looked.iter().any(|agent| agent == who) {
                             who_looked.push(who.to_owned());
                         }
                         all.extend(commits);
+                        *any_new |= new;
                     } else {
                         let all = BTreeSet::from_iter(commits);
-                        left_out.push((which, vec![who.to_owned()], all));
+                        left_out.push((which, vec![who.to_owned()], all, new));
                     }
                 }
             }
@@ -451,7 +463,8 @@ fn sort(
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
         });
     }
-    notes.extend(left_out.iter().map(|(which, who, commits)| {
+    let mut not_in_it = Vec::new();
+    for (which, who, commits, new) in &left_out {
         let agents = match who.as_slice() {
             [first @ .., last] if !first.is_empty() => {
                 format!("agents {} and {last}", first.join(", "))
@@ -462,9 +475,21 @@ fn sort(
             1 => ("1 commit".to_owned(), "it"),
             many => (format!("{many} commits"), "them"),
         };
-        format!("{agents} had {which} checked out; no agent's log shows who made {count} there, so this plan leaves {them} out")
-    }));
-    if has_stash {
+        if *new {
+            not_in_it.push(format!(
+                "{count} under {which}, which {agents} had checked out. No agent's log shows who made {them}."
+            ));
+        }
+        notes.push(format!("{agents} had {which} checked out; no agent's log shows who made {count} there, so this plan leaves {them} out"));
+    }
+    if let Some(entry) = stash {
+        let before = format!("{entry}^@");
+        let old = older_than(&repo, began_at, &[&entry], &[&before]);
+        if old.map_or(true, |old| old.is_empty()) {
+            not_in_it.push(
+                "stash entries that came while the run went on. To see them: git stash list".into(),
+            );
+        }
         notes.push(
             "the repository has stash entries; this plan did not look at them, so check `git stash list` for work of this run"
                 .into(),
@@ -479,6 +504,7 @@ fn sort(
         commits,
         agents,
         notes,
+        not_in_it,
         complete,
         began,
     }

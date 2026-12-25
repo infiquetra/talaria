@@ -26575,6 +26575,7 @@ mod workflow_results_review_tests {
                     PathBuf::from("/operator/repo"),
                     vec![run_row(&format!("{run}/worktrees/aaaa-0"))],
                 )),
+                joined: Vec::new(),
             }),
         );
     }
@@ -29183,6 +29184,8 @@ pub enum ResultsOutcome {
         run_dir: PathBuf,
         /// The checkout the run was started from, and the rows.
         result: Result<(PathBuf, Vec<ResultsRow>), String>,
+        /// What became of the work of a Hyper run's assignments.
+        joined: Vec<String>,
     },
     Compared {
         run_dir: PathBuf,
@@ -29255,14 +29258,22 @@ impl ResultsJob {
         let outcome = match self {
             Self::Load { run_dir } => {
                 let dir = run_dir.clone();
-                let result = results_blocking(move || {
-                    let source = GitWorktrees::of_run(&dir)?.source_root()?;
-                    let reports = talaria_workflow::runner::worktrees::list(&dir)?;
+                let rows = |dir: &Path| {
+                    let source = GitWorktrees::of_run(dir)?.source_root()?;
+                    let reports = talaria_workflow::runner::worktrees::list(dir)?;
                     Ok((source, results_rows(&reports)))
+                };
+                let (result, joined) = results_blocking(move || {
+                    let joined = talaria_workflow::runner::JoinedWork::of_run(&dir);
+                    (rows(&dir), joined.map(|work| work.lines()))
                 })
                 .await
-                .unwrap_or_else(|| Err(RESULTS_TASK_FAILED.to_owned()));
-                ResultsOutcome::Loaded { run_dir, result }
+                .unwrap_or_else(|| (Err(RESULTS_TASK_FAILED.to_owned()), None));
+                ResultsOutcome::Loaded {
+                    run_dir,
+                    result,
+                    joined: joined.unwrap_or_default(),
+                }
             }
             Self::Compare { run_dir, from, to } => {
                 let (dir, a, b) = (run_dir.clone(), from.tip.clone(), to.tip.clone());
@@ -29351,6 +29362,8 @@ pub struct WorkflowResults {
     /// The checkout the run was started from, where an apply puts work. `None` until read.
     pub source: Option<PathBuf>,
     pub rows: Vec<ResultsRow>,
+    /// What became of the work of a Hyper run's assignments, in lines.
+    pub joined: Vec<String>,
     /// Whether the rows have been read at least once.
     pub loaded: bool,
     pub selected: usize,
@@ -29380,6 +29393,7 @@ impl WorkflowResults {
             run_id,
             source: None,
             rows: Vec::new(),
+            joined: Vec::new(),
             loaded: false,
             selected: 0,
             marked: Vec::new(),
@@ -29602,8 +29616,13 @@ impl WorkflowResults {
     /// being asked, changes nothing.
     pub fn settle(&mut self, outcome: ResultsOutcome) -> Vec<ResultsRequest> {
         match outcome {
-            ResultsOutcome::Loaded { run_dir, result } if run_dir == self.run_dir => {
+            ResultsOutcome::Loaded {
+                run_dir,
+                result,
+                joined,
+            } if run_dir == self.run_dir => {
                 self.loaded = true;
+                self.joined = joined;
                 match result {
                     Ok((source, rows)) => self.take_rows(source, rows),
                     Err(error) => self.notice = Some(error),
@@ -31432,6 +31451,7 @@ mod hivecode_visibility_tests {
             money_spent_usd: None,
             run_dir: "fixture-runs/run-0001".into(),
             warning: None,
+            work_join: None,
             attention: Default::default(),
         }
     }

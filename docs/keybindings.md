@@ -56,17 +56,19 @@ PageDown, opens the sheet and leaves closing it to Esc.
 
 ## Workflow swarm
 
-A run with a [swarm](workflows/swarms.md#watch-it) opens on a honeycomb of its members, with a map of its pieces behind
-it. The keys above work there too, except that steer, stop agent, restart and filter belong to the list of agents. The
-keys below are fixed. A key that you bind to a workflow action above keeps that meaning.
+A run with a [swarm](workflows/swarms.md#watch-it) opens on a honeycomb of its members, with a map of its pieces, its
+team and its board behind it. The keys above work there too. Steer and stop agent mean the agent of what is selected.
+Filter works on the board, and shows only the lines about the same member, then the same piece, then of the same kind,
+then all. A turn of a swarm cannot be restarted. The keys below are fixed. A key that you bind to a workflow action
+above keeps that meaning.
 
 | Key | What it does |
 |---|---|
-| Tab | Go to the next of Swarm, Map and Agents. |
+| Tab | Go to the next of Swarm, Map, Team and Board. Agents follows when the run has agents outside the swarm or with subagents, or when the board cannot be read. |
 | [, ] | Look at the round before, or the one after. |
-| Home, End | Go to the start, or to the newest pieces. On a page: to its top or its end. |
-| Page Up, Page Down | Scroll a page ten rows. |
-| Space | On the honeycomb: go to the next piece of the selected member. On the map: fold or unfold what came from the selected card. |
+| Home, End | Go to the start, or to the newest pieces. On the board: to the first line, or to the newest. On a page: to its top or its end. |
+| Page Up, Page Down | Scroll a page ten rows, or move ten rows on the team and the board. |
+| Space | On the honeycomb: go to the next piece of the selected member. On the map: fold or unfold what came from the selected card. On the team: show or hide the pieces of the selected member. |
 | R | On the honeycomb: replay the rounds from the start. Any key stops it. Not when you have bound R to something else than restart. |
 | O | Open the session of the selected agent. |
 | I | Hide or show the inspector. |

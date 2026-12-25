@@ -1,9 +1,15 @@
 //! What is fixed before a swarm starts: the goal, what done means, the roles and the limits.
+//! [`file`] reads the same from a `.charter.json`, which a person approves by its hash.
+
+pub mod file;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::engine::{AgentRequest, CallId};
+use crate::{
+    engine::{AgentRequest, CallId, Effort},
+    staffing::{StaffingTable, TierSpec},
+};
 
 const AT_ONCE: u32 = 4;
 const MOST_AT_ONCE: u64 = 16;
@@ -29,17 +35,40 @@ pub struct Roles {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Role {
     pub tools: Vec<String>,
-    /// Steps, weakest first. Each is a list of equally strong tiers. For now one step, one tier.
-    pub ladder: Vec<Vec<String>>,
+    /// Steps, weakest first. Each is a list of equally strong routes. For now one step, one route.
+    pub ladder: Vec<Vec<Route>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Route {
+    /// A tier of `staffing.toml`, read when a turn starts.
+    Tier(String),
+    /// Written out, so that no file can change it.
+    Full {
+        model: String,
+        provider: String,
+        effort: Effort,
+    },
 }
 
 impl Role {
-    fn tier(&self) -> Option<String> {
-        self.ladder.first()?.first().cloned()
-    }
-
     /// An agent call on this role's route. The caller fills in who asks what.
     pub(crate) fn request(&self, label: String, prompt: String) -> AgentRequest {
+        let (tier, model, provider, effort) = match self.ladder.first().and_then(|s| s.first()) {
+            None => (None, None, None, None),
+            Some(Route::Tier(tier)) => (Some(tier.clone()), None, None, None),
+            Some(Route::Full {
+                model,
+                provider,
+                effort,
+            }) => (
+                None,
+                Some(model.clone()),
+                Some(provider.clone()),
+                Some(*effort),
+            ),
+        };
         AgentRequest {
             call_id: CallId {
                 digest: String::new(),
@@ -51,10 +80,10 @@ impl Role {
             schema: None,
             report_file: None,
             swarm: None,
-            tier: self.tier(),
-            model: None,
-            provider: None,
-            effort: None,
+            tier,
+            model,
+            provider,
+            effort,
             profile: None,
             toolsets: Some(self.tools.clone()),
             skills: None,
@@ -68,50 +97,20 @@ impl Role {
 impl Charter {
     /// Read the options of `swarm()`. A setting this version does not have is refused by name.
     pub fn parse(options: &Value) -> Result<Self, String> {
-        let top = object(Some(options), "")?;
-        known(top, "", &["charter", "roles", "budget"], &["verifier"])?;
-        let charter = object(top.get("charter"), "charter")?;
-        known(charter, "charter", &["goal", "criteria"], &["files"])?;
-        let goal = charter
-            .get("goal")
-            .and_then(Value::as_str)
-            .filter(|goal| !goal.trim().is_empty())
-            .ok_or("swarm(): `charter.goal` must be a non-blank string")?;
-        if goal.chars().count() > GOAL_LIMIT {
-            return Err(format!(
-                "swarm(): `charter.goal` is longer than {GOAL_LIMIT} characters"
-            ));
+        let mut reader = Reader::default();
+        let charter = reader.charter(options);
+        match (charter, reader.problems.into_iter().next()) {
+            (Some(charter), None) => Ok(charter),
+            (_, problem) => Err(format!("swarm(): {}", problem.unwrap_or_default())),
         }
-        let criteria = strings(charter.get("criteria"))
-            .filter(|criteria| criteria.len() <= CRITERIA)
-            .ok_or_else(|| {
-                format!(
-                    "swarm(): `charter.criteria` must be a non-empty array of at most {CRITERIA} distinct non-blank strings"
-                )
-            })?;
-        if let Some(at) = criteria
-            .iter()
-            .position(|text| text.chars().count() > CRITERION_LIMIT)
-        {
-            return Err(format!(
-                "swarm(): entry {} of `charter.criteria` is longer than {CRITERION_LIMIT} characters",
-                at + 1
-            ));
-        }
-        let roles = object(top.get("roles"), "roles")?;
-        known(roles, "roles", &["coordinator", "worker"], &["verifier"])?;
-        let at_once = match top.get("budget") {
-            None => AT_ONCE,
-            Some(budget) => at_once(object(Some(budget), "budget")?)?,
-        };
-        Ok(Self {
-            goal: goal.into(),
-            criteria,
-            roles: Roles {
-                coordinator: role(roles, "coordinator")?,
-                worker: role(roles, "worker")?,
-            },
-            at_once,
+    }
+
+    /// The options of `swarm()` that [`Charter::parse`] reads as this charter.
+    fn options(&self) -> Value {
+        json!({
+            "charter": {"goal": self.goal, "criteria": self.criteria},
+            "roles": self.roles,
+            "budget": {"at_once": self.at_once},
         })
     }
 
@@ -126,95 +125,317 @@ impl Charter {
     }
 }
 
-fn at_once(budget: &Map<String, Value>) -> Result<u32, String> {
-    known(
-        budget,
-        "budget",
-        &["at_once"],
-        &[
-            "tokens",
-            "usd",
-            "held_back",
-            "agents",
-            "stall",
-            "wait_minutes",
-        ],
-    )?;
-    let Some(value) = budget.get("at_once") else {
-        return Ok(AT_ONCE);
-    };
-    value
-        .as_u64()
-        .filter(|n| (1..=MOST_AT_ONCE).contains(n))
-        .map(|n| n as u32)
-        .ok_or_else(|| {
-            format!("swarm(): `budget.at_once` must be a whole number from 1 to {MOST_AT_ONCE}")
+/// `table` with the written-out routes of these roles as its tiers, to say what they cost.
+pub(crate) fn priced(roles: &[AgentRequest], table: &StaffingTable) -> StaffingTable {
+    let tiers = roles.iter().filter_map(|role| {
+        let spec = TierSpec {
+            model: role.model.clone()?,
+            provider: role.provider.clone()?,
+            effort: role.effort,
+            note: None,
+        };
+        Some((role.label.clone(), spec))
+    });
+    StaffingTable {
+        tiers: tiers.collect(),
+        ..table.clone()
+    }
+}
+
+/// Reads settings and keeps every problem it finds, in the order of the settings.
+#[derive(Default)]
+struct Reader<'a> {
+    /// The settings come from a charter file, which has rules of its own.
+    file: Option<FileRules<'a>>,
+    problems: Vec<String>,
+}
+
+/// A charter file takes no tier, because `staffing.toml` can change after the approval. The table
+/// only helps to say what to write instead.
+struct FileRules<'a> {
+    staffing: Option<&'a StaffingTable>,
+}
+
+impl Reader<'_> {
+    fn say<T>(&mut self, problem: impl Into<String>) -> Option<T> {
+        self.problems.push(problem.into());
+        None
+    }
+
+    fn charter(&mut self, options: &Value) -> Option<Charter> {
+        let top = self.object(Some(options), "")?;
+        self.known(top, "", &["charter", "roles", "budget"], &["verifier"]);
+        let charter = self.object(top.get("charter"), "charter");
+        let goal = charter.and_then(|charter| {
+            self.known(charter, "charter", &["goal", "criteria"], &["files"]);
+            self.goal(charter)
+        });
+        let criteria = charter.and_then(|charter| self.criteria(charter));
+        let roles = self.object(top.get("roles"), "roles");
+        if let Some(roles) = roles {
+            self.known(roles, "roles", &["coordinator", "worker"], &["verifier"]);
+        }
+        let at_once = match top.get("budget") {
+            None => Some(AT_ONCE),
+            Some(budget) => match self.object(Some(budget), "budget") {
+                Some(budget) => self.at_once(budget),
+                None => None,
+            },
+        };
+        let coordinator = roles.and_then(|roles| self.role(roles, "coordinator"));
+        let worker = roles.and_then(|roles| self.role(roles, "worker"));
+        Some(Charter {
+            goal: goal?,
+            criteria: criteria?,
+            roles: Roles {
+                coordinator: coordinator?,
+                worker: worker?,
+            },
+            at_once: at_once?,
         })
+    }
+
+    fn goal(&mut self, charter: &Map<String, Value>) -> Option<String> {
+        let name = self.name("charter.goal");
+        match charter.get("goal").and_then(Value::as_str) {
+            Some(goal) if goal.chars().count() > GOAL_LIMIT => {
+                self.say(format!("`{name}` is longer than {GOAL_LIMIT} characters"))
+            }
+            Some(goal) if !goal.trim().is_empty() => Some(goal.into()),
+            _ => self.say(format!("`{name}` must be a non-blank string")),
+        }
+    }
+
+    fn criteria(&mut self, charter: &Map<String, Value>) -> Option<Vec<String>> {
+        let name = self.name("charter.criteria");
+        let Some(criteria) =
+            strings(charter.get("criteria")).filter(|criteria| criteria.len() <= CRITERIA)
+        else {
+            return self.say(format!(
+                "`{name}` must be a non-empty array of at most {CRITERIA} distinct non-blank strings"
+            ));
+        };
+        let long = |text: &String| text.chars().count() > CRITERION_LIMIT;
+        if let Some(at) = criteria.iter().position(long) {
+            return self.say(format!(
+                "entry {} of `{name}` is longer than {CRITERION_LIMIT} characters",
+                at + 1
+            ));
+        }
+        Some(criteria)
+    }
+
+    fn at_once(&mut self, budget: &Map<String, Value>) -> Option<u32> {
+        // A run's token budget comes from the command line, except in a charter file.
+        let now: &[&str] = match self.file {
+            Some(_) => &["tokens", "at_once"],
+            None => &["at_once"],
+        };
+        self.known(
+            budget,
+            "budget",
+            now,
+            &[
+                "tokens",
+                "usd",
+                "held_back",
+                "agents",
+                "stall",
+                "wait_minutes",
+            ],
+        );
+        let Some(value) = budget.get("at_once") else {
+            return Some(AT_ONCE);
+        };
+        match value.as_u64().filter(|n| (1..=MOST_AT_ONCE).contains(n)) {
+            Some(n) => Some(n as u32),
+            None => self.say(format!(
+                "`budget.at_once` must be a whole number from 1 to {MOST_AT_ONCE}"
+            )),
+        }
+    }
+
+    fn role(&mut self, roles: &Map<String, Value>, name: &str) -> Option<Role> {
+        let path = format!("roles.{name}");
+        let role = self.object(roles.get(name), &path)?;
+        self.known(role, &path, &["tools", "ladder"], &[]);
+        let tools = strings(role.get("tools"));
+        if tools.is_none() {
+            self.say::<()>(format!(
+                "`{path}.tools` must be a non-empty array of distinct non-blank strings"
+            ));
+        }
+        // The approval lists the names with commas, so none may look like two.
+        let odd = |tool: &&String| {
+            tool.contains(|c: char| c == ',' || c.is_whitespace() || c.is_control())
+        };
+        if self.file.is_some()
+            && let Some(tool) = tools.iter().flatten().find(odd)
+        {
+            self.say::<()>(format!(
+                "`{path}.tools` has {}, which is no toolset",
+                json!(tool)
+            ));
+        }
+        let route = self.ladder(role.get("ladder"), &format!("{path}.ladder"));
+        Some(Role {
+            tools: tools?,
+            ladder: vec![vec![route?]],
+        })
+    }
+
+    /// The one route of the one step that a ladder can have for now.
+    fn ladder(&mut self, ladder: Option<&Value>, path: &str) -> Option<Route> {
+        let steps: Option<Vec<&Vec<Value>>> = ladder
+            .and_then(Value::as_array)
+            .and_then(|steps| steps.iter().map(Value::as_array).collect());
+        let blank = |route: &Value| match route {
+            Value::String(tier) => tier.trim().is_empty(),
+            route => !route.is_object(),
+        };
+        let steps = steps.filter(|steps| {
+            !steps.is_empty()
+                && steps
+                    .iter()
+                    .all(|step| !step.is_empty() && !step.iter().any(blank))
+        });
+        let Some(steps) = steps else {
+            return self.say(match self.file {
+                Some(_) => format!(
+                    "`{path}` must be an array of steps, each an array of routes, such as {EXAMPLE}"
+                ),
+                None => format!(
+                    "`{path}` must be an array of steps, each an array of tiers, such as [['strong']], or of routes, such as [[{{model, provider, effort}}]]"
+                ),
+            });
+        };
+        let [step] = steps.as_slice() else {
+            return self.say(format!(
+                "more than one step in `{path}` is not supported yet"
+            ));
+        };
+        let [route] = step.as_slice() else {
+            return self.say(format!(
+                "a fallback in `{path}` is not supported yet; name one route"
+            ));
+        };
+        match route {
+            Value::Object(route) => self.route(route, path),
+            tier => {
+                let tier = tier.as_str().unwrap_or_default();
+                match &self.file {
+                    None => Some(Route::Tier(tier.into())),
+                    Some(rules) => {
+                        let problem = rules.write_out(tier, path);
+                        self.say(problem)
+                    }
+                }
+            }
+        }
+    }
+
+    fn route(&mut self, route: &Map<String, Value>, path: &str) -> Option<Route> {
+        // A label for the reader. It is never looked up.
+        let label: &[&str] = match self.file {
+            Some(_) => &["model", "provider", "effort", "tier"],
+            None => &["model", "provider", "effort"],
+        };
+        self.known(route, path, label, &[]);
+        let mut text = |key: &str| {
+            let text = route.get(key).and_then(Value::as_str);
+            let plain = |text: &&str| {
+                !text.is_empty() && text.trim() == *text && !text.chars().any(char::is_control)
+            };
+            match text.filter(plain) {
+                Some(text) => Some(text.to_owned()),
+                None => self.say(format!("`{path}.{key}` must be a name")),
+            }
+        };
+        let (model, provider) = (text("model"), text("provider"));
+        if route.contains_key("tier") {
+            text("tier");
+        }
+        let effort = route
+            .get("effort")
+            .and_then(|effort| serde_json::from_value(effort.clone()).ok());
+        if effort.is_none() {
+            self.say::<()>(format!("`{path}.effort` must be one of {EFFORTS}"));
+        }
+        Some(Route::Full {
+            model: model?,
+            provider: provider?,
+            effort: effort?,
+        })
+    }
+
+    fn object<'v>(
+        &mut self,
+        value: Option<&'v Value>,
+        path: &str,
+    ) -> Option<&'v Map<String, Value>> {
+        match value {
+            Some(Value::Object(object)) => Some(object),
+            _ if path.is_empty() => self.say("expected an options object"),
+            None => self.say(format!("`{path}` is missing")),
+            Some(_) => self.say(format!("`{path}` must be an object")),
+        }
+    }
+
+    /// Refuse every key that is not one of `now`, and say when it is only `later` that it works.
+    fn known(&mut self, object: &Map<String, Value>, path: &str, now: &[&str], later: &[&str]) {
+        for key in object.keys().filter(|key| !now.contains(&key.as_str())) {
+            let name = if path.is_empty() {
+                key.clone()
+            } else {
+                self.name(&format!("{path}.{key}"))
+            };
+            self.problems.push(if !later.contains(&key.as_str()) {
+                format!("unknown option `{name}`; allowed: {}", now.join(", "))
+            } else if self.file.is_some() {
+                format!("`{name}` is not supported yet; this Talaria could not keep to it")
+            } else {
+                format!("`{name}` is not supported yet")
+            });
+        }
+    }
+
+    /// A charter file has the goal and the criteria at the top.
+    fn name(&self, path: &str) -> String {
+        match (&self.file, path.strip_prefix("charter.")) {
+            (Some(_), Some(short)) => short.into(),
+            _ => path.into(),
+        }
+    }
 }
 
-fn role(roles: &Map<String, Value>, name: &str) -> Result<Role, String> {
-    let path = format!("roles.{name}");
-    let role = object(roles.get(name), &path)?;
-    known(role, &path, &["tools", "ladder"], &[])?;
-    let tools = strings(role.get("tools")).ok_or_else(|| {
-        format!("swarm(): `{path}.tools` must be a non-empty array of distinct non-blank strings")
-    })?;
-    let steps = role
-        .get("ladder")
-        .and_then(Value::as_array)
-        .and_then(|steps| steps.iter().map(|s| strings(Some(s))).collect::<Option<Vec<_>>>())
-        .filter(|steps| !steps.is_empty())
-        .ok_or_else(|| {
-            format!("swarm(): `{path}.ladder` must be an array of steps, each an array of tiers, such as [['strong']]")
-        })?;
-    if steps.len() > 1 {
-        return Err(format!(
-            "swarm(): more than one step in `{path}.ladder` is not supported yet"
-        ));
-    }
-    if steps[0].len() > 1 {
-        return Err(format!(
-            "swarm(): a fallback in `{path}.ladder` is not supported yet; name one tier"
-        ));
-    }
-    Ok(Role {
-        tools,
-        ladder: steps,
-    })
-}
+const EFFORTS: &str = "none, minimal, low, medium, high, xhigh, max or ultra";
+const EXAMPLE: &str = r#"[[{"model": "…", "provider": "…", "effort": "high"}]]"#;
 
-fn object<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a Map<String, Value>, String> {
-    match value {
-        Some(Value::Object(object)) => Ok(object),
-        _ if path.is_empty() => Err("swarm(): expected an options object".into()),
-        None => Err(format!("swarm(): `{path}` is missing")),
-        Some(_) => Err(format!("swarm(): `{path}` must be an object")),
-    }
-}
-
-/// Refuse every key that is not one of `now`, and say when it is only `later` that it works.
-fn known(
-    object: &Map<String, Value>,
-    path: &str,
-    now: &[&str],
-    later: &[&str],
-) -> Result<(), String> {
-    let Some(key) = object.keys().find(|key| !now.contains(&key.as_str())) else {
-        return Ok(());
-    };
-    let name = if path.is_empty() {
-        key.clone()
-    } else {
-        format!("{path}.{key}")
-    };
-    Err(if later.contains(&key.as_str()) {
-        format!("swarm(): `{name}` is not supported yet")
-    } else {
+impl FileRules<'_> {
+    /// Say what to write in place of a tier.
+    fn write_out(&self, tier: &str, path: &str) -> String {
+        let known = self.staffing.and_then(|table| table.tiers.get(tier));
+        let advice = match known {
+            None => format!("Write the route, such as {EXAMPLE}"),
+            Some(spec) => {
+                let (effort, note) = match spec.effort {
+                    Some(effort) => (json!(effort), String::new()),
+                    None => (
+                        json!("…"),
+                        format!(". The tier has no effort; choose {EFFORTS}"),
+                    ),
+                };
+                format!(
+                    "Write {{\"model\": {}, \"provider\": {}, \"effort\": {effort}}}{note}",
+                    json!(spec.model),
+                    json!(spec.provider)
+                )
+            }
+        };
         format!(
-            "swarm(): unknown option `{name}`; allowed: {}",
-            now.join(", ")
+            "`{path}` names the tier '{tier}'. A charter needs the route itself, because staffing.toml can change after the approval. {advice}"
         )
-    })
+    }
 }
 
 /// A non-empty array of distinct strings that are not blank.

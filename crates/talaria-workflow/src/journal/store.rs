@@ -35,6 +35,15 @@ impl RunJournal {
         dir: RunDir,
         source: &str,
     ) -> Result<(Self, ReplaySummary, Vec<JournalWarning>), JournalError> {
+        Self::open_with_budget(dir, source, None).await
+    }
+    /// [`RunJournal::open`], recording that this resume has another token budget than the run's
+    /// charter.
+    pub(crate) async fn open_with_budget(
+        dir: RunDir,
+        source: &str,
+        budget_tokens: Option<u64>,
+    ) -> Result<(Self, ReplaySummary, Vec<JournalWarning>), JournalError> {
         let source = source.to_owned();
         let input = dir.clone();
         let opened = tokio::task::spawn_blocking(move || {
@@ -164,6 +173,7 @@ impl RunJournal {
             Record::RunResumed {
                 script_sha256: hash,
                 resume_count,
+                budget_tokens,
             }
         } else {
             Record::RunStarted {

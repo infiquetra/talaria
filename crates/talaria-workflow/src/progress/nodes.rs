@@ -107,6 +107,9 @@ pub struct RunNode {
     pub script_status: Option<String>,
     pub run_id: String,
     pub state: RunState,
+    /// What the run does with the work of its agents after the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_join: Option<crate::engine::WorkJoin>,
     pub previous_execution: Option<RunState>,
     pub started_at_ms: Option<i64>,
     pub finished_at_ms: Option<i64>,
@@ -134,6 +137,15 @@ pub struct RunNode {
     pub token_budget: Option<u64>,
     #[serde(skip)]
     pub money_budget: Option<f64>,
+}
+impl RunNode {
+    /// What the run is at, in the words of a view.
+    pub fn at(&self) -> String {
+        match &self.work_join {
+            Some(step) => step.describe(),
+            None => self.state.as_str().into(),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhaseNode {

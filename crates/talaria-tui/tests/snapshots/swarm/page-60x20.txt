@@ -1,6 +1,6 @@
 ┌ Swarm run · shutdown-hang ───────────────────────────────┐
 │✓ Finished · 1h 12m  11/11 done · 1 cut short    1.3M/2.0M│
-│ Swarm [Map] Agents  Round ◂ … 3 4 5 6 7 8 9 10 11 [End] ▸│
+│ Swarm [Map] Team  Board   Round ◂ … 6 7 8 9 10 11 [End] ▸│
 │Done. The cause is named, and it can be forced in all thr…│
 │┌─ Goal ─────────────────────────────────────────────────┐│
 ││ ✓ answered                                             ││
@@ -16,5 +16,5 @@
 │└───────────────────────────────────────────── 1–9 of 26 ┘│
 │                                                          │
 │↑↓ Scroll · ←→ Piece · [ Back a round                     │
-│v Result · Tab Agents · Esc Back                          │
+│v Result · Tab Team · Esc Back                            │
 └──────────────────────────────────────────────────────────┘

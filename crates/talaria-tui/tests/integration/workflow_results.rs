@@ -92,6 +92,7 @@ fn screen(rows: Vec<ResultsRow>) -> WorkflowResults {
     let asked = screen.settle(ResultsOutcome::Loaded {
         run_dir: run_dir(),
         result: Ok((PathBuf::from(SOURCE), rows)),
+        joined: Vec::new(),
     });
     assert!(asked.is_empty());
     screen
@@ -1033,6 +1034,7 @@ fn an_empty_run_and_a_failed_read_say_so_and_a_tiny_window_does_not_panic() {
     failed.settle(ResultsOutcome::Loaded {
         run_dir: run_dir(),
         result: Err("cannot read launch.json: No such file or directory".to_owned()),
+        joined: Vec::new(),
     });
     assert!(squeezed(&paint(&failed, 60, 24)).contains(&squeeze("cannot read launch.json")));
 
@@ -1098,4 +1100,42 @@ fn the_bound_key_opens_the_results_except_where_the_run_view_takes_text() {
     assert!(notices.is_empty(), "{notices:?}");
     assert!(!opens_results(&map, l, None));
     assert!(opens_results(&map, key(KeyCode::F(9)), None));
+}
+
+#[test]
+fn what_became_of_a_hyper_runs_work_stands_above_its_branches() {
+    let joined = [
+        "Joined the work of 1 of 2 assignments. The check passed: cargo test --workspace",
+        "Branch talaria/joined/run-1-1 is at e9c6daf9f544. Not pushed, not merged. To take it: git merge talaria/joined/run-1-1",
+        "Not in it: fixer: conflicts in README.md (also changed by reviewer), on branch talaria/wf/run-1/aa-1",
+    ];
+    let mut screen = screen(rows());
+    let without = paint(&screen, 80, 24);
+    screen.settle(ResultsOutcome::Loaded {
+        run_dir: run_dir(),
+        result: Ok((PathBuf::from(SOURCE), rows())),
+        joined: joined.map(str::to_owned).to_vec(),
+    });
+    let shown = paint(&screen, 80, 24);
+    let place = |lines: &[String]| {
+        lines
+            .iter()
+            .position(|line| line.contains("reviewer \u{b7}"))
+    };
+    assert_eq!(place(&shown).unwrap(), place(&without).unwrap() + 6);
+    for line in joined {
+        assert!(
+            squeezed(&shown).contains(&squeeze(line)),
+            "{}",
+            shown.join("\n")
+        );
+    }
+    // In a small window the list keeps its half, and nothing is left out without a word.
+    let small = paint(&screen, 32, 12);
+    assert!(place(&small).is_some(), "{}", small.join("\n"));
+    assert!(
+        small.concat().contains("more rows;"),
+        "{}",
+        small.join("\n")
+    );
 }

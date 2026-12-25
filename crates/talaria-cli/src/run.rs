@@ -4379,22 +4379,31 @@ impl<W: io::Write> TuiScreen<W> {
         }
         if self.plan_takes_keys(view) && !matches!(event, Event::Resize(..)) {
             use talaria_app::hivecode_plan::Input;
-            let fits = talaria_tui::hivecode_plan::fits(self.terminal.screen_area());
+            let area = self.terminal.screen_area();
+            let fits = talaria_tui::hivecode_plan::fits(area);
+            let plan = view.hivecode_plan.as_ref();
             let input = match event {
+                // Nobody approves a command that is not on the screen.
+                Event::Key(raw)
+                    if raw.code == crossterm::event::KeyCode::Enter
+                        && plan.is_some_and(|plan| {
+                            talaria_tui::hivecode_plan::check_is_cut(plan, area)
+                        }) =>
+                {
+                    None
+                }
                 Event::Key(raw) if fits || raw.code == crossterm::event::KeyCode::Esc => {
                     input_key(&raw).map(Input::Key)
                 }
                 Event::Paste(text) if fits => Some(Input::Paste(text)),
                 Event::Mouse(mouse) if fits && view.layout.mouse => {
                     use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
-                    view.hivecode_plan
-                        .as_ref()
-                        .filter(|plan| plan.shows_graph())
+                    plan.filter(|plan| plan.shows_graph())
                         .and_then(|plan| match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
                                 talaria_tui::hivecode_plan::graph_hit(
                                     plan,
-                                    self.terminal.screen_area(),
+                                    area,
                                     (mouse.column, mouse.row).into(),
                                 )
                                 .map(Input::SelectGraphRow)
@@ -7948,10 +7957,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 self.theme.motion,
             )
         });
+        let workflow_at = view.workflow_run.map(|run| run.at()).unwrap_or_default();
         let workflow = view.workflow_run.map(|run| {
             talaria_tui::workflow_view::WorkflowDock::new(
                 &run.name,
-                run.status.as_str(),
+                &workflow_at,
                 run.agents_finished,
                 run.agents_total_known,
                 workflow_hint.as_deref(),
@@ -13626,6 +13636,7 @@ mod tests {
         let _ = results.settle(ResultsOutcome::Loaded {
             run_dir: run.clone(),
             result: Ok((std::path::PathBuf::from("/repo"), vec![row('a'), row('b')])),
+            joined: Vec::new(),
         });
         for key in [
             ResultsKey::Mark,
@@ -17586,6 +17597,44 @@ mod tests {
             ),
             "Esc in the planner still leaves the planner"
         );
+    }
+
+    #[test]
+    fn enter_approves_a_plan_only_while_the_whole_command_of_its_check_is_on_the_screen() {
+        use talaria_app::{
+            app::{InputCode, InputKey, Screen},
+            hivecode_plan::{Confirmation, Input},
+        };
+
+        // On a screen of 100 by 24, the second one does not fit.
+        for (length, approves) in [(200, true), (3000, false)] {
+            let mut plan = planner_editor().plan().clone();
+            plan.check = Some("x".repeat(length));
+            let mut editor = talaria_app::hivecode_plan::Editor::new(plan);
+            editor.key(InputKey {
+                code: InputCode::Char('a'),
+                ctrl: true,
+                alt: false,
+                shift: false,
+                super_key: false,
+                other: false,
+            });
+            assert_eq!(editor.confirmation(), Some(Confirmation::Approve));
+            let state = AppState::new("status");
+            let view = planner_view(&state, &editor);
+            let home = tempfile::tempdir().unwrap();
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            screen.draw(&view);
+            let mut press = |code| {
+                let key = crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+                screen.input(super::ScreenInput::Terminal(key), &view, Instant::now())
+            };
+            let took = |actions: &[UserAction]| {
+                matches!(actions, [UserAction::HivecodePlan(Input::Key(_))])
+            };
+            assert_eq!(took(&press(KeyCode::Enter)), approves, "{length}");
+            assert!(took(&press(KeyCode::Esc)), "{length}: Esc still goes back");
+        }
     }
 
     #[test]

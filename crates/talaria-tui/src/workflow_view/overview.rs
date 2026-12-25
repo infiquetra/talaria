@@ -39,10 +39,7 @@ impl Overview {
         let mut notices = Vec::new();
         if state.no_live_runner {
             notices.push((
-                format!(
-                    "Runner stopped · talaria workflow resume {} continues it",
-                    run.run_id
-                ),
+                format!("Runner stopped · {} continues it", state.resume_command()),
                 Tone::Warning,
             ));
         } else if let Some(status) = &state.run_suffix {

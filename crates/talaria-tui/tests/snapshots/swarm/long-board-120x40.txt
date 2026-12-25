@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ approvals-twice                 │ Pieces  3/3 done                        │ Tokens  344.8k of 2.0M                   │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━────────────────────────────────   │
+│ Took 4m40s                      │ nothing left to do                      │ $0.54 of $5.00 · 3 unpriced              │
+│ Swarm  Map  Team [Board]                                                                  Round ◂ Start 1 2 3 [End] ▸│
+│Coordinator  All three pieces are in and agree; I verified the cited lines myself. No rival path survives, so I synth…│
+│┌ Board ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││      0s  You          goal      This folder is the source of Talaria, a Ru…│ │ Result                              ││
+││  Round 1 ──────────────────────────────────────────────────────────────────│ │ 2m17s · @tracer                     ││
+││     37s  Coordinator  plan      Found the gate: fetch_approvals (service.r…│ │ piece p1-deferred-race              ││
+││     37s  Coordinator  new work  @tracer: Trace deferred-vs-direct approval…│ │                                     ││
+││     37s  Coordinator  new work  @skeptic: Check Schedule again/finish and …│ │ Trace deferred-vs-direct approvals  ││
+││     37s  Coordinator  new work  @chronicler: Confirm FetchApprovals source…│ │ race                                ││
+││     37s  @tracer      started   Trace deferred-vs-direct approvals race    │ │                                     ││
+││     37s  @skeptic     started   Check Schedule again/finish and rival bypa…│ │ CONFIRMED, with one refinement at   ││
+││     37s  @chronicler  started   Confirm FetchApprovals sources and timing …│ │ step 5 (schedule-level re-trigger   ││
+││   2m00s  @chronicler  result    Confirm FetchApprovals sources and timing …│ │ is immediate; the second wire call  ││
+││  Round 2 ──────────────────────────────────────────────────────────────────│ │ waits for the first flight to       ││
+││   2m04s  Coordinator  plan      p3 confirms the stale-deferred window is r…│ │ finish via 'again', so the wire     ││
+││>  2m17s  @tracer      result    Trace deferred-vs-direct approvals race: C…│ │ separation is one local round       ││
+││  Round 3 ──────────────────────────────────────────────────────────────────│ │ trip, ~1ms). All state is           ││
+││   2m37s  Coordinator  plan      p1 and p3 plus my own reads confirm the st…│ │ single-task sequential (&mut        ││
+││   4m05s  @skeptic     result    Check Schedule again/finish and rival bypa…│ │ FleetTask in one serve loop), so    ││
+││  Round 4 ──────────────────────────────────────────────────────────────────│ │ this is loop-iteration ordering,    ││
+││   4m40s  Coordinator  plan      All three pieces are in and agree; I verif…│ │ not a data race.                    ││
+││   4m40s  Coordinator  answer    Cause: a stale 'deferred' entry outlives t…│ │                                     ││
+││                                                                            │ │ STEP 1 (read starts, started=t0):   ││
+││                                                                            │ │ the serve loop in                   ││
+││                                                                            │ │ crates/talaria-app/src/fleet/servic ││
+││                                                                            │ │ e.rs:941-944 pumps, and             ││
+││                                                                            │ │ schedule.rs:138 stamps the start.   ││
+││                                                                            │ │ STEP 2 (fetch within the gap        ││
+││                                                                            │ │ creates deferred[t0+2]):            ││
+││                                                                            │ │ fetch_approvals                     ││
+││                                                                            │ │ … Enter shows all                   ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓ Move · Enter Open · [ Back a round · o Session                                                                     │
+│v Result · f Only this member · i Hide inspector · Tab Swarm · Esc Close                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

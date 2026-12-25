@@ -37,6 +37,33 @@ set-aside changes of a worktree are in its own data in `.git/worktrees`, which g
 it cannot see before you delete, and read its standard error too. Keep what nothing brings back, and name what
 can still be restored.
 
+## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
+
+**Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent
+committed in a second worktree and checked that branch out in its own. `talaria workflow join` said that nobody's log
+explains the commit. The run said nothing, completed, and never ran its approved check
+(`work_that_the_plan_of_the_join_leaves_out_is_named_and_the_run_is_not_clean`).
+
+**Mechanism.** Silence stood for "there was no work". The code also reached it when there was work that it had no
+place for, and when the check had not run.
+
+**Generalizable rule.** When silence means that all is well, list what has to be known for it, and speak in
+every other case. A promised check always reports, also when it did not run.
+
+## 2026-12-25 — A key that agrees to something has to know whether it was shown
+
+**Evidence.** The approval screen of a Hyper plan cut what did not fit, and Enter approved all the same. That
+did no harm while the screen held only a hash and hints. With a command in the plan, a window of 32 by 8 would
+have shown `cargo test --workspace --all-features` and hidden what came behind it.
+`a_command_that_does_not_fit_cannot_be_approved` in the
+[planner's tests](../../crates/talaria-tui/src/hivecode_plan.rs) draws commands of several lengths at many sizes
+and compares what can be read with what Enter may do.
+
+**Mechanism.** The code that draws knew how much room there was. The code that takes the keys did not.
+
+**Generalizable rule.** When a key agrees to what the screen shows, drawing and key must ask the same function
+whether all of it is there. Show characters that cannot be seen as codes, and run the original bytes.
+
 ## 2026-12-25 — Look at a folder again right before deleting it when other code ran in between
 
 **Evidence.** A join removed `joins/<number>/checkout` by its path. When a link stood in the place of
@@ -80,6 +107,19 @@ standard input keeps the lock until the child, and everything it started with th
 
 **Generalizable rule.** When a child can outlive its parent and change what a lock protects, give the child
 a copy of the locked file, and unlock it explicitly when the work is done.
+
+## 2026-12-25 — "Anything else" in a reader forgets what the writer called it
+
+**Evidence.** The board of a swarm shows a line whose type this version does not know. It can say when the line came and
+who wrote it, and not what it was. `a_line_of_a_later_version_is_shown_and_has_a_page` in
+`crates/talaria-tui/tests/integration/swarm_lists.rs` can only ask for "a later version of Talaria" and the number of
+the line.
+
+**Mechanism.** The type of a line is read into an enum whose last case is marked `#[serde(other)]`. That case cannot
+hold anything, so the name is gone once the line is read, and the other fields with it.
+
+**Rule.** When an older reader has to show what a newer writer wrote, keep the unknown name beside the "anything else"
+case when the format is made, not when the first screen needs it.
 
 ## 2026-12-25 — A story made up for a test agrees with the view that it tests
 

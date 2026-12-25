@@ -105,6 +105,15 @@ pub fn at_work(run_dir: &Path) -> bool {
 ///
 /// The run's folder may be anywhere. A link below it is refused, and a file where a folder belongs.
 pub fn slot(run_dir: &Path, request: &JoinRequest) -> Result<Slot, NotJoined> {
+    find(run_dir, request, true)
+}
+
+/// A new number for `request`, whatever joins there already are.
+pub(crate) fn new_slot(run_dir: &Path, request: &JoinRequest) -> Result<Slot, NotJoined> {
+    find(run_dir, request, false)
+}
+
+fn find(run_dir: &Path, request: &JoinRequest, go_on: bool) -> Result<Slot, NotJoined> {
     let failed = NotJoined::Failed;
     let cannot = |e: io::Error| failed(format!("cannot look at {}: {e}", run_dir.display()));
     let joins = run_dir.canonicalize().map_err(cannot)?.join("joins");
@@ -124,7 +133,7 @@ pub fn slot(run_dir: &Path, request: &JoinRequest) -> Result<Slot, NotJoined> {
         },
         progress,
     };
-    for &number in numbers.iter().rev() {
+    for &number in numbers.iter().rev().filter(|_| go_on) {
         let slot = at(number, Progress::CutShort);
         free(on_the_way(&slot.records.join(record::FILE)))?;
         // A record that cannot be read is of no use for this join, and stays as it is.
