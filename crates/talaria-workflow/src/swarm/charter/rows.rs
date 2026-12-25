@@ -19,6 +19,7 @@ pub enum Setting {
     Tokens,
     Turns,
     KeptBack,
+    NoProgress,
     Name,
     Description,
 }
@@ -34,6 +35,7 @@ impl Setting {
             Self::Tokens => "Tokens",
             Self::Turns => "Turns",
             Self::KeptBack => "Kept back",
+            Self::NoProgress => "No progress",
             Self::Name => "Name",
             Self::Description => "Description",
         }
@@ -75,12 +77,15 @@ pub(super) fn of(draft: &Draft) -> Vec<Row> {
                 at_once,
                 turns,
                 held_back,
+                stall,
             },
     } = draft;
     let agents = match at_once {
         1 => "1 agent at a time".to_owned(),
         many => format!("{many} agents at the same time"),
     };
+    let rounds = if *stall == 1 { "round" } else { "rounds" };
+    let asks = format!("asks you after {stall} {rounds} without progress");
     let budget = tokens.map(|tokens| format!("{} tokens", grouped(tokens)));
     let same = !goal.trim().is_empty() && description == goal;
     let about = if same {
@@ -97,6 +102,7 @@ pub(super) fn of(draft: &Draft) -> Vec<Row> {
         written(Setting::Tokens, &budget.unwrap_or_default()),
         written(Setting::Turns, &format!("{turns} turns")),
         written(Setting::KeptBack, &kept_back(*held_back, *tokens)),
+        written(Setting::NoProgress, &asks),
         written(Setting::Name, name),
         written(Setting::Description, about),
     ]

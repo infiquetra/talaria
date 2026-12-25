@@ -23,7 +23,9 @@ use super::{
     types::{Backend, failure},
     *,
 };
+use crate::journal::ResolutionSource;
 use crate::swarm::{
+    Decision,
     charter::Charter,
     state::{Action, Swarm},
 };
@@ -249,6 +251,12 @@ pub(crate) fn turn_id(request: &AgentRequest, ended: u32) -> CallId {
     }
 }
 
+/// Names what swarm `number` of a workflow asks the person for the `nth` time.
+pub(crate) fn ask_key(workflow_path: &[String], number: u32, nth: u32) -> String {
+    let ask = json!({"v":1,"workflow_path":workflow_path,"swarm":number,"ask":nth});
+    hex::encode(Sha256::digest(canonical(&ask).as_bytes()))[..32].to_owned()
+}
+
 /// Why something cannot start: the name and the message of the error the script gets.
 type Refusal = (&'static str, String);
 
@@ -296,8 +304,11 @@ struct State<'a> {
     swarms: u32,
     /// Recorded swarm deliveries handed out so far.
     swarm_index: usize,
-    /// Recorded changes of the budget handed out so far.
-    change_index: usize,
+    /// What else the swarms were told in the recorded run, handed out so far.
+    told_index: usize,
+    /// The person is asked what the open swarm does now, and what they decided.
+    asking: Option<BoxFuture<'static, Answered>>,
+    answered: Option<Answered>,
     /// Why the run opens no more swarms.
     no_swarms: Option<Refusal>,
     /// Why the budget kept an agent from work in this execution.
@@ -556,7 +567,7 @@ impl<'a> State<'a> {
                 }
             }
         }
-        actions.extend(self.budget_changes());
+        actions.extend(self.told());
         self.act(actions);
         Ok(())
     }
@@ -564,21 +575,21 @@ impl<'a> State<'a> {
     fn budget_now(&self) -> Option<BudgetSnapshot> {
         Some(self.backend.budget()).filter(|budget| valid_budget(*budget))
     }
-    /// Tell the open swarm of each budget that was changed at this place of the recorded run. Past
-    /// its end, this resume can have been given another one.
-    fn budget_changes(&mut self) -> Vec<Action> {
+    /// Tell the open swarm what it was told at this place of the recorded run: another budget, or
+    /// what the person decided. Past its end, this resume can have been given another budget.
+    fn told(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         let replay = &self.config.swarm_replay;
-        while let Some((swarm, place, left)) = replay.changes.get(self.change_index)
+        while let Some((swarm, place, told)) = replay.told.get(self.told_index)
             && (*swarm, *place) == (self.swarms, self.swarm_index)
         {
-            self.change_index += 1;
-            actions.extend(self.change_budget(*left));
+            self.told_index += 1;
+            actions.extend(match told {
+                Told::Budget(left) => self.change_budget(*left),
+                Told::Answer(answer, source) => self.answer(*answer, *source),
+            });
         }
-        let at_the_end = self.change_index == replay.changes.len()
-            && self.swarm_index == replay.delivered.len()
-            && self.next_swarm().is_none();
-        if at_the_end
+        if self.is_past_the_record()
             && let Some(left) = self.budget_now()
             && let Some(open) = &self.swarm
             && open.rules.has_other_budget(&left)
@@ -586,6 +597,37 @@ impl<'a> State<'a> {
             actions.extend(self.change_budget(left));
         }
         actions
+    }
+    /// Whether every recorded delivery was handed out again.
+    fn is_past_the_record(&self) -> bool {
+        let replay = &self.config.swarm_replay;
+        self.told_index == replay.told.len()
+            && self.swarm_index == replay.delivered.len()
+            && self.next_swarm().is_none()
+    }
+    fn answer(&mut self, answer: Decision, source: ResolutionSource) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.answered(answer, source);
+        self.emit(EngineEvent::SwarmAnswered {
+            swarm,
+            answer,
+            source,
+        });
+        actions
+    }
+    /// Ask the person, unless the record has the answer or they were asked already.
+    fn ask(&mut self) {
+        if self.asking.is_none()
+            && self.is_past_the_record()
+            && let Some(open) = &self.swarm
+            && open.broke.is_none()
+            && let Some(ask) = open.rules.asking()
+        {
+            self.asking = Some(self.backend.ask(open.number, ask.clone()));
+        }
     }
     fn change_budget(&mut self, left: BudgetSnapshot) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {
@@ -628,7 +670,7 @@ impl<'a> State<'a> {
             _ => {
                 open.rules.read_budget(left);
                 let mut actions = open.rules.update(session, outcome);
-                actions.extend(self.budget_changes());
+                actions.extend(self.told());
                 return self.act(actions);
             }
         };
@@ -667,6 +709,7 @@ impl<'a> State<'a> {
                 }
             }
         }
+        self.ask();
         // A swarm that may start nothing more rejects as soon as its running turns have ended.
         let drained = !self
             .pending
@@ -684,6 +727,8 @@ impl<'a> State<'a> {
             && let Some(open) = self.swarm.take_if(|open| open.broke.is_some())
             && let Some((name, message)) = open.broke
         {
+            // A resume asks again.
+            (self.asking, self.answered) = (None, None);
             if name == "BudgetExhaustedError" {
                 self.emit(EngineEvent::SwarmPaused {
                     swarm: open.number,
@@ -734,12 +779,28 @@ impl<'a> State<'a> {
                 progress = true;
             }
         }
+        if let Some(asking) = &mut self.asking
+            && let Poll::Ready(answered) = asking.as_mut().poll(cx)
+        {
+            (self.asking, self.answered) = (None, Some(answered));
+            progress = true;
+        }
         progress
     }
     /// Hand out the next outcome: `Some(None)` when a swarm took it and the script gets nothing.
     fn next(&mut self) -> Option<Result<Option<Value>, RunOutcome>> {
         if let Some(value) = self.replies.pop_front() {
             return Some(Ok(Some(value)));
+        }
+        match self.answered.take() {
+            None => {}
+            Some(Err(reason)) => return Some(Err(RunOutcome::Aborted { reason })),
+            Some(Ok((answer, source))) => {
+                let mut actions = self.answer(answer, source);
+                actions.extend(self.told());
+                self.act(actions);
+                return Some(Ok(None));
+            }
         }
         let mut index = self.aborted();
         if index.is_none() && self.ordered_replay {
@@ -1103,7 +1164,9 @@ pub async fn run(
         swarm: None,
         swarms: 0,
         swarm_index: 0,
-        change_index: 0,
+        told_index: 0,
+        asking: None,
+        answered: None,
         no_swarms: None,
         over_budget: None,
         fatal: None,
@@ -1315,7 +1378,7 @@ async fn execute(
             }
             continue;
         }
-        if !state.pending.iter().any(Option::is_some) {
+        if state.asking.is_none() && !state.pending.iter().any(Option::is_some) {
             return failure(
                 "Error",
                 "workflow is waiting on a promise with no host work",

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    AT_ONCE, Charter, HELD_BACK, Role, Roles, Route,
+    AT_ONCE, Charter, HELD_BACK, Role, Roles, Route, STALL,
     file::{self, CharterFile, Strict},
     rows::{self, Row},
 };
@@ -74,6 +74,7 @@ pub struct DraftBudget {
     pub at_once: u32,
     pub turns: u32,
     pub held_back: f64,
+    pub stall: u32,
 }
 
 impl Default for DraftBudget {
@@ -83,6 +84,7 @@ impl Default for DraftBudget {
             at_once: AT_ONCE,
             turns: TURNS,
             held_back: HELD_BACK,
+            stall: STALL,
         }
     }
 }
@@ -228,6 +230,7 @@ impl From<&CharterFile> for Draft {
             at_once,
             turns: _,
             held_back,
+            stall,
         } = charter;
         Self {
             name: name.clone(),
@@ -243,7 +246,9 @@ impl From<&CharterFile> for Draft {
                 tokens: Some(*tokens),
                 at_once: *at_once,
                 turns: charter.most_turns(),
+                // A file always has both. Only a swarm from before them lacks them.
                 held_back: held_back.unwrap_or_default(),
+                stall: stall.unwrap_or_default(),
             },
         }
     }

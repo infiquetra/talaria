@@ -158,6 +158,7 @@ fn parked_workflow_triage_shows_exact_choices_and_confirmation_at_both_widths() 
                 label: "Index checker".into(),
                 detail: "The call needs an operator decision.".into(),
                 stopped,
+                swarm: false,
             };
             let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);
             state.start_triage();
@@ -207,6 +208,42 @@ fn parked_workflow_triage_shows_exact_choices_and_confirmation_at_both_widths() 
             assert!(!text.contains("f fail"), "{text}");
             assert!(!text.contains("y confirm"), "{text}");
         }
+    }
+}
+
+/// The question of a swarm says what `fail` does before it asks for the second key.
+#[test]
+fn a_parked_swarm_warns_before_it_is_ended() {
+    use crate::view_colours_support as colours;
+
+    for (width, height) in [(80, 24), (120, 30)] {
+        let run = workflow_run();
+        let call = ParkedCall {
+            run_id: run.run_id.clone(),
+            key: "ask".into(),
+            attempt: 0,
+            episode: 0,
+            label: "swarm 1".into(),
+            detail: "the swarm made no progress in 4 rounds".into(),
+            stopped: false,
+            swarm: true,
+        };
+        let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);
+        state.start_triage();
+        let screen = |state: &FleetViewState| {
+            let (buffer, _) = themed_workflow_screen(state, width, height);
+            colours::text(&buffer).join("\n")
+        };
+        let text = screen(&state);
+        assert!(text.contains("Parked · swarm 1"), "{text}");
+        update(&mut state, FleetViewInput::Text('f'), 8);
+        let text = screen(&state);
+        assert!(
+            text.contains("y confirm fail · any other key cancels"),
+            "{text}"
+        );
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("a resume cannot undo it"), "{text}");
     }
 }
 

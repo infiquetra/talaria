@@ -65,6 +65,7 @@ fn one_sentence_is_a_whole_draft() {
             "Tokens|500,000 tokens",
             "Turns|60 turns",
             "Kept back|the last 75,000 tokens for the final answer (15%)",
+            "No progress|asks you after 4 rounds without progress",
             "Name|find-out-why-two-approval",
             "Description|the same as the goal",
         ]
@@ -168,7 +169,7 @@ fn every_setting_has_a_row() {
     values(&whole, "", &mut paths);
     // The label of a route is for the reader; Talaria never looks it up.
     paths.retain(|path| !path.ends_with("/tier"));
-    assert_eq!(paths.len(), 19, "{paths:#?}");
+    assert_eq!(paths.len(), 20, "{paths:#?}");
     for path in paths {
         let mut other = whole.clone();
         let value = other.pointer_mut(&path).unwrap();
@@ -212,6 +213,7 @@ fn a_charter_is_shown_as_it_runs() {
         "Tokens|1,000 tokens",
         "Turns|60 turns",
         "Kept back|the last 150 tokens for the final answer (15%)",
+        "No progress|asks you after 4 rounds without progress",
         "Name|footer",
         "Description|Why.",
     ];
@@ -227,12 +229,14 @@ fn a_charter_is_shown_as_it_runs() {
     many.criteria = (1..=10).map(|n| format!("c{n}")).collect();
     many.budget.at_once = 1;
     many.budget.held_back = 0.0;
+    many.budget.stall = 1;
     let rows = shown(&many.rows());
     for line in [
         "Done means| 1 c1",
         "|10 c10",
         "At once|1 agent at a time",
         "Kept back|nothing",
+        "No progress|asks you after 1 round without progress",
     ] {
         assert!(rows.iter().any(|row| row == line), "{line}: {rows:#?}");
     }

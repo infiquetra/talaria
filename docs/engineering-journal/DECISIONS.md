@@ -44,6 +44,23 @@ others would run into the line of another piece, or do not all fit, the map show
 
 **Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
 
+### A swarm asks after rounds without progress, and the criteria count
+
+**Decision.** Progress is a question closed or a criterion named as met, each for the first time, and only after work has
+ended since it was known ([`progress.rs`](../../crates/talaria-workflow/src/swarm/progress.rs)). `stall` is the number of
+rounds after which the person is asked; the coordinator is told at half of it. The question is a pair of journal lines,
+`host_started` and `host_finished`, and is answered like a parked call.
+
+**Rationale.** In two real runs, one coordinator closed its only question in its last turn, and one opened none in three
+good rounds. So a round has to hold all results of a batch, and questions alone are not enough. The note needs no turn
+of its own. The new pieces of the last reply are held back, so the person sees them before they cost anything.
+
+**Rejected.** A second model that judges progress: it would cost a turn each round. Counting the coordinator's turns: four
+workers that end one by one would look like four rounds. A question at the turn limit: an answer cannot carry the higher
+number yet.
+
+**Revisit when.** Pieces land or checks run in a swarm, or coordinators name criteria as met too easily.
+
 ### A swarm goes by recorded budget figures, and has no budget of its own
 
 **Decision.** The engine reads the run's budget when a swarm opens and when each of its turns ends, and writes the

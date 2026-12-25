@@ -18,6 +18,8 @@ use crate::{
 const AT_ONCE: u32 = 4;
 const MOST_AT_ONCE: u64 = 16;
 const MOST_TURNS: u64 = 500;
+const STALL: u32 = 4;
+const MOST_STALL: u64 = 50;
 const HELD_BACK: f64 = 0.15;
 const MOST_HELD_BACK: f64 = 0.5;
 const GOAL_LIMIT: usize = 20_000;
@@ -38,6 +40,9 @@ pub struct Charter {
     /// The share of the budget that only the coordinator's final turn may use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_back: Option<f64>,
+    /// After how many rounds without progress the person is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +138,9 @@ impl Charter {
         if recorded.held_back.is_none() && charter.held_back == Some(HELD_BACK) {
             charter.held_back = None;
         }
+        if recorded.stall.is_none() && charter.stall == Some(STALL) {
+            charter.stall = None;
+        }
         charter
     }
 
@@ -141,7 +149,7 @@ impl Charter {
         json!({
             "charter": {"goal": self.goal, "criteria": self.criteria},
             "roles": self.roles,
-            "budget": {"at_once": self.at_once, "turns": self.turns, "held_back": self.held_back},
+            "budget": {"at_once": self.at_once, "turns": self.turns, "held_back": self.held_back, "stall": self.stall},
         })
     }
 
@@ -215,7 +223,7 @@ impl Reader<'_> {
         };
         let coordinator = roles.and_then(|roles| self.role(roles, "coordinator"));
         let worker = roles.and_then(|roles| self.role(roles, "worker"));
-        let (at_once, turns, held_back) = limits?;
+        let (at_once, turns, held_back, stall) = limits?;
         Some(Charter {
             goal: goal?,
             criteria: criteria?,
@@ -226,6 +234,7 @@ impl Reader<'_> {
             at_once,
             turns: Some(turns),
             held_back: Some(held_back),
+            stall: Some(stall),
         })
     }
 
@@ -259,13 +268,13 @@ impl Reader<'_> {
         Some(criteria)
     }
 
-    fn limits(&mut self, budget: &Map<String, Value>) -> Option<(u32, u32, f64)> {
+    fn limits(&mut self, budget: &Map<String, Value>) -> Option<(u32, u32, f64, u32)> {
         // A run's token budget comes from the command line, except in a charter file.
         let now: &[&str] = match self.file {
-            Some(_) => &["tokens", "at_once", "turns", "held_back"],
-            None => &["at_once", "turns", "held_back"],
+            Some(_) => &["tokens", "at_once", "turns", "held_back", "stall"],
+            None => &["at_once", "turns", "held_back", "stall"],
         };
-        self.known(budget, "budget", now, &["usd", "stall", "wait_minutes"]);
+        self.known(budget, "budget", now, &["usd", "wait_minutes"]);
         let at_once = self.count(budget, "at_once", AT_ONCE, 1, MOST_AT_ONCE);
         let turns = self.count(budget, "turns", TURNS, 2, MOST_TURNS);
         let held_back = match budget.get("held_back") {
@@ -280,7 +289,8 @@ impl Reader<'_> {
                 share => share,
             },
         };
-        Some((at_once?, turns?, held_back?))
+        let stall = self.count(budget, "stall", STALL, 1, MOST_STALL);
+        Some((at_once?, turns?, held_back?, stall?))
     }
 
     fn count(

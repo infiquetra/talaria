@@ -160,6 +160,7 @@ pub enum RunnerEvent {
         attempt: u32,
         episode: u32,
         /// Why the call is parked: `unknown`, `lost`, `identity_conflict` or `stopped`.
+        /// `stalled` when a swarm asks, which is no call.
         cause: String,
         /// The reason in plain words.
         reason: String,
