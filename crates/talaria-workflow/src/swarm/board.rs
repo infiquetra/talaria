@@ -8,13 +8,13 @@ use std::{io, path::Path};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    SwarmOutcome, SwarmTurn,
+    Asked, Decision, SwarmOutcome, SwarmTurn,
     charter::Charter,
     state::{Action, PieceOutcome, Question, Swarm},
 };
 use crate::{
     engine::{AgentOutcome, BudgetSnapshot, CallId},
-    journal::{JournalError, read_board_bytes},
+    journal::{JournalError, ResolutionSource, read_board_bytes},
 };
 
 pub const FILE: &str = "board.jsonl";
@@ -29,7 +29,7 @@ pub struct Line {
     /// The call whose end caused this line, as `call_id.digest` in the journal. Its delivery is
     /// also the line's time. Absent for the lines that opened the swarm.
     pub after: Option<String>,
-    /// `runner`, or the member that said it.
+    /// `runner`, `you`, or the member that said it.
     pub by: String,
     #[serde(flatten)]
     pub post: Post,
@@ -53,6 +53,12 @@ pub enum Post {
         /// How far the swarm got, from a final turn that could not say that the work is done.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<String>,
+        /// The criteria that the coordinator takes for met, by number from 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        met: Vec<usize>,
+        /// The turn was told to try something else, because nothing had moved for a while.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replan: bool,
     },
     Piece {
         piece: String,
@@ -80,6 +86,13 @@ pub enum Post {
         not_done: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_branch: Option<String>,
+    },
+    /// The swarm waits for the person.
+    Asked(Asked),
+    /// By `you`, or by `runner` for a run that was started with `--on-unknown fail`.
+    Answered {
+        key: String,
+        answer: Decision,
     },
     Closed {
         outcome: SwarmOutcome,
@@ -153,6 +166,21 @@ impl Ledger {
             ));
         };
         let (number, actions) = (*number, swarm.change_budget(left));
+        self.write(number, actions)
+    }
+
+    /// The person answered the open question.
+    pub fn answered(
+        &mut self,
+        answer: Decision,
+        source: ResolutionSource,
+    ) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal answers a swarm, and none is open".into(),
+            ));
+        };
+        let (number, actions) = (*number, swarm.answered(answer, source));
         self.write(number, actions)
     }
 

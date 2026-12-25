@@ -160,6 +160,8 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::NewWork => "new work",
             Kind::Start => "starts",
             Kind::Result => "results",
+            Kind::Question => "questions to you",
+            Kind::Answer => "your answers",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -276,6 +278,17 @@ impl Told {
                 answer,
                 ..
             } => (coordinator(), "answer", Some(Tone::Success), answer.clone()),
+            Post::Asked(ask) => (
+                coordinator(),
+                "asks you",
+                Some(Tone::Warning),
+                ask.reason.clone(),
+            ),
+            Post::Answered { answer, .. } => {
+                let who = if line.by == "you" { "You" } else { "Talaria" };
+                let about = sections::verdict(*answer).to_owned();
+                (who.into(), "answered", Some(Tone::Normal), about)
+            }
             Post::Closed { reason, .. } => (
                 coordinator(),
                 "gave up",
@@ -372,6 +385,8 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             answer,
             ..
         } => text.plain(answer),
+        Post::Asked(ask) => sections::asks(ask, text),
+        Post::Answered { answer, .. } => text.plain(sections::verdict(*answer)),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
         Post::Unknown => {
             text.plain("A later version of Talaria wrote this line, and this one cannot read it.");

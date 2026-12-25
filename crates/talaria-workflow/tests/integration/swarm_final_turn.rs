@@ -291,7 +291,7 @@ fn a_budget_that_is_gone_starts_no_final_turn() {
 #[test]
 fn a_swarm_that_was_recorded_without_limits_keeps_its_rules() {
     let mut old = serde_json::to_value(charter(json!({}))).unwrap();
-    for setting in ["turns", "held_back"] {
+    for setting in ["turns", "held_back", "stall"] {
         old.as_object_mut().unwrap().remove(setting).unwrap();
     }
     let charter: Charter = serde_json::from_value(old.clone()).unwrap();

@@ -15,6 +15,8 @@ pub enum AttentionCause {
     /// A stop request ended the agent's turn, and the runner did not send that stop as part of
     /// stopping the run.
     Stopped,
+    /// A swarm made no progress for as long as its charter allows. It asks, and not an agent.
+    Stalled,
 }
 impl AttentionCause {
     /// The answers an operator may give a call parked for this cause, as the command line
@@ -31,6 +33,7 @@ impl AttentionCause {
             Self::Lost => "lost",
             Self::IdentityConflict => "identity_conflict",
             Self::Stopped => "stopped",
+            Self::Stalled => "stalled",
         }
     }
 }
@@ -82,6 +85,7 @@ pub fn replay_parked(dir: &RunDir) -> Result<Vec<(i64, ParkedCall)>, JournalErro
     if finished {
         return Ok(Vec::new());
     }
+    let asks = index.open_asks();
     Ok(index
         .calls
         .values()
@@ -92,6 +96,7 @@ pub fn replay_parked(dir: &RunDir) -> Result<Vec<(i64, ParkedCall)>, JournalErro
             }
             Some((last.at_ms, history.attention()?))
         })
+        .chain(asks)
         .collect())
 }
 
@@ -161,6 +166,44 @@ pub enum JournalNotice {
         label: String,
         session_id: String,
     },
+}
+/// What a swarm asked the person last under one key.
+#[derive(Clone, Debug)]
+pub(crate) struct AskHistory {
+    pub episode: u32,
+    swarm: u32,
+    cause: AttentionCause,
+    reason: String,
+    at_ms: i64,
+    pub answer: Option<(Resolution, ResolutionSource)>,
+    /// The execution that took the answer.
+    pub execution: u32,
+}
+impl AskHistory {
+    pub fn is_open(&self) -> bool {
+        self.answer.is_none()
+    }
+    /// The run was ended instead, so the question is still to be answered.
+    pub fn is_aborted(&self) -> bool {
+        matches!(self.answer, Some((Resolution::Abort, _)))
+    }
+    pub fn parked(&self, key: &str) -> ParkedCall {
+        ParkedCall {
+            key: key.into(),
+            label: format!("swarm {}", self.swarm),
+            attempt: 0,
+            episode: self.episode,
+            cause: self.cause,
+            turn: None,
+            session_id: None,
+            admission_id: None,
+            execution_generation: None,
+            detail: format!(
+                "{}. rerun lets it go on, fail ends it with what it has, abort stops the run",
+                self.reason
+            ),
+        }
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CallHistory {
@@ -382,6 +425,8 @@ impl CallHistory {
 pub(crate) struct Index {
     pub records: Vec<RecordLine>,
     pub calls: BTreeMap<String, CallHistory>,
+    /// What the swarms asked the person, by key.
+    pub asks: BTreeMap<String, AskHistory>,
     pub execution: u32,
     pub started: BTreeSet<CallId>,
     pub encountered: BTreeSet<String>,
@@ -410,11 +455,43 @@ impl Index {
             (h.intent()?.0 == call).then_some((key.as_str(), outcome, line.seq))
         })
     }
+    /// The questions that nobody has answered, with the time they were asked.
+    fn open_asks(&self) -> Vec<(i64, ParkedCall)> {
+        let open = self.asks.iter().filter(|(_, ask)| ask.is_open());
+        open.map(|(key, ask)| (ask.at_ms, ask.parked(key)))
+            .collect()
+    }
+    /// Whether a line about a question follows from the ones before it.
+    fn check_ask(&self, record: &Record, line: u64) -> Result<(), JournalError> {
+        let fits = match record {
+            Record::HostStarted { key, episode, .. } => match self.asks.get(key) {
+                None => *episode == 0,
+                Some(ask) => ask.is_aborted() && *episode == ask.episode + 1,
+            },
+            Record::HostFinished {
+                key,
+                episode,
+                resolution,
+                ..
+            } => {
+                *resolution != Resolution::UseReply
+                    && (self.asks.get(key))
+                        .is_some_and(|ask| ask.is_open() && ask.episode == *episode)
+            }
+            _ => true,
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(corrupt(line, "a question of a swarm is out of order"))
+        }
+    }
     /// Check a record against its call's history before it is written, with the same rules
     /// `apply` uses. Only call records are checked; the sequence is the writer's.
     pub fn check_next(&self, record: &Record) -> Result<(), JournalError> {
         let n = self.records.len() as u64 + 1;
         record.validate(n)?;
+        self.check_ask(record, n)?;
         if let Some((key, attempt)) = record.identity() {
             match self.calls.get(key) {
                 Some(h) => validate_transition(h, record, n)?,
@@ -435,6 +512,7 @@ impl Index {
             return Err(corrupt(n, "first record is not run_started"));
         }
         line.record.validate(n)?;
+        self.check_ask(&line.record, n)?;
         for r in line.record.refs() {
             blobs::check_size(dir, r, n)?;
         }
@@ -455,6 +533,35 @@ impl Index {
                 self.swarms.resumed();
             }
             Record::CallIntent { key, call_id, .. } => self.swarms.intent(call_id, key),
+            Record::HostStarted {
+                key,
+                episode,
+                swarm,
+                cause,
+                reason,
+            } => {
+                let ask = AskHistory {
+                    episode: *episode,
+                    swarm: *swarm,
+                    cause: *cause,
+                    reason: reason.clone(),
+                    at_ms: line.at_ms,
+                    answer: None,
+                    execution: self.execution,
+                };
+                self.asks.insert(key.clone(), ask);
+            }
+            Record::HostFinished {
+                key,
+                resolution,
+                source,
+                ..
+            } => {
+                if let Some(ask) = self.asks.get_mut(key) {
+                    ask.answer = Some((*resolution, *source));
+                    ask.execution = self.execution;
+                }
+            }
             _ => {}
         }
         if let Some(event) = blobs::event(dir, &line.record, n)? {
@@ -500,6 +607,9 @@ impl Index {
             resume_count: self.execution,
             ..Default::default()
         };
+        result
+            .parked
+            .extend(self.open_asks().into_iter().map(|(_, ask)| ask));
         let mut admissions: BTreeMap<(String, u32, u32, String), AdmissionState> = BTreeMap::new();
         for (key, h) in &self.calls {
             let Some(last) = h.last() else { continue };

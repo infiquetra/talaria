@@ -490,8 +490,11 @@ impl Fold {
                     folded.terminal = record["outcome"].as_str().map(str::to_owned);
                     folded.summary = Some(record["summary"].clone());
                 }
-                "call_attention" => {
+                "call_attention" | "host_started" => {
                     parked.insert(key.to_owned());
+                }
+                "host_finished" => {
+                    parked.remove(key);
                 }
                 // A use-reply answer leaves the call waiting for a reply someone has to give,
                 // so it still waits for the operator until that reply settles its turn.

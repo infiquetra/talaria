@@ -5,27 +5,30 @@
 //! same actions: the engine and the board both follow from the journal, and a resume finds
 //! every finished turn again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    SwarmOutcome, SwarmTurn,
+    Asked, Decision, SwarmOutcome, SwarmTurn,
     board::Post,
     brief::{self, Order, Reply},
     charter::Charter,
     clip,
     funds::Funds,
+    progress::Progress,
     shorten,
 };
 use crate::{
-    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CallId, Isolation, turn_id},
+    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CallId, Isolation, ask_key, turn_id},
+    journal::{AttentionCause, ResolutionSource},
     worktree::{own_saved_branch_in, saved_branch_in},
 };
 
 pub(crate) const COORDINATOR: &str = "coordinator";
 pub(crate) const RUNNER: &str = "runner";
+const YOU: &str = "you";
 /// Names a worker cannot have, because its words would be taken for someone else's.
 const RESERVED: &[&str] = &[
     "coordinator",
@@ -151,6 +154,16 @@ pub struct Swarm {
     pub(super) refilled: bool,
     /// The coordinator's current turn was told so.
     told: bool,
+    pub(super) progress: Progress,
+    /// The coordinator's current turn was told that so many rounds went by without progress.
+    pub(super) warned: Option<u32>,
+    /// The swarm waits for the person, and nothing starts.
+    asking: Option<Asked>,
+    /// Questions to the person so far.
+    asks: u32,
+    /// The last turn that could be used was one round too many without progress.
+    stalled: bool,
+    pub(super) met: Vec<usize>,
     pub(super) plan: String,
     pub(super) questions: Vec<Question>,
     pub(super) pieces: Vec<Piece>,
@@ -192,6 +205,12 @@ impl Swarm {
             paused: None,
             refilled: false,
             told: false,
+            progress: Progress::new(charter.stall),
+            warned: None,
+            asking: None,
+            asks: 0,
+            stalled: false,
+            met: Vec::new(),
             plan: String::new(),
             questions: Vec::new(),
             pieces: Vec::new(),
@@ -252,6 +271,37 @@ impl Swarm {
         self.paused.as_deref().filter(|_| self.running.is_empty())
     }
 
+    /// What the person has to decide before anything else starts.
+    pub fn asking(&self) -> Option<&Asked> {
+        self.asking.as_ref().filter(|_| !self.closed)
+    }
+
+    /// The person answered, or the run was started to end in such a case.
+    pub fn answered(&mut self, answer: Decision, source: ResolutionSource) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let Some(ask) = self.asking.take() else {
+            return actions;
+        };
+        let by = match source {
+            ResolutionSource::Operator => YOU,
+            ResolutionSource::Policy => RUNNER,
+        };
+        let key = ask.key;
+        actions.push(post(by, Post::Answered { key, answer }));
+        match answer {
+            Decision::Rerun => self.progress.again(),
+            Decision::Fail => {
+                let who = match source {
+                    ResolutionSource::Operator => "you ended it",
+                    ResolutionSource::Policy => "the run was started with --on-unknown fail",
+                };
+                self.end(SwarmOutcome::Stuck, format!("{}, and {who}", ask.reason));
+            }
+        }
+        self.go_on(&mut actions);
+        actions
+    }
+
     /// What the swarm has so far, in the form in which [`Closed`] gives its end.
     pub fn so_far(&self, reason: &str) -> Value {
         self.result("paused", reason)
@@ -310,6 +360,7 @@ impl Swarm {
             }
         };
         let last = self.last.take();
+        let replan = (self.warned.take()).is_some_and(|quiet| self.progress.is_first(quiet));
         match last {
             Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
             Some(Final::Budget) if self.ending.is_none() => {
@@ -330,6 +381,8 @@ impl Swarm {
                 questions: self.questions.clone(),
                 refused,
                 answer,
+                met: self.met.clone(),
+                replan,
             },
         ));
         let first = self.pieces.len() - new;
@@ -348,6 +401,29 @@ impl Swarm {
                 },
             )
         }));
+        // Before a final turn there is nothing to decide: no more work can start anyway.
+        let can_work = self.sessions + 1 < self.charter.most_turns()
+            && self.funds.as_ref().and_then(Funds::low).is_none();
+        if std::mem::take(&mut self.stalled) && self.ending.is_none() && can_work {
+            self.ask(actions);
+        }
+    }
+
+    fn ask(&mut self, actions: &mut Vec<Action>) {
+        let rounds = self.progress.limit.unwrap_or_default();
+        let held = self.pieces.iter().filter(|piece| piece.call.is_none());
+        let ask = Asked {
+            key: ask_key(&self.workflow_path, self.number, self.asks),
+            cause: AttentionCause::Stalled,
+            reason: format!(
+                "the swarm made no progress in {rounds} {}: no question was closed and no criterion was met",
+                if rounds == 1 { "round" } else { "rounds" }
+            ),
+            held: held.map(|piece| piece.id.clone()).collect(),
+        };
+        self.asks += 1;
+        actions.push(post(RUNNER, Post::Asked(ask.clone())));
+        self.asking = Some(ask);
     }
 
     /// Take over a coordinator's reply, all of it or nothing, and return how many pieces it
@@ -395,6 +471,9 @@ impl Swarm {
         self.plan = clip(reply.plan.trim(), TEXT_LIMIT);
         self.questions = questions;
         let new = pieces.len();
+        self.met = self.met(&reply);
+        let is_read = (self.pieces.iter()).map(|piece| piece.result.is_some() && !piece.unread);
+        self.stalled = self.progress.turn(&self.questions, &self.met, is_read, new);
         self.pieces.extend(pieces);
         self.remark = (reply.done && busy).then_some(Remark::NotDoneYet);
         if reply.done && !busy {
@@ -402,6 +481,16 @@ impl Swarm {
             self.end(SwarmOutcome::Done, "the coordinator gave its answer".into());
         }
         Ok(new)
+    }
+
+    /// The criteria that the reply takes for met. A number that names none is passed over, because
+    /// a turn costs more than the slip.
+    fn met(&self, reply: &Reply) -> Vec<usize> {
+        let criteria = 1..=self.charter.criteria.len();
+        let met: BTreeSet<_> = (reply.met.iter().copied())
+            .filter(|number| criteria.contains(number))
+            .collect();
+        met.into_iter().collect()
     }
 
     /// The questions as they stand after this reply.
@@ -447,6 +536,7 @@ impl Swarm {
             self.answer = clip(reply.answer.trim(), ANSWER_LIMIT);
         }
         self.remark = None;
+        self.met = self.met(reply);
         let Ok(questions) = questions else { return 0 };
         self.questions = questions;
         if reply.done && answered && self.questions.iter().all(|q| !q.open) {
@@ -596,7 +686,7 @@ impl Swarm {
     fn go_on(&mut self, actions: &mut Vec<Action>) {
         if self.ending.is_none() {
             self.fill_seats(actions);
-            if self.running.is_empty() && self.paused.is_none() {
+            if self.running.is_empty() && self.paused.is_none() && self.asking.is_none() {
                 self.end(SwarmOutcome::Stuck, self.out_of_turns());
             }
         }
@@ -625,7 +715,7 @@ impl Swarm {
         let seats = self.charter.at_once as usize;
         let most = self.charter.most_turns();
         // A final turn was told that nothing starts beside it, also if the budget was raised since.
-        if self.paused.is_some() || self.last.is_some() {
+        if self.paused.is_some() || self.last.is_some() || self.asking.is_some() {
             return;
         }
         let low = self.funds.as_ref().and_then(Funds::low);
@@ -657,6 +747,8 @@ impl Swarm {
                 .then_some(Final::Turns)
                 .or(low.as_ref().map(|_| Final::Budget));
             self.told = self.refilled;
+            let is_there = self.pieces.iter().map(|piece| piece.result.is_some());
+            self.warned = (self.progress.warning(is_there)).filter(|_| self.last.is_none());
             let role = &self.charter.roles.coordinator;
             let mut request = role.request(
                 format!("coordinator #{}", self.rounds),

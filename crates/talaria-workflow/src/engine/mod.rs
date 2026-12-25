@@ -7,7 +7,7 @@ mod syntax;
 mod types;
 
 pub use meta::parse_script;
-pub(crate) use runtime::turn_id;
+pub(crate) use runtime::{ask_key, turn_id};
 pub use runtime::{run, spawn};
 pub use syntax::{SyntaxIssue, check_syntax};
 pub use types::*;

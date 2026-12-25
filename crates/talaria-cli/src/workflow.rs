@@ -852,6 +852,12 @@ impl Renderer {
                     safe(key)
                 );
                 let use_reply = choices.iter().any(|c| c == "use-reply");
+                // A swarm that makes no progress asks for itself, and is no agent.
+                let who = if cause == "stalled" {
+                    safe(label)
+                } else {
+                    format!("agent {}", safe(label))
+                };
                 if self.json {
                     #[derive(Serialize)]
                     struct Parked<'a> {
@@ -888,15 +894,13 @@ impl Renderer {
                     });
                 } else {
                     self.text(&format!(
-                        "needs operator: run {} agent {} key {} attempt {attempt} episode {episode} - answer: {answer} {}\n",
+                        "needs operator: run {} {who} key {} attempt {attempt} episode {episode} - answer: {answer} {}\n",
                         safe(run_id),
-                        safe(label),
                         safe(key),
                         choices.join("|")
                     ));
                     self.text(&format!(
-                        "  agent {} is parked ({}): {}\n  the run waits for this answer and nothing ends the wait for you\n",
-                        safe(label),
+                        "  {who} is parked ({}): {}\n  the run waits for this answer and nothing ends the wait for you\n",
                         safe(cause),
                         safe(reason)
                     ));

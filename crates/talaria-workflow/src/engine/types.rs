@@ -11,8 +11,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    journal::ResolutionSource,
     schedule::BudgetKind,
-    swarm::{SwarmOutcome, SwarmTurn, charter::Charter},
+    swarm::{Asked, Decision, SwarmOutcome, SwarmTurn, charter::Charter},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,11 +107,17 @@ pub struct SwarmReplay {
     pub delivered: Vec<ReplayEntry>,
     /// What the budget read at each of these ends.
     pub budgets: Vec<Option<BudgetSnapshot>>,
-    /// Each change of the budget, with the swarm it was for and how many turns had ended before it.
-    pub changes: Vec<(u32, usize, BudgetSnapshot)>,
+    /// What else the swarms were told, in order: which swarm, and how many turns had ended before.
+    pub told: Vec<(u32, usize, Told)>,
     /// Every call that was started. Until all swarms are open again, a call that is not among them
     /// is an edit of what the last swarm was built on.
     pub known: HashSet<CallId>,
+}
+/// What a swarm is told that is no end of a turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Told {
+    Budget(BudgetSnapshot),
+    Answer(Decision, ResolutionSource),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -129,7 +136,14 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn admit_swarm(&self, _routes: &[AgentRequest]) -> Result<(), String> {
         needs_budget(&self.budget())
     }
+    /// Ask the person what a swarm does now. `Err` says why the run ends instead. Where nobody can
+    /// be asked, the swarm ends with what it has.
+    fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
+        Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
+    }
 }
+/// What the person decided, or why the run ends.
+pub type Answered = Result<(Decision, ResolutionSource), String>;
 
 /// A swarm decides for itself how many agents it starts, so it runs only under a token budget.
 pub(crate) fn needs_budget(budget: &BudgetSnapshot) -> Result<(), String> {
@@ -471,6 +485,12 @@ pub enum EngineEvent {
     SwarmBudget {
         swarm: u32,
         left: BudgetSnapshot,
+    },
+    /// The open swarm was told what the person decided.
+    SwarmAnswered {
+        swarm: u32,
+        answer: Decision,
+        source: ResolutionSource,
     },
     /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
     SwarmPaused {

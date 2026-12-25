@@ -17,7 +17,7 @@ use talaria_workflow::{
         swarm_view::Focus,
     },
     swarm::{
-        SwarmOutcome,
+        Asked, Decision, SwarmOutcome,
         state::{PieceOutcome, Question},
     },
 };
@@ -172,6 +172,22 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
     }
 }
 
+/// What the swarm wants the person to decide.
+pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
+    text.say(&ask.reason, text.paint.theme.warning);
+    if !ask.held.is_empty() {
+        text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
+    }
+    text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run (talaria workflow resolve).");
+}
+
+pub(super) fn verdict(answer: Decision) -> &'static str {
+    match answer {
+        Decision::Rerun => "Go on.",
+        Decision::Fail => "End the swarm with what it has.",
+    }
+}
+
 /// How a run that does not go on by itself does, with the whole command.
 fn way_on(halt: &Halt, text: &mut Text<'_>) {
     text.quiet(match halt.resume.len() {
@@ -314,6 +330,11 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
         }
     };
     let Some(piece) = id.and_then(|id| facts.board.piece(id)) else {
+        let is_asking = facts.coordinator() == Standing::NeedsYou;
+        if let Some(ask) = facts.board.asked.as_ref().filter(|_| is_asking) {
+            text.section("Needs you");
+            asks(ask, text);
+        }
         let budget = budget.filter(|_| facts.coordinator() == Standing::Stopped);
         return why(held_up.or(budget), text);
     };

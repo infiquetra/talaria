@@ -16,7 +16,7 @@ fn charter(at_once: u32) -> Charter {
     Charter::parse(&json!({
         "charter": {"goal": "Find it.", "criteria": ["It is named."]},
         "roles": {"coordinator": role, "worker": role},
-        "budget": {"at_once": at_once},
+        "budget": {"at_once": at_once, "stall": 50},
     }))
     .unwrap()
 }
