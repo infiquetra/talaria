@@ -19,6 +19,11 @@ required field arrives, where a builder failed at run time.
 
 **Revisit when.** Hermes parameters gain so many optional fields that literals become hard to read.
 
+### The macOS suite is not divided by crate
+
+Built and measured, not merged: the slowest macOS part would get about 1.2 minutes shorter after a change to
+`app.rs`, no shorter when only tests change, and the daily cache would grow by about 1 GB of the 10 GB.
+
 ### A change of documents runs only the tests that read documents
 
 **Decision.** A pull request that changes only documents runs the 49 tests in
