@@ -59,7 +59,7 @@ fn workspace_survives_resizes_and_returns_every_line_once() {
     );
     assert!(
         crate::nested_cargo::cargo()
-            .args(["build", "-p", "talaria-tui", "--example", "workspace_demo"])
+            .args(["build", "--workspace", "--example", "workspace_demo"])
             .status()
             .unwrap()
             .success()

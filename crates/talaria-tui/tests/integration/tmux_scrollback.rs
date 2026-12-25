@@ -101,7 +101,7 @@ fn build_demo() -> PathBuf {
     let mut build = crate::nested_cargo::cargo();
     build
         .current_dir(&manifest)
-        .args(["build", "-p", "talaria-tui", "--example", "inline_demo"]);
+        .args(["build", "--workspace", "--example", "inline_demo"]);
     if release {
         build.arg("--release");
     }

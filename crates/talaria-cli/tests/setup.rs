@@ -863,8 +863,7 @@ impl Gated {
             .args([
                 "build",
                 "--locked",
-                "-p",
-                "hermes-client",
+                "--workspace",
                 "--example",
                 "mock_gated_gateway",
                 "--target-dir",
