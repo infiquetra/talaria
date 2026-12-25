@@ -637,17 +637,17 @@ test what the loop did between steps before accepting the swap.
 that a returned edit named its draft only by owner, assignment, field and the
 field's original text. The owner is a profile and a session. The lead can
 publish again for the same session while the editor is open, and the planner
-then [replaces the review](../../crates/talaria-app/src/hivecode_plan.rs#L659)
+then [replaces the review](../../crates/talaria-app/src/hivecode_plan.rs#L644)
 under the same owner. When the new draft's field held the same text, the old
 edit was applied to it. The
-[replacement test](../../crates/talaria-app/src/hivecode_plan/tests.rs#L1944)
+[replacement test](../../crates/talaria-app/src/hivecode_plan/tests.rs#L1978)
 builds that case and failed until the check was added.
 
 **Mechanism.** An external edit is a question asked at one moment and answered
 later, and the answer was matched on values that survive a replacement. The
-[edit's target](../../crates/talaria-app/src/hivecode_plan.rs#L64) now carries
+[edit's target](../../crates/talaria-app/src/hivecode_plan.rs#L67) now carries
 the draft file's path and revision, and the planner
-[compares both](../../crates/talaria-app/src/hivecode_plan.rs#L499) with the
+[compares both](../../crates/talaria-app/src/hivecode_plan.rs#L480) with the
 draft in front of it before anything is applied. A mismatch reports the edit as
 not applied and leaves the new draft unchanged and clean.
 

@@ -577,6 +577,7 @@ fn paid_once(harness: &Harness) {
                     call_id,
                     completion_seq: Some(_),
                     outcome,
+                    ..
                 } if !matches!(
                     outcome,
                     engine::OutcomeKind::Stopped { .. } | engine::OutcomeKind::NotStarted { .. }

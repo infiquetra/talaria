@@ -204,10 +204,14 @@ mod swarm;
 mod swarm_answers;
 #[path = "integration/swarm_budget.rs"]
 mod swarm_budget;
+#[path = "integration/swarm_charter_draft.rs"]
+mod swarm_charter_draft;
 #[path = "integration/swarm_charter_file.rs"]
 mod swarm_charter_file;
 #[path = "integration/swarm_edges.rs"]
 mod swarm_edges;
+#[path = "integration/swarm_final_turn.rs"]
+mod swarm_final_turn;
 #[path = "integration/swarm_journal.rs"]
 mod swarm_journal;
 #[path = "integration/swarm_order.rs"]
@@ -216,6 +220,8 @@ mod swarm_order;
 mod swarm_random;
 #[path = "integration/swarm_rules.rs"]
 mod swarm_rules;
+#[path = "integration/swarm_stall.rs"]
+mod swarm_stall;
 #[path = "integration/worktree_isolation.rs"]
 mod worktree_isolation;
 #[path = "integration/worktree_recovery.rs"]

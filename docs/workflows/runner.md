@@ -201,6 +201,9 @@ turn failed. `rerun` permits one new attempt, and `abort` ends the execution. Th
 answer is refused. `--on-unknown fail` at initial launch selects the journal's automatic
 failure policy; it does not itself fail the entire workflow. Resume keeps that stored policy.
 
+A [swarm that goes in circles](swarms.md#when-it-goes-in-circles) parks in the same way, with cause `stalled` and the
+label `swarm 1`. There `rerun` lets it go on, and `fail` ends it with what it has.
+
 A parked call waits until it is answered. Nothing times the wait out, and the runner adds no
 limit of its own.
 

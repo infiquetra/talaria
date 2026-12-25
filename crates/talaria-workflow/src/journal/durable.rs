@@ -1,6 +1,10 @@
 use super::{replay::CallHistory, *};
-use crate::engine::{
-    AgentBackend, AgentOutcome, AgentRequest, BudgetSnapshot, Isolation, RecoveredReport,
+use crate::{
+    engine::{
+        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, Isolation,
+        RecoveredReport,
+    },
+    swarm::Asked,
 };
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -207,6 +211,13 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     }
     fn budget(&self) -> BudgetSnapshot {
         self.inner.gate.budget()
+    }
+    fn ask(&self, swarm: u32, ask: Asked) -> BoxFuture<'static, Answered> {
+        let journal = self.inner.journal.clone();
+        Box::pin(async move {
+            let answered = journal.ask(swarm, ask).await;
+            answered.unwrap_or_else(|error| Err(format!("journal write failed: {error}")))
+        })
     }
     fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
         crate::engine::needs_budget(&self.budget())?;
@@ -857,7 +868,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                 "{}; the run's on-unknown policy is fail, so it did not wait for an operator",
                                 parked.detail
                             ),
-                            (ResolutionSource::Policy, _) => "on_unknown is fail".into(),
+                            // A swarm asks for itself, and never for a call.
+                            (ResolutionSource::Policy, _) | (_, AttentionCause::Stalled) => {
+                                "on_unknown is fail".into()
+                            }
                             (_, AttentionCause::Unknown) => {
                                 "operator marked an unknown turn as failed".into()
                             }

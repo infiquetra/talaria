@@ -44,6 +44,43 @@ others would run into the line of another piece, or do not all fit, the map show
 
 **Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
 
+### A swarm asks after rounds without progress, and the criteria count
+
+**Decision.** Progress is a question closed or a criterion named as met, each for the first time, and only after work has
+ended since it was known ([`progress.rs`](../../crates/talaria-workflow/src/swarm/progress.rs)). `stall` is the number of
+rounds after which the person is asked; the coordinator is told at half of it. The question is a pair of journal lines,
+`host_started` and `host_finished`, and is answered like a parked call.
+
+**Rationale.** In two real runs, one coordinator closed its only question in its last turn, and one opened none in three
+good rounds. So a round has to hold all results of a batch, and questions alone are not enough. The note needs no turn
+of its own. The new pieces of the last reply are held back, so the person sees them before they cost anything.
+
+**Rejected.** A second model that judges progress: it would cost a turn each round. Counting the coordinator's turns: four
+workers that end one by one would look like four rounds. A question at the turn limit: an answer cannot carry the higher
+number yet.
+
+**Revisit when.** Pieces land or checks run in a swarm, or coordinators name criteria as met too easily.
+
+### A swarm goes by recorded budget figures, and has no budget of its own
+
+**Decision.** The engine reads the run's budget when a swarm opens and when each of its turns ends, and writes the
+figures into the same journal line. The rules decide by them alone: what the coordinator is told, when only the
+held-back share is left, and when the swarm is paused
+([`funds.rs`](../../crates/talaria-workflow/src/swarm/funds.rs)). A resume with another budget records that as an event
+of its own, after everything that was recorded before.
+
+**Rationale.** A live reading would give a resume other actions, and paid turns would not be found again. A second line
+for the figures could be lost in a kill between the two. The share is taken from what is left when the budget is set, so
+that every larger budget gives room for work.
+
+**A paused swarm is not closed.** Its final answer is shown and the run ends with exit 4, as for any used-up budget.
+Closing it would fix its result, and a larger budget could no longer go on.
+
+**Rejected.** `tokens` and `usd` for the swarm beside those of the run: whoever approves a charter would see two numbers
+that mean almost the same. A share that no running worker can touch: it would mean stopping paid work early.
+
+**Revisit when.** A script wants to save budget for a phase after its swarm.
+
 ### A charter file is a script with one swarm, and names every route
 
 **Decision.** A `.charter.json` becomes a script with one `swarm()` call that holds the whole charter. The run stores
@@ -61,6 +98,24 @@ a dead end.
 **Rejected.** Reading the file again on a resume: a run that goes on for days would depend on a file that people edit.
 
 **Revisit when.** A charter can be raised while its swarm runs, step 8 of [Swarms](../explorations/blackboard-swarms.md).
+
+### One list of rows shows a charter everywhere
+
+**Decision.** [`rows`](../../crates/talaria-workflow/src/swarm/charter/rows.rs) turns a charter into rows, and every
+place that shows one draws those: `talaria workflow check` now, and later the screen for writing one and the one for
+approving it. Nothing is cut. A charter that is still being written is a
+[`Draft`](../../crates/talaria-workflow/src/swarm/charter/draft.rs) with the same JSON, in which things may be missing.
+It has no rules of its own: the reader of the finished file says what is wrong. A file with anything in it that the
+draft would not keep is no draft, so saving one never drops a setting.
+
+**Rationale.** People approve what they see. With a list for each place, a new setting would sooner or later be missing
+in one of them. Both types are taken apart field by field, so a new setting does not compile until it has its row, and
+`every_setting_has_a_row` changes each value of a file and expects other rows.
+
+**Rejected.** The first 200 characters of a long text with a note about the rest, as the check had it: the rest was
+approved as well. Showing the `tier` label of a route: Talaria never looks it up, so it could say anything.
+
+**Revisit when.** A setting is too long to read as rows, such as a list of files.
 
 ### Live checks can run against stock Hermes with a scripted model
 

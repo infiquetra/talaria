@@ -357,6 +357,7 @@ async fn workflow(command: &str, o: &BTreeMap<String, String>) -> Result<i32, (i
                 call_id,
                 outcome,
                 completion_seq: Some(_),
+                ..
             } = e
                 && let Some((label, key)) = calls.get(&call_id)
             {

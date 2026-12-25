@@ -17,6 +17,10 @@ pub enum Kind {
     NewWork,
     Start,
     Result,
+    /// What the swarm asked the person.
+    Question,
+    /// What was decided.
+    Answer,
     End,
     /// Something that a later version writes.
     Unknown,
@@ -30,6 +34,8 @@ impl Kind {
             Post::Piece { .. } => Self::NewWork,
             Post::Started { .. } => Self::Start,
             Post::Result { .. } => Self::Result,
+            Post::Asked(_) => Self::Question,
+            Post::Answered { .. } => Self::Answer,
             Post::Closed { .. } => Self::End,
             Post::Unknown => Self::Unknown,
         }
@@ -73,7 +79,9 @@ pub fn piece_of(post: &Post) -> Option<&str> {
 pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
     match &line.post {
         Post::Opened { .. } => None,
-        Post::Planned { .. } | Post::Closed { .. } => Some(COORDINATOR),
+        Post::Planned { .. } | Post::Asked(_) | Post::Answered { .. } | Post::Closed { .. } => {
+            Some(COORDINATOR)
+        }
         Post::Unknown => Some(line.by.as_str()).filter(|by| *by != RUNNER),
         post => {
             let piece = piece_of(post).and_then(|id| board.piece(id));

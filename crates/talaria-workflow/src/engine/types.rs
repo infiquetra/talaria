@@ -11,8 +11,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    journal::ResolutionSource,
     schedule::BudgetKind,
-    swarm::{SwarmOutcome, SwarmTurn, charter::Charter},
+    swarm::{Asked, Decision, SwarmOutcome, SwarmTurn, charter::Charter},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,9 +108,19 @@ pub struct SwarmReplay {
     pub opened: Vec<RecordedSwarm>,
     /// Every turn that ended, in the order the swarms took them.
     pub delivered: Vec<ReplayEntry>,
+    /// What the budget read at each of these ends.
+    pub budgets: Vec<Option<BudgetSnapshot>>,
+    /// What else the swarms were told, in order: which swarm, and how many turns had ended before.
+    pub told: Vec<(u32, usize, Told)>,
     /// Every call that was started. Until all swarms are open again, a call that is not among them
     /// is an edit of what the last swarm was built on.
     pub known: HashSet<CallId>,
+}
+/// What a swarm is told that is no end of a turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Told {
+    Budget(BudgetSnapshot),
+    Answer(Decision, ResolutionSource),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -117,6 +128,7 @@ pub struct RecordedSwarm {
     pub workflow_path: Vec<String>,
     pub charter: Charter,
     pub budget: BudgetReadings,
+    pub left: Option<BudgetSnapshot>,
 }
 
 pub trait AgentBackend: Send + Sync + 'static {
@@ -127,7 +139,14 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn admit_swarm(&self, _routes: &[AgentRequest]) -> Result<(), String> {
         needs_budget(&self.budget())
     }
+    /// Ask the person what a swarm does now. `Err` says why the run ends instead. Where nobody can
+    /// be asked, the swarm ends with what it has.
+    fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
+        Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
+    }
 }
+/// What the person decided, or why the run ends.
+pub type Answered = Result<(Decision, ResolutionSource), String>;
 
 /// A swarm decides for itself how many agents it starts, so it runs only under a token budget.
 pub(crate) fn needs_budget(budget: &BudgetSnapshot) -> Result<(), String> {
@@ -327,8 +346,8 @@ impl BudgetReadings {
     }
 }
 /// How the reasons of [`exhausted`] start.
-const NO_TOKENS: &str = "token budget exhausted";
-const NO_MONEY: &str = "money budget exhausted";
+pub(crate) const NO_TOKENS: &str = "token budget exhausted";
+pub(crate) const NO_MONEY: &str = "money budget exhausted";
 
 /// Why a budget refuses new work, naming what was spent; `None` while work may continue.
 pub fn exhausted(b: &BudgetSnapshot) -> Option<String> {
@@ -446,6 +465,9 @@ pub enum EngineEvent {
         call_id: CallId,
         completion_seq: Option<u64>,
         outcome: OutcomeKind,
+        /// What the budget read when a turn of a swarm ended: the swarm goes on by it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<BudgetSnapshot>,
     },
     ChildStarted {
         workflow_path: Vec<String>,
@@ -471,6 +493,27 @@ pub enum EngineEvent {
         /// in, because an agent can have an answer on each route it was tried on.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answers: Vec<u64>,
+        /// What the swarm starts with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<BudgetSnapshot>,
+    },
+    /// The run has another budget than the open swarm last knew, because a resume was given one.
+    SwarmBudget {
+        swarm: u32,
+        left: BudgetSnapshot,
+    },
+    /// The open swarm was told what the person decided.
+    SwarmAnswered {
+        swarm: u32,
+        answer: Decision,
+        source: ResolutionSource,
+    },
+    /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
+    SwarmPaused {
+        swarm: u32,
+        reason: String,
+        /// What it has so far, as [`EngineEvent::SwarmClosed`] would have given it to the script.
+        result: Value,
     },
     /// The swarm ended and the script got its result.
     SwarmClosed {

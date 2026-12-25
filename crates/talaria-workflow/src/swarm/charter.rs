@@ -1,11 +1,15 @@
 //! What is fixed before a swarm starts: the goal, what done means, the roles and the limits.
-//! [`file`] reads the same from a `.charter.json`, which a person approves by its hash.
+//! [`file`] reads the same from a `.charter.json`, which a person approves by its hash, [`draft`]
+//! is such a file while somebody writes it, and [`rows`] shows both.
 
+pub mod draft;
 pub mod file;
+pub mod rows;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::TURNS;
 use crate::{
     engine::{AgentRequest, CallId, Effort},
     staffing::{StaffingTable, TierSpec},
@@ -13,6 +17,11 @@ use crate::{
 
 const AT_ONCE: u32 = 4;
 const MOST_AT_ONCE: u64 = 16;
+const MOST_TURNS: u64 = 500;
+const STALL: u32 = 4;
+const MOST_STALL: u64 = 50;
+const HELD_BACK: f64 = 0.15;
+const MOST_HELD_BACK: f64 = 0.5;
 const GOAL_LIMIT: usize = 20_000;
 const CRITERIA: usize = 50;
 const CRITERION_LIMIT: usize = 1_000;
@@ -24,6 +33,16 @@ pub struct Charter {
     pub roles: Roles,
     /// How many agents may work at the same time, the coordinator included.
     pub at_once: u32,
+    /// How many turns the swarm may take. A swarm that was recorded without this and `held_back`
+    /// keeps the rules it started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
+    /// The share of the budget that only the coordinator's final turn may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<f64>,
+    /// After how many rounds without progress the person is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,12 +125,32 @@ impl Charter {
         }
     }
 
+    pub fn most_turns(&self) -> u32 {
+        self.turns.unwrap_or(TURNS)
+    }
+
+    /// This charter as `recorded` has it. An older Talaria did not record the newer settings, and
+    /// a script that names none of them still means the same swarm.
+    pub(crate) fn as_recorded(&self, recorded: &Self) -> Self {
+        let mut charter = self.clone();
+        if recorded.turns.is_none() && charter.turns == Some(TURNS) {
+            charter.turns = None;
+        }
+        if recorded.held_back.is_none() && charter.held_back == Some(HELD_BACK) {
+            charter.held_back = None;
+        }
+        if recorded.stall.is_none() && charter.stall == Some(STALL) {
+            charter.stall = None;
+        }
+        charter
+    }
+
     /// The options of `swarm()` that [`Charter::parse`] reads as this charter.
     fn options(&self) -> Value {
         json!({
             "charter": {"goal": self.goal, "criteria": self.criteria},
             "roles": self.roles,
-            "budget": {"at_once": self.at_once},
+            "budget": {"at_once": self.at_once, "turns": self.turns, "held_back": self.held_back, "stall": self.stall},
         })
     }
 
@@ -176,15 +215,16 @@ impl Reader<'_> {
         if let Some(roles) = roles {
             self.known(roles, "roles", &["coordinator", "worker"], &["verifier"]);
         }
-        let at_once = match top.get("budget") {
-            None => Some(AT_ONCE),
+        let limits = match top.get("budget") {
+            None => self.limits(&Map::new()),
             Some(budget) => match self.object(Some(budget), "budget") {
-                Some(budget) => self.at_once(budget),
+                Some(budget) => self.limits(budget),
                 None => None,
             },
         };
         let coordinator = roles.and_then(|roles| self.role(roles, "coordinator"));
         let worker = roles.and_then(|roles| self.role(roles, "worker"));
+        let (at_once, turns, held_back, stall) = limits?;
         Some(Charter {
             goal: goal?,
             criteria: criteria?,
@@ -192,7 +232,10 @@ impl Reader<'_> {
                 coordinator: coordinator?,
                 worker: worker?,
             },
-            at_once: at_once?,
+            at_once,
+            turns: Some(turns),
+            held_back: Some(held_back),
+            stall: Some(stall),
         })
     }
 
@@ -226,32 +269,46 @@ impl Reader<'_> {
         Some(criteria)
     }
 
-    fn at_once(&mut self, budget: &Map<String, Value>) -> Option<u32> {
+    fn limits(&mut self, budget: &Map<String, Value>) -> Option<(u32, u32, f64, u32)> {
         // A run's token budget comes from the command line, except in a charter file.
         let now: &[&str] = match self.file {
-            Some(_) => &["tokens", "at_once"],
-            None => &["at_once"],
+            Some(_) => &["tokens", "at_once", "turns", "held_back", "stall"],
+            None => &["at_once", "turns", "held_back", "stall"],
         };
-        self.known(
-            budget,
-            "budget",
-            now,
-            &[
-                "tokens",
-                "usd",
-                "held_back",
-                "agents",
-                "stall",
-                "wait_minutes",
-            ],
-        );
-        let Some(value) = budget.get("at_once") else {
-            return Some(AT_ONCE);
+        self.known(budget, "budget", now, &["usd", "wait_minutes"]);
+        let at_once = self.count(budget, "at_once", AT_ONCE, 1, MOST_AT_ONCE);
+        let turns = self.count(budget, "turns", TURNS, 2, MOST_TURNS);
+        let held_back = match budget.get("held_back") {
+            None => Some(HELD_BACK),
+            Some(share) => match share
+                .as_f64()
+                .filter(|share| (0.0..=MOST_HELD_BACK).contains(share))
+            {
+                None => self.say(format!(
+                    "`budget.held_back` must be a number from 0 to {MOST_HELD_BACK}, such as {HELD_BACK} for 15%"
+                )),
+                share => share,
+            },
         };
-        match value.as_u64().filter(|n| (1..=MOST_AT_ONCE).contains(n)) {
+        let stall = self.count(budget, "stall", STALL, 1, MOST_STALL);
+        Some((at_once?, turns?, held_back?, stall?))
+    }
+
+    fn count(
+        &mut self,
+        budget: &Map<String, Value>,
+        name: &str,
+        unset: u32,
+        least: u64,
+        most: u64,
+    ) -> Option<u32> {
+        let Some(value) = budget.get(name) else {
+            return Some(unset);
+        };
+        match value.as_u64().filter(|n| (least..=most).contains(n)) {
             Some(n) => Some(n as u32),
             None => self.say(format!(
-                "`budget.at_once` must be a whole number from 1 to {MOST_AT_ONCE}"
+                "`budget.{name}` must be a whole number from {least} to {most}"
             )),
         }
     }
@@ -390,7 +447,9 @@ impl Reader<'_> {
             } else {
                 self.name(&format!("{path}.{key}"))
             };
-            self.problems.push(if !later.contains(&key.as_str()) {
+            self.problems.push(if name == "budget.tokens" {
+                "`budget.tokens` is the run's budget: start the run with --budget-tokens".into()
+            } else if !later.contains(&key.as_str()) {
                 format!("unknown option `{name}`; allowed: {}", now.join(", "))
             } else if self.file.is_some() {
                 format!("`{name}` is not supported yet; this Talaria could not keep to it")

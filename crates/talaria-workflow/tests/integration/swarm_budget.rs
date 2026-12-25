@@ -31,7 +31,7 @@ impl Meter {
         let spent = Arc::default();
         Self { total, spent }
     }
-    fn raised_to(&self, total: u64) -> Self {
+    pub fn raised_to(&self, total: u64) -> Self {
         let spent = self.spent.clone();
         Self { total, spent }
     }

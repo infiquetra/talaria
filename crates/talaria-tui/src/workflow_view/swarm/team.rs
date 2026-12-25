@@ -347,6 +347,9 @@ fn coordinator(facts: &Facts<'_>) -> (State, String) {
     let rounds = facts.board.rounds.len();
     let about = match facts.coordinator() {
         Standing::Done => "Gave the answer".into(),
+        Standing::Failed | Standing::Stopped if facts.answer_so_far().is_some() => {
+            "Answer unfinished".into()
+        }
         Standing::Failed => "Found no answer".into(),
         Standing::Waiting if !facts.plans_next() => "Waits for results".into(),
         Standing::Stopped | Standing::NeverStarted if rounds > 0 => {

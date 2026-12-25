@@ -231,6 +231,22 @@ records! {
         outcome: RunOutcomeKind,
         summary: FinishSummary,
     },
+    // A step of a swarm that is no agent call begins: it asks the person. The episode counts up when
+    // the run was ended instead of an answer, because the question is then asked again.
+    HostStarted {
+        key: String,
+        episode: u32,
+        swarm: u32,
+        cause: AttentionCause,
+        reason: String,
+    },
+    // What the person decided.
+    HostFinished {
+        key: String,
+        episode: u32,
+        resolution: Resolution,
+        source: ResolutionSource,
+    },
     CallRetryFinished { key: String, attempt: u32, outcome: CallOutcome, turns: u32 },
 }
 impl Serialize for Record {
@@ -309,6 +325,8 @@ impl Record {
             Self::CallResolved { .. } => "call_resolved",
             Self::CallFinished { .. } | Self::CallRetryFinished { .. } => "call_finished",
             Self::CallReportRestartRequested { .. } => "call_report_restart_requested",
+            Self::HostStarted { .. } => "host_started",
+            Self::HostFinished { .. } => "host_finished",
             Self::RunFinished { .. } => "run_finished",
         }
     }
@@ -386,7 +404,11 @@ impl Record {
         if !valid {
             return Err(corrupt(line, "invalid payload or turn count"));
         }
-        if let Some((key, _)) = self.identity()
+        let host = match self {
+            Self::HostStarted { key, .. } | Self::HostFinished { key, .. } => Some(key.as_str()),
+            _ => None,
+        };
+        if let Some(key) = self.identity().map(|(key, _)| key).or(host)
             && !super::run_dir::valid_key(key)
         {
             return Err(corrupt(line, "invalid key"));

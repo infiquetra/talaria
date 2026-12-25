@@ -234,6 +234,14 @@ impl ProgressState {
         let id = &self.progress.run.run_id;
         format!("talaria workflow resume{} {id}", self.runs_flag)
     }
+    /// The command that lets a swarm go on that asked the question `key`.
+    pub fn resolve_command(&self, key: &str, episode: u32) -> String {
+        let id = &self.progress.run.run_id;
+        format!(
+            "talaria workflow resolve{} {id} --key {key} --attempt 0 --episode {episode} --resolution rerun",
+            self.runs_flag
+        )
+    }
     pub fn blank(manifest: &crate::journal::Manifest) -> Self {
         Self::new(RunProgress::from_records(manifest, &[]))
     }

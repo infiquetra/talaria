@@ -24,7 +24,7 @@ pub mod journal_tree {
 
 use crate::{
     hivecode_plan::{STARTS_FROM, dependencies},
-    journal::{Manifest, RecordLine},
+    journal::{Manifest, OpenQuestion, RecordLine},
     tokens::Reading,
 };
 use serde_json::Value;
@@ -52,12 +52,17 @@ pub struct RunProgress {
     starts: HashMap<String, Start>,
     swarm_turns: HashMap<String, Box<crate::swarm::SwarmTurn>>,
     not_started: HashMap<String, String>,
+    question: OpenQuestion,
     next_order: u64,
     phase_indices: HashMap<(Vec<String>, String), usize>,
 }
 impl RunProgress {
     pub fn blank(manifest: &Manifest) -> Self {
         Self::from_records(manifest, &[])
+    }
+    /// Key and episode of the question that a swarm waits on.
+    pub fn question(&self) -> Option<(&str, u32)> {
+        self.question.get()
     }
     pub fn agents(&self) -> &[AgentNode] {
         &self.agents
@@ -89,6 +94,7 @@ impl RunProgress {
             starts: HashMap::new(),
             swarm_turns: HashMap::new(),
             not_started: HashMap::new(),
+            question: OpenQuestion::default(),
             next_order: 0,
             phase_indices: HashMap::new(),
         }
@@ -196,6 +202,7 @@ impl RunProgress {
         }
         self.last_seq = line.seq;
         self.last_at_ms = Some(line.at_ms);
+        self.question.apply(&line.record);
         // The journal owns the versioned record encoding, including opaque receipt values.
         let Ok(record) = serde_json::to_value(&line.record) else {
             return;

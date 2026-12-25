@@ -12,6 +12,8 @@ pub struct ParkedCall {
     pub label: String,
     pub detail: String,
     pub stopped: bool,
+    /// A whole swarm asks, not one agent.
+    pub swarm: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
