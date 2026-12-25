@@ -214,6 +214,14 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
     let environment = linux.find("eval \"$(cargo llvm-cov show-env --sh)\"\n");
     assert!(environment.is_some(), "tests-linux must measure coverage");
     assert!(environment < linux.find("cargo nextest run "));
+    // A restored build can hold programs from older sources. They go once the build has said
+    // which ones are current, and before anything measures.
+    let stale = linux.find(
+        "cargo test --workspace --no-run --message-format=json-render-diagnostics |\n            \
+         python3 -I tools/ci/drop_stale_binaries.py \"$CARGO_TARGET_DIR/debug\"\n",
+    );
+    assert!(environment < stale && stale < linux.find("sh tools/ci/check-parts.sh"));
+    assert!(linux.contains("          set -euo pipefail\n"));
     assert!(
         job("coverage").contains(
             "run: python3 -I tools/ci/merge_coverage.py --parts 3 --floor 82 \
