@@ -6,9 +6,9 @@ use std::{
 };
 
 use talaria_workflow::join::{
-    Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger, NotJoined, Place, Progress,
-    Selection, Slot, Whereabouts, check_failed, join_pieces, quoted as shell_quoted, saved_note,
-    slot, why_aside,
+    Answers, CheckResult, Checking, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger,
+    NotJoined, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed,
+    join_pieces, more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -54,28 +54,23 @@ async fn join(args: &JoinArgs, dir: &Path, seen: &JoinPlan) -> Result<u8, Refusa
     let Slot {
         request, records, ..
     } = &ready.slot;
-    let stop = CancellationToken::new();
-    let checking = |log: &Path| {
-        let log = safe(&log.display().to_string());
-        tell(&format!("The check runs. What it prints is in {log}\n"));
-    };
-    let work = join_pieces(request.clone(), records.clone(), stop.clone(), checking);
-    tokio::pin!(work);
-    let mut signal = None;
-    let joined = tokio::select! {
-        joined = &mut work => joined,
-        code = signalled() => {
-            signal = Some(code);
-            stop.cancel();
-            match work.await {
-                Err(NotJoined::Stopped) => {
-                    return Err(("Stopped. The same command goes on from here.".into(), code));
-                }
-                joined => joined,
-            }
+    let (mut joined, mut signal) = work(request, records).await?;
+    // Without `--yes` there was a terminal to ask in before the join.
+    if let (None, false, Some(checks)) = (signal, args.yes, search_takes(&joined)) {
+        let question = format!(
+            "The check failed. Look for the work that makes it fail? That takes {checks}. [y/N] "
+        );
+        tokio::select! {
+            // First, so that the answer Ctrl+C is heard from the moment the question is there.
+            biased;
+            code = signalled() => signal = Some(code),
+            yes = yes(question) => if yes {
+                let find_failing = true;
+                let request = JoinRequest { find_failing, ..request.clone() };
+                (joined, signal) = work(&request, records).await?;
+            },
         }
-    };
-    let joined = joined.map_err(not_joined)?;
+    }
     let ledger = ready.selection.ledger(&plan, &joined);
     let ledger = ledger.map_err(|e| (format!("cannot say where each commit is: {e}"), 1))?;
     let base = args.base.as_deref().unwrap_or(short(&request.start));
@@ -83,7 +78,38 @@ async fn join(args: &JoinArgs, dir: &Path, seen: &JoinPlan) -> Result<u8, Refusa
     let printed = io::stdout().write_all(text.as_bytes());
     // With the terminal gone nothing can be printed, and that is not a failure of its own.
     printed.map_err(|e| (e.to_string(), signal.unwrap_or(1)))?;
-    Ok(code)
+    Ok(if joined.branch.is_some() {
+        code
+    } else {
+        signal.unwrap_or(code)
+    })
+}
+
+/// Do the join, and give the exit code of a signal that came too late to stop it.
+async fn work(request: &JoinRequest, records: &Path) -> Result<(Joined, Option<u8>), Refusal> {
+    let stop = CancellationToken::new();
+    let checking = |check: Checking<'_>| {
+        let which = match check.search {
+            Some((number, most)) => format!("Check {number}, up to {most}"),
+            None => "The check runs".into(),
+        };
+        let log = safe(&check.log.display().to_string());
+        tell(&format!("{which}. What it prints is in {log}\n"));
+    };
+    let work = join_pieces(request.clone(), records.to_owned(), stop.clone(), checking);
+    tokio::pin!(work);
+    tokio::select! {
+        joined = &mut work => Ok((joined.map_err(not_joined)?, None)),
+        code = signalled() => {
+            stop.cancel();
+            match work.await {
+                Err(NotJoined::Stopped) => {
+                    Err(("Stopped. The same command goes on from here.".into(), code))
+                }
+                joined => Ok((joined.map_err(not_joined)?, Some(code))),
+            }
+        }
+    }
 }
 
 fn not_joined(error: NotJoined) -> Refusal {
@@ -121,6 +147,7 @@ fn ready<'p>(args: &JoinArgs, dir: &Path, plan: &'p JoinPlan) -> Result<Ready<'p
         pieces: selection.pieces.clone(),
         check: args.check.clone(),
         branch: String::new(),
+        find_failing: args.find_failing,
     };
     Ok(Ready {
         slot: slot(dir, &request).map_err(not_joined)?,
@@ -145,8 +172,10 @@ fn question(args: &JoinArgs, plan: &JoinPlan, ready: &Ready<'_>) -> String {
     if !ready.complete {
         text.push_str("The plan is incomplete, so work may be missing.\n");
     }
-    if ready.slot.progress == Progress::CutShort {
-        text.push_str("This goes on with a join that was cut short.\n");
+    match ready.slot.progress {
+        Progress::CutShort => text.push_str("This goes on with a join that was cut short.\n"),
+        Progress::CheckFailed => text.push_str("This goes on with the join whose check failed.\n"),
+        Progress::New | Progress::Finished => {}
     }
     let _ = writeln!(
         text,
@@ -161,6 +190,13 @@ fn question(args: &JoinArgs, plan: &JoinPlan, ready: &Ready<'_>) -> String {
             safe(check)
         );
     }
+    if request.find_failing {
+        let checks = more_checks(request.pieces.len());
+        let _ = writeln!(
+            text,
+            "When it fails, Talaria looks for the work that makes it fail, in {checks}."
+        );
+    }
     text
 }
 
@@ -170,13 +206,26 @@ fn ask(question: &str) -> Result<(), Refusal> {
         return Err((text.into(), 2));
     }
     tell(&format!("{question}Start? [y/N] "));
-    let mut answer = String::new();
-    let read = io::stdin().read_line(&mut answer);
-    if read.is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+    if answered_yes() {
         Ok(())
     } else {
         Err(("Nothing was joined.".into(), 2))
     }
+}
+fn answered_yes() -> bool {
+    let mut answer = String::new();
+    let read = io::stdin().read_line(&mut answer);
+    read.is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+/// Ask a person who can also end the command with a signal. The thread that reads is left behind
+/// then, and ends with the command.
+async fn yes(question: String) -> bool {
+    let (answered, answer) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        tell(&question);
+        answered.send(answered_yes())
+    });
+    answer.await.unwrap_or(false)
 }
 
 /// Wait for a signal that asks to stop, and give the exit code for it.
@@ -256,23 +305,35 @@ fn report(
             );
         }
         (None, Some(check)) => {
-            let how = check_failed(check.exit, check.asked);
-            let _ = writeln!(
-                text,
-                "The check {how}, so no branch was made.\nLog: {}",
-                safe(&check.log.display().to_string())
+            let why = no_branch(
+                check,
+                joined.search.map(|search| search.end),
+                short(&request.start),
             );
+            let log = safe(&check.log.display().to_string());
+            let _ = writeln!(text, "{why}\nLog: {log}");
+            if let Some(checks) = search_takes(joined) {
+                let _ = writeln!(
+                    text,
+                    "The same command with --find-failing looks for the work that makes it fail, in {checks}."
+                );
+            }
         }
         (None, None) => text.push_str("No agent's work could be joined, so no branch was made.\n"),
     }
     if let Some(folder) = &joined.folder {
         let _ = writeln!(
             text,
-            "The joined files are in {}\nRemove them with: git -C {} worktree remove --force {}",
-            safe(&folder.display().to_string()),
-            quoted(&request.repo),
-            quoted(folder)
+            "The joined files are in {}",
+            safe(&folder.display().to_string())
         );
+        let [repo, folder] =
+            [&request.repo, folder].map(|path| shell_quoted(&path.display().to_string()));
+        let command = format!("git -C {repo} worktree remove --force {folder}");
+        // Cleaned for the terminal it would be another command.
+        if safe(&command) == command {
+            let _ = writeln!(text, "Remove them with: {command}");
+        }
     }
     if let Some(found) = &joined.left_alone {
         let _ = writeln!(text, "{}. It was left alone.", safe(found));
@@ -303,17 +364,26 @@ fn report(
     let mut title = "\nSet aside:\n";
     for (number, (piece, place)) in request.pieces.iter().zip(&joined.pieces).enumerate() {
         if let Place::SetAside(why) = place {
+            let here = |found: &&&Found<'_>| found.place == Whereabouts::SetAside(number);
+            let here: Vec<&Found<'_>> = aside.iter().filter(here).copied().collect();
+            let (own, log) = match why {
+                SetAside::FailsCheck(why) => (
+                    format!(" ({})", plural(count(&here), "commit")),
+                    format!("    Log: {}\n", safe(&why.log.display().to_string())),
+                ),
+                SetAside::Conflict(_) | SetAside::NoSharedHistory => Default::default(),
+            };
             let _ = writeln!(
                 text,
-                "{title}  {}: {}",
+                "{title}  {}{own}: {}",
                 safe(&piece.name),
                 safe(&why_aside(&piece.name, why))
             );
             title = "";
-            let here = |found: &&&Found<'_>| found.place == Whereabouts::SetAside(number);
-            for found in aside.iter().filter(here).filter(|f| !f.commits.is_empty()) {
+            for found in here.iter().filter(|f| !f.commits.is_empty()) {
                 let _ = writeln!(text, "    {}", commits(found));
             }
+            text.push_str(&log);
         }
     }
     for (title, list) in [
@@ -334,6 +404,17 @@ fn report(
     }
 
     let mut notes: Vec<String> = Vec::new();
+    let fails = |place: &Place| matches!(place, Place::SetAside(SetAside::FailsCheck(_)));
+    if joined.pieces.len() > 1 && joined.pieces.iter().any(fails) {
+        notes.push("Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined before it, or only because work that it needs came later or was set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.".into());
+    }
+    let steady = joined.search.is_none_or(|search| search.unsteady == 0);
+    let told = |end| matches!(end, SearchEnd::NoLead(_) | SearchEnd::MoreThanFiles);
+    if !steady && !joined.search.is_some_and(|search| told(search.end)) {
+        notes.push(
+            "The check gave different answers for the same files, so do not rely on it.".into(),
+        );
+    }
     let mut came: Vec<usize> = landed
         .iter()
         .filter(|f| f.skipped)
@@ -370,8 +451,12 @@ fn report(
     }
 
     let all_landed = joined.pieces.iter().all(|place| *place == Place::Landed);
-    let whole =
-        all_landed && aside.is_empty() && left_out.is_empty() && came.is_empty() && plan.complete;
+    let whole = all_landed
+        && aside.is_empty()
+        && left_out.is_empty()
+        && came.is_empty()
+        && plan.complete
+        && steady;
     let code = match joined.branch {
         Some(_) if missing.is_empty() => {
             if whole {
@@ -383,6 +468,26 @@ fn report(
         _ => 1,
     };
     (text, code)
+}
+
+/// Why no branch was made, when the check decided that. `start` is where it would have begun.
+fn no_branch(check: &CheckResult, search: Option<SearchEnd>, start: &str) -> String {
+    let how = check_failed(check.exit, check.asked, check.answered);
+    let nobody = "So it cannot tell whose work fails, and no branch was made.";
+    match search {
+        Some(SearchEnd::StartFails) => {
+            format!("The check also fails on {start}, without any agent's work. {nobody}")
+        }
+        Some(SearchEnd::NoLead(Answers { passed, failed })) => format!(
+            "The check gives different answers for the same files: it passed {passed} of {} times. {nobody}",
+            passed + failed
+        ),
+        Some(SearchEnd::MoreThanFiles) => "The check passed on these files, and fails on the commit that would become the branch, which has the same ones. So it depends on more than the files, such as the history, or it can give two answers for the same files. What the search found cannot be relied on. No branch was made.".into(),
+        Some(SearchEnd::NoAnswer) => format!(
+            "The check {how}, which says nothing about anybody's work. So the search stopped, and no branch was made. The same command goes on from there."
+        ),
+        Some(SearchEnd::Found) | None => format!("The check {how}, so no branch was made."),
+    }
 }
 
 /// All commits of `found`, and where they are.
@@ -398,9 +503,4 @@ fn commits(found: &Found<'_>) -> String {
         ids.join(", "),
         branch.map_or("no branch".into(), safe)
     )
-}
-
-/// `path` as a POSIX shell takes it.
-fn quoted(path: &Path) -> String {
-    safe(&shell_quoted(&path.display().to_string()))
 }

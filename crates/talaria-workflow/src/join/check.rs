@@ -84,7 +84,7 @@ pub(super) fn run(
 fn shell(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut shell = Command::new("sh");
-    shell.arg("-c").arg(command).process_group(0);
+    shell.args(["-c", "--", command]).process_group(0);
     shell
 }
 
@@ -102,6 +102,29 @@ fn asks(child: &Child) -> bool {
             .map(Signal::as_raw)
             .contains(&signal)
     })
+}
+
+/// Whether the check ended because it did something it cannot: a crash says something about the
+/// files. Any other signal comes from outside, from a person or a machine that is short of memory.
+#[cfg(unix)]
+pub(super) fn crashed(status: ExitStatus) -> bool {
+    use rustix::process::Signal;
+    use std::os::unix::process::ExitStatusExt;
+    let crashes = [
+        Signal::SEGV,
+        Signal::ABORT,
+        Signal::BUS,
+        Signal::ILL,
+        Signal::FPE,
+        Signal::TRAP,
+        Signal::SYS,
+    ];
+    let signal = status.signal();
+    signal.is_some_and(|signal| crashes.map(Signal::as_raw).contains(&signal))
+}
+#[cfg(not(unix))]
+pub(super) fn crashed(_: ExitStatus) -> bool {
+    false
 }
 
 /// The process group of the check, which has the number of the shell.

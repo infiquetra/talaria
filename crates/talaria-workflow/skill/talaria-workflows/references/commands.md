@@ -81,9 +81,9 @@ Talaria saves what any isolated agent, finished or not, left uncommitted to a br
 
 ## Join
 
-`workflow join --json <run-id>` plans how to join a finished run's isolated agents' commits. It merges nothing. agents, in the order they finished, have sources, on_no_branch (mostly older versions, unchecked), folder (what no commit holds) and problem. A source has use (join, or saved with saved_because), branch and commits, oldest first. Before merging, tell the developer what is saved or on_no_branch and why, and the notes. complete: false (exit 1): work may be missing. Exit 2: unfinished or unknown run, usage.
+`workflow join --json <run-id>` plans a join of a finished run's isolated agents' commits. Nothing is merged. agents, in finishing order, have sources, on_no_branch (mostly older versions, unchecked), folder (what no commit holds) and problem. A source has use (join, or saved with saved_because), branch and commits, oldest first. Before merging, tell the developer what is saved or on_no_branch and why, and the notes. complete: false (exit 1): work may be missing. Exit 2: unfinished or unknown run.
 
-`workflow join <run-id> --check '<command>' --yes` joins that work into the new branch talaria/joined/<run-id>-<n> when the command succeeds on the result. It runs code the agents wrote: get the developer's yes first. --no-check joins unchecked, --include <agent> also joins saved work, --skip <agent> leaves an agent out, --base <commit> settles different starting commits, --accept-incomplete joins an incomplete plan. Exit 0: all joined. 5: something was set aside or left out; tell the developer what. 1: no branch; read the log it names. 2: refused. After an interrupt, run it again.
+`workflow join <run-id> --check '<command>' --yes` joins them into new branch talaria/joined/<run-id>-<n> if the command succeeds there. It runs the agents' code: get the developer's yes first. --no-check joins unchecked, --include <agent> adds saved work, --skip <agent> leaves one out, --base <commit> settles different starts, --accept-incomplete joins an incomplete plan. If the check fails, add --find-failing: after many more checks it sets failing work aside and joins the rest. Exit 0: all joined. 5: some work is not in it; tell the developer what. 1: no branch; read its log. 2: refused. After an interrupt, repeat it.
 
 ## Lessons
 
