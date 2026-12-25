@@ -399,6 +399,22 @@ if [ "$1" = auth ]; then
     if [ "{case}" = signed-out ] && [ -n "${{GH_HOST+x}}" ]; then exit 0; fi
     exit {auth}
 fi
+if [ "$*" = "--version" ]; then
+    if [ "{case}" = broken-config ]; then exit 1; fi
+    exit 0
+fi
+if [ "$*" = "attestation --help" ]; then
+    # GitHub CLI 2.4 to 2.45 answer every call of a command they lack this way.
+    case "{case}" in
+        old-gh) echo 'unknown command "attestation" for "gh"' >&2; exit 1 ;;
+        probe-error) exit 2 ;;
+        broken-config) echo 'failed to read configuration' >&2; exit 1 ;;
+        probe-killed) kill -9 $$ ;;
+        probe-hung) echo "hung probe" >> "$HOME/../events"; exec sleep 12 ;;
+        *) exit 0 ;;
+    esac
+fi
+if [ "{case}" = verify-hung ]; then echo "hung verify" >> "$HOME/../events"; exec sleep 12; fi
 [ "${{GH_HOST-}}" = github.com ]
 ls -ld "$(dirname "$3")" | cut -c1-10 >> "$HOME/../events"
 exit {exit}"#
@@ -656,6 +672,69 @@ fn hung_auth_status_stops_the_update() {
 #[test]
 fn hung_attestation_verification_stops_the_update() {
     hung_gh_fails_closed("attestation");
+}
+
+#[test]
+fn signed_in_pre_250_gh_without_attestation_command_continues_with_upgrade_notice_unless_required()
+{
+    let f = Release::new("old-gh");
+    let text = f.run(&["--yes", "--require-attestation"], 1);
+    assert!(text.contains("Upgrade the GitHub CLI to 2.50.0"), "{text}");
+    assert!(!f.events().contains("smoke"));
+
+    let text = f.run(&["--yes"], 0);
+    assert!(text.contains("provenance was not checked"), "{text}");
+    assert!(text.contains("2.50.0 or newer"), "{text}");
+    let events = f.events();
+    assert!(events.contains("gh attestation --help"), "{events}");
+    assert!(!events.contains("gh attestation verify"), "{events}");
+    assert!(events.contains("smoke --version"), "{events}");
+
+    let f = Release::new("old-gh");
+    let json: Value = serde_json::from_str(&f.run(&["--yes", "--json"], 0)).unwrap();
+    assert_eq!(json["format"], "talaria.update.v1");
+    assert_eq!(json["installed_version"], "1.2.3");
+    assert_eq!(json["attestation"], "unavailable");
+}
+
+#[test]
+fn supported_gh_rejected_attestation_still_stops_even_without_require_attestation() {
+    let f = Release::new("rejected");
+    let text = f.run(&["--yes"], 1);
+    assert!(text.contains("Could not verify build provenance"), "{text}");
+    assert!(!text.contains("was not checked"), "{text}");
+    let events = f.events();
+    let probe = events.find("gh attestation --help").unwrap();
+    assert!(probe < events.find("gh attestation verify").unwrap());
+    assert!(!events.contains("smoke"), "{events}");
+}
+
+#[test]
+fn a_hung_verification_stops_the_update_after_the_command_was_found() {
+    let f = Release::new("verify-hung");
+    let text = f.run(&["--yes"], 1);
+    assert!(!text.contains("was not checked"), "{text}");
+    let events = f.events();
+    assert!(events.contains("hung verify"), "{events}");
+    assert!(!events.contains("smoke"), "{events}");
+}
+
+/// Only exit 1 from a gh that otherwise works means the command is missing. A gh that supports it
+/// exits 1 too when it cannot read its configuration.
+#[test]
+fn a_probe_that_hangs_crashes_or_fails_oddly_stops_the_update() {
+    for case in ["probe-hung", "probe-killed", "probe-error", "broken-config"] {
+        let f = Release::new(case);
+        let text = f.run(&["--yes"], 1);
+        assert!(!text.contains("was not checked"), "{case}: {text}");
+        let events = f.events();
+        assert!(events.contains("gh attestation --help"), "{case}: {events}");
+        assert!(
+            !events.contains("gh attestation verify"),
+            "{case}: {events}"
+        );
+        assert!(!events.contains("smoke"), "{case}: {events}");
+    }
 }
 
 #[test]

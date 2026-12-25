@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — Ask a helper program whether it has a command before reading its failure
+
+**Evidence.** `talaria update` stopped on Ubuntu 24.04, because GitHub CLI 2.45 has no `gh attestation`
+(#1071). The released 2.4.0, 2.23.0 and 2.45.0 exit 1 for `gh attestation --help`; 2.48.0, 2.50.0 and 2.80.0
+exit 0. `gh help attestation` is no use: 2.45.0 exits 0 there too.
+
+**Mechanism.** `gh attestation verify` exits 1 both when the command is missing and when it rejects a file. One
+failure means "cannot check", the other "do not install". The probe has the same trap: 2.48.0 to 2.80.0 exit 1 for
+`gh attestation --help` when their configuration cannot be read. `gh --version` then fails too, so it tells the two
+apart.
+
+**Generalizable rule.** When one exit code covers "unsupported" and "refused", probe for the feature first, check that
+the program works at all before you believe "missing", and stop on every other failure.
+
 ## 2026-12-25 — A short time limit in a test measures the machine unless it names its opposite
 
 **Evidence.** Nearly every test with a clock limit of about a second or less ran 40 to 100 times beside 80
