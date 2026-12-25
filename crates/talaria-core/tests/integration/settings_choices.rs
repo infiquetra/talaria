@@ -1,6 +1,6 @@
 //! The built-in table of setting choices, and its parity with the proof file generated from the
 //! pinned Hermes source by `tools/contract-gen/contract_gen.py config-choices`.
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use talaria_core::settings::{
     ManyStore, OwnKind, Pick, RuntimeList, SaveAs, SchemaList, choice_spec, choice_specs,
@@ -472,4 +472,18 @@ fn toolset_and_skill_keys_tick_fetched_names_and_take_own_entries() {
         assert!(spec.custom.is_some(), "{key}");
     }
     assert_eq!(values("toolsets"), ["hermes-cli"]);
+}
+
+/// Hermes 1.1 turned this switch into a three-way choice. It still reads the two old answers as
+/// booleans, so they are saved as booleans.
+#[test]
+fn native_compaction_offers_auto_and_saves_the_old_answers_as_booleans() {
+    let spec = choice_spec("compression.codex_responses_native").unwrap();
+    assert_eq!(
+        values("compression.codex_responses_native"),
+        ["auto", "true", "false"]
+    );
+    assert_eq!(spec.saved("auto"), json!("auto"));
+    assert_eq!(spec.saved("true"), json!(true));
+    assert_eq!(spec.saved("false"), json!(false));
 }

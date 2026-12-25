@@ -27,6 +27,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - With Talaria as the agent of an editor, an approval or a question that comes while a session is being opened or loaded now reaches the editor. Before, it could be lost, and Hermes waited until its own time limit.
 - While Talaria shows "reconnecting…" it no longer keeps a processor core busy. The same could happen with a status command set and no session open.
 - An outside agent that stops reading what Talaria sends no longer holds up the other outside agents. After a minute its row says that a message is waiting, and you can cancel the turn.
+- Three settings offer the choices Hermes 1.1 has, and a tool server that Hermes will not change says why.
 - When an editor loads a session in which Hermes already waits for an approval or an answer, the editor now asks it. An editor that cannot show questions gets a notice instead.
 - The workflow view no longer freezes the terminal when subagents name each other as parents and a fold or a filter hides the selected one. The selection moves to their agent, or to the nearest row above it that is still shown.
 - Text you type while an approval is being sent is no longer lost. It goes to the message box. Enter and Esc still do nothing until Hermes has the answer, and so do digits and spaces until you have begun a text.
