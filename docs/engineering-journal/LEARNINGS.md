@@ -2,6 +2,33 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
+
+**Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent
+committed in a second worktree and checked that branch out in its own. `talaria workflow join` said that nobody's log
+explains the commit. The run said nothing, completed, and never ran its approved check
+(`work_that_the_plan_of_the_join_leaves_out_is_named_and_the_run_is_not_clean`).
+
+**Mechanism.** Silence stood for "there was no work". The code also reached it when there was work that it had no
+place for, and when the check had not run.
+
+**Generalizable rule.** When silence means that all is well, list what has to be known for it, and speak in
+every other case. A promised check always reports, also when it did not run.
+
+## 2026-12-25 — A key that agrees to something has to know whether it was shown
+
+**Evidence.** The approval screen of a Hyper plan cut what did not fit, and Enter approved all the same. That
+did no harm while the screen held only a hash and hints. With a command in the plan, a window of 32 by 8 would
+have shown `cargo test --workspace --all-features` and hidden what came behind it.
+`a_command_that_does_not_fit_cannot_be_approved` in the
+[planner's tests](../../crates/talaria-tui/src/hivecode_plan.rs) draws commands of several lengths at many sizes
+and compares what can be read with what Enter may do.
+
+**Mechanism.** The code that draws knew how much room there was. The code that takes the keys did not.
+
+**Generalizable rule.** When a key agrees to what the screen shows, drawing and key must ask the same function
+whether all of it is there. Show characters that cannot be seen as codes, and run the original bytes.
+
 ## 2026-12-25 — Look at a folder again right before deleting it when other code ran in between
 
 **Evidence.** A join removed `joins/<number>/checkout` by its path. When a link stood in the place of

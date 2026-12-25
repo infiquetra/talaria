@@ -95,6 +95,14 @@ fn open_review_choice(
     home: &tempfile::TempDir,
     gateway: &StandaloneGateway,
 ) -> (support::Terminal, std::path::PathBuf) {
+    open_review_choice_with(home, gateway, None)
+}
+
+fn open_review_choice_with(
+    home: &tempfile::TempDir,
+    gateway: &StandaloneGateway,
+    check: Option<&str>,
+) -> (support::Terminal, std::path::PathBuf) {
     let limit = Duration::from_secs(10);
     let id = format!("local-5ee5a130{}", "1".repeat(56));
     let mut snapshot = mock_gateway::recorded_resume_snapshot();
@@ -113,7 +121,7 @@ fn open_review_choice(
     terminal.type_keys("\x1b[200~Plan a parser compatibility review\x1b[201~");
     assert!(terminal.wait_for_text("parser compatibility", limit));
     terminal.type_keys("\r");
-    let document = json!({"session_id":id,"name":"check-parser","description":"Assess parser compatibility","nodes":[
+    let mut document = json!({"session_id":id,"name":"check-parser","description":"Assess parser compatibility","nodes":[
         {"id":"inspect","title":"Inspect parser","prompt":"Inspect parser examples","expected_result":"List examples",
          "model":"survey-model","provider":"fixture","effort":"low","toolsets":["file"],"depends_on":[]},
         {"id":"review","title":"Review examples","prompt":"Assess the examples","expected_result":"Summarize compatibility",
@@ -123,6 +131,9 @@ fn open_review_choice(
         {"id":"summary","title":"Write summary","prompt":"Summarize both reviews","expected_result":"A combined report",
          "model":"review-model","provider":"fixture","effort":"medium","toolsets":["todo"],"depends_on":["review","inputs"]}
     ]});
+    if let Some(check) = check {
+        document["check"] = json!(check);
+    }
     let draft = publish_plan(gateway, 0, home.path(), &document);
     assert!(
         terminal.wait_for_text("Hyper plan · Choose how to review", limit),
@@ -226,6 +237,66 @@ fn hyper_chooser_escape_keeps_the_workspace_and_returns_to_chat() {
     wait_for_chat(&terminal, "Type yes to approve", limit);
     assert!(terminal.screen().alternate_screen());
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
+}
+
+#[test]
+fn enter_approves_a_check_only_when_the_window_shows_all_of_it() {
+    let limit = Duration::from_secs(10);
+    let home = temp_home();
+    let gateway = StandaloneGateway::start(home.path());
+    let check = "cargo test --workspace --all-features && cargo clippy --all-targets";
+    let (mut terminal, draft) = open_review_choice_with(&home, &gateway, Some(check));
+    terminal.type_keys("p");
+    assert!(terminal.wait_for_text("Inspect parser", limit));
+    assert!(
+        terminal
+            .screen_text()
+            .contains("Check        cargo test --workspace")
+    );
+    terminal.resize(8, 32);
+    assert!(
+        terminal.wait_for_text("^S Save", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\x01");
+    assert!(
+        wait_for(&terminal, limit, |frame| {
+            frame.contains("The check does not fit") && !frame.contains("Enter Approve")
+        }),
+        "{}",
+        terminal.screen_text()
+    );
+    // Nothing happens on Enter: the next key still goes back to the planner. The window changes
+    // only then, because a key at the same moment can make the program miss the new size.
+    terminal.type_keys("\r\x1b");
+    assert!(
+        terminal.wait_for_text("^S Save", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.resize(24, 80);
+    assert!(
+        terminal.wait_for_text("Plan overview", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\x01");
+    assert!(
+        wait_for(&terminal, limit, |frame| {
+            frame.contains(check) && frame.contains("Enter Approve")
+        }),
+        "{}",
+        terminal.screen_text()
+    );
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+    terminal.type_keys("\r");
+    let approved = gateway
+        .wait_request("prompt.submit", 1, limit)
+        .expect("the approval of a check that can be read");
+    let digest = talaria_workflow::hivecode_plan::revision(&std::fs::read(draft).unwrap());
+    let text = approved.params["text"].as_str().unwrap();
+    assert!(text.contains(&format!("--plan-revision {digest}")));
 }
 
 #[test]

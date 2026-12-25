@@ -330,6 +330,17 @@ fn find(plan: &JoinPlan, names: &[String], wanted: &str) -> Result<usize, String
     }
 }
 
+/// Where a joined branch can start when nobody names a commit: where the agents with work to join
+/// started, or the newest such commit when it holds the others.
+pub fn newest_start(plan: &JoinPlan) -> Option<String> {
+    let joins = |agent: &&JoinAgent| agent.sources.iter().any(|s| s.purpose == Purpose::Join);
+    let agents = plan.agents.iter().filter(joins);
+    let starts: BTreeSet<&str> = agents.map(|a| a.starting_commit.as_str()).collect();
+    let starts: Vec<&str> = starts.into_iter().collect();
+    let newest = independent(Path::new(&plan.source_checkout), &starts).ok()?;
+    <[String; 1]>::try_from(newest).ok().map(|[one]| one)
+}
+
 /// The commit all of `agents` started from.
 fn common_start(plan: &JoinPlan, agents: impl Iterator<Item = usize>) -> Result<String, NotJoined> {
     let starts: BTreeSet<&str> = agents

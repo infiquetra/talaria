@@ -20,6 +20,7 @@ fn plan(nodes: Vec<PlanNode>) -> HivecodePlan {
     let plan = HivecodePlan {
         name: "plan".into(),
         description: "A plan".into(),
+        check: None,
         nodes,
     };
     plan.validate().unwrap();

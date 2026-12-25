@@ -190,11 +190,7 @@ impl Row {
             NodeKey::Run => {
                 let run = &state.progress.run;
                 let (glyph, tone) = run_mark(run.state);
-                (
-                    run.name.clone(),
-                    format!("{glyph} {}", run.state.as_str()),
-                    tone,
-                )
+                (run.name.clone(), format!("{glyph} {}", run.at()), tone)
             }
             NodeKey::Phase { path, title } => {
                 let phase = state

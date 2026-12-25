@@ -21,6 +21,8 @@ use crate::profiles_editor::RawEdit;
 pub enum Field {
     Name,
     Description,
+    /// The command that runs on the joined work; empty when there is none.
+    Check,
     Id,
     Title,
     Prompt,
@@ -33,7 +35,7 @@ pub enum Field {
 }
 
 impl Field {
-    const PLAN: &[Self] = &[Self::Name, Self::Description];
+    const PLAN: &[Self] = &[Self::Name, Self::Description, Self::Check];
     const NODE: &[Self] = &[
         Self::Id,
         Self::Title,
@@ -49,6 +51,7 @@ impl Field {
         match self {
             Self::Name => "Name",
             Self::Description => "Description",
+            Self::Check => "Check",
             Self::Id => "Assignment ID",
             Self::Title => "Title",
             Self::Prompt => "Prompt",
@@ -419,6 +422,7 @@ impl Editor {
             return match field {
                 Field::Name => self.plan.name.clone(),
                 Field::Description => self.plan.description.clone(),
+                Field::Check => self.plan.check.clone().unwrap_or_default(),
                 _ => String::new(),
             };
         }
@@ -750,6 +754,10 @@ impl Editor {
         match field {
             Field::Name => self.plan.name = text,
             Field::Description => self.plan.description = text,
+            Field::Check => {
+                let check = text.trim();
+                self.plan.check = (!check.is_empty()).then(|| check.to_owned());
+            }
             Field::Id if !self.rename_assignment(&text) => return false,
             Field::Id => {}
             Field::Title => self.plan.nodes[self.page - 1].title = text,

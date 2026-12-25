@@ -1309,6 +1309,7 @@ fn dracula_styles_workflow_results_and_the_selected_branch() {
             .settle(ResultsOutcome::Loaded {
                 run_dir,
                 result: Ok((PathBuf::from("/checkout/fixture"), rows)),
+                joined: Vec::new(),
             })
             .is_empty()
     );

@@ -770,6 +770,7 @@ fn planner_edits_dependencies_and_refuses_to_approve_an_unsaved_or_changed_draft
     for code in [
         InputCode::Down,
         InputCode::Down,
+        InputCode::Down,
         InputCode::Enter,
         InputCode::Enter,
     ] {
@@ -1005,6 +1006,7 @@ fn structured_plan(nodes: Vec<PlanNode>) -> HivecodePlan {
     HivecodePlan {
         name: "structured".into(),
         description: "Structured planner controls".into(),
+        check: None,
         nodes,
     }
 }
@@ -2373,5 +2375,67 @@ fn external_editor_handoff_updates_prompt_from_private_temp_file_and_cleans_up()
                 .status()
                 .is_some_and(|status| !status.trim().is_empty())
         );
+    }
+}
+
+#[test]
+fn an_edited_check_is_a_new_revision_and_the_chat_shows_it() {
+    let (_home, mut planner, owner) = fixture();
+    let (_, original) = publish(&mut planner, &owner);
+    key(&mut planner, &owner, InputCode::Char('p'));
+    // Leave the planner for the chat, and open it again.
+    let chat = |planner: &mut Planner| {
+        let Reply::Chat(lines) = key(planner, &owner, InputCode::Esc) else {
+            panic!("expected the review in chat")
+        };
+        let load = job(planner.load(&owner, true));
+        finish(planner, &owner, load);
+        lines
+    };
+    let none = "No check: the work is joined, and nothing tests it.".to_owned();
+    let lines = chat(&mut planner);
+    assert!(lines.contains(&none), "{lines:?}");
+
+    // Pasted with the end of its line, as a command often is, and with a mark nobody sees.
+    let mut before = revision(&original);
+    for (typed, check, shown) in [
+        (" make  test\n", Some("make  test"), "  make  test"),
+        (
+            "make\u{200b} test",
+            Some("make\u{200b} test"),
+            "  make‹U+200B› test",
+        ),
+        ("", None, &none),
+    ] {
+        let save = job(edit_with_ctrl_s(
+            &mut planner,
+            &owner,
+            0,
+            Field::Check,
+            typed,
+        ));
+        assert!(matches!(finish(&mut planner, &owner, save), Reply::Redraw));
+        assert_eq!(plan_editor(&planner, &owner).plan().check.as_deref(), check);
+        let lines = chat(&mut planner);
+        assert!(lines.iter().any(|line| line == shown), "{lines:?}");
+        planner.input(&owner, input(InputCode::Char('a'), true));
+        let approve = job(key(&mut planner, &owner, InputCode::Enter));
+        let Reply::Approve { path, digest } = finish(&mut planner, &owner, approve) else {
+            panic!("expected an approval")
+        };
+        let approved = std::fs::read(path).unwrap();
+        assert_eq!(digest, revision(&approved));
+        assert_eq!(
+            decode(&approved, &owner.session_id)
+                .unwrap()
+                .check
+                .as_deref(),
+            check
+        );
+        assert_ne!(digest, before);
+        before = digest;
+        planner.drafts.get_mut(&owner).unwrap().approved = None;
+        let load = job(planner.load(&owner, true));
+        finish(&mut planner, &owner, load);
     }
 }
