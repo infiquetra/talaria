@@ -1396,7 +1396,7 @@ fn a_commit_only_checked_out_goes_to_the_agent_that_made_it() {
             &gift[..12]
         ),
         format!("  glance (maker unknown): {} seen once\n", &seen[..12]),
-        "  no agent's log shows who made 1 commit listed under agent guest\n".into(),
+        "  no agent's log shows who made 1 commit listed under agent guest; it may be yours, taken over by the agent\n".into(),
         "\nNo commits of their own to join: reviewer, tidy, finder, stepper\n".into(),
     ] {
         assert!(text.contains(&line), "{line}{text}");
@@ -1553,6 +1553,35 @@ fn moving_over_the_work_of_others_takes_nothing_over() {
     assert_eq!(listed, its);
     assert_eq!(commits(of(&plan, "quitter"), "join"), [own]);
     assert_eq!(plan["notes"], json!([]));
+}
+
+#[test]
+fn an_agent_that_saw_two_sides_of_a_branch_is_named_once() {
+    let mut run = Run::new();
+    let lookers = ["one", "two"].map(|label| run.agent(label));
+    let sides = ["left", "right"].map(|side| {
+        git(&run.repo, &["switch", "-q", "-c", side, &run.base]);
+        commit(&run.repo, side, side)
+    });
+    git(&run.repo, &["switch", "-q", "main"]);
+    for side in &sides {
+        git(&run.repo, &["merge", "-q", "--no-ff", "--no-edit", side]);
+    }
+    git(&run.repo, &["branch", "-q", "-D", "left", "right"]);
+    for looker in &lookers {
+        for side in &sides {
+            git(&looker.tree, &["switch", "-q", "--detach", side]);
+        }
+        git(&looker.tree, &["switch", "-q", &looker.branch]);
+        run.complete(looker);
+    }
+    run.end("completed");
+    assert_eq!(
+        run.plan()["notes"],
+        json!([
+            "agents one and two had branch main checked out; no agent's log shows who made 2 commits there, so this plan leaves them out"
+        ])
+    );
 }
 
 #[test]

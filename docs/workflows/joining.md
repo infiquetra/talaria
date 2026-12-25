@@ -55,9 +55,10 @@ that the log shows the agent making then has one of two places:
   or a reset, so they do not make the plan incomplete. Talaria does not check that: look at any
   you do not recognise. The text output names the first five of each agent and counts the rest.
 
-There are two exceptions. A commit that another agent started from is counted, not listed. And a
-commit that the log has, but does not show anyone making, is marked `maker unknown` where it is
-listed; when it is not listed, a note names its branch. Both are explained below.
+There are two exceptions. A commit that another agent started from is counted, not listed, as long as
+a branch holds it. And a commit that the log has, but does not show anyone making, is marked
+`maker unknown` where it is listed; when it is not listed, a note names its branch. Both are
+explained below.
 
 Git deletes commits on no branch in time. `talaria workflow worktrees remove` does not keep a
 folder because of them, and removing the folder takes away the log that names them. So before you

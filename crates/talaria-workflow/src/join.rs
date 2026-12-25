@@ -364,10 +364,10 @@ fn sort(
         match share.maker_unknown.len() {
             0 => {}
             1 => notes.push(format!(
-                "no agent's log shows who made 1 commit listed under agent {who}"
+                "no agent's log shows who made 1 commit listed under agent {who}; it may be yours, taken over by the agent"
             )),
             many => notes.push(format!(
-                "no agent's log shows who made {many} commits listed under agent {who}"
+                "no agent's log shows who made {many} commits listed under agent {who}; they may be yours, taken over by the agent"
             )),
         }
         let mut problems = tree.problems.clone();
@@ -377,7 +377,10 @@ fn sort(
                 for (which, commits) in looked {
                     let same = left_out.iter_mut().find(|(there, ..)| *there == which);
                     if let Some((_, who_looked, all)) = same {
-                        who_looked.push(who.to_owned());
+                        // One agent can have had two sides of a branch.
+                        if !who_looked.iter().any(|agent| agent == who) {
+                            who_looked.push(who.to_owned());
+                        }
                         all.extend(commits);
                     } else {
                         let all = BTreeSet::from_iter(commits);
