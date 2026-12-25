@@ -77,6 +77,16 @@ Await every agent whose result matters. When the root body returns or throws, pe
 abandoned: its future is dropped, its finish event says `abandoned`, and the root outcome stands.
 A late abort from abandoned work does not replace that outcome.
 
+## Swarms
+
+`swarm(options)` lets a coordinator hand work to workers that it names, for as long as it takes to find something out.
+It returns a promise for `{status, reason, answer, plan, questions, pieces}`. [Swarms](swarms.md) describes the options
+and the result. Wrong options, a run without a token budget and a second swarm at the same time are a
+`WorkflowOptionError`. A failed worker gives no `null` here and does not make the run `completed_with_failures`; a swarm
+whose `status` is `stuck` does. If the gateway never took the prompt of one of its turns, `swarm()` throws an
+`AgentNotStartedError`. The run then ends as failed even if the script catches it, so that a resume can go on with the
+swarm.
+
 ## Combinators and narration
 
 `parallel(thunks)` validates an array of functions before invoking any of them. It invokes every
@@ -164,6 +174,17 @@ If the next logged call was never invoked when JavaScript becomes idle, `ReplayD
 reports its log index. Remaining entries become a call-ID cache and held live results are
 released. After divergence, identical calls with different stored results can be assigned
 differently; live budget-dependent control flow can also diverge.
+
+A run that has opened a swarm is stricter, because the swarm's goal can hold answers in the order they came. What the
+run did before its last swarm opened is fixed. Until every recorded swarm is open again, no live call starts, and a call
+that the journal does not have fails the run with `SwarmReplayError`, which the script cannot catch. So do other options
+of the swarm, and an `await` of an agent that has no recorded answer. Kept answers are handed out before live ones, in
+their recorded order, after a divergence too. A swarm's failed turns are handed out as failed, and so are the agents
+that had failed before a swarm opened. `budget` gives the numbers that the recorded run read, and an extra reading fails
+the run in the same way. A reading right after `swarm()`, before the script awaits anything, counts as one before it.
+Once the last recorded swarm is open, `budget` gives the budget of this execution. No reading changes when the budget
+stops the run. A turn that a swarm had started before can always start again, also when an edited script has used up
+the agent limit beside it.
 
 ## Sandbox, errors and endings
 

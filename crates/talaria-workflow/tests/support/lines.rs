@@ -115,6 +115,7 @@ fn request(label: &str, phase: &str, digest: &str, workflow_path: Vec<String>) -
         prompt: format!("Review for {label}"),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("minimax-m3.1-flash".to_string()),
         provider: Some("ollama-cloud".to_string()),

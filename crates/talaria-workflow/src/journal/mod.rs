@@ -11,6 +11,7 @@ mod record;
 mod replay;
 mod run_dir;
 mod store;
+mod swarm;
 pub(crate) use blobs::event as stored_engine_event;
 pub(crate) use blobs::load as load_report_blob;
 /// A finished call's kept outcome, with a value kept in a blob read back.
@@ -21,12 +22,14 @@ pub(crate) use hivecode::reusable_node_outputs;
 pub use keys::*;
 pub use port::*;
 pub(crate) use reader::read_bytes as read_journal_bytes;
+pub(crate) use reader::read_file_bytes as read_board_bytes;
 pub use reader::*;
 pub use record::*;
 pub use replay::*;
 pub use run_dir::*;
 use serde::{Deserialize, Serialize};
 pub use store::{RunJournal, testing};
+pub(crate) use swarm::{Kept, kept_keys, last_script, last_swarm, restore_board};
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
     #[error("run {run_id} is already open in another runner")]
@@ -47,6 +50,9 @@ pub enum JournalError {
     Manifest(String),
     #[error("bad run id: {0}")]
     BadRunId(String),
+    /// The recorded swarm and what this version makes of it disagree. Nothing was started.
+    #[error("{0}")]
+    Swarm(String),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum JournalWarning {

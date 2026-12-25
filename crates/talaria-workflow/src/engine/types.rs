@@ -1,10 +1,16 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+
+use crate::swarm::{SwarmOutcome, SwarmTurn, charter::Charter};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedScript {
@@ -56,6 +62,7 @@ pub struct EngineConfig {
     pub max_stack_bytes: usize,
     pub max_sync_slice: Duration,
     pub replay: Option<ReplayLog>,
+    pub swarm_replay: SwarmReplay,
 }
 
 impl EngineConfig {
@@ -71,6 +78,7 @@ impl EngineConfig {
             max_stack_bytes: 1024 * 1024,
             max_sync_slice: Duration::from_secs(5),
             replay: None,
+            swarm_replay: SwarmReplay::default(),
         }
     }
 }
@@ -85,9 +93,50 @@ pub struct ReplayEntry {
     pub outcome: AgentOutcome,
 }
 
+/// What earlier executions recorded of the run's swarms. It is kept apart from [`ReplayLog`]
+/// because a swarm's turns replay in their order even after the rest of the script diverged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SwarmReplay {
+    /// Every swarm in the order it was opened.
+    pub opened: Vec<RecordedSwarm>,
+    /// Every turn that ended, in the order the swarms took them.
+    pub delivered: Vec<ReplayEntry>,
+    /// Every call that was started. Until all swarms are open again, a call that is not among them
+    /// is an edit of what the last swarm was built on.
+    pub known: HashSet<CallId>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedSwarm {
+    /// The workflow that opened it.
+    pub workflow_path: Vec<String>,
+    pub charter: Charter,
+    pub budget: BudgetReadings,
+}
+
 pub trait AgentBackend: Send + Sync + 'static {
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome>;
     fn budget(&self) -> BudgetSnapshot;
+    /// Whether a new swarm may open. `routes` has one call for each of its roles, to check and
+    /// never to start. A recorded swarm is not asked for again.
+    fn admit_swarm(&self, _routes: &[AgentRequest]) -> Result<(), String> {
+        needs_budget(&self.budget())
+    }
+}
+
+/// A swarm decides for itself how many agents it starts, so it runs only under a token budget.
+pub(crate) fn needs_budget(budget: &BudgetSnapshot) -> Result<(), String> {
+    match budget.tokens_total {
+        Some(_) => Ok(()),
+        None => Err("a swarm needs a token budget: start the run with --budget-tokens".into()),
+    }
+}
+
+/// How a run says that a swarm ended because one of its turns never got to an agent.
+pub(crate) const NOT_STARTED: &str = "AgentNotStartedError";
+pub(crate) fn not_started(label: &str, reason: &str) -> String {
+    format!(
+        "{label} could not be started: {reason}. Nothing that the swarm paid for is lost: put this right and resume the run, and it goes on with that turn"
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +158,9 @@ pub struct AgentRequest {
     pub isolation: Option<Isolation>,
     pub max_turns: Option<u32>,
     pub workflow_path: Vec<String>,
+    /// Which turn of a swarm this is. Absent for an agent the script asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<Box<SwarmTurn>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -210,6 +262,11 @@ pub enum AgentOutcome {
         report: RecoveredReport,
     },
     Skipped,
+    /// A turn of a swarm whose prompt the gateway never took. The swarm ends without it, and it
+    /// runs on the next resume.
+    NotStarted {
+        reason: String,
+    },
     /// Ended because the run's budget ran out; the call rejects with `BudgetExhaustedError`.
     Stopped {
         reason: String,
@@ -218,12 +275,37 @@ pub enum AgentOutcome {
         reason: String,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BudgetSnapshot {
     pub tokens_total: Option<u64>,
     pub tokens_spent: u64,
     pub money_total: Option<f64>,
     pub money_spent: f64,
+}
+/// What a script read of its budget before a swarm opened, counted from the swarm before.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct BudgetReadings {
+    pub reads: u64,
+    /// The first reading, and each that differs from the one before it, with how many came before.
+    /// So a script that reads in a loop takes no more room than one that reads once.
+    pub changes: Vec<(u64, BudgetSnapshot)>,
+}
+impl BudgetReadings {
+    pub fn is_empty(&self) -> bool {
+        self.reads == 0
+    }
+    pub(crate) fn push(&mut self, read: BudgetSnapshot) {
+        if self.changes.last().is_none_or(|(_, last)| *last != read) {
+            self.changes.push((self.reads, read));
+        }
+        self.reads += 1;
+    }
+    /// The reading that so many others came before.
+    pub(crate) fn at(&self, place: u64) -> Option<BudgetSnapshot> {
+        let after = self.changes.partition_point(|(from, _)| *from <= place);
+        let (_, read) = self.changes.get(after.checked_sub(1)?)?;
+        (place < self.reads).then_some(*read)
+    }
 }
 /// Why a budget refuses new work, naming what was spent; `None` while work may continue.
 pub fn exhausted(b: &BudgetSnapshot) -> Option<String> {
@@ -351,6 +433,25 @@ pub enum EngineEvent {
     ReplayDiverged {
         at_seq: u64,
     },
+    /// A swarm opened. Its turns are ordinary agents whose request names the swarm.
+    SwarmOpened {
+        /// The swarm's number in the run, from 1.
+        swarm: u32,
+        workflow_path: Vec<String>,
+        charter: Charter,
+        #[serde(default, skip_serializing_if = "BudgetReadings::is_empty")]
+        budget: BudgetReadings,
+        /// The journal lines of the answers that the script had by then. The journal fills this
+        /// in, because an agent can have an answer on each route it was tried on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<u64>,
+    },
+    /// The swarm ended and the script got its result.
+    SwarmClosed {
+        swarm: u32,
+        outcome: SwarmOutcome,
+        reason: String,
+    },
     Finished {
         outcome: RunOutcomeKind,
     },
@@ -372,6 +473,10 @@ pub enum OutcomeKind {
         reason: String,
     },
     Skipped,
+    /// A turn of a swarm that never got to an agent.
+    NotStarted {
+        reason: String,
+    },
     Stopped {
         reason: String,
     },

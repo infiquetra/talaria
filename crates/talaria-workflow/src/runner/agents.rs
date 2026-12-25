@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     engine::AgentOutcome,
-    journal::{CallOutcome, JournalError, Record, RecordLine, stopped_outcome},
+    journal::{CallOutcome, JournalError, Kept, Record, RecordLine, kept_keys, stopped_outcome},
 };
 
 use super::{
@@ -30,6 +30,8 @@ pub struct AgentEntry {
     pub(super) seq: u64,
     /// Whether a restart request can be granted for it, read from its latest record.
     restartable: bool,
+    /// Why it keeps its outcome when a swarm depends on that.
+    swarm: Option<Kept>,
     pub(crate) guardrail_halt: Option<String>,
 }
 impl AgentEntry {
@@ -51,13 +53,17 @@ impl AgentEntry {
     /// Whether its latest attempt failed or the budget stopped it: a new execution runs such
     /// an agent again when the script reaches it, asked for or not.
     fn failed(&self) -> bool {
-        matches!(
-            self.outcome,
-            Some(CallOutcome::Failed { .. } | CallOutcome::Stopped { .. })
-        )
+        self.swarm.is_none()
+            && matches!(
+                self.outcome,
+                Some(CallOutcome::Failed { .. } | CallOutcome::Stopped { .. })
+            )
     }
     /// Why a restart request for it is refused, or `None` when one can be granted.
     fn refusal(&self) -> Option<String> {
+        if let Some(kept) = self.swarm {
+            return Some(format!("agent {}: {}", self.label, kept.why()));
+        }
         if self.restartable {
             return None;
         }
@@ -121,6 +127,7 @@ pub fn agents(records: &[RecordLine]) -> Vec<AgentEntry> {
             outcome: None,
             seq: 0,
             restartable: false,
+            swarm: None,
             guardrail_halt: None,
         });
         if attempt > entry.attempt {
@@ -219,7 +226,13 @@ fn open(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let records = control::read_records(&dir)?;
-    Ok((dir, run, agents(&records)))
+    let mut all = agents(&records);
+    let kept = kept_keys(&dir, &records)?;
+    for entry in &mut all {
+        entry.swarm = kept.get(&entry.key).copied();
+        entry.restartable &= entry.swarm.is_none();
+    }
+    Ok((dir, run, all))
 }
 
 /// Which agents a restart asks for.
@@ -345,6 +358,7 @@ pub fn agent_result(runs_dir: &Path, target: &str, name: &str) -> Result<AgentRe
                 result.cut_short = Some(cut_short.describe());
             }
             AgentOutcome::Failed { reason }
+            | AgentOutcome::NotStarted { reason }
             | AgentOutcome::Stopped { reason }
             | AgentOutcome::Abort { reason } => result.reason = Some(reason),
             AgentOutcome::FailedWithReport {

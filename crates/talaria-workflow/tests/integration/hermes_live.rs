@@ -66,6 +66,7 @@ fn request(prompt: &str, schema: Option<Value>, toolsets: Vec<String>) -> AgentR
         prompt: prompt.into(),
         schema,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("minimax-m3.1-flash".into()),
         provider: Some("ollama-cloud".into()),

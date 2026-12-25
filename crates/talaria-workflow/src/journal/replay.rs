@@ -1,4 +1,4 @@
-use super::*;
+use super::{swarm::Execution, *};
 use crate::engine::{CallId, EngineConfig, EngineEvent, ReplayEntry, ReplayLog};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -194,6 +194,26 @@ impl CallHistory {
             _ => None,
         })
     }
+    /// Whether the gateway has taken a prompt in the current attempt.
+    pub fn admitted(&self) -> bool {
+        self.current()
+            .any(|r| matches!(r.record, Record::TurnAdmitted { .. }))
+    }
+    /// Whether a swarm may take the outcome of the current attempt for an answer: an agent got
+    /// the prompt, or an operator decided that the turn failed.
+    pub fn answered(&self) -> bool {
+        let failed = |r: &RecordLine| {
+            matches!(
+                r.record,
+                Record::CallResolved {
+                    resolution: Resolution::Fail,
+                    source: ResolutionSource::Operator,
+                    ..
+                }
+            )
+        };
+        self.admitted() || self.current().any(failed)
+    }
     pub fn report_baseline(&self) -> Option<&str> {
         self.current().find_map(|r| match &r.record {
             Record::CallIntent {
@@ -373,6 +393,7 @@ pub(crate) struct Index {
     pub failure: Option<String>,
     next_delivery: u64,
     refused: usize,
+    pub swarms: swarm::SwarmLog,
 }
 impl Index {
     /// A recovered report is still a failure, but it already has a durable script delivery.
@@ -431,10 +452,13 @@ impl Index {
                 self.started.clear();
                 self.encountered.clear();
                 self.active = false;
+                self.swarms.resumed();
             }
+            Record::CallIntent { key, call_id, .. } => self.swarms.intent(call_id, key),
             _ => {}
         }
         if let Some(event) = blobs::event(dir, &line.record, n)? {
+            self.swarms.event(&event, n)?;
             match event {
                 EngineEvent::AgentStarted { request, replayed } => {
                     if !replayed {
@@ -618,20 +642,19 @@ impl Index {
         if self.execution == 0 {
             return Ok(config);
         }
-        let mut history: Vec<CallId> = Vec::new();
-        let mut deliveries = Vec::new();
-        let mut diverged = false;
+        let mut executions: Vec<Execution> = Vec::new();
         let mut requests = BTreeMap::new();
         let mut logged_keys: BTreeMap<CallId, String> = BTreeMap::new();
         for line in &self.records {
-            if matches!(line.record, Record::RunResumed { .. }) {
-                merge_history(&mut history, &mut deliveries, diverged);
-                diverged = false;
+            if let Record::RunStarted { .. } | Record::RunResumed { .. } = &line.record {
+                executions.push(Execution::default());
             }
             if let Record::CallIntent { key, call_id, .. } = &line.record {
                 logged_keys.insert(call_id.clone(), key.clone());
             }
-            if let Some(event) = blobs::event(dir.path(), &line.record, line.seq)? {
+            if let Some(event) = blobs::event(dir.path(), &line.record, line.seq)?
+                && let Some(execution) = executions.last_mut()
+            {
                 match event {
                     EngineEvent::AgentStarted { request, .. } => {
                         requests.insert(request.call_id.clone(), request);
@@ -640,23 +663,57 @@ impl Index {
                         call_id,
                         completion_seq: Some(_),
                         ..
-                    } => deliveries.push(call_id),
-                    EngineEvent::ReplayDiverged { .. } => diverged = true,
+                    } => execution.handed.push(call_id),
+                    EngineEvent::SwarmOpened { .. } => {
+                        execution.swarms += 1;
+                        execution.fixed = execution.handed.len();
+                    }
+                    EngineEvent::ReplayDiverged { .. } => execution.diverged = true,
                     _ => {}
                 }
             }
         }
-        merge_history(&mut history, &mut deliveries, diverged);
+        config.swarm_replay = self.swarm_replay(dir.path())?;
+        let history = if self.swarms.any() {
+            config.swarm_replay.known = requests.keys().cloned().collect();
+            swarm::recorded_order(&executions)
+        } else {
+            let mut history = Vec::new();
+            for execution in executions {
+                merge_history(&mut history, execution.handed, execution.diverged);
+            }
+            history
+        };
         let mut entries = Vec::new();
         self.replay_keys.clear();
+        for ReplayEntry { call_id, .. } in &config.swarm_replay.delivered {
+            if let Some(key) = self.swarms.key(call_id) {
+                self.replay_keys.insert(call_id.clone(), key.clone());
+            }
+        }
         for call_id in history {
-            // The worker's worktree can be removed after recovery. Its report is in the journal.
-            if let Some((key, outcome, seq)) = self.kept_report(&call_id) {
+            // A swarm's turns replay as they ended, failures too, and keep their first launch.
+            if self.swarms.is_turn(&call_id) {
+                let delivered = &config.swarm_replay.delivered;
+                entries.extend(delivered.iter().find(|e| e.call_id == call_id).cloned());
+                continue;
+            }
+            if let Some((key, outcome)) = self.settled_outcome(dir.path(), &call_id)? {
                 entries.push(ReplayEntry {
                     call_id: call_id.clone(),
-                    outcome: blobs::outcome(dir.path(), outcome, seq)?,
+                    outcome,
                 });
-                self.replay_keys.insert(call_id, key.to_owned());
+                self.replay_keys.insert(call_id, key);
+                continue;
+            }
+            // The worker's worktree can be removed after recovery. Its report is in the journal.
+            if let Some((key, outcome, seq)) = self.kept_report(&call_id) {
+                let (key, outcome) = (key.to_owned(), blobs::outcome(dir.path(), outcome, seq)?);
+                entries.push(ReplayEntry {
+                    call_id: call_id.clone(),
+                    outcome,
+                });
+                self.replay_keys.insert(call_id, key);
                 continue;
             }
             let Some(request) = requests.get(&call_id) else {
@@ -696,12 +753,10 @@ impl Index {
         Ok(config)
     }
 }
-fn merge_history(history: &mut Vec<CallId>, deliveries: &mut Vec<CallId>, diverged: bool) {
+fn merge_history(history: &mut Vec<CallId>, deliveries: Vec<CallId>, diverged: bool) {
     let agrees = history.iter().zip(deliveries.iter()).all(|(a, b)| a == b);
     if diverged || !agrees || deliveries.len() > history.len() {
-        *history = std::mem::take(deliveries);
-    } else {
-        deliveries.clear();
+        *history = deliveries;
     }
 }
 fn is_start(r: &Record) -> bool {

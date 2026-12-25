@@ -14,7 +14,8 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::{
     engine::{
-        self, CallId, CutShort, EngineEvent, OutcomeKind, ParsedScript, RunOutcome, RunOutcomeKind,
+        self, AgentRequest, CallId, CutShort, EngineEvent, OutcomeKind, ParsedScript, RunOutcome,
+        RunOutcomeKind,
     },
     hermes::{
         AgentFeedItem, AgentFeedReceiver, ExplicitLaunch, HermesPort, LaunchDefaults,
@@ -29,7 +30,9 @@ use crate::{
     staffing::{
         PriceBook, Roster, RosterError, RunBudget, StaffedLaunch, StaffingResolver, StaffingTable,
         check_script_routes, check_tiers, estimate_run_cost, script_routes, staffing_drift,
+        uses_name,
     },
+    swarm::SwarmOutcome,
     tokens::Reading,
     worktree::GitWorktrees,
 };
@@ -532,6 +535,13 @@ async fn prepare(
     if !unknown.is_empty() {
         return Err(2);
     }
+    let script_dir = req.script.parent().unwrap_or(Path::new("."));
+    let resolver = FilesystemResolver::new(req.workflows_dir.clone(), script_dir.into())
+        .with_cwd(req.cwd.clone());
+    refuse(
+        swarm_problems(&parsed, &args, &preflight, resolver).await,
+        output,
+    )?;
     let wire = services.wires.open(&req.profile).await.map_err(|e| {
         output.diagnostic(e.to_string());
         1
@@ -626,6 +636,65 @@ async fn prepare(
         restart_keys: Vec::new(),
         start_lock,
     })
+}
+
+/// Print every problem and end with exit 2 when there is one.
+fn refuse(problems: Vec<String>, output: &mut Output<'_>) -> Result<(), i32> {
+    for problem in &problems {
+        output.diagnostic(problem);
+    }
+    if problems.is_empty() { Ok(()) } else { Err(2) }
+}
+
+/// Why a swarm of this script could not run: options that are refused, a role whose route cannot
+/// be used, or no token budget. A trial run with stand-in agents finds the swarms, so one that
+/// only a real answer or a child workflow leads to is checked when it opens instead.
+async fn swarm_problems(
+    parsed: &engine::ParsedScript,
+    args: &Option<Value>,
+    preflight: &Preflight,
+    resolver: FilesystemResolver,
+) -> Vec<String> {
+    if !uses_name(&parsed.body, "swarm") {
+        return Vec::new();
+    }
+    let trial = crate::script_check::try_swarms(
+        parsed.clone(),
+        args.clone(),
+        swarm_budget(preflight),
+        resolver,
+    )
+    .await;
+    let mut problems = role_problems(&trial.roles, preflight);
+    problems.extend(trial.refused);
+    problems.sort();
+    problems.dedup();
+    problems
+}
+
+fn swarm_budget(preflight: &Preflight) -> engine::BudgetSnapshot {
+    engine::BudgetSnapshot {
+        tokens_total: preflight.budget.tokens,
+        money_total: preflight.budget.money_usd,
+        ..engine::BudgetSnapshot::default()
+    }
+}
+
+/// Why a swarm with these roles could not go on.
+fn role_problems(roles: &[AgentRequest], preflight: &Preflight) -> Vec<String> {
+    if roles.is_empty() {
+        return Vec::new();
+    }
+    let routes = StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone());
+    let refused = roles.iter().filter_map(|role| {
+        let error = routes.route(role).err()?;
+        Some(format!("the swarm's {}: {error}", role.label))
+    });
+    engine::needs_budget(&swarm_budget(preflight))
+        .err()
+        .into_iter()
+        .chain(refused)
+        .collect()
 }
 
 pub async fn prepare_new(
@@ -852,7 +921,32 @@ async fn resume(
             output.diagnostic(e.to_string());
             2
         })?;
-        let pending_restarts = control::restart_keys(&dir);
+        let mut pending_restarts = control::restart_keys(&dir);
+        if !pending_restarts.is_empty() {
+            // A restart can have been asked for before a swarm opened that was built on the agent.
+            let kept = crate::journal::kept_keys(&path, &records).map_err(|e| {
+                output.diagnostic(e.to_string());
+                2
+            })?;
+            let mut settled = Vec::new();
+            for agent in super::agents::agents(&records) {
+                if let Some(kept) = kept.get(&agent.key)
+                    && pending_restarts.contains(&agent.key)
+                {
+                    output.diagnostic(format!(
+                        "agent {} is not restarted: {}",
+                        agent.label,
+                        kept.why()
+                    ));
+                    settled.push(agent.key);
+                }
+            }
+            files::consume_restarts(dir.path(), &settled).map_err(|e| {
+                output.diagnostic(e.to_string());
+                1
+            })?;
+            pending_restarts.retain(|key| !settled.contains(key));
+        }
         let restarting =
             control::restart_needs_execution(&records, &pending_restarts).map_err(|e| {
                 output.diagnostic(e);
@@ -886,6 +980,10 @@ async fn resume(
                         1
                     })?;
             }
+            crate::journal::restore_board(&path, &records).map_err(|e| {
+                output.diagnostic(e.to_string());
+                2
+            })?;
             files::consume_restarts(
                 dir.path(),
                 &pending_restarts.iter().cloned().collect::<Vec<_>>(),
@@ -906,9 +1004,16 @@ async fn resume(
             })?;
             result
         } else {
-            let hash = fold
-                .latest_script
-                .unwrap_or_else(|| dir.manifest().workflow.script_sha256.clone());
+            let last = crate::journal::last_script(dir.path(), &records).map_err(|e| {
+                output.diagnostic(e.to_string());
+                2
+            })?;
+            let hash = last.unwrap_or_else(|| dir.manifest().workflow.script_sha256.clone());
+            if fold.latest_script.is_some_and(|latest| latest != hash) {
+                output.diagnostic(
+                    "the latest script failed before the recorded swarms were open again, so the run goes on with the one before it; name another with --script",
+                );
+            }
             stored_script(&dir, &hash, &mut output)?
         };
         let mut launch: LaunchFile =
@@ -953,6 +1058,23 @@ async fn resume(
                 drift.tier, drift.before, drift.after
             ));
         }
+        // The start checks what a swarm needs before anything is paid for, and so does a resume.
+        // The swarm that is open says what it needs. A swarm still to come is tried out, and one
+        // that comes after another is checked when it opens.
+        let problems = match crate::journal::last_swarm(dir.path(), &records) {
+            Ok(None) => {
+                let resolver = FilesystemResolver::new(
+                    launch.workflows_dir.clone(),
+                    launch.script_dir.clone(),
+                )
+                .with_cwd(launch.cwd.clone());
+                swarm_problems(&parsed, &dir.manifest().args, &preflight, resolver).await
+            }
+            Ok(Some((_, true))) => Vec::new(),
+            Ok(Some((charter, false))) => role_problems(&charter.routes(), &preflight),
+            Err(error) => vec![error.to_string()],
+        };
+        refuse(problems, &mut output)?;
         files::clear_transient_controls(dir.path()).map_err(|e| {
             output.diagnostic(e.to_string());
             1
@@ -1573,6 +1695,12 @@ async fn execute_inner(
     // Calls the budget refused or stopped, the latest reason, and turns whose stop is in
     // flight or was sent.
     let (mut refused, mut budget_stopped) = (0_usize, 0_usize);
+    // The turns of swarms. A failed one is the swarm's to deal with, so only a swarm that got
+    // stuck counts as a failure of the run.
+    let mut swarm_turns = BTreeSet::<CallId>::new();
+    let mut stuck: Option<String> = None;
+    // The first turn of a swarm that no agent got. The run must stay one that a resume runs on.
+    let mut not_started: Option<String> = None;
     let mut budget_reason: Option<String> = None;
     // Agents that failed or were cut short, for the final result.
     let (mut failed_agents, mut cut_short_agents) =
@@ -1584,12 +1712,20 @@ async fn execute_inner(
             message=rx.recv()=>match message {
                 Some(Input::Engine(event))=>{
                     let event=*event;
-                    durable_tx.send(event.clone()).map_err(|_|"journal event forwarder closed".to_owned())?;
+                    if durable_tx.send(event.clone()).is_err() {
+                        // The forwarder ends early only on an error, which says what went wrong.
+                        cancel.cancel();
+                        return Err(match forward.await {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => "journal event forwarder closed".into(),
+                        });
+                    }
                     match event {
                         EngineEvent::Phase{title,..}=>(output.out)(&RunnerEvent::Phase{title}),
                         EngineEvent::Log{message,..}=>(output.out)(&RunnerEvent::Log{message}),
                         EngineEvent::AgentStarted{request,..}=>{
                             if request.isolation==Some(crate::engine::Isolation::Worktree){isolated.insert(request.call_id.clone());}
+                            if request.swarm.is_some(){swarm_turns.insert(request.call_id.clone());}
                             labels.insert(request.call_id,request.label.clone());
                             (output.out)(&RunnerEvent::AgentStarted{label:request.label,model:request.model.unwrap_or_else(||request.tier.map_or_else(||"profile default".into(),|tier|format!("tier:{tier}"))),provider:request.provider.unwrap_or_else(||"profile default".into())});
                         }
@@ -1601,8 +1737,13 @@ async fn execute_inner(
                         }
                         EngineEvent::AgentFinished{call_id,outcome,..}=>{
                             let label=labels.remove(&call_id).unwrap_or_default();
-                            let state=match outcome {OutcomeKind::Completed=>"completed",OutcomeKind::CutShort{steps,limit,saved_branch}=>{let reason=CutShort{steps,limit,saved_branch:None}.describe();let kept=saved_branch.as_ref().map(|b|format!("; its uncommitted work was saved to branch {b}")).unwrap_or_default();output.diagnostic(format!("agent {label}: {reason}; its reply was kept{kept}"));cut_short_agents.push(AgentNote{label:label.clone(),reason:reason.clone(),saved_branch});"cut short"},OutcomeKind::Failed{reason}=>{output.diagnostic(reason.clone());let saved_branch=crate::worktree::own_saved_branch_in(&reason,dir.run_id().as_str(),&call_id,isolated.contains(&call_id));failed_agents.push(AgentNote{label:label.clone(),reason,saved_branch});"failed"},OutcomeKind::Skipped=>"skipped",OutcomeKind::Stopped{reason}=>{budget_stopped+=1;output.diagnostic(format!("agent {label} stopped: {reason}"));budget_reason=Some(reason);"stopped"},OutcomeKind::Aborted=>"aborted",OutcomeKind::Abandoned=>"abandoned"};
+                            let state=match outcome {OutcomeKind::Completed=>"completed",OutcomeKind::CutShort{steps,limit,saved_branch}=>{let reason=CutShort{steps,limit,saved_branch:None}.describe();let kept=saved_branch.as_ref().map(|b|format!("; its uncommitted work was saved to branch {b}")).unwrap_or_default();output.diagnostic(format!("agent {label}: {reason}; its reply was kept{kept}"));cut_short_agents.push(AgentNote{label:label.clone(),reason:reason.clone(),saved_branch});"cut short"},OutcomeKind::Failed{reason}=>{output.diagnostic(reason.clone());let saved_branch=crate::worktree::own_saved_branch_in(&reason,dir.run_id().as_str(),&call_id,isolated.contains(&call_id));if !swarm_turns.contains(&call_id){failed_agents.push(AgentNote{label:label.clone(),reason,saved_branch});}"failed"},OutcomeKind::Skipped=>"skipped",OutcomeKind::NotStarted{reason}=>{output.diagnostic(format!("agent {label} was not started: {reason}"));not_started.get_or_insert_with(||engine::not_started(&label,&reason));failed_agents.push(AgentNote{label:label.clone(),reason,saved_branch:None});"not started"},OutcomeKind::Stopped{reason}=>{budget_stopped+=1;output.diagnostic(format!("agent {label} stopped: {reason}"));budget_reason=Some(reason);"stopped"},OutcomeKind::Aborted=>"aborted",OutcomeKind::Abandoned=>"abandoned"};
                             (output.out)(&RunnerEvent::AgentFinished{label,state:state.into()});
+                        }
+                        EngineEvent::SwarmClosed{outcome:SwarmOutcome::Stuck,reason,..}=>{
+                            let reason=format!("the swarm is stuck: {reason}");
+                            output.diagnostic(&reason);
+                            stuck=Some(reason);
                         }
                         _=>{},
                     }
@@ -1686,16 +1827,17 @@ async fn execute_inner(
             leftover_edits: Vec::new(),
             untracked_work: Vec::new(),
         },
-        // The script returned normally, but at least one agent failed.
-        RunOutcome::Completed { result } if !failed_agents.is_empty() => OutcomeFile {
+        // The script caught the error of a swarm that a turn could not be started for. A resume
+        // only shows the result of a run that completed, so this one has failed.
+        RunOutcome::Completed { result } if not_started.is_some() => OutcomeFile {
             v: 1,
-            outcome: "completed_with_failures".into(),
+            outcome: "failed".into(),
             result: Some(result),
-            error: None,
-            reason: Some(match failed_agents.len() {
-                1 => "1 agent failed".to_owned(),
-                n => format!("{n} agents failed"),
+            error: not_started.map(|message| FailureView {
+                name: engine::NOT_STARTED.into(),
+                message,
             }),
+            reason: None,
             finished_at_ms: 0,
             summary: Value::Null,
             failed_agents: Vec::new(),
@@ -1703,6 +1845,27 @@ async fn execute_inner(
             leftover_edits: Vec::new(),
             untracked_work: Vec::new(),
         },
+        // The script returned normally, but at least one agent failed or a swarm got stuck.
+        RunOutcome::Completed { result } if stuck.is_some() || !failed_agents.is_empty() => {
+            OutcomeFile {
+                v: 1,
+                outcome: "completed_with_failures".into(),
+                result: Some(result),
+                error: None,
+                reason: stuck.or_else(|| {
+                    Some(match failed_agents.len() {
+                        1 => "1 agent failed".to_owned(),
+                        n => format!("{n} agents failed"),
+                    })
+                }),
+                finished_at_ms: 0,
+                summary: Value::Null,
+                failed_agents: Vec::new(),
+                cut_short_agents: Vec::new(),
+                leftover_edits: Vec::new(),
+                untracked_work: Vec::new(),
+            }
+        }
         RunOutcome::Completed { result } => OutcomeFile {
             v: 1,
             outcome: "completed".into(),

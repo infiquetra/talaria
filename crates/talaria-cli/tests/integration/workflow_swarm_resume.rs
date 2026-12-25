@@ -1,0 +1,424 @@
+//! A detached run with ordinary agents around a swarm, killed in the middle and resumed, ends
+//! as one that nobody touched: the same board, the same deliveries, no turn paid for twice.
+#![cfg(unix)]
+
+use crate::mock_gateway::{HeadlessScenario, StandaloneGateway};
+
+use rustix::process::{Pid, Signal, kill_process};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// How every turn ends, in the order in which the turns are let go. Each one ends only after
+/// the end of the one before it is in the journal, so both runs see one order.
+const TURNS: [(&str, &str); 9] = [
+    ("Read the source.", "source"),
+    ("Coordinator turn 1", "coordinator #1"),
+    ("You are @layout", "@layout layout"),
+    ("Coordinator turn 2", "coordinator #2"),
+    ("You are @frames", "@frames frames"),
+    ("Coordinator turn 3", "coordinator #3"),
+    ("Read the history.", "history"),
+    ("You are @resize", "@resize resize"),
+    ("Coordinator turn 4", "coordinator #4"),
+];
+
+fn plan(pieces: &[Value], done: bool, answer: &str) -> String {
+    json!({"plan": "Look at who draws it.", "questions": [], "pieces": pieces, "done": done, "answer": answer})
+        .to_string()
+}
+fn piece(id: &str) -> Value {
+    json!({"piece": id, "worker": format!("@{id}"), "title": format!("Read the {id} code"),
+        "why": "It may draw the footer.", "from": "goal", "needs": [],
+        "brief": format!("Read the {id} code."), "done_when": "You can say what it draws."})
+}
+/// The answer of the turn with this label, or why it fails.
+fn answer(label: &str) -> Result<String, String> {
+    let found = |text: &str| json!({"summary": text, "not_done": []}).to_string();
+    Ok(match label {
+        "source" => "The footer is in the bottom row.".into(),
+        "coordinator #1" => plan(&[piece("layout"), piece("frames")], false, ""),
+        "@layout layout" => found("The layout draws it once."),
+        "coordinator #2" => plan(&[], false, ""),
+        "@frames frames" => return Err("the model stopped answering".into()),
+        "coordinator #3" => plan(&[piece("resize")], false, ""),
+        "history" => "It began with the resize change.".into(),
+        "@resize resize" => found("A resize draws it again before the first frame."),
+        "coordinator #4" => plan(&[], true, "A resize draws it again."),
+        "report" => "Fix the resize.".into(),
+        other => panic!("no answer for {other}"),
+    })
+}
+
+struct Place {
+    temp: tempfile::TempDir,
+    gateway: StandaloneGateway,
+}
+struct Ended {
+    board: Vec<u8>,
+    result: Value,
+    delivered: Vec<String>,
+}
+/// Stops the detached runner of a test that failed.
+struct Runner(PathBuf);
+impl Drop for Runner {
+    fn drop(&mut self) {
+        if let Some(pid) = pid(&self.0) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
+}
+fn pid(folder: &Path) -> Option<Pid> {
+    let runner: Value = serde_json::from_slice(&fs::read(folder.join("runner.json")).ok()?).ok()?;
+    Pid::from_raw(i32::try_from(runner["pid"].as_i64()?).ok()?)
+}
+fn records(folder: &Path) -> Vec<Value> {
+    fs::read_to_string(folder.join("journal.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !condition() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+/// The labels of the finished calls, in the order they were delivered to one execution.
+fn delivered(records: &[Value], execution: usize) -> Vec<String> {
+    let mut labels = BTreeMap::new();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for record in records {
+        at += usize::from(record["t"] == "run_resumed");
+        let event = &record["event"];
+        if event["event"] == "agent_started" {
+            let label = event["request"]["label"].as_str().unwrap().to_owned();
+            labels.insert(event["request"]["call_id"].to_string(), label);
+        }
+        if event["event"] == "agent_finished" && at == execution {
+            let kind = event["outcome"]["kind"].as_str().unwrap();
+            out.push(format!("{}: {kind}", labels[&event["call_id"].to_string()]));
+        }
+    }
+    out
+}
+fn finished(records: &[Value], label: &str) -> bool {
+    let start = format!("{label}: ");
+    (0..2).any(|execution| {
+        delivered(records, execution)
+            .iter()
+            .any(|turn| turn.starts_with(&start))
+    })
+}
+
+impl Place {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("gateway");
+        fs::create_dir(&home).unwrap();
+        let gateway = StandaloneGateway::start(&home);
+        gateway.configure_headless(HeadlessScenario::Complete);
+        gateway.replay_after("prompt.submit", Vec::new());
+        gateway.set_session_create_descriptor(
+            &["tool", "tui", "cli"],
+            &[
+                "request_id",
+                "source",
+                "model",
+                "provider",
+                "reasoning",
+                "cwd",
+                "cwd_explicit",
+                "toolsets",
+                "skills",
+                "max_turns",
+            ],
+        );
+        let roster: Value =
+            serde_json::from_str(include_str!("../data/runner/roster.json")).unwrap();
+        gateway.set_model_options(roster.clone(), roster);
+        gateway.hold_turns();
+        let place = Self { temp, gateway };
+        let config = place.path("config");
+        fs::create_dir(&config).unwrap();
+        let tier =
+            |name| format!("[tiers.{name}]\nmodel = 'scripted-model'\nprovider = 'scripted'\n");
+        fs::write(
+            config.join("staffing.toml"),
+            tier("strong") + &tier("cheap"),
+        )
+        .unwrap();
+        // The agents of a swarm work in worktrees, so the run needs a repository.
+        fs::create_dir(place.path("repo")).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(place.path("repo"))
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        place
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.temp.path().join(name)
+    }
+    fn workflow(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.temp.path())
+            .env("HERMES_HOME", self.path("gateway"))
+            .env("TALARIA_CONFIG_DIR", self.path("config"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .arg("workflow")
+            .args(args)
+            .arg("--runs-dir")
+            .arg(self.path("runs"));
+        command
+    }
+    fn start(&self) -> PathBuf {
+        self.start_script(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/runner/scripts/swarm.js"),
+        )
+    }
+    fn start_script(&self, script: &Path) -> PathBuf {
+        let started = self
+            .workflow(&[
+                "run",
+                "--detach",
+                "--json",
+                "--profile",
+                "fixture",
+                "--budget-tokens",
+                "100000",
+            ])
+            .arg("--cwd")
+            .arg(self.path("repo"))
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{}", transcript(&started));
+        let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+        assert_eq!(started["detached"], true);
+        PathBuf::from(started["run_dir"].as_str().unwrap())
+    }
+    /// Start this script, let these turns end, and kill the runner.
+    fn killed(&self, script: &str, turns: &[(&str, &str)]) -> PathBuf {
+        let file = self.path("swarm.js");
+        fs::write(&file, script).unwrap();
+        let folder = self.start_script(&file);
+        let runner = Runner(folder.clone());
+        self.end_turns(&folder, turns);
+        drop(runner);
+        wait_for("the end of the runner", || self.status() == "interrupted");
+        folder
+    }
+    fn resume(&self, folder: &Path) -> Output {
+        let mut command = self.workflow(&["resume"]);
+        let mut resumed = command.arg(folder.file_name().unwrap()).spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while resumed.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                resumed.kill().unwrap();
+                panic!(
+                    "no end: {}",
+                    transcript(&resumed.wait_with_output().unwrap())
+                );
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        resumed.wait_with_output().unwrap()
+    }
+    fn prompts(&self, part: &str) -> usize {
+        let sent = self.gateway.requests("prompt.submit");
+        sent.iter()
+            .filter(|r| r.params["text"].as_str().unwrap().contains(part))
+            .count()
+    }
+    /// End these turns one after the other.
+    fn end_turns(&self, folder: &Path, turns: &[(&str, &str)]) {
+        for (text, label) in turns {
+            let answer = answer(label);
+            let answer = answer.as_deref().map_err(String::as_str);
+            self.gateway.end_turn(text, answer);
+            wait_for(label, || finished(&records(folder), label));
+        }
+    }
+    fn status(&self) -> Value {
+        let listed = self.workflow(&["list", "--json"]).output().unwrap();
+        assert!(listed.status.success(), "{}", transcript(&listed));
+        let rows: Value = serde_json::from_slice(&listed.stdout).unwrap();
+        rows[0]["status"].clone()
+    }
+    fn ended(&self, folder: &Path, execution: usize) -> Ended {
+        wait_for("the outcome", || folder.join("outcome.json").exists());
+        let outcome: Value =
+            serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
+        assert_eq!(outcome["outcome"], "completed", "{outcome}");
+        assert_eq!(self.status(), "completed");
+        // Ten turns, each with one session and one prompt, however often the runner started.
+        assert_eq!(self.gateway.requests("prompt.submit").len(), 10);
+        assert_eq!(self.gateway.requests("session.create").len(), 10);
+        Ended {
+            board: fs::read(folder.join("board.jsonl")).unwrap(),
+            result: outcome["result"].clone(),
+            delivered: delivered(&records(folder), execution),
+        }
+    }
+}
+fn transcript(output: &Output) -> String {
+    format!(
+        "{}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically() {
+    let report = answer("report").unwrap();
+    let untouched = Place::new();
+    let folder = untouched.start();
+    let _runner = Runner(folder.clone());
+    untouched.end_turns(&folder, &TURNS);
+    untouched.gateway.end_turn("Write the report.", Ok(&report));
+    let whole = untouched.ended(&folder, 0);
+    assert_eq!(whole.result["found"]["answer"], "A resize draws it again.");
+    assert_eq!(whole.result["report"], "Fix the resize.");
+    assert_eq!(whole.delivered[4], "@frames frames: failed");
+
+    // The same run, killed while a worker and the agent beside the swarm are at work and one
+    // worker has already failed.
+    let killed = Place::new();
+    let folder = killed.start();
+    let _runner = Runner(folder.clone());
+    killed.end_turns(&folder, &TURNS[..6]);
+    // Before its admission is written down, a prompt is sent again with the same submission id.
+    // The gateway knows it by that id, but this one would be counted twice here.
+    wait_for("eight admitted turns", || {
+        let admitted = |record: &&Value| record["t"] == "turn_admitted";
+        records(&folder).iter().filter(admitted).count() == 8
+    });
+    kill_process(pid(&folder).unwrap(), Signal::KILL).unwrap();
+    wait_for("the end of the runner", || killed.status() == "interrupted");
+    let before = delivered(&records(&folder), 0);
+    assert!(!folder.join("outcome.json").exists());
+
+    let id = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let mut command = killed.workflow(&["resume", "--json"]);
+    let resumed = command.arg(id).spawn().unwrap();
+    killed.end_turns(&folder, &TURNS[6..]);
+    killed.gateway.end_turn("Write the report.", Ok(&report));
+    let resumed = resumed.wait_with_output().unwrap();
+    assert!(resumed.status.success(), "{}", transcript(&resumed));
+    let again = killed.ended(&folder, 1);
+
+    assert_eq!(again.delivered, whole.delivered);
+    assert!(whole.delivered.starts_with(&before), "{before:?}");
+    assert_eq!(again.result, whole.result);
+    assert_eq!(
+        String::from_utf8_lossy(&again.board),
+        String::from_utf8_lossy(&whole.board)
+    );
+}
+
+const SWARM: &str =
+    "export const meta = {name: 'footer', description: 'Find out why the footer is drawn twice.'};
+return await swarm({
+  charter: {goal: 'Find out why the footer is drawn twice.', criteria: ['The cause is named.']},
+  roles: {
+    coordinator: {tools: ['file'], ladder: [['strong']]},
+    worker: {tools: ['file', 'terminal'], ladder: [['cheap']]},
+  },
+});
+";
+
+/// Nobody edits anything. The agent whose answer is in the goal failed before the swarm, and
+/// would answer now: the swarm goes on with the goal it has.
+#[test]
+fn a_run_whose_swarm_was_built_on_a_failed_agent_can_be_resumed() {
+    let place = Place::new();
+    let script = SWARM
+        .replace(
+            "return await swarm",
+            "const ctx = await agent('Read the source.', {label: 'source', tier: 'cheap'});\nreturn await swarm",
+        )
+        .replace("goal: 'Find out why the footer is drawn twice.'", "goal: `Find the cause. ${ctx}`");
+    place
+        .gateway
+        .end_turn("Read the source.", Err("the model was overloaded"));
+    let folder = place.killed(
+        &script,
+        &TURNS[1..5]
+            .iter()
+            .filter(|(_, l)| *l != "coordinator #2")
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    place.gateway.hold_turns();
+    place
+        .gateway
+        .end_turn("Read the source.", Ok("The footer is in the bottom row."));
+    let named = plan(&[], true, "A resize draws it again.");
+    place.gateway.end_turn("Coordinator turn", Ok(&named));
+    let resumed = place.resume(&folder);
+    // The agent that failed still failed, which exit 5 says.
+    assert_eq!(resumed.status.code(), Some(5), "{}", transcript(&resumed));
+    let outcome: Value =
+        serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(outcome["result"]["status"], "done", "{outcome}");
+    assert_eq!(place.prompts("Read the source."), 1);
+    assert_eq!(place.prompts("You are @"), 2);
+}
+
+/// A tier that is gone stops the resume before anything starts. Once it is back, the run goes on.
+#[test]
+fn a_resume_checks_the_routes_of_an_open_swarm_first() {
+    let place = Place::new();
+    let folder = place.killed(SWARM, &TURNS[1..3]);
+    let table = place.path("config").join("staffing.toml");
+    let whole = fs::read_to_string(&table).unwrap();
+    let cheap = whole.find("[tiers.cheap]").unwrap();
+    let journal = fs::read(folder.join("journal.jsonl")).unwrap();
+    let sent = place.gateway.requests("prompt.submit").len();
+    for (table_now, tier) in [(&whole[cheap..], "strong"), (&whole[..cheap], "cheap")] {
+        fs::write(&table, table_now).unwrap();
+        let refused = place.resume(&folder);
+        let text = transcript(&refused);
+        assert_eq!(refused.status.code(), Some(2), "{text}");
+        assert!(text.contains(&format!("tier '{tier}'")), "{text}");
+        assert_eq!(place.gateway.requests("prompt.submit").len(), sent);
+        assert_eq!(fs::read(folder.join("journal.jsonl")).unwrap(), journal);
+    }
+    fs::write(&table, whole).unwrap();
+    let frames = answer("@frames frames").unwrap_err();
+    place.gateway.end_turn("You are @frames", Err(&frames));
+    let named = plan(&[], true, "A resize draws it again.");
+    place.gateway.end_turn("Coordinator turn", Ok(&named));
+    let resumed = place.resume(&folder);
+    assert!(resumed.status.success(), "{}", transcript(&resumed));
+}

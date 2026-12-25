@@ -1,9 +1,12 @@
 //! Run against a persistent offline authority, kill the runner, and resume it.
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use talaria_workflow::{
     engine::*,
@@ -63,6 +66,63 @@ impl TurnPolicy for Policy {
             NextStep::Finish(AgentOutcome::Completed(json!(text)))
         }
     }
+}
+/// Lets every turn through. The token budget is there because a swarm asks for one; nothing here
+/// is ever counted against it.
+struct Gate;
+impl AdmissionGate for Gate {
+    fn acquire(
+        &self,
+        _: &AgentRequest,
+        _: &ResolvedLaunch,
+        _: GateReason,
+    ) -> BoxFuture<'static, GateDecision> {
+        Box::pin(async { GateDecision::Proceed(GatePermit::noop()) })
+    }
+    fn budget(&self) -> BudgetSnapshot {
+        BudgetSnapshot {
+            tokens_total: Some(1_000_000),
+            ..BudgetSnapshot::default()
+        }
+    }
+}
+/// One entry of an `--answers` file: what the agent with this label says, and after how long.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    label: String,
+    /// Text, or JSON for an agent that answers with JSON.
+    #[serde(default)]
+    answer: Value,
+    #[serde(default = "one_second")]
+    delay_ms: u64,
+    #[serde(default)]
+    failed: bool,
+}
+fn one_second() -> u64 {
+    1000
+}
+fn answers(path: &str) -> Result<Vec<ScriptRule>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("--answers {path}: {e}"))?;
+    let answers: Vec<Answer> =
+        serde_json::from_str(&text).map_err(|e| format!("--answers {path}: {e}"))?;
+    Ok(answers
+        .into_iter()
+        .map(|a| ScriptRule {
+            label: Some(a.label),
+            final_text: match a.answer {
+                Value::String(text) => text,
+                value => value.to_string(),
+            },
+            duration: Duration::from_millis(a.delay_ms),
+            outcome: if a.failed {
+                FakeOutcome::Failed
+            } else {
+                FakeOutcome::Completed
+            },
+            ..Default::default()
+        })
+        .collect())
 }
 fn output(value: Value) {
     println!("{value}");
@@ -211,12 +271,26 @@ async fn workflow(command: &str, o: &BTreeMap<String, String>) -> Result<i32, (i
     } else {
         FakeGateway::new()
     };
+    let mut rules = match o.get("--answers") {
+        Some(path) => answers(path).map_err(|e| (64, e))?,
+        None => Vec::new(),
+    };
     if let Some(label) = o.get("--hold") {
-        fake = fake.with_script(vec![ScriptRule {
-            label: Some(label.clone()),
-            hold: Some(label.clone()),
-            ..Default::default()
-        }]);
+        match rules
+            .iter_mut()
+            .find(|rule| rule.label.as_ref() == Some(label))
+        {
+            Some(rule) => rule.hold = Some(label.clone()),
+            None => rules.push(ScriptRule {
+                label: Some(label.clone()),
+                hold: Some(label.clone()),
+                ..Default::default()
+            }),
+        }
+    }
+    // A resume keeps the answers saved with the gateway's state unless it is given new ones.
+    if !rules.is_empty() {
+        fake = fake.with_script(rules);
     }
     let fake = fake.autosave(state_path);
     let (journal, summary, warnings) = RunJournal::open(dir.clone(), &script)
@@ -238,7 +312,7 @@ async fn workflow(command: &str, o: &BTreeMap<String, String>) -> Result<i32, (i
         fake,
         Policy,
         resolver.clone(),
-        NoGate,
+        Gate,
         RetryPolicy::default(),
     );
     let mut notices = journal.notices();

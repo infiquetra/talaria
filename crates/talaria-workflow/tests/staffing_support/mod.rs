@@ -52,6 +52,7 @@ pub fn request() -> AgentRequest {
         prompt: "test".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: None,
         provider: None,

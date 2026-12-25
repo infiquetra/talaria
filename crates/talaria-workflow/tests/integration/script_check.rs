@@ -407,3 +407,35 @@ async fn a_script_without_max_turns_has_no_step_cap_warning() {
     .await;
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
+
+const SWARM: &str = "const found = await swarm({charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: {tools: ['file'], ladder: [['survey']]}, worker: {tools: ['file'], ladder: [['survey']]}}});";
+
+#[tokio::test]
+async fn a_swarm_is_checked_without_a_budget_and_its_script_goes_on() {
+    let report = check(&format!(
+        "phase('Hunt');\n{SWARM}\nphase('Tell');\nreturn await agent(found.answer);\n"
+    ))
+    .await;
+    assert!(report.ok, "{:?}", report.errors);
+    assert_eq!(report.probe.outcome, "completed");
+    assert_eq!(report.phases, ["Hunt", "Tell"]);
+    assert_eq!(report.probe.tiers, ["survey"]);
+}
+
+#[tokio::test]
+async fn a_swarm_option_and_a_role_without_a_route_are_errors() {
+    let report = check(&SWARM.replace("criteria", "criterias")).await;
+    assert!(
+        messages(&report)[0].contains("`charter.criterias`"),
+        "{:?}",
+        report.errors
+    );
+    let report = check(&SWARM.replacen("'survey'", "'surveyor'", 1)).await;
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert_eq!(report.errors[0].kind, "route");
+    let message = &messages(&report)[0];
+    assert!(
+        message.contains("coordinator") && message.contains("tier 'surveyor'"),
+        "{message}"
+    );
+}

@@ -48,6 +48,7 @@ fn request(n: u32) -> AgentRequest {
         prompt: "test".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("m".into()),
         provider: Some("alpha".into()),

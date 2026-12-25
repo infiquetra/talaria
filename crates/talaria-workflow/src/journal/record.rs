@@ -61,7 +61,9 @@ impl CallOutcome {
                 value_ref: None,
                 cut_short: Some(cut_short),
             },
-            AgentOutcome::Failed { reason } | AgentOutcome::Abort { reason } => Self::Failed {
+            AgentOutcome::Failed { reason }
+            | AgentOutcome::NotStarted { reason }
+            | AgentOutcome::Abort { reason } => Self::Failed {
                 reason: super::cut(&reason, 4096),
             },
             AgentOutcome::FailedWithReport { reason, report, .. } => Self::FailedWithReport {

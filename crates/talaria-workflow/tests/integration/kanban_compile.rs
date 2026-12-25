@@ -40,6 +40,11 @@ await agent('four', {label: 'four', profile: 'fixture'});
 await agent('five', {label: 'five', profile: 'fixture'});
 "#;
 
+const SWARM: &str = r#"export const meta = {name: 'swarm', description: 'a swarm'};
+const role = {tools: ['file'], ladder: [['any']]};
+return await swarm({charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: role, worker: role}});
+"#;
+
 const MISSING_MODEL: &str = r#"export const meta = {name: 'missing', description: 'missing model'};
 phase('Work');
 await agent('missing model', {label: 'missing', profile: 'fixture', model: 'not-on-roster'});
@@ -199,6 +204,16 @@ async fn unsupported_options_refuse_before_writes() {
         err.stderr
     );
     assert_eq!(err.exit_code, 2, "no option gate");
+    assert_eq!(creates(&mock), 0, "no option gate");
+
+    let err = compile(request(SWARM, "swarm", &mock, None), &sink)
+        .await
+        .expect_err("no option gate");
+    assert!(
+        err.stderr.contains("cannot be compiled to a board"),
+        "no option gate: {}",
+        err.stderr
+    );
     assert_eq!(creates(&mock), 0, "no option gate");
 
     let err = compile(request(LIMITED, "limited", &mock, None), &sink)

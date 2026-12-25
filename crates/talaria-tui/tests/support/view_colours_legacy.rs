@@ -698,6 +698,7 @@ fn workflow(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
                     prompt: "Inspect the fixture".into(),
                     schema: None,
                     report_file: None,
+                    swarm: None,
                     tier: None,
                     model: Some("example-model".into()),
                     provider: Some("example".into()),

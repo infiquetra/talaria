@@ -40,6 +40,7 @@ fn request(digest: &str, occurrence: u32) -> AgentRequest {
         prompt: "test".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("scripted".into()),
         provider: Some("scripted".into()),

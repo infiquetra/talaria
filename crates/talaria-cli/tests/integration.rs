@@ -128,6 +128,8 @@ mod workflow_lessons_cli;
 mod workflow_live;
 #[path = "integration/workflow_skill_cli.rs"]
 mod workflow_skill_cli;
+#[path = "integration/workflow_swarm_resume.rs"]
+mod workflow_swarm_resume;
 #[path = "integration/working_row.rs"]
 mod working_row;
 

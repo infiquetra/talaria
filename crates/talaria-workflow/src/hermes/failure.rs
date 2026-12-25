@@ -101,6 +101,7 @@ mod tests {
             prompt: "Review it.".into(),
             schema: None,
             report_file: None,
+            swarm: None,
             tier: None,
             model: None,
             provider: None,

@@ -3,7 +3,7 @@ use crate::engine::{
     AgentBackend, AgentOutcome, AgentRequest, BudgetSnapshot, Isolation, RecoveredReport,
 };
 use futures::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::oneshot, time::Instant};
 
@@ -132,6 +132,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
 {
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome> {
         let inner = self.inner.clone();
+        let turn = request.swarm.is_some().then(|| request.call_id.clone());
         let (place, joined) = oneshot::channel();
         let earlier = match inner.newest.lock() {
             Ok(mut newest) => newest.replace(joined),
@@ -140,7 +141,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
                 return Box::pin(async move { error });
             }
         };
-        Box::pin(async move {
+        let ran = async move {
             match tokio::time::timeout(
                 Duration::from_secs(30),
                 inner.journal.started_durable(&request.call_id),
@@ -164,10 +165,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
                 Ok(outcome) => outcome,
                 Err(JournalError::RecordTooLarge { t, .. }) => {
                     let result = async {
-                        let launch = inner
-                            .resolver
-                            .resolve(&request)
-                            .map_err(JournalError::Manifest)?;
+                        let launch = inner.launch(&request)?.map_err(JournalError::Manifest)?;
                         let key = journal_key(&request.call_id, &launch);
                         let history = inner.journal.history(&key)?;
                         inner
@@ -186,10 +184,41 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
                 }
                 Err(e) => abort_journal(e),
             }
+        };
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let outcome = ran.await;
+            // Nobody answered a prompt that no agent got, so a swarm must not take it for an
+            // answer: its coordinator would act on it, and no resume could take that back. Only
+            // an operator may decide that it is one.
+            if let (Some(call), AgentOutcome::Failed { reason }) = (&turn, &outcome) {
+                match inner.journal.turn_answered(call) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return AgentOutcome::NotStarted {
+                            reason: reason.clone(),
+                        };
+                    }
+                    Err(e) => return abort_journal(e),
+                }
+            }
+            outcome
         })
     }
     fn budget(&self) -> BudgetSnapshot {
         self.inner.gate.budget()
+    }
+    fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
+        crate::engine::needs_budget(&self.budget())?;
+        routes.iter().try_for_each(|request| {
+            let refused =
+                |error| format!("the route of the {} cannot be used: {error}", request.label);
+            self.inner
+                .resolver
+                .resolve(request)
+                .map(|_| ())
+                .map_err(refused)
+        })
     }
 }
 fn abort_journal(e: JournalError) -> AgentOutcome {
@@ -198,13 +227,28 @@ fn abort_journal(e: JournalError) -> AgentOutcome {
     }
 }
 impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P, T, L, G> {
-    /// A gate refusal ends the call as stopped when the budget caused it.
-    fn skipped(&self) -> AgentOutcome {
-        self.gate
-            .budget_stop()
-            .map_or(AgentOutcome::Skipped, |reason| AgentOutcome::Stopped {
-                reason,
-            })
+    /// How this call is launched. A swarm turn that was started before keeps its first launch.
+    fn launch(
+        &self,
+        request: &AgentRequest,
+    ) -> Result<Result<ResolvedLaunch, String>, JournalError> {
+        if request.swarm.is_some()
+            && let Some(launch) = self.journal.swarm_launch(&request.call_id)?
+        {
+            return Ok(Ok(launch));
+        }
+        Ok(self.resolver.resolve(request))
+    }
+    /// A gate refusal ends the call as stopped when the budget caused it. Nothing may follow a
+    /// skipped finish, and a swarm's turn has to run on a later resume, so it fails instead.
+    fn skipped(&self, request: &AgentRequest) -> AgentOutcome {
+        match self.gate.budget_stop() {
+            Some(reason) => AgentOutcome::Stopped { reason },
+            None if request.swarm.is_some() => AgentOutcome::Failed {
+                reason: "the scheduler skipped it, because its provider is out of credit".into(),
+            },
+            None => AgentOutcome::Skipped,
+        }
     }
     async fn finish_call(
         &self,
@@ -523,14 +567,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             self.journal.encounter(&key)?;
             return blobs::outcome(self.journal.dir().path(), &outcome, seq);
         }
-        let launch = match self.resolver.resolve(&request) {
+        let launch = match self.launch(&request)? {
             Ok(launch) => launch,
             Err(reason) => {
-                let key = keys::sha(
-                    keys::canonical(&json!({"v":1,"call":request.call_id,"resolver_error":reason}))
-                        .as_bytes(),
-                )[..32]
-                    .to_owned();
+                let key = swarm::unresolved_key(&request.call_id, &reason);
                 self.journal.encounter(&key)?;
                 let h = self.journal.history(&key)?;
                 let restart = self.journal.restart_requested(&key, h.attempt())?;
@@ -567,8 +607,20 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 h.last().map(|r| &r.record),
                 Some(Record::CallReportRestartRequested { .. })
             );
+            // A swarm's coordinator may have acted on a failure, so it stands. Only a turn that
+            // ended without an answer is started after all.
+            let stands = request.swarm.is_some()
+                && h.answered()
+                && matches!(
+                    h.last().map(|r| &r.record),
+                    Some(Record::CallFinished {
+                        outcome: CallOutcome::Failed { .. },
+                        ..
+                    })
+                );
             let failed_resume = retry_report
-                || (h.execution != self.journal.execution() || restart_requested)
+                || !stands
+                    && (h.execution != self.journal.execution() || restart_requested)
                     && matches!(
                         h.last().map(|r| &r.record),
                         Some(
@@ -640,7 +692,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 permit = match decision {
                     GateDecision::Proceed(p) => Some(p),
                     GateDecision::Skip => {
-                        return self.finish_call(&key, attempt, 0, self.skipped()).await;
+                        return self
+                            .finish_call(&key, attempt, 0, self.skipped(&request))
+                            .await;
                     }
                     GateDecision::Abort { reason } => return Ok(AgentOutcome::Abort { reason }),
                 };
@@ -888,7 +942,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     GateDecision::Proceed(p) => permit = Some(p),
                     GateDecision::Abort { reason } => return Ok(AgentOutcome::Abort { reason }),
                     GateDecision::Skip if reason == GateReason::Fresh => {
-                        return self.finish_call(&key, attempt, 0, self.skipped()).await;
+                        return self
+                            .finish_call(&key, attempt, 0, self.skipped(&request))
+                            .await;
                     }
                     GateDecision::Skip => {
                         return Ok(AgentOutcome::Abort {
@@ -1100,12 +1156,18 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                             )
                             .await;
                     }
-                    // A turn the budget stopped ends stopped, whichever execution reads its
-                    // settlement, so the next resume with a larger budget runs it again.
-                    if let NextStep::Finish(AgentOutcome::Failed { reason }) = &next
-                        && let Some(last) = turns.last()
-                        && stopped_outcome(&last.outcome)
-                        && StopSource::from_meta(&last.result_meta) == Some(StopSource::Budget)
+                    let runner_stop = match (&next, turns.last()) {
+                        (NextStep::Finish(AgentOutcome::Failed { reason }), Some(last))
+                            if stopped_outcome(&last.outcome) =>
+                        {
+                            StopSource::from_meta(&last.result_meta).map(|source| (source, reason))
+                        }
+                        _ => None,
+                    };
+                    // A turn the budget stopped ends stopped while the run is ending, so the
+                    // next resume runs it again.
+                    if let Some((StopSource::Budget, reason)) = runner_stop
+                        && self.gate.run_stopping()
                     {
                         drop(permit.take());
                         return self
@@ -1119,15 +1181,24 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                             )
                             .await;
                     }
-                    // A turn that stopping the run ended, read by a later execution: the run
-                    // was stopped, not the agent, so resuming it runs the agent again at once
-                    // instead of failing it and waiting for one more resume.
-                    if let NextStep::Finish(AgentOutcome::Failed { reason }) = &next
-                        && let Some(last) = turns.last()
-                        && stopped_outcome(&last.outcome)
-                        && StopSource::from_meta(&last.result_meta) == Some(StopSource::RunStop)
+                    // The turn ended because the run was stopped or its budget was used up, and
+                    // a later execution reads that, when neither is so any more. The agent did
+                    // nothing wrong, so it runs again at once instead of failing or waiting for
+                    // one more resume.
+                    if let Some((source @ (StopSource::RunStop | StopSource::Budget), reason)) =
+                        runner_stop
                         && !self.gate.run_stopping()
                     {
+                        let (when, saved) = match source {
+                            StopSource::Budget => (
+                                "the budget was used up",
+                                "was stopped by the budget and then run again",
+                            ),
+                            _ => (
+                                "the run was stopped",
+                                "was stopped with the run and then run again",
+                            ),
+                        };
                         drop(permit.take());
                         self.journal
                             .append(Record::CallRetryFinished {
@@ -1143,15 +1214,13 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                             .journal
                             .record_engine_event(&crate::engine::EngineEvent::Log {
                                 message: format!(
-                                    "agent {}: its turn ended when the run was stopped; running it again",
+                                    "agent {}: its turn ended when {when}; running it again",
                                     request.label
                                 ),
                                 workflow_path: request.workflow_path.clone(),
                             })
                             .await;
-                        let _ = self
-                            .save_folder(&key, "was stopped with the run and then run again")
-                            .await;
+                        let _ = self.save_folder(&key, saved).await;
                         let _ = self.route_busy(&key).await;
                         self.detach_session(&key).await;
                         next_attempt = Some(

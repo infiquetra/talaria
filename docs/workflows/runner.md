@@ -52,6 +52,7 @@ Each run folder holds:
 | `manifest.json` | Immutable run identity, inputs, timestamp, seed, profile, policy, and roster snapshot. |
 | `journal.jsonl`, `run.lock` | Durable records and the journal's single-writer lock. |
 | `start.lock` | Unix only. Locked from the moment a new run's folder exists until its runner has opened the journal; while it is held the run lists as `starting`. The file stays behind, unlocked, and means nothing after that. |
+| `board.jsonl` | Only in a run with a [swarm](swarms.md): what its members said and did, written from the journal. |
 | `scripts/`, `blobs/`, `resolutions/` | Journal-owned content and parked-call answers. |
 | `launch.json` | Original script path and folder, absolute working folder, and saved-workflow folder. |
 | `outcome.json` | Latest completed execution's result, failure detail, or abort reason; a `budget_exhausted` run keeps its result and the budget reason; a `completed_with_failures` run keeps its result and a `failed_agents` list, and any run with agents Hermes stopped at their step cap lists them in `cut_short_agents`. Both lists hold `label` and `reason` and come right after `outcome`. |
@@ -172,10 +173,11 @@ script handled that failure and returned normally. Requests naming only complete
 keys leave the completed replay path unchanged.
 
 With `--script`, the replacement source is stored by hash. A later bare resume reads the hash
-from the latest `run_resumed` record. Missing stored source is a refusal. Resume keeps the
-original `launch.json` unchanged; a working-folder override applies only to that execution.
-Staffing drift compares the stored snapshot with the current staffing table and prints the
-upstream before/after descriptions verbatim.
+from the latest `run_resumed` record. In a run with a [swarm](swarms.md#resume) it passes over a
+script that failed before the recorded swarms were open again, and says so. Missing stored source
+is a refusal. Resume keeps the original `launch.json` unchanged; a working-folder override applies
+only to that execution. Staffing drift compares the stored snapshot with the current staffing table
+and prints the upstream before/after descriptions verbatim.
 
 An unknown admission parks by default. The notice contains the exact command to answer its
 key, attempt, and episode:
@@ -184,8 +186,8 @@ key, attempt, and episode:
 talaria workflow resolve <run-id> --key <key> --attempt <n> --episode <n> --resolution fail
 ```
 
-`fail` returns null to the script, `rerun` permits one new attempt, and `abort` ends the
-execution. The live runner consumes the answer; no second runner is launched. A duplicate
+`fail` returns null to the script, or tells the coordinator of a [swarm](swarms.md) that the
+turn failed. `rerun` permits one new attempt, and `abort` ends the execution. The live runner consumes the answer; no second runner is launched. A duplicate
 answer is refused. `--on-unknown fail` at initial launch selects the journal's automatic
 failure policy; it does not itself fail the entire workflow. Resume keeps that stored policy.
 
@@ -232,11 +234,12 @@ not the agent. The resuming runner starts a new attempt for it at once, in a new
 saving any uncommitted work in its folder to a branch. This also covers a runner that was killed
 while it was stopping, for example when a Hermes update restarts the gateway under a foreground
 run: the gateway ends the turn, the runner notes its stop, and the next `workflow resume` runs
-the agent again.
+the agent again. An agent the budget stopped is run again in the same way, if only the resume reads
+how its turn ended and the budget has room by then.
 
 A stopped agent is not failed at once. Unless the stop was part of the runner stopping the run
-(a run stop, a budget stop, which ends the call as `stopped` whichever execution reads the
-settlement, or the view's restart), the call parks as needing the operator, with cause `stopped`, through the same parked-call mechanism as
+(a run stop, a budget stop, which ends the call as `stopped` while the budget is used up, or the
+view's restart), the call parks as needing the operator, with cause `stopped`, through the same parked-call mechanism as
 an unknown admission. A stop from the view's stop-agent key parks too. The answers are `fail`,
 `rerun` and `abort` as above, and `use-reply`:
 
@@ -322,6 +325,11 @@ resume refuses to start and says so; once that turn has settled, resume again. A
 with their keys. A new execution runs every failed agent the script reaches again, not only the
 ones asked for; `also_run_again` lists the other failed agents so this is not a surprise. Exit
 0 written, 1 unreadable journal, 2 refusal or unknown run or agent.
+
+In a run with a [swarm](swarms.md#resume), the swarm's turns and the agents that ended before it opened
+keep their outcome. A restart of one of them is refused, and the workflow view refuses it before it
+stops the agent. If the restart was asked for before the swarm opened, the resume says that the agent
+is not restarted and goes on.
 
 `talaria workflow result <run-id> --agent <label-or-key>` prints the value one agent's call
 returned to the script, read from the journal: the pretty JSON value in text mode, or with
@@ -496,12 +504,14 @@ journal's finish `summary` with its `refused` and `stopped` counts. A `completed
 `cut_short_agents` before `result` when Hermes stopped any agent at its step cap. Foreground
 text prints the same lists above the result. Agents the budget
 refused or stopped appear as `agent_finished` lines with state `refused` or `stopped`, and an
-agent stopped at its step cap with state `cut short`. Diagnostic and refusal lines go to standard error. Detached children
+agent stopped at its step cap with state `cut short`. A [swarm](swarms.md) turn whose prompt the gateway never took has
+state `not started`. The run then ends as failed with an `AgentNotStartedError`, even if the script returned; its
+`error` is printed and the outcome file keeps the script's result too. Diagnostic and refusal lines go to standard error. Detached children
 always write human output to `runner.log`; the parent prints one detached-run object or line.
 
 Exit codes are 0 completed, 1 failed or unconfirmed, 2 usage or refusal, 3 aborted, 4 budget exhausted (the script
 returned, but the budget refused or stopped at least one agent), and 5 completed with failures (the script returned
-and its result is printed, but at least one agent failed).
+and its result is printed, but at least one agent failed or a swarm got stuck).
 
 ## Lessons
 

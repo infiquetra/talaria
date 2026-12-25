@@ -1,6 +1,6 @@
 //! A create-new, durable channel from viewers to the detached runner.
 
-use crate::journal::RunDir;
+use crate::journal::{JournalReader, Kept, RunDir, kept_keys};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -33,7 +33,14 @@ pub enum ControlOutcome {
     Published,
     AlreadyRequested,
     Removed,
-    Refused { reason: String },
+    Refused {
+        reason: String,
+    },
+    /// A swarm depends on how this agent ended, so it is not restarted. The view does not stop
+    /// its turn for the restart either, unlike after a [`Self::Refused`] note of a stop.
+    Kept {
+        reason: String,
+    },
 }
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
@@ -75,6 +82,19 @@ pub struct PendingControls {
     pub restarts: Vec<PendingRequest>,
     pub warnings: Vec<String>,
 }
+/// The refusal of a restart of `key`, when a swarm depends on how that agent ended. Only a run
+/// with a board has a swarm, so the journal of any other run is not read.
+fn kept_by_swarm(run_dir: &Path, key: &str) -> Option<ControlOutcome> {
+    if !run_dir.join(crate::swarm::board::FILE).exists() {
+        return None;
+    }
+    let kept = JournalReader::read_from(&run_dir.join("journal.jsonl"), 0)
+        .and_then(|(records, _)| kept_keys(run_dir, &records))
+        .ok()?;
+    kept.get(key).map(|kept| ControlOutcome::Kept {
+        reason: Kept::why(*kept).into(),
+    })
+}
 pub struct RunControl;
 impl RunControl {
     pub fn request_pause(dir: &RunDir, at_ms: i64) -> Result<ControlOutcome, ControlError> {
@@ -96,10 +116,14 @@ impl RunControl {
         if !valid_key(key) {
             return Err(ControlError::BadKey(key.into()));
         }
+        if let Some(refused) = kept_by_swarm(dir.path(), key) {
+            return Ok(refused);
+        }
         publish(dir.path(), "restart", Some(key), at_ms)
     }
     /// Note that the view is about to stop `key`'s running turn; `restart` when the stop is
-    /// the first step of a restart. The runner names the view as the stop's source.
+    /// the first step of a restart. The runner names the view as the stop's source. A restart
+    /// that would be refused is refused here, before the turn is stopped for it.
     pub fn note_agent_stop(
         dir: &RunDir,
         key: &str,
@@ -108,6 +132,9 @@ impl RunControl {
     ) -> Result<ControlOutcome, ControlError> {
         if !valid_key(key) {
             return Err(ControlError::BadKey(key.into()));
+        }
+        if restart && let Some(refused) = kept_by_swarm(dir.path(), key) {
+            return Ok(refused);
         }
         dir.note_agent_stop(key, restart, at_ms)
             .map_err(|e| ControlError::Io(io::Error::other(e.to_string())))?;

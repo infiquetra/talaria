@@ -45,6 +45,7 @@ fn failure_reason_and_retry_finish() {
         prompt: "fixture".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: None,
         provider: None,

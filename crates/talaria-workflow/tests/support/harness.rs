@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use talaria_workflow::{
@@ -59,10 +59,15 @@ pub fn launch() -> ResolvedLaunch {
 #[derive(Clone, Default)]
 pub struct TestResolver {
     pub tiers: BTreeMap<String, String>,
+    /// Tiers the staffing table does not have.
+    pub broken: BTreeSet<String>,
     pub cwd: Option<String>,
 }
 impl LaunchResolver for TestResolver {
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
+        if let Some(tier) = request.tier.as_ref().filter(|t| self.broken.contains(*t)) {
+            return Err(format!("tier '{tier}' is not in the staffing table"));
+        }
         let mut result = launch();
         if let Some(model) = &request.model {
             result.model = model.clone();
@@ -116,6 +121,42 @@ pub struct Harness {
     pub dir: RunDir,
     pub gateway: FakeGateway,
     pub resolver: TestResolver,
+    /// The workflows a script can call.
+    pub children: MapResolver,
+    /// How many agents a run may start.
+    pub most_agents: u32,
+    pub log: Log,
+}
+/// The journal of a run as far as it was read. Tests look at it after almost every line, so a line
+/// is parsed once, for as long as it stays the same: some tests change the file by hand.
+#[derive(Clone)]
+pub struct Log {
+    pub path: PathBuf,
+    known: Arc<Mutex<(Vec<u8>, Vec<RecordLine>)>>,
+}
+impl Log {
+    fn new(dir: &RunDir) -> Self {
+        Self {
+            path: records_path(dir),
+            known: Arc::default(),
+        }
+    }
+    pub fn read<T>(&self, look: impl FnOnce(&[RecordLine]) -> T) -> T {
+        let mut known = self.known.lock().unwrap();
+        let (bytes, lines) = &mut *known;
+        if !std::fs::read(&self.path).unwrap().starts_with(bytes) {
+            bytes.clear();
+            lines.clear();
+        }
+        let (new, end) = JournalReader::read_from(&self.path, bytes.len() as u64).unwrap();
+        for line in new {
+            assert_eq!(line.seq, lines.len() as u64 + 1, "sequence gap");
+            lines.push(line);
+        }
+        *bytes = std::fs::read(&self.path).unwrap();
+        bytes.truncate(end.try_into().unwrap());
+        look(lines)
+    }
 }
 pub struct RunData {
     pub outcome: RunOutcome,
@@ -132,9 +173,12 @@ impl Harness {
         let dir = RunDir::create(temp.path(), data, script).unwrap();
         Self {
             temp,
+            log: Log::new(&dir),
             dir,
             gateway: FakeGateway::new(),
             resolver: TestResolver::default(),
+            children: MapResolver::new(),
+            most_agents: 1000,
         }
     }
     pub async fn run(&self, script: &str) -> RunData {
@@ -177,7 +221,7 @@ impl Harness {
             parsed,
             config,
             backend,
-            Arc::new(MapResolver::new()),
+            Arc::new(self.children.clone()),
             engine_tx,
             CancellationToken::new(),
         )
@@ -203,9 +247,7 @@ impl Harness {
         }
     }
     pub fn records(&self) -> Vec<RecordLine> {
-        JournalReader::read_from(&self.dir.path().join("journal.jsonl"), 0)
-            .unwrap()
-            .0
+        self.log.read(<[RecordLine]>::to_vec)
     }
     pub fn path(&self) -> &Path {
         self.dir.path()
@@ -288,6 +330,7 @@ pub fn request() -> AgentRequest {
         prompt: "review".into(),
         schema: None,
         report_file: None,
+        swarm: None,
         tier: None,
         model: Some("fixture-model".into()),
         provider: None,
@@ -342,6 +385,14 @@ impl Harness {
         script: &str,
         predicate: F,
     ) -> Vec<EngineEvent> {
+        self.crash_with(script, NoGate, predicate).await
+    }
+    pub async fn crash_with<G: AdmissionGate, F: Fn(&[EngineEvent]) -> bool>(
+        &self,
+        script: &str,
+        gate: G,
+        predicate: F,
+    ) -> Vec<EngineEvent> {
         let (journal, _, _) = RunJournal::open(self.dir.clone(), script).await.unwrap();
         let journal = Arc::new(journal);
         let config = journal.engine_config(&self.resolver).unwrap();
@@ -350,7 +401,7 @@ impl Harness {
             self.gateway.clone(),
             TestPolicy,
             self.resolver.clone(),
-            NoGate,
+            gate,
             RetryPolicy::default(),
         ));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<EngineEvent>();
@@ -359,7 +410,7 @@ impl Harness {
             parsed,
             config,
             backend.clone(),
-            Arc::new(MapResolver::new()),
+            Arc::new(self.children.clone()),
             tx,
             CancellationToken::new(),
         ));

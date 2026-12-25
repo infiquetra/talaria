@@ -41,6 +41,7 @@
 
 - [Hyper workflows](workflows/hyper.md)
 - [Built-in workflows](workflows/builtins.md)
+- [Swarms](workflows/swarms.md)
 - [Progress view](workflows/progress-view.md)
 - [Staffing and budgets](workflows/staffing.md)
 - [Worktrees](workflows/worktrees.md)

@@ -116,7 +116,7 @@ function that selects its status.
 | `workflow run` | 2 | Invalid arguments or failed validation. | [list_output_shapes](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
 | `workflow run` | 3 | The run stopped or was aborted, including a graceful interrupt. | [ctrl_c_graceful_then_resume_and_hard_kill](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
 | `workflow run` | 4 | The run exhausted its budget. | [budget_exhausted_run_reports_its_reason_and_exit_code](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
-| `workflow run` | 5 | The script completed with agent failures. | [a_failed_agent_ends_the_run_completed_with_failures_and_is_listed_first](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
+| `workflow run` | 5 | The script completed with agent failures, or a swarm got stuck. | [a_failed_agent_ends_the_run_completed_with_failures_and_is_listed_first](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs) |
 | `workflow roster` | 0 | Read the roster and found no check problems. | [envelope_golden_with_fixture_roster](../../crates/talaria-workflow/tests/integration/roster_envelope.rs) |
 | `workflow roster` | 1 | Could not read the roster or its inputs. | [unreadable_roster_exit_1_with_error_kind](../../crates/talaria-workflow/tests/integration/roster_envelope.rs) |
 | `workflow roster` | 2 | Invalid arguments or a completed report with check problems. | [check_problems_exit_2_with_full_report](../../crates/talaria-workflow/tests/integration/roster_envelope.rs) |

@@ -120,6 +120,8 @@ mod journal_store;
 mod journal_unknown;
 #[path = "integration/journal_wire.rs"]
 mod journal_wire;
+#[path = "integration/journal_without_swarm.rs"]
+mod journal_without_swarm;
 #[path = "integration/kanban_compile.rs"]
 mod kanban_compile;
 #[path = "integration/launch.rs"]
@@ -186,6 +188,22 @@ mod skill_install;
 mod source;
 #[path = "integration/staffing_table.rs"]
 mod staffing_table;
+#[path = "integration/swarm.rs"]
+mod swarm;
+#[path = "integration/swarm_answers.rs"]
+mod swarm_answers;
+#[path = "integration/swarm_budget.rs"]
+mod swarm_budget;
+#[path = "integration/swarm_edges.rs"]
+mod swarm_edges;
+#[path = "integration/swarm_journal.rs"]
+mod swarm_journal;
+#[path = "integration/swarm_order.rs"]
+mod swarm_order;
+#[path = "integration/swarm_random.rs"]
+mod swarm_random;
+#[path = "integration/swarm_rules.rs"]
+mod swarm_rules;
 #[path = "integration/worktree_isolation.rs"]
 mod worktree_isolation;
 #[path = "integration/worktree_recovery.rs"]

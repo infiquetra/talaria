@@ -2,6 +2,92 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — What a brief leaves out is paid for again by a member that remembers nothing
+
+**Evidence.** In a swarm's first runs with a real model, the reports had 1,300 to 8,000 characters. The coordinator got
+the first 4,000 of a new one and 500 of one it had read. In one run it asked the same worker twice more for text that
+was in the journal all along. That took 12 % of the budget, and the run ended without an answer. In the other it read
+the same code again, because nobody had told it that only its plan is kept. Every test had passed: their reports were
+one line long. `every_later_turn_reads_every_report_whole` in
+`crates/talaria-workflow/tests/integration/swarm_rules.rs` has reports of real length.
+
+**Mechanism.** The limits were meant to save tokens in each turn. But each turn is a new session, so "it has read this
+before" is never true for the one that reads now.
+
+**Generalizable rule.** Before you shorten a text for a model, ask what it costs to get the rest back, and say how. Test
+with texts as long as real ones.
+
+## 2026-12-25 — A check after the write turns a refusal into a broken file
+
+**Evidence.** An edited script started so many agents beside a swarm that a recorded turn of the swarm was over the
+agent limit. The next turn then ended in its place. The engine and the journal both noticed, but only after the
+line was on disk. From then on no script could open the run, not even the first one.
+`turns_that_were_started_before_do_not_count_against_the_agent_limit` and
+`a_line_that_does_not_follow_from_the_recorded_swarm_is_not_written` in
+`crates/talaria-workflow/tests/integration/swarm_answers.rs` have both halves.
+
+**Mechanism.** The rule was checked where a line is applied, and reading an old journal applies lines too. So the
+same check that refused the line made the file unreadable.
+
+**Generalizable rule.** Whatever a reader refuses, the writer has to refuse first, with the same rule and before the
+first byte.
+
+## 2026-12-25 — Record which answer was used, not only that there was one
+
+**Evidence.** An agent in front of a swarm had one answer per model, because its tier was changed and then changed
+back. The swarm opened on the older one. Every resume then took the newest and was refused, although nobody had
+edited the script. When the goal did not contain the answer, the script got the other one and nobody was told.
+`a_swarm_keeps_the_answer_of_a_route_that_was_changed_and_changed_back` in
+`crates/talaria-workflow/tests/integration/swarm_answers.rs` has both cases.
+
+**Mechanism.** The journal said that the agent had ended before the swarm opened, and how, but not on which line.
+The resume had to guess, and "the newest" was right only as long as routes never came back.
+
+**Generalizable rule.** When a decision is built on a record that can have a successor, write down which record it
+was. A reader that has to choose will one day choose another one.
+
+## 2026-12-25 — When every fix of a promise needs another exception, promise less
+
+**Evidence.** A resume with an edited agent in front of a swarm was promised to go on as long as the
+swarm's goal stayed the same. Three reviews in a row found another order of answers that broke it. Each
+fix added a rule about which answer waits for which, and one made an operator's `abort` wait for hours.
+
+**Mechanism.** The goal can hold answers in the order they came. An edited agent changes when the others
+are asked, so no rule can know which order the edited script would have seen.
+
+**Generalizable rule.** Look for the case that nobody can decide, and refuse it early and in plain words.
+The rest gets simpler: here one sentence replaced four rules, and the random tests can now say beforehand
+what has to happen.
+
+## 2026-12-25 — Before you promise that a script replays, list everything it can read
+
+**Evidence.** `if (budget.remaining() < X) await agent(...)` in front of a swarm made a run that could not
+be resumed, although nobody had edited the script. Three reviews and thousands of random histories had not
+found it, because no script in them read its budget. `swarm_budget.rs` in
+`crates/talaria-workflow/tests/integration/` has it now, and the random histories read the budget too.
+
+**Mechanism.** The journal kept every answer the script got, but not what it read for itself. By the next
+execution more of the budget was spent, so the same script asked for another agent.
+
+**Generalizable rule.** Go through the script's whole interface and say for each reading where the replay
+takes it from. A random test finds only what its scripts do, so give them every call the interface has.
+
+## 2026-12-25 — A resume that fails must not overwrite what the next resume needs
+
+**Evidence.** A script collected answers with `findings.push(...)` inside `parallel` and put them into a
+swarm's goal. After an edit of an agent before them, the resume failed with `SwarmReplayError`, and from
+then on the original script failed too. Such an edit is refused now, and
+`an_edit_in_front_of_an_open_swarm_is_refused_before_anything_is_paid` in
+`crates/talaria-workflow/tests/integration/swarm_order.rs` goes back to the original script after each
+refusal.
+
+**Mechanism.** The replay took the order of answers from the latest execution that had left the recorded
+one. That execution had handed the kept answers out in the order the script asked for them, and then
+failed. Its order was in the journal and looked as good as any other.
+
+**Generalizable rule.** When later records can replace earlier ones, let them do so only after they got
+at least as far. Test it by going back to the old input after a failed attempt.
+
 ## 2026-12-25 — A new parameter with a default can break every older gateway
 
 **Evidence.** Hermes v1.1.1 added `observe_computer: false` to `prompt.submit` and `picker_usage: false` to
@@ -164,6 +250,46 @@ pathspec does, and `git update-index` then records its commit without running an
 
 **Generalizable rule.** To run Git safely in a folder somebody else wrote to, look at the commands it
 starts in the repositories inside that folder, not only at the outer repository's configuration.
+
+## 2026-12-24 — A failure that nobody answered is not the same fact as a failed answer
+
+**Evidence.** A swarm whose tier was missing from `staffing.toml` on a resume was over in under a second:
+its coordinator failed three times in a row, and the journal kept that for good. Three refusals of
+`session.create` by the gateway did the same. `a_turn_that_never_started_ends_the_swarm_and_runs_on_the_next_resume`
+in `crates/talaria-workflow/tests/integration/swarm_edges.rs` blocks a turn in eight ways.
+
+**Mechanism.** The journal has one word, `failed`, for a call that ended without a value. It covers a model
+that gave up and a prompt that never left Talaria. Ordinary calls run again on a resume in both cases, so
+the difference never mattered. A swarm goes on from its failures and keeps them.
+
+**Generalizable rule.** Before keeping a failure, ask whether anybody was asked. `turn_admitted` is the
+line that says so.
+
+## 2026-12-24 — Two checkouts of one workspace must not share a target folder
+
+**Evidence.** A copy of this workspace, made to try out broken code, was built into the target folder of
+the original. `an_edited_agent_beside_the_swarm_does_not_move_it` in
+`crates/talaria-workflow/tests/integration/swarm_journal.rs` then failed in the original, because its
+binary held the broken code of the copy. After `cargo clean -p` for every workspace crate it passed.
+
+**Mechanism.** Cargo names the artifacts of a workspace crate by its path inside the workspace, so both
+checkouts write the same files. It then compares modification times. The original's sources were older
+than the copy's build and counted as built.
+
+**Generalizable rule.** One target folder for each checkout. To try out a fault, change the checkout
+itself and put it back.
+
+## 2026-12-24 — A paused clock does not order work that waits for the disk
+
+**Evidence.** The tests in `crates/talaria-workflow/tests/integration/swarm_journal.rs` kill a run after
+every journal line and need its agents to end in one order. With delays on Tokio's paused clock they
+failed, because agents ended in another order than their delays said.
+
+**Mechanism.** The paused clock jumps ahead whenever all tasks wait. The journal writes on a thread of
+its own, so while a line is on its way to the disk the clock can pass several delays at once.
+
+**Generalizable rule.** Order test events by what is recorded: hold each one, and let it go once the end
+of the one before it is in the journal.
 
 ## 2026-12-24 — `git ls-files --others --directory` can name a folder that `HEAD` tracks
 

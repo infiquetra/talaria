@@ -7,7 +7,8 @@
 //! 3. a probe: the script runs against stand-in agents that answer instantly with made-up
 //!    values shaped like the call's `schema`. The probe finds options the engine refuses, a
 //!    provider named without a model, a tier the staffing table lacks, nested workflows that do
-//!    not resolve or compile, and use of `Date.now()` or `Math.random()`.
+//!    not resolve or compile, and use of `Date.now()` or `Math.random()`. A swarm's charter and
+//!    the tiers of its roles are checked the same way; its coordinator answers `done` at once.
 //!
 //! What it cannot check: anything that depends on real agent answers, models and providers
 //! (they need the gateway's roster), whether agents will succeed, or code the probe never
@@ -19,6 +20,7 @@ use std::{
     collections::BTreeSet,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use futures::future::BoxFuture;
@@ -28,7 +30,7 @@ use serde_json::{Value, json};
 use crate::{
     engine::{
         self, AgentBackend, AgentOutcome, AgentRequest, BudgetSnapshot, EngineConfig, EngineEvent,
-        RunOutcome, ScriptError,
+        ParsedScript, RunOutcome, ScriptError,
     },
     runner::FilesystemResolver,
     staffing::{StaffingTable, max_turns_lines, script_routes},
@@ -129,10 +131,14 @@ impl CheckReport {
     }
 }
 
+const STAND_IN: &str = "stand-in answer";
+/// How long a run's start waits for the trial run of a script that opens a swarm.
+const TRIAL_TIME: Duration = Duration::from_secs(10);
+
 /// A stand-in for an agent's answer: a value shaped like `schema`, or a short sentence.
 fn stand_in(schema: Option<&Value>) -> Value {
     let Some(schema) = schema else {
-        return json!("stand-in answer");
+        return json!(STAND_IN);
     };
     // A field the script branches on lists its allowed words with `enum`: answer with the first
     // one, so the script's usual path runs further than a made-up sentence would take it.
@@ -155,16 +161,24 @@ fn stand_in(schema: Option<&Value>) -> Value {
         Some("number" | "integer") => json!(1),
         Some("boolean") => json!(true),
         Some("null") => Value::Null,
-        _ => json!("stand-in answer"),
+        _ => json!(STAND_IN),
     }
 }
 
+#[derive(Clone, Default)]
 struct StandInBackend {
     calls: Arc<Mutex<Vec<AgentRequest>>>,
+    /// One call for each role of each swarm that was opened.
+    roles: Arc<Mutex<Vec<AgentRequest>>>,
+    budget: BudgetSnapshot,
 }
 impl AgentBackend for StandInBackend {
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome> {
-        let value = stand_in(request.schema.as_ref());
+        let value = if request.swarm.is_some() {
+            json!({"plan": STAND_IN, "done": true, "answer": STAND_IN})
+        } else {
+            stand_in(request.schema.as_ref())
+        };
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(request);
         }
@@ -174,8 +188,67 @@ impl AgentBackend for StandInBackend {
         })
     }
     fn budget(&self) -> BudgetSnapshot {
-        BudgetSnapshot::default()
+        self.budget
     }
+    fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
+        if let Ok(mut roles) = self.roles.lock() {
+            roles.extend_from_slice(routes);
+        }
+        Ok(())
+    }
+}
+
+/// What a trial run shows of the swarms a script opens.
+#[derive(Default)]
+pub(crate) struct SwarmTrial {
+    /// One call for each role whose tier the script itself names.
+    pub roles: Vec<AgentRequest>,
+    /// Why the options of a swarm were refused. Only said when no agent answered before it,
+    /// because a real answer could have given other options than a stand-in does.
+    pub refused: Option<String>,
+}
+
+/// Run a script against stand-in agents to find its swarms before anything is paid for.
+pub(crate) async fn try_swarms(
+    parsed: ParsedScript,
+    args: Option<Value>,
+    budget: BudgetSnapshot,
+    resolver: FilesystemResolver,
+) -> SwarmTrial {
+    let backend = StandInBackend {
+        budget,
+        ..StandInBackend::default()
+    };
+    let mut config = EngineConfig::new("check", 0, 0);
+    config.args = args;
+    let handle = engine::spawn(
+        parsed,
+        config,
+        Arc::new(backend.clone()),
+        Arc::new(resolver),
+    );
+    // A script that loops until an agent says the right words never ends here.
+    let outcome = tokio::time::timeout(TRIAL_TIME, handle.outcome).await;
+    handle.cancel.cancel();
+    let refused = match outcome {
+        Ok(Ok(RunOutcome::Failed { error })) if error.message.starts_with("swarm(): ") => {
+            let unaided = backend.calls.lock().is_ok_and(|calls| calls.is_empty());
+            unaided.then_some(error.message)
+        }
+        _ => None,
+    };
+    let mut roles = backend
+        .roles
+        .lock()
+        .map(|roles| roles.clone())
+        .unwrap_or_default();
+    roles.retain(|role| {
+        !role
+            .tier
+            .as_ref()
+            .is_some_and(|tier| tier.contains(STAND_IN))
+    });
+    SwarmTrial { roles, refused }
 }
 
 fn finding(
@@ -272,21 +345,14 @@ pub async fn check_script(source: &str, options: &CheckOptions) -> CheckReport {
         return report.finish();
     }
 
-    let calls = Arc::new(Mutex::new(Vec::new()));
+    let backend = StandInBackend::default();
     let mut config = EngineConfig::new("check", 0, 0);
     config.args = options.args.clone();
     let resolver = Arc::new(
         FilesystemResolver::new(options.workflows_dir.clone(), options.script_dir.clone())
             .with_cwd(options.cwd.clone()),
     );
-    let handle = engine::spawn(
-        parsed,
-        config,
-        Arc::new(StandInBackend {
-            calls: calls.clone(),
-        }),
-        resolver,
-    );
+    let handle = engine::spawn(parsed, config, Arc::new(backend.clone()), resolver);
     let outcome = handle.outcome.await;
     let mut events = handle.events;
     // The trial run has ended, so every event it sent is already queued.
@@ -342,16 +408,19 @@ pub async fn check_script(source: &str, options: &CheckOptions) -> CheckReport {
             ));
         }
     }
-    let calls = calls.lock().map(|c| c.clone()).unwrap_or_default();
+    let calls = backend.calls.lock().map(|c| c.clone()).unwrap_or_default();
+    let roles = backend.roles.lock().map(|r| r.clone()).unwrap_or_default();
     report.probe.agent_calls = u32::try_from(calls.len()).unwrap_or(u32::MAX);
     report.probe.tiers = calls
         .iter()
+        .chain(&roles)
         .filter_map(|c| c.tier.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     let mut seen = BTreeSet::new();
-    for call in &calls {
+    // A swarm's turns take the route of their role, so the role alone is judged.
+    for call in calls.iter().filter(|c| c.swarm.is_none()).chain(&roles) {
         if let Some(problem) = route_problems(call, &options.staffing)
             && seen.insert(problem.clone())
         {

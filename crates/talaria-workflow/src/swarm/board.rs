@@ -1,0 +1,188 @@
+//! The board: `board.jsonl` in the run folder, one JSON object a line, for people and views.
+//!
+//! It is written from the journal and nothing reads it to decide anything. [`Ledger`] turns the
+//! journal's deliveries into lines, and [`read_from`] reads them back from any byte offset.
+
+use std::{io, path::Path};
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    SwarmOutcome, SwarmTurn,
+    charter::Charter,
+    state::{Action, PieceOutcome, Question, Swarm},
+};
+use crate::{
+    engine::{AgentOutcome, CallId},
+    journal::{JournalError, read_board_bytes},
+};
+
+pub const FILE: &str = "board.jsonl";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub v: u32,
+    /// The line's number, from 1.
+    pub n: u64,
+    /// The swarm's number in the run, from 1.
+    pub swarm: u32,
+    /// The call whose end caused this line, as `call_id.digest` in the journal. Its delivery is
+    /// also the line's time. Absent for the lines that opened the swarm.
+    pub after: Option<String>,
+    /// `runner`, or the member that said it.
+    pub by: String,
+    #[serde(flatten)]
+    pub post: Post,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Post {
+    Opened {
+        charter: Charter,
+    },
+    /// A coordinator turn ended.
+    Planned {
+        turn: u32,
+        plan: String,
+        /// Every question of the swarm as it stands after this turn.
+        questions: Vec<Question>,
+        /// Why the turn could not be used. Then nothing else in the swarm has changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
+    Piece {
+        piece: String,
+        worker: String,
+        title: String,
+        why: String,
+        /// `goal`, a question's id or a piece.
+        from: String,
+        needs: Vec<String>,
+        brief: String,
+        done_when: String,
+    },
+    Started {
+        piece: String,
+        worker: String,
+        #[serde(rename = "try")]
+        attempt: u32,
+        /// The agent call, as `call_id.digest` in the journal.
+        call: String,
+    },
+    Result {
+        piece: String,
+        outcome: PieceOutcome,
+        summary: String,
+        not_done: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_branch: Option<String>,
+    },
+    Closed {
+        outcome: SwarmOutcome,
+        reason: String,
+        answer: String,
+    },
+}
+
+/// Read the complete lines after byte `offset`, and return them with the offset to continue
+/// from. Half a line at the end is left for the next read. A board that does not exist, or that
+/// is shorter than `offset` because a resume is writing it again, has nothing new.
+pub fn read_from(path: &Path, offset: u64) -> Result<(Vec<Line>, u64), JournalError> {
+    let bytes = match read_board_bytes(path, offset) {
+        Ok(bytes) => bytes,
+        Err(JournalError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let used = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let lines = bytes[..used]
+        .split_inclusive(|b| *b == b'\n')
+        .map(|line| serde_json::from_slice(line).map_err(unreadable))
+        .collect::<Result<_, _>>()?;
+    Ok((lines, offset + used as u64))
+}
+
+fn unreadable(error: serde_json::Error) -> JournalError {
+    JournalError::Swarm(format!(
+        "board.jsonl holds a line that is not a board line: {error}"
+    ))
+}
+
+/// What one journal delivery adds to the board.
+#[derive(Debug, Default)]
+pub(crate) struct Written {
+    pub bytes: Vec<u8>,
+    /// The turns that start because of it, with the calls they are made as.
+    pub started: Vec<(SwarmTurn, CallId)>,
+}
+
+/// The board so far, kept as the rules it follows from.
+#[derive(Default)]
+pub(crate) struct Ledger {
+    swarm: Option<(u32, Swarm)>,
+    lines: u64,
+}
+
+impl Ledger {
+    pub fn opened(
+        &mut self,
+        number: u32,
+        workflow_path: Vec<String>,
+        charter: Charter,
+    ) -> Result<Written, JournalError> {
+        let (swarm, actions) = Swarm::open(number, workflow_path, charter);
+        self.swarm = Some((number, swarm));
+        self.write(number, None, actions)
+    }
+
+    pub fn ended(
+        &mut self,
+        turn: &SwarmTurn,
+        call: &CallId,
+        outcome: &AgentOutcome,
+    ) -> Result<Written, JournalError> {
+        let actions = match &mut self.swarm {
+            Some((number, swarm)) if *number == turn.swarm => swarm.update(turn.session, outcome),
+            _ => {
+                return Err(JournalError::Swarm(format!(
+                    "the journal ends a turn of swarm {}, which is not open",
+                    turn.swarm
+                )));
+            }
+        };
+        self.write(turn.swarm, Some(call), actions)
+    }
+
+    fn write(
+        &mut self,
+        swarm: u32,
+        after: Option<&CallId>,
+        actions: Vec<Action>,
+    ) -> Result<Written, JournalError> {
+        let mut written = Written::default();
+        for action in actions {
+            match action {
+                Action::Post { by, post } => {
+                    self.lines += 1;
+                    let line = Line {
+                        v: 1,
+                        n: self.lines,
+                        swarm,
+                        after: after.map(|call| call.digest.clone()),
+                        by,
+                        post,
+                    };
+                    serde_json::to_writer(&mut written.bytes, &line).map_err(io::Error::from)?;
+                    written.bytes.push(b'\n');
+                }
+                Action::Start(request) => {
+                    if let Some(turn) = request.swarm {
+                        written.started.push((*turn, request.call_id));
+                    }
+                }
+                Action::Close(_) => {}
+            }
+        }
+        Ok(written)
+    }
+}

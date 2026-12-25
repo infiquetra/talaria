@@ -54,6 +54,7 @@ impl CapturedCall {
             skills: self.skills.clone(),
             max_turns: self.max_turns,
             workflow_path: self.workflow_path.clone(),
+            swarm: None,
         })
     }
 }
@@ -83,6 +84,9 @@ impl AgentBackend for CapturingBackend {
     }
     fn budget(&self) -> BudgetSnapshot {
         BudgetSnapshot::default()
+    }
+    fn admit_swarm(&self, _: &[AgentRequest]) -> Result<(), String> {
+        Err("a swarm decides its work while it runs, so it cannot be compiled to a board".into())
     }
 }
 pub(super) fn sentinel(id: &CallId) -> String {
