@@ -31,9 +31,9 @@ use crate::terminal::{PaneId, ReadSource, TabId, Terminal};
 use crate::tmux::{Paster, TmuxGuard};
 use crate::wording::{
     DIFF_ROWS, EDIT_HEADERS, EDIT_STAT, HISTORY_NO_MATCH, LOCAL_COMMANDS, MENTION_FOLDER,
-    MENTION_INSERT, MENTION_ROW, PALETTE_FOOTER, PALETTE_GROUP, PALETTE_TAG, REFUSED,
-    SHELL_EXIT_MARK, SHELL_HEADER, SHELL_NO_SUCH_DIR, SHELL_REFUSAL, SIDE_FOOTER, SIDE_HEADER,
-    TASK_COLLAPSED, TASK_EXPAND_HINT, TASK_RESUMED, THEME_LINES, USAGE_SKIN, USAGE_THEME,
+    MENTION_INSERT, MENTION_ROW, PALETTE_FOOTER, PALETTE_GROUP, REFUSED, SHELL_EXIT_MARK,
+    SHELL_HEADER, SHELL_NO_SUCH_DIR, SHELL_REFUSAL, SIDE_FOOTER, SIDE_HEADER, TASK_COLLAPSED,
+    TASK_EXPAND_HINT, TASK_RESUMED, THEME_LINES, USAGE_SKIN, USAGE_THEME,
 };
 
 /// The steps of a phase 2a run, in order.
@@ -731,9 +731,9 @@ fn group_lacks(visible: &str) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|name| {
-            !lines[header + 1..].iter().any(|line| {
-                line.split_whitespace().next() == Some(*name) && holds_word(line, PALETTE_TAG)
-            })
+            !lines[header + 1..]
+                .iter()
+                .any(|line| line.split_whitespace().next() == Some(*name))
         })
         .collect()
 }

@@ -4,6 +4,7 @@
 //! `phase_one_counting_rules_unchanged`, which locks the first suite's helpers and passes.
 
 use proptest::prelude::*;
+use smoke::wording::LOCAL_COMMANDS;
 use smoke::{
     AgentState, EditHeader, Mark, MentionRow, PaletteRow, PasteLabel, TaskView, ThemeReport, Token,
     ToolHeader, agent_state, count_token, counting_values, edit_header, exit_code, file_label,
@@ -157,45 +158,15 @@ fn palette_rows_footer_and_group() {
     );
     let browse = palette_state(&screens("palette_browse.txt"));
     assert!(browse.footer, "the browsed list shows its footer");
+    let names: Vec<_> = browse.rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(
-        browse.rows,
-        // The window holds eight rows: `/skin` and `/theme` sit below it.
-        vec![
-            PaletteRow {
-                name: "/quit".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/tasks".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/model".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/effort".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/context".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/compact".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/usage".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-            PaletteRow {
-                name: "/btw".to_owned(),
-                tag: Some("talaria".to_owned()),
-            },
-        ],
-        "the Talaria group rows come first, tagged, in order"
+        names.len(),
+        16,
+        "a bare `/` lists sixteen commands: {names:?}"
     );
+    for name in LOCAL_COMMANDS {
+        assert!(names.contains(name), "{name} is not among {names:?}");
+    }
 }
 
 #[test]

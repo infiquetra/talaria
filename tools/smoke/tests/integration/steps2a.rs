@@ -515,7 +515,7 @@ fn palette_fails_when_group_lacks_a_command() {
     assert_fails_with(
         &exec,
         "palette",
-        "the Talaria group of the palette lacks: /skin, /theme",
+        "the Talaria group of the palette lacks: /model, /resume",
     );
     assert_keys_in_order(&exec, &["enter", "esc", "ctrl+c"]);
     assert_one_close_tab(&exec);

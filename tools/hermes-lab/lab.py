@@ -1,8 +1,9 @@
 """Run Talaria's live checks against stock Hermes at a release, with a scripted model behind it.
 
 Everything the lab starts lives in one folder per release: the Hermes source at the tag, its
-Python environment, a home folder of its own and the logs. No real credential goes in and the
-gateway has no way out to the network. A lab pass is feedback for a developer. It is not release
+Python environment, a home folder of its own and the logs. No real credential goes in, and the
+gateway gets a proxy address that leads nowhere. That stops every request that honours the proxy
+setting. It does not stop a direct connection. A lab pass is feedback for a developer. It is not release
 evidence and never an operator check.
 """
 
@@ -36,10 +37,16 @@ START_LIMIT = 120
 STOP_LIMIT = 45
 # A socket path holds about 104 bytes on macOS and 108 on Linux.
 SOCKET_PATH_LIMIT = 100
-DEFAULT_CHECKS = ("smoke-phase1", "live-tests")
+DEFAULT_CHECKS = ("smoke-phase1", "smoke-phase2a", "live-tests")
 # These suites compare the screen with texts recorded from one named provider and model, so an
 # answer from a script says nothing about them.
 NEEDS_REAL_MODEL = ("smoke-phase2b", "smoke-phase3", "smoke-phase4a", "smoke-phase4b", "smoke-phase5")
+# The public Herdr shows no agent state for Talaria, so this suite skips its `pane-state` step.
+# The smoke tool then exits with 3, and the lab says what was skipped.
+MAY_SKIP = ("smoke-phase2a",)
+SKIPPED = 3
+# Three panes side by side have to be over 100 columns each.
+HERDR_CONFIG = "onboarding = false\n[server]\nheadless_cols = 440\nheadless_rows = 70\n"
 # What a check may see of the caller's environment. Keys and tokens never pass.
 PASSED_THROUGH = (
     "PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "TMPDIR", "CARGO_TARGET_DIR", "CARGO_BUILD_JOBS",
@@ -104,7 +111,10 @@ def lab_command(gate: Gate) -> str:
         return gate.command.replace("cargo test ", "cargo test --no-fail-fast ")
     if gate.command.count("TALARIA_SMOKE_TERMINAL=hc ") != 1:
         raise LabError("{} no longer names its terminal the way the lab expects".format(gate.name))
-    return gate.command.replace("TALARIA_SMOKE_TERMINAL=hc ", "TALARIA_SMOKE_TERMINAL=herdr ")
+    command = gate.command.replace("TALARIA_SMOKE_TERMINAL=hc ", "TALARIA_SMOKE_TERMINAL=herdr ")
+    if gate.name in MAY_SKIP:
+        command = command.replace("TALARIA_LIVE_REQUIRE=1 ", "")
+    return command
 
 
 def run(args: List[str], **options) -> str:
@@ -172,7 +182,8 @@ class Lab:
             raise LabError("{} is not an unchanged Hermes {}; delete it and start again".format(self.source, self.tag))
 
     def gateway_env(self) -> Dict[str, str]:
-        """A clean environment. The proxy address answers nothing, so nothing gets out."""
+        """A clean environment. Nothing answers at the proxy address, so a request that honours the
+        setting fails. A direct connection is not stopped."""
         return {
             "HOME": str(self.home), "HERMES_HOME": str(self.hermes_home),
             "PATH": os.pathsep.join([str(self.venv / "bin"), "/usr/local/bin", "/usr/bin", "/bin"]),
@@ -290,8 +301,12 @@ class Lab:
         if "herdr" not in self.running():
             if not shutil.which("herdr"):
                 raise LabError("the smoke checks need herdr on PATH (https://herdr.dev)")
+            folder = self.home / ".config/herdr"
+            folder.mkdir(parents=True, exist_ok=True)
+            # Nobody looks at this Herdr, so it needs a size of its own that fits the longest screens.
+            (folder / "config.toml").write_text(HERDR_CONFIG, encoding="utf-8")
             child = self.spawn("herdr", ["herdr", "server"], self.check_env())
-            sock = self.home / ".config/herdr/herdr.sock"
+            sock = folder / "herdr.sock"
             self.wait_for("herdr", child, sock.exists)
         made = self.herdr("workspace", "create", "--cwd", str(self.home), "--label", "lab", "--no-focus")
         return made["result"]["workspace"]["workspace_id"]
@@ -319,9 +334,14 @@ class Lab:
         with log.open("wb") as out:
             code = subprocess.run(["sh", "-c", command], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                   stdout=out, stderr=subprocess.STDOUT).returncode
-        print("lab: {} {} in {:.0f} s ({})".format(gate.name, "PASS" if code == 0 else "FAIL", time.monotonic() - begun, log),
-              flush=True)
-        return code == 0
+        skipped = gate.name in MAY_SKIP and code == SKIPPED
+        print("lab: {} {} in {:.0f} s ({})".format(
+            gate.name, "PASS with a skip" if skipped else "PASS" if code == 0 else "FAIL", time.monotonic() - begun, log), flush=True)
+        if skipped:
+            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("SKIP"):
+                    print("lab:   " + line)
+        return code == 0 or skipped
 
 
 def resolve(tag: str) -> str:

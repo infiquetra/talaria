@@ -376,3 +376,26 @@ backends" left a dedicated backend screen unowned; accepted as later work under 
 
 **Worth it when.** Hermes adds a backend health/provisioning API or `/config` proves
 insufficient for switching terminal backends.
+
+### Small gaps with Hermes 1.1 in sign-in, skills and tool servers
+
+**Priority.** P3. Found by comparing the sources of Hermes v1.0.0 and v1.1.1. None was seen live.
+
+**Evidence.**
+
+- *A sign-in that ends while it is renewed.* `/auth/native/refresh` can then answer 401 "Native sign-in has ended"
+  or 409 without `session_expired` (`webapp_sign_in.py`). Talaria (`remote/native_auth.rs`, `refresh_cached`) says that
+  the sign-in could not be renewed, not that you have to sign in again. The next attempt should say so.
+- *Signing out of a remote gateway.* v1.1.1 added `POST /auth/native/logout`, which ends the login on the server.
+  It needs the `X-Hermes-Login-Id` header of the sign-in reply, and `remote/http.rs` drops headers. `talaria remote
+  logout` forgets the tokens here only, so the login stays valid on the server until it expires.
+- *A skill whose name is not unique.* `/api/skills/content` answers 409 and asks for the `path` that `/api/skills`
+  lists. Talaria (`capabilities_api.rs`, `skill_content`) neither keeps nor sends it, so the skill cannot be opened.
+- *Preview of a catalogue skill.* A plugin can add skills to the hub search. Their preview has another shape, and a
+  scan is refused with 422 and its reason under `error.message`. Talaria (`HubPreviewDto`, `map_reply`) shows "unreadable
+  reply" and a bare "HTTP 422".
+- *Switching a plugin's tool server.* v1.1.1 saves this switch. Talaria stops it before it calls Hermes and names the
+  plugin's settings (`mcp/mod.rs`).
+
+**Worth it when.** Someone meets one of them, or remote gateways behind a sign-in become common. The sign-out is the
+one to take first, because it leaves access open that a person believes is closed.

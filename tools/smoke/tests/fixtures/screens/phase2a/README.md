@@ -21,7 +21,7 @@ name or a profile name other than `fixture`; `fixtures_public_safe2a.rs` checks 
 | `tool_shell_failed.txt` | recorded: the smoke run's failure report (recent text of the first pane), from the tool-shell prompt to its reply |
 | `tool_edit_diff.txt` | recorded: the same report, from the tool-edit prompt to its reply |
 | `palette_open.txt` | recorded: `/vers` typed into an idle composer |
-| `palette_browse.txt` | recorded: a bare `/`; the window holds eight rows, so `/skin` and `/theme` are below it |
+| `palette_browse.txt` | recorded on 2026-12-25 from `main` at `397b25be` in the Hermes lab, Herdr-free in tmux: a bare `/`, which lists sixteen commands |
 | `mention_list.txt` | recorded (fixed build): `Summarize @cal` sent with `herdr pane send-text`, a 300 ms pause, then `c`; the selected row starts with `›` |
 | `paste_label.txt` | recorded: a 120-line bracketed paste through `tmux paste-buffer -p -r -d`, Talaria running in tmux |
 | `file_label.txt` | recorded: a pasted path of a file outside the folder, after the paste above |

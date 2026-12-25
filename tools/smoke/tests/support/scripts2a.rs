@@ -98,7 +98,7 @@ pub enum Palette {
     NotOpen,
     /// Enter prints no version block.
     NoBlock,
-    /// The group lacks `/skin` and `/theme`.
+    /// The group lacks `/model` and `/resume`.
     GroupLacks,
     /// Esc leaves the footer on screen.
     NotClosed,
@@ -458,7 +458,7 @@ pub fn palette_rules(shape: Palette) -> Vec<RuleBuilder> {
     let browse = |list: &str| RuleBuilder::send_text("^/$").append(list);
     let esc = RuleBuilder::send_keys("^esc$").clear().append(">");
     let ctrl_c = || RuleBuilder::send_keys("^ctrl\\+c$");
-    let group = "Talaria\n/quit  x  talaria\n/btw  x  talaria\n/skin  x  talaria\n/theme  x  talaria\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50";
+    let group = "Talaria\n/help  x\n/btw  x\n/model  x\n/resume  x\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50";
     match shape {
         Palette::Happy => vec![
             vers(
@@ -466,7 +466,7 @@ pub fn palette_rules(shape: Palette) -> Vec<RuleBuilder> {
             ),
             enter("/version\ntalaria version test"),
             browse(
-                "Talaria\n/quit  Leave Talaria; the session keeps running in Hermes  talaria\n/btw  Ask a side question  talaria\n/skin  Use a Hermes skin  talaria\n/theme  Show the theme report  talaria\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50",
+                "Talaria\n/help  Show Talaria's keys and commands\n/btw  Ask a side question\n/model  Choose the model of this session\n/resume  Open the session picker, or switch to one session\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50",
             ),
             esc,
             ctrl_c(),
@@ -493,7 +493,7 @@ pub fn palette_rules(shape: Palette) -> Vec<RuleBuilder> {
             ),
             enter("/version\ntalaria version test"),
             browse(
-                "Talaria\n/quit  x  talaria\n/btw  x  talaria\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50",
+                "Talaria\n/help  x\n/btw  x\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50",
             ),
             esc.clone(),
             ctrl_c(),
@@ -504,7 +504,7 @@ pub fn palette_rules(shape: Palette) -> Vec<RuleBuilder> {
             ),
             enter("/version\ntalaria version test"),
             browse(
-                "Talaria\n/quit  x  talaria\n/btw  x  talaria\n/skin  x  talaria\n/theme  x  talaria\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50",
+                "Talaria\n/help  x\n/btw  x\n/model  x\n/resume  x\n↑↓ choose · Tab complete · Enter run · Esc close  50 of 50",
             ),
             RuleBuilder::send_keys("^esc$"),
             ctrl_c(),

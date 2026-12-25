@@ -96,7 +96,9 @@ Exit 0 means completed. Exit 1 means failed or unknown. Exit 3 means input
 required. Exit 4 means nothing started and retry is safe. Exit 5 means the
 token budget was exceeded. Exit 124 means timed out. Signal exits are 129 for
 hangup, 130 for interrupt and 143 for termination. Another viewer interrupting
-the turn or withdrawing a queued prompt also produces exit 130. Check an
+the turn or withdrawing a queued prompt also produces exit 130. When the
+connection drops, Hermes 1.1 stops the turn; `status` is
+`failed`, the exit is 1, `error` names the cause and `text` holds what had arrived. Check an
 unknown outcome before resubmitting. See the [exit code reference](exit-codes.md).
 
 Without `--timeout`, `talaria -p` waits as long as the turn runs; set `--timeout`

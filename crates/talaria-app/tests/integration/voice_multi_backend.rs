@@ -130,11 +130,10 @@ async fn acp_transcript_waits_for_enter() {
         ..waiting
     };
     commit_fleet_transcript(&entered, Some(&mut harness.service)).await;
-    acp_harness::settle().await;
-    assert!(
-        prompt_texts().iter().any(|text| text == "ship the fix"),
-        "Enter sends the ACP transcript"
-    );
+    acp_harness::eventually("Enter sends the ACP transcript", || {
+        prompt_texts().iter().any(|text| text == "ship the fix")
+    })
+    .await;
     harness.service.close().await;
 }
 
@@ -199,9 +198,11 @@ async fn permission_answer_waits_for_enter() {
         ..waiting
     };
     commit_fleet_transcript(&entered, Some(&mut harness.service)).await;
-    acp_harness::settle().await;
+    acp_harness::eventually("Enter sends the permission answer", || {
+        !acp_harness::responses(7).is_empty()
+    })
+    .await;
     let answers = acp_harness::responses(7);
-    assert!(!answers.is_empty(), "Enter sends the permission answer");
     assert_eq!(
         answers[0]["result"],
         json!({"outcome":{"outcome":"selected","optionId":"allow"}})
@@ -236,11 +237,12 @@ async fn external_acp_sends_no_hermes_frames() {
         delivery: FleetVoiceDelivery::Prompt,
     };
     commit_fleet_transcript(&entered, Some(&mut harness.service)).await;
+    acp_harness::eventually(
+        "Enter delivers the ACP transcript before the gateway is checked",
+        || prompt_texts().iter().any(|text| text == "ship the fix"),
+    )
+    .await;
     acp_harness::settle().await;
-    assert!(
-        prompt_texts().iter().any(|text| text == "ship the fix"),
-        "Enter delivers the ACP transcript before the gateway is checked"
-    );
     assert_no_hermes_session_frames(&gateway, before);
     harness.service.close().await;
 }
