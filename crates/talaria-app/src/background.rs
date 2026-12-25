@@ -42,17 +42,14 @@ impl BackgroundService {
     ) -> Option<BackgroundEvent> {
         match effect {
             BackgroundEffect::ListProcesses { request } => {
-                let result = match ProcessListParams::builder()
-                    .session_id(session_id.as_str().to_string())
-                    .try_into()
-                {
-                    Ok(params) => {
-                        self.client
-                            .call_with::<legacy::process_list::Marker>(params, timeout(10))
-                            .await
-                    }
-                    Err(_) => Err(CallError::Encode),
+                let params = ProcessListParams {
+                    profile: None,
+                    session_id: session_id.as_str().to_string(),
                 };
+                let result = self
+                    .client
+                    .call_with::<legacy::process_list::Marker>(params, timeout(10))
+                    .await;
                 Some(match result {
                     Ok(result) => BackgroundEvent::Listed {
                         request,
@@ -71,32 +68,27 @@ impl BackgroundService {
                 })
             }
             BackgroundEffect::KillProcess { request, id } => {
-                let params = ProcessKillParams::builder()
-                    .session_id(session_id.as_str().to_string())
-                    .process_id(id.0.clone())
-                    .try_into();
+                let params = ProcessKillParams {
+                    process_id: id.0.clone(),
+                    profile: None,
+                    session_id: session_id.as_str().to_string(),
+                };
                 Some(BackgroundEvent::KillReplied {
                     request,
                     process_id: id,
-                    outcome: match params {
-                        Ok(params) => self.kill(params).await,
-                        Err(_) => kill_outcome(Err(CallError::Encode)),
-                    },
+                    outcome: self.kill(params).await,
                     now_ms: now_ms(),
                 })
             }
             BackgroundEffect::StopProcesses { request } => {
-                let result = match ProcessStopParams::builder()
-                    .session_id(Some(session_id.as_str().to_string()))
-                    .try_into()
-                {
-                    Ok(params) => {
-                        self.client
-                            .call_with::<legacy::process_stop::Marker>(params, timeout(60))
-                            .await
-                    }
-                    Err(_) => Err(CallError::Encode),
+                let params = ProcessStopParams {
+                    profile: None,
+                    session_id: Some(session_id.as_str().to_string()),
                 };
+                let result = self
+                    .client
+                    .call_with::<legacy::process_stop::Marker>(params, timeout(60))
+                    .await;
                 Some(BackgroundEvent::StopReplied {
                     request,
                     outcome: stop_outcome(result),
@@ -104,18 +96,15 @@ impl BackgroundService {
                 })
             }
             BackgroundEffect::StartBackground { request, text } => {
-                let result = match SideAgentParams::builder()
-                    .session_id(session_id.as_str().to_string())
-                    .text(text)
-                    .try_into()
-                {
-                    Ok(params) => {
-                        self.client
-                            .call_with::<legacy::prompt_background::Marker>(params, timeout(15))
-                            .await
-                    }
-                    Err(_) => Err(CallError::Encode),
+                let params = SideAgentParams {
+                    profile: None,
+                    session_id: session_id.as_str().to_string(),
+                    text,
                 };
+                let result = self
+                    .client
+                    .call_with::<legacy::prompt_background::Marker>(params, timeout(15))
+                    .await;
                 Some(match result {
                     Ok(result) => BackgroundEvent::BgAccepted {
                         request,
