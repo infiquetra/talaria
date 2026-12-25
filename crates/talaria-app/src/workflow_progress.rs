@@ -732,6 +732,7 @@ pub(crate) fn open_run(path: PathBuf, read_local_cache: bool) -> Result<OpenedRu
     if !matches!(&board, Ok((lines, _)) if lines.is_empty()) {
         live::update(&mut state, ProgressInput::Board(board));
     }
+    state.runs_flag = talaria_workflow::runner::runs_dir_flag(path.parent());
     Ok(OpenedRun {
         profile: dir.manifest().profile.clone(),
         path,
@@ -1055,6 +1056,15 @@ mod connection_tests {
             assert_eq!(state.swarm.board().unwrap().pieces.len(), pieces);
             assert_eq!(state.swarm.tab(), Some(Tab::Swarm));
         }
+    }
+
+    /// The command that lets a run go on finds one in another folder only with that folder.
+    #[test]
+    fn an_opened_run_knows_the_folder_it_was_found_in() {
+        let runs = tempfile::tempdir().unwrap();
+        let state = open_run(run(runs.path()).path().to_path_buf(), false).unwrap();
+        let folder = runs.path().display();
+        assert_eq!(state.state.runs_flag, format!(" --runs-dir {folder}"));
     }
 
     #[test]

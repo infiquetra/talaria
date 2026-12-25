@@ -1,7 +1,7 @@
 //! What the page of a card and the inspector beside the map both say.
 use super::{
     Paint,
-    facts::{Facts, Halt},
+    facts::{Facts, Halt, tokens},
 };
 use crate::history::word_wrapped;
 use ratatui::{
@@ -12,13 +12,19 @@ use ratatui::{
 };
 use talaria_workflow::{
     progress::{
-        RunState,
-        swarm::{Round, Standing},
+        AgentNode, RunState,
+        swarm::{Piece, Round, Standing},
         swarm_view::Focus,
     },
-    swarm::SwarmOutcome,
+    swarm::{
+        SwarmOutcome,
+        state::{PieceOutcome, Question},
+    },
 };
 use unicode_width::UnicodeWidthStr;
+
+/// What the coordinator is called where a member has its name.
+pub(super) const COORDINATOR: &str = "Coordinator";
 
 /// Text laid out for one width, a row at a time.
 pub(super) struct Text<'a> {
@@ -180,6 +186,78 @@ fn way_on(halt: &Halt, text: &mut Text<'_>) {
     }
 }
 
+/// What an agent runs on, as much of it as is known.
+pub(super) fn runs_on(agent: &AgentNode, text: &mut Text<'_>) {
+    for (name, value) in [
+        ("Model", &agent.model),
+        ("Provider", &agent.provider),
+        ("Effort", &agent.effort),
+    ] {
+        if let Some(value) = value {
+            text.field(name, value);
+        }
+    }
+}
+
+/// Which of its member's pieces this is and what they used together, when there are several.
+pub(super) fn place_in_the_work(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
+    let members = facts.board.members();
+    let member = members.iter().find(|member| member.name == piece.worker);
+    let Some(member) = member.filter(|member| member.pieces.len() > 1) else {
+        return;
+    };
+    let here = facts.board.position(&piece.id);
+    let mut places = member.pieces.iter();
+    let at = places.position(|at| Some(*at) == here).unwrap_or(0);
+    let state = facts.state;
+    let spend = state
+        .swarm
+        .spend_of_member(Some(member.name), &state.progress);
+    let of = format!("{} of {}", at + 1, member.pieces.len());
+    let all = format!("{of} · {} in all", tokens(&spend));
+    text.parts("Pieces    ", &all, text.paint.theme.normal);
+}
+
+pub(super) fn questions(questions: &[Question], text: &mut Text<'_>) {
+    if questions.is_empty() {
+        return;
+    }
+    text.section("Questions");
+    for question in questions {
+        let (mark, style) = if question.open {
+            ('?', text.paint.theme.normal)
+        } else {
+            ('✓', text.paint.theme.muted)
+        };
+        // The plans call it by its id.
+        let lead = format!("{mark} {}  ", question.id);
+        text.hang(&lead, &question.text, style);
+    }
+}
+
+/// What a piece gave, or why it gave nothing.
+pub(super) fn gave(outcome: PieceOutcome, summary: &str, text: &mut Text<'_>) {
+    let style = match outcome {
+        PieceOutcome::Failed => text.paint.theme.warning,
+        _ => text.paint.theme.normal,
+    };
+    text.say(summary, style);
+}
+
+/// What a result leaves for others.
+pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Text<'_>) {
+    if !not_done.is_empty() {
+        text.section("Not done");
+        for item in not_done {
+            text.hang("· ", item, text.paint.theme.warning);
+        }
+    }
+    if let Some(branch) = branch {
+        text.section("Saved branch");
+        text.plain(branch);
+    }
+}
+
 /// What the coordinator said in its latest turn.
 pub(super) fn said_last(facts: &Facts<'_>, text: &mut Text<'_>) {
     text.section("What it said last");
@@ -209,7 +287,7 @@ pub(super) fn job(text: &mut Text<'_>) {
 /// Why what is in focus does not go on by itself. For the goal that is the run, unless
 /// [`outcome`] says it already.
 pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
-    let focus = &facts.state.swarm.focus;
+    let focus = facts.focus();
     let id = match focus {
         Focus::Goal => {
             let is_said = facts.board.ended.is_none() && !facts.state.swarm.looks_back();

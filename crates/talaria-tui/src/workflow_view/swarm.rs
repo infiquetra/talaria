@@ -1,12 +1,15 @@
 //! The screen of a run with a swarm: how far it is, its members as a honeycomb, the map of its
 //! pieces, and a page for each.
+mod board;
 mod cards;
 mod comb;
 mod facts;
 mod inspector;
+mod list;
 mod motion;
 mod page;
 mod sections;
+mod team;
 
 pub use motion::Motions;
 
@@ -33,14 +36,17 @@ use talaria_workflow::{
     progress::{
         RunState, format_tokens,
         live::{ProgressKey, ProgressState},
-        swarm_view::{Focus, Spot, SwarmKey, Tab, Waiting, Wrapped},
+        swarm_view::{Focus, Only, Spot, SwarmKey, Tab, Waiting, Wrapped},
     },
     swarm::SwarmOutcome,
 };
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The part of a name that still tells who it is.
 const LEAST_NAME: usize = 8;
+
+/// A list as wide as this has room for the inspector beside it.
+const LEAST_LIST: u16 = 100;
 
 /// How many rows Page Up and Page Down move a page.
 const PAGE_ROWS: usize = 10;
@@ -105,13 +111,31 @@ impl Screen {
 
     /// The map, and the inspector when both fit and it is not hidden.
     fn panels(&self, state: &ProgressState) -> (Rect, Option<Rect>) {
-        state
-            .swarm
-            .inspector
+        let is_open = state.swarm.inspector && has_inspector(state, self.body.width);
+        is_open
             .then(|| split(self.body, if self.is_wide { 31 } else { 28 }))
             .flatten()
             .map_or((self.body, None), |(map, inspector)| (map, Some(inspector)))
     }
+}
+
+/// The team or the board is on the screen, or behind a page.
+fn is_list(state: &ProgressState) -> bool {
+    matches!(state.swarm.tab(), Some(Tab::Team | Tab::Board))
+}
+
+/// Whether there is room for the inspector. The rows of a list need more beside it.
+fn has_inspector(state: &ProgressState, width: u16) -> bool {
+    let least = if is_list(state) { LEAST_LIST } else { 0 };
+    width >= least && split(Rect::new(0, 0, width, 1), 0).is_some()
+}
+
+/// The key that opens a card shows the pieces of a member here.
+fn opens_a_member(facts: &Facts<'_>) -> bool {
+    let swarm = &facts.state.swarm;
+    facts.tab == Tab::Team
+        && swarm.page.is_none()
+        && swarm.is_member_open(&facts.state.progress) == Some(false)
 }
 
 pub(super) fn render(
@@ -139,7 +163,12 @@ pub(super) fn render(
         styles,
         wrapped: &state.swarm.wrapped,
     };
-    let notices = [asks(&facts, keys, screen.header.width), said(keys)];
+    // What a key could not do is said where the text for an agent leaves room.
+    let first = state.footer.clone().filter(|_| state.steer_input.is_some());
+    let notices = [
+        first.or_else(|| asks(&facts, keys, screen.header.width)),
+        said(keys, screen.header.width),
+    ];
     let notices = || screen.notices().into_iter().zip(notices.iter().flatten());
     if screen.is_wide {
         draw_columns(screen.header, &facts, paint, buf);
@@ -153,10 +182,13 @@ pub(super) fn render(
         scrolls = page::draw(screen.body, &facts, first, keys, paint, buf);
     } else {
         let (panel, inspector) = screen.panels(state);
-        if facts.tab == Tab::Swarm {
-            comb::draw(panel, &facts, moved, paint, buf);
-        } else {
-            cards::draw(panel, &facts, paint, buf);
+        match facts.tab {
+            Tab::Swarm => comb::draw(panel, &facts, moved, paint, buf),
+            Tab::Map => cards::draw(panel, &facts, paint, buf),
+            Tab::Team => team::draw(panel, &facts, paint, buf),
+            Tab::Board => board::draw(panel, &facts, paint, buf),
+            // The list that every run has is not drawn here.
+            Tab::Agents => {}
         }
         if let Some(area) = inspector {
             inspector::draw(area, &facts, keys, paint, buf);
@@ -189,6 +221,15 @@ pub(super) fn route(state: &ProgressState, area: Rect, key: ProgressKey) -> Prog
     let to = |key| ProgressKey::Swarm(key);
     let Some(first) = state.swarm.page else {
         return match key {
+            ProgressKey::OpenAgent | ProgressKey::Details | ProgressKey::ViewReport(_) => {
+                to(SwarmKey::Open)
+            }
+            // The rows of a list are in the same order however it is drawn.
+            ProgressKey::Up | ProgressKey::Down | ProgressKey::Left | ProgressKey::Right
+                if is_list(state) =>
+            {
+                key
+            }
             ProgressKey::Up | ProgressKey::Down | ProgressKey::Left | ProgressKey::Right => {
                 let panel = screen.panels(state).0;
                 let next = if facts.tab == Tab::Swarm {
@@ -198,9 +239,8 @@ pub(super) fn route(state: &ProgressState, area: Rect, key: ProgressKey) -> Prog
                 };
                 next.map_or(key, |focus| to(SwarmKey::Focus(focus)))
             }
-            ProgressKey::OpenAgent | ProgressKey::Details | ProgressKey::ViewReport(_) => {
-                to(SwarmKey::Open)
-            }
+            // On the board they are its first line and its newest.
+            _ if facts.tab == Tab::Board => key,
             ProgressKey::Swarm(SwarmKey::Home) => to(SwarmKey::Start),
             ProgressKey::Swarm(SwarmKey::End) => to(SwarmKey::Newest),
             _ => key,
@@ -226,15 +266,13 @@ pub(super) fn route(state: &ProgressState, area: Rect, key: ProgressKey) -> Prog
 }
 
 /// Select what is under a terminal coordinate, or go to another tab. A second click on a cell of
-/// the honeycomb opens it, and Enter opens everything.
+/// the honeycomb or a row of a list opens it, and Enter opens everything.
 pub(super) fn click(state: &ProgressState, area: Rect, position: Position) -> Option<ProgressKey> {
     let facts = Facts::new(state)?;
     let screen = Screen::new(area, state);
     if screen.tabs.contains(position) {
-        let tabs = tabs(screen.tabs, facts.tab).into_iter().zip(Tab::ALL);
-        let (_, tab) = tabs
-            .into_iter()
-            .find(|(place, _)| place.contains(position))?;
+        let mut tabs = tabs(screen.tabs, &facts).into_iter();
+        let (_, tab) = tabs.find(|(place, _)| place.contains(position))?;
         return if tab != facts.tab {
             Some(ProgressKey::Swarm(SwarmKey::Show(tab)))
         } else {
@@ -245,10 +283,12 @@ pub(super) fn click(state: &ProgressState, area: Rect, position: Position) -> Op
         return None;
     }
     let panel = screen.panels(state).0;
-    let (focus, is_open) = if facts.tab == Tab::Swarm {
-        comb::at(panel, &facts, position)?
-    } else {
-        (cards::at(panel, &facts, position)?, false)
+    let (focus, is_open) = match facts.tab {
+        Tab::Swarm => comb::at(panel, &facts, position)?,
+        Tab::Map => (cards::at(panel, &facts, position)?, false),
+        Tab::Team => team::at(panel, &facts, position)?,
+        Tab::Board => return board::at(panel, &facts, position).map(ProgressKey::Swarm),
+        Tab::Agents => return None,
     };
     Some(ProgressKey::Swarm(if is_open {
         SwarmKey::Open
@@ -603,20 +643,22 @@ fn draw_line(area: Rect, facts: &Facts<'_>, paint: Paint<'_>, buf: &mut Buffer) 
     }
 }
 
-/// Where the names of the tabs are, the brackets of the open one included.
-fn tabs(area: Rect, open: Tab) -> [Rect; 3] {
+/// The tabs, each with the place of its name, the brackets of the open one included.
+fn tabs(area: Rect, facts: &Facts<'_>) -> Vec<(Rect, Tab)> {
     let mut x = area.x;
-    Tab::ALL.map(|tab| {
-        let gap = u16::from(tab == open);
+    let tabs = facts.state.swarm.tabs(&facts.state.progress).into_iter();
+    let places = tabs.map(|tab| {
+        let gap = u16::from(tab == facts.tab);
         let place = Rect::new(x, area.y, tab.name().len() as u16 + 2, area.height);
         x = place.right();
-        Rect {
+        let name = Rect {
             x: place.x + 1 - gap,
             width: place.width - 2 + 2 * gap,
             ..place
-        }
-        .intersection(area)
-    })
+        };
+        (name.intersection(area), tab)
+    });
+    places.collect()
 }
 
 fn draw_tabs(area: Rect, facts: &Facts<'_>, is_wide: bool, paint: Paint<'_>, buf: &mut Buffer) {
@@ -625,13 +667,14 @@ fn draw_tabs(area: Rect, facts: &Facts<'_>, is_wide: bool, paint: Paint<'_>, buf
     }
     let chosen = |text: &str| Span::styled(format!("[{text}]"), paint.theme.selected);
     let muted = paint.theme.muted;
-    let tabs = tabs(area, facts.tab);
-    for (place, tab) in tabs.into_iter().zip(Tab::ALL) {
+    let mut left = area.x;
+    for (place, tab) in tabs(area, facts) {
         if tab == facts.tab {
             draw_parts(place, vec![chosen(tab.name())], buf);
         } else {
             put(place, 0, tab.name(), muted, buf);
         }
+        left = place.right() + 2;
     }
 
     let (now, last) = facts.state.swarm.round();
@@ -643,7 +686,6 @@ fn draw_tabs(area: Rect, facts: &Facts<'_>, is_wide: bool, paint: Paint<'_>, buf
     };
     let back = now > 0 || facts.board.number > 1;
     let forward = facts.state.swarm.looks_back();
-    let left = tabs[2].right() + 2;
     // Round, the arrows and the rounds around this one, as many as there is room for.
     let room = usize::from(area.right().saturating_sub(left));
     let used = |from: usize, to: usize| {
@@ -716,7 +758,8 @@ fn draw_plan(area: Rect, facts: &Facts<'_>, is_wide: bool, paint: Paint<'_>, buf
 /// There is something that a person has to know before anything else.
 fn has_notice(state: &ProgressState) -> bool {
     let asks = !state.swarm.asks(&state.progress).is_empty();
-    asks || state.footer.is_some() || state.confirmation_text().is_some()
+    let takes_keys = state.confirmation_text().is_some() || state.steer_input.is_some();
+    asks || takes_keys || state.footer.is_some()
 }
 
 /// Who waits for a person, wherever the person looks, and the key that leads there. The title goes
@@ -725,7 +768,7 @@ fn asks(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<String> {
     let view = &facts.state.swarm;
     let Waiting { count, here, next } = view.waiting(&facts.state.progress);
     let go = keys.of(&[Action::ProgressNextAttention]);
-    let session = facts.has_session(&view.focus);
+    let session = facts.has_session(facts.focus());
     let session = keys.fixed(&SwarmKey::Session).filter(|_| session);
     let mut ends = match (&here, &next, session, go) {
         (None, _, _, Some(go)) => vec![format!(" · {go} goes there")],
@@ -791,24 +834,45 @@ fn question(keys: Keys<'_>) -> Option<String> {
     Some(format!("stop run? {} confirms{no}", yes.join(" or ")))
 }
 
+/// What a person writes to an agent. The end of it is where they are.
+fn writes(state: &ProgressState, width: u16) -> Option<String> {
+    let input = clean(state.steer_input.as_deref()?, u16::MAX);
+    let agent = state.progress.agent(state.selected_agent_key()?)?;
+    let turn = agent.swarm.as_deref();
+    let piece = turn.and_then(|turn| state.swarm.piece_now(turn.piece.as_deref()?));
+    let who = match (turn, piece) {
+        (_, Some(piece)) => &piece.worker,
+        (Some(_), None) => "the coordinator",
+        (None, _) => &agent.label,
+    };
+    let lead = format!("To {}: ", clean(who, width / 3));
+    let room = usize::from(width).saturating_sub(lead.width() + 1);
+    if input.width() <= room {
+        return Some(format!("{lead}{input}▏"));
+    }
+    let mut left = room.saturating_sub(1);
+    let end = input.char_indices().rev().take_while(|(_, letter)| {
+        let width = letter.width().unwrap_or(0);
+        let fits = width <= left;
+        left = left.saturating_sub(width);
+        fits
+    });
+    let from = end.last().map_or(input.len(), |(at, _)| at);
+    Some(format!("{lead}…{}▏", &input[from..]))
+}
+
 /// What the last key asks or did.
-fn said(keys: Keys<'_>) -> Option<String> {
-    question(keys).or_else(|| keys.state.footer.clone())
+fn said(keys: Keys<'_>, width: u16) -> Option<String> {
+    let asks = question(keys).or_else(|| writes(keys.state, width));
+    asks.or_else(|| keys.state.footer.clone())
 }
 
 /// What else is wrong with the run, and whether that is urgent.
-fn trouble(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<(String, bool)> {
+fn trouble(facts: &Facts<'_>, width: u16) -> Option<(String, bool)> {
     let state = facts.state;
     if let Some(problem) = &state.swarm.problem {
-        let way = keys.fixed(&SwarmKey::Tab).map_or(String::new(), |tab| {
-            let first = if facts.tab == Tab::Swarm {
-                format!("{tab}, ")
-            } else {
-                String::new()
-            };
-            format!(" · {first}{tab} shows the agents")
-        });
-        return Some((format!("! {problem}{way}"), true));
+        let way = "the list of agents still follows the run";
+        return Some((format!("! {problem} · {way}"), true));
     }
     let stuck = state.swarm.end();
     let stuck = stuck.filter(|ended| ended.outcome == SwarmOutcome::Stuck);
@@ -839,8 +903,8 @@ type Hint = (String, &'static str, u8);
 /// What the keys do here, in two rows. A key that is not bound is left out.
 fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<Hint>; 2] {
     use Action::{
-        CloseView, OpenAgent, PauseRun, ProgressDetails, ProgressDown, ProgressLeft, ProgressRight,
-        ProgressUp, ProgressViewResult, StopRun,
+        CloseView, CycleFilter, OpenAgent, PauseRun, ProgressDetails, ProgressDown, ProgressLeft,
+        ProgressRight, ProgressUp, ProgressViewResult, Steer, StopAgent, StopRun,
     };
     let state = facts.state;
     let view = &state.swarm;
@@ -854,15 +918,31 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
         let keys = keys.join(if is_short { "" } else { "/" });
         (!keys.is_empty()).then_some((keys, label, 0))
     };
+    if state.steer_input.is_some() {
+        // These two are the same whatever a person bound.
+        let send = [("Enter".into(), "Send", 0), ("Esc".into(), "Cancel", 0)];
+        return [send.into(), Vec::new()];
+    }
+    let is_page = view.page.is_some();
+    let is_team = !is_page && facts.tab == Tab::Team;
+    let is_board = !is_page && facts.tab == Tab::Board;
+    // The pieces of the selected member are shown below it.
+    let is_open = is_team && view.is_member_open(&state.progress) == Some(true);
     let mut first = Vec::new();
     let mut second = Vec::new();
-    if view.page.is_some() {
+    if is_page {
         first.extend(scrolls.then(|| each(&[ProgressUp, ProgressDown], "Scroll")));
         first.push(each(&[ProgressLeft, ProgressRight], "Piece"));
     } else {
         let arrows = [ProgressUp, ProgressDown, ProgressLeft, ProgressRight];
-        first.push(each(&arrows, "Move"));
-        first.push(bound(&[OpenAgent, ProgressDetails], "Open", 0));
+        let is_list = is_team || is_board;
+        first.push(each(&arrows[..if is_list { 2 } else { 4 }], "Move"));
+        let opens = if opens_a_member(facts) {
+            "Pieces"
+        } else {
+            "Open"
+        };
+        first.push(bound(&[OpenAgent, ProgressDetails], opens, 0));
     }
     if round > 0 || facts.board.number > 1 {
         first.push(fixed(SwarmKey::Back, "Back a round", 0));
@@ -870,15 +950,31 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
     if view.looks_back() {
         first.push(fixed(SwarmKey::Forward, "Next round", 0));
     }
-    if facts.has_session(&view.focus) {
+    if facts.has_session(facts.focus()) {
         first.push(fixed(SwarmKey::Session, "Session", 1));
     }
-    if state.progress.run.state == RunState::Running {
-        second.extend([bound(&[PauseRun], "Pause", 0), bound(&[StopRun], "Stop", 0)]);
-    } else {
-        second.push(bound(&[ProgressViewResult], "Result", 0));
+    if facts.can_steer() {
+        first.push(bound(&[Steer], "Steer", 2));
+        first.push(bound(&[StopAgent], "Stop agent", 2));
     }
-    if view.page.is_none() && split(Rect::new(0, 0, width, 1), 0).is_some() {
+    // On the board there has to be room for what the filter does.
+    let rank = u8::from(is_board);
+    if state.progress.run.state == RunState::Running {
+        second.push(bound(&[PauseRun], "Pause", rank));
+        second.push(bound(&[StopRun], "Stop", rank));
+    } else {
+        second.push(bound(&[ProgressViewResult], "Result", rank));
+    }
+    if is_board && view.line().is_some() {
+        let next = match view.next_only() {
+            Some(Only::Member(_)) => "Only this member",
+            Some(Only::Piece(_)) => "Only this piece",
+            Some(Only::Kind(_)) => "Only this kind",
+            None => "All lines",
+        };
+        second.push(bound(&[CycleFilter], next, 0));
+    }
+    if !is_page && has_inspector(state, width) {
         let label = if view.inspector {
             "Hide inspector"
         } else {
@@ -886,7 +982,7 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
         };
         second.push(fixed(SwarmKey::Inspector, label, 3));
     }
-    if facts.tab == Tab::Swarm {
+    if facts.tab == Tab::Swarm || (is_page && facts.tab == Tab::Team) {
         let next = match (&view.focus, view.next_piece()) {
             (Focus::Piece(_), Some(_)) => Some("Next piece"),
             (Focus::Goal, _) => Some("Coordinator"),
@@ -897,14 +993,24 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
         if last > 0 {
             second.push(fixed(SwarmKey::Replay, "Replay", 1));
         }
-    } else if view.page.is_none()
+    } else if is_open {
+        second.push(fixed(SwarmKey::Fold, "Fold", 2));
+    } else if !is_page
+        && facts.tab == Tab::Map
         && let Some(is_open) = view.fold_here()
     {
         let label = if is_open { "Fold" } else { "Unfold" };
         second.push(fixed(SwarmKey::Fold, label, 2));
     }
-    second.push(fixed(SwarmKey::Tab, facts.tab.next().name(), 0));
-    let leave = if view.page.is_some() { "Back" } else { "Close" };
+    if let Some(next) = view.next_tab(&state.progress) {
+        second.push(fixed(SwarmKey::Tab, next.name(), 0));
+    }
+    let leave = match view.only() {
+        _ if is_page => "Back",
+        Some(_) if is_board => "All lines",
+        _ if is_open => "Back",
+        _ => "Close",
+    };
     second.push(bound(&[CloseView], leave, 0));
     [first, second].map(|row| fitting(row.into_iter().flatten().collect(), width.into()))
 }
@@ -936,7 +1042,7 @@ fn draw_footer(
     let muted = paint.theme.muted;
     let mut rows = Vec::new();
     if !has_notice(facts.state) {
-        match trouble(facts, keys, area.width) {
+        match trouble(facts, area.width) {
             Some((text, is_urgent)) => {
                 let style = if is_urgent {
                     paint.theme.warning

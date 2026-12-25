@@ -31,13 +31,13 @@ fn has_room(panel: Rect) -> bool {
 }
 
 fn selected(facts: &Facts<'_>, map: &RoundMap) -> Option<usize> {
-    map.find(SwarmView::place(facts.board, &facts.state.swarm.focus)?)
+    map.find(SwarmView::place(facts.board, facts.focus())?)
 }
 
 /// The card an arrow key goes to.
 pub(super) fn beside(panel: Rect, facts: &Facts<'_>, key: &ProgressKey) -> Option<Focus> {
     let map = round_map(panel, facts);
-    let from = SwarmView::place(facts.board, &facts.state.swarm.focus)?;
+    let from = SwarmView::place(facts.board, facts.focus())?;
     let to = match key {
         ProgressKey::Up => map.vertical(from, true),
         ProgressKey::Down => map.vertical(from, false),

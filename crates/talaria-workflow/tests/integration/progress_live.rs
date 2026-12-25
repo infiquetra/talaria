@@ -447,6 +447,10 @@ fn free_lock_marks_a_running_journal_as_not_running() {
         "{}",
         run_line(&state)
     );
+    // Without its folder the command finds no run that is kept elsewhere.
+    state.runs_flag = " --runs-dir /srv/runs".into();
+    let command = format!("resume --runs-dir /srv/runs {} continues", lines::RUN_ID);
+    assert!(run_line(&state).contains(&command), "{}", run_line(&state));
     // A held lock means a live runner even after a long journal silence.
     update(&mut state, ProgressInput::Runner { alive: true });
     update(&mut state, ProgressInput::Clock { now_ms: 122_000 });

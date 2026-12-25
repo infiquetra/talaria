@@ -46,6 +46,19 @@ standard input keeps the lock until the child, and everything it started with th
 **Generalizable rule.** When a child can outlive its parent and change what a lock protects, give the child
 a copy of the locked file, and unlock it explicitly when the work is done.
 
+## 2026-12-25 — "Anything else" in a reader forgets what the writer called it
+
+**Evidence.** The board of a swarm shows a line whose type this version does not know. It can say when the line came and
+who wrote it, and not what it was. `a_line_of_a_later_version_is_shown_and_has_a_page` in
+`crates/talaria-tui/tests/integration/swarm_lists.rs` can only ask for "a later version of Talaria" and the number of
+the line.
+
+**Mechanism.** The type of a line is read into an enum whose last case is marked `#[serde(other)]`. That case cannot
+hold anything, so the name is gone once the line is read, and the other fields with it.
+
+**Rule.** When an older reader has to show what a newer writer wrote, keep the unknown name beside the "anything else"
+case when the format is made, not when the first screen needs it.
+
 ## 2026-12-25 — A story made up for a test agrees with the view that it tests
 
 **Evidence.** The first swarm with a real model was shown as `○ queued` in every cell while the header counted three

@@ -18,6 +18,7 @@ use talaria_workflow::{
         control::{GateChange, GateError, request_pause, request_unpause},
         execute,
         runs::GateState,
+        runs_dir_flag,
     },
     schedule::BudgetKind,
     tokens::tokens_text,
@@ -844,7 +845,7 @@ impl Renderer {
                 choices,
                 saved_branch,
             } => {
-                let runs_dir = custom_runs_dir_flag(self.dir.as_deref().and_then(Path::parent));
+                let runs_dir = runs_dir_flag(self.dir.as_deref().and_then(Path::parent));
                 let answer = format!(
                     "talaria workflow resolve {}{runs_dir} --key {} --attempt {attempt} --episode {episode} --resolution",
                     safe(run_id),
@@ -1344,7 +1345,7 @@ fn closing_line(
         money,
         script_sentence(attention),
         attention_sentence(attention),
-        custom_runs_dir_flag(runs_dir),
+        runs_dir_flag(runs_dir),
         safe(run_id)
     )
 }
@@ -1371,7 +1372,7 @@ fn how_to_go_on(
     }
     let mut text = format!(
         "To go on: talaria workflow resume{} {} {options}. N is for the whole run, and finished agents are not paid for again.\n",
-        custom_runs_dir_flag(dir.and_then(|dir| dir.parent())),
+        runs_dir_flag(dir.and_then(|dir| dir.parent())),
         safe(run_id)
     );
     let board = dir.map(|dir| dir.join(talaria_workflow::swarm::board::FILE));
@@ -1543,27 +1544,6 @@ fn build_stamp() -> talaria_workflow::journal::BuildStamp {
     talaria_workflow::journal::BuildStamp {
         talaria_commit: env!("TALARIA_BUILD_COMMIT").into(),
         talaria_tree: env!("TALARIA_BUILD_TREE").into(),
-    }
-}
-/// ` --runs-dir <path>` when `runs_dir` is not the default runs folder, else nothing.
-fn custom_runs_dir_flag(runs_dir: Option<&std::path::Path>) -> String {
-    let Some(used) = runs_dir.and_then(|dir| absolute(dir.to_path_buf()).ok()) else {
-        return String::new();
-    };
-    // The run's folder is reported in its resolved form, so compare resolved forms.
-    let resolved = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
-    let default = absolute(runner::runs_dir(None)).map(resolved);
-    if default.is_ok_and(|default| default == resolved(used.clone())) {
-        return String::new();
-    }
-    let text = safe(&used.to_string_lossy());
-    if text
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%".contains(c))
-    {
-        format!(" --runs-dir {text}")
-    } else {
-        format!(" --runs-dir '{}'", text.replace('\'', "'\\''"))
     }
 }
 
@@ -1756,7 +1736,7 @@ fn gate_text(change: &GateChange, flag: &str) -> String {
 /// comes from where the run's folder is, which is not the configured runs directory when the
 /// run was named by a path.
 fn runs_flag_of(change: &GateChange) -> String {
-    custom_runs_dir_flag(change.run_dir.parent())
+    runs_dir_flag(change.run_dir.parent())
 }
 fn gate_json(change: &GateChange) -> Value {
     json!({
@@ -1795,7 +1775,7 @@ fn restart_command(args: RestartArgs) -> u8 {
         Ok(report) => report,
         Err(e) => return agent_error(e),
     };
-    let flag = custom_runs_dir_flag(absolute(runs).ok().as_deref());
+    let flag = runs_dir_flag(absolute(runs).ok().as_deref());
     let next = format!("talaria workflow resume{flag} {}", safe(&report.run_id));
     if args.json {
         let line = json!({

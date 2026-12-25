@@ -98,6 +98,28 @@ that name proves nothing about them. A patched or mocked gateway: the point is w
 
 **Revisit when.** The live checks need an answer that a rule cannot work out from the conversation.
 
+### The team of a swarm takes the place of the list of agents
+
+**Decision.** A run with a swarm has the tabs Swarm, Map, Team and Board. The list of agents, which every other run
+shows, is a fifth tab only when it has something the others do not: an agent outside the swarm, an agent with subagents,
+or a board that cannot be read. Steer, stop and open work on the agent of what is selected, on every tab. The filter of
+the board takes its value from the selected line: its member, its piece, its kind, and then none. The rows are pure and
+live in [`swarm_view/team.rs`](../../crates/talaria-workflow/src/progress/swarm_view/team.rs) and
+[`swarm_view/lines.rs`](../../crates/talaria-workflow/src/progress/swarm_view/lines.rs).
+
+**Rationale.** The list has a row for each turn, so a coordinator with twelve turns fills it and no row says what a
+member used in all. Each name in the row of tabs also takes room from the rounds beside it. A filter that starts from a
+line needs one key that was there already, no field to type in and no names to remember.
+
+**Consequence.** In a run that is only a swarm, an earlier turn of the coordinator is reached by looking back with `[`,
+and the filter by state is gone. A turn of a swarm could never be restarted. What a member had, used and gave to others
+is in the inspector beside the team, and beside the honeycomb only one line for a member with several pieces.
+
+**Rejected.** Five tabs always. A key for each kind of filter. A chat of all sessions in one list: each member has a
+session of its own, and the board says who said what to whom.
+
+**Revisit when.** A swarm runs checks and hands over routes, which need tabs or columns of their own.
+
 ### The Hermes contract is generated without builders
 
 **Decision.** `contract_gen.py` runs cargo-typify with `--no-builder` and refuses output that

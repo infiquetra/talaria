@@ -3,9 +3,13 @@
 //!
 //! Everything is kept by name, so it stays where it is while pieces arrive.
 
+mod lines;
 mod steps;
+mod team;
 
+pub use lines::{Entry, Kind, Listed, Only, member_of, piece_of};
 pub use steps::{Move, Moves, Said};
+pub use team::{Row, Team};
 
 use super::{
     AgentNode, AgentState, RunProgress,
@@ -62,25 +66,22 @@ pub enum Tab {
     Swarm,
     /// The branch map of the pieces.
     Map,
+    /// The members one below the other, with what each used.
+    Team,
+    /// Every line of the board.
+    Board,
+    /// The list that every run has.
     Agents,
 }
 
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::Swarm, Self::Map, Self::Agents];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Swarm => "Swarm",
             Self::Map => "Map",
+            Self::Team => "Team",
+            Self::Board => "Board",
             Self::Agents => "Agents",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Swarm => Self::Map,
-            Self::Map => Self::Agents,
-            Self::Agents => Self::Swarm,
         }
     }
 }
@@ -107,6 +108,8 @@ pub enum SwarmKey {
     PageDown,
     Home,
     End,
+    /// Select a line of the board by its number.
+    Line(u64),
     /// One round back.
     Back,
     Forward,
@@ -138,6 +141,12 @@ pub struct SwarmView {
     folded: HashSet<(u32, Focus)>,
     /// The first line shown of the open page.
     pub page: Option<usize>,
+    /// The member whose pieces the team shows.
+    opened: Option<String>,
+    /// The selected line of the board by its number, or `None` for whichever is the newest.
+    line: Option<u64>,
+    /// Which lines of the board are shown, or `None` for all.
+    only: Option<Only>,
     pub inspector: bool,
     pub wrapped: Wrapped,
     pub drawn: Drawn,
@@ -240,6 +249,9 @@ impl Default for SwarmView {
             is_chosen: false,
             folded: HashSet::new(),
             page: None,
+            opened: None,
+            line: None,
+            only: None,
             inspector: true,
             wrapped: Wrapped::default(),
             drawn: Drawn::default(),
@@ -254,6 +266,19 @@ impl SwarmView {
     /// Which tab a run with a swarm shows. `None` is a run without one.
     pub fn tab(&self) -> Option<Tab> {
         self.tab
+    }
+
+    /// The tabs of a run with a swarm, in their order. The list of agents is one of them while it
+    /// has something that the others do not.
+    pub fn tabs(&self, progress: &RunProgress) -> Vec<Tab> {
+        let mut tabs = vec![Tab::Swarm, Tab::Map, Tab::Team, Tab::Board];
+        let is_missing =
+            |agent: &AgentNode| agent.swarm.is_none() || !agent.subagents.rows().is_empty();
+        let is_on_it = self.tab == Some(Tab::Agents);
+        if is_on_it || self.problem.is_some() || progress.agents.iter().any(is_missing) {
+            tabs.push(Tab::Agents);
+        }
+        tabs
     }
 
     /// Why the run has no map, when it would have one if its board could be read.
@@ -410,6 +435,30 @@ impl SwarmView {
         self.spend_by(progress, turns)
     }
 
+    /// The turns of a member, or of the coordinator for `None`.
+    fn turns_of<'a>(
+        &self,
+        name: Option<&str>,
+        progress: &'a RunProgress,
+    ) -> impl Iterator<Item = &'a AgentNode> {
+        let board = self.board();
+        self.turns(progress).filter(move |agent| {
+            let piece = agent.swarm.as_deref().and_then(|turn| turn.piece.as_ref());
+            let piece = piece.and_then(|id| board?.piece(id));
+            piece.map(|piece| piece.worker.as_str()) == name
+        })
+    }
+
+    /// How many turns a member took so far, or the coordinator for `None`.
+    pub fn count_turns(&self, name: Option<&str>, progress: &RunProgress) -> usize {
+        self.turns_of(name, progress).count()
+    }
+
+    /// What a member used, all its pieces together, or the coordinator for `None`.
+    pub fn spend_of_member(&self, name: Option<&str>, progress: &RunProgress) -> Spend {
+        self.spend_by(progress, self.turns_of(name, progress))
+    }
+
     /// The agents of the swarm on the screen that had started by the moment looked at.
     pub fn turns<'a>(&self, progress: &'a RunProgress) -> impl Iterator<Item = &'a AgentNode> {
         let number = self.board().map(|board| board.number);
@@ -466,6 +515,9 @@ impl SwarmView {
                 if is_answered && is_in_the_middle && is_on_the_comb {
                     self.focus = Focus::Goal;
                 }
+                if self.tab == Some(Tab::Board) && self.page.is_none() {
+                    self.follow_line();
+                }
                 self.show_moves(known..self.lines.len(), number, now_ms);
                 return;
             }
@@ -477,6 +529,14 @@ impl SwarmView {
         }
         self.focus = first_focus(latest);
         self.is_chosen = false;
+        self.start_lists();
+    }
+
+    /// Nothing is open, left out or selected in the lists.
+    fn start_lists(&mut self) {
+        self.opened = None;
+        self.only = None;
+        self.go_to_the_last_line();
     }
 
     /// Show the agents instead, to a person who is in the middle of something there.
@@ -519,6 +579,15 @@ impl SwarmView {
             added.map_or(Focus::Coordinator, |piece| Focus::Piece(piece.id.clone()))
         };
         self.leave_folds();
+        self.go_to_the_last_line();
+    }
+
+    /// On the board, the end of what there is or was is where a person looks.
+    fn go_to_the_last_line(&mut self) {
+        self.line = None;
+        if self.tab == Some(Tab::Board) && self.page.is_none() {
+            self.follow_line();
+        }
     }
 
     /// Go to the latest round and to the pieces that were added last.
@@ -528,6 +597,24 @@ impl SwarmView {
             self.focus = first_focus(latest);
         }
         self.leave_folds();
+        self.go_to_the_last_line();
+    }
+
+    /// The card that the keys mean. The team has no row for the goal, so there it is the
+    /// coordinator's.
+    pub fn card(&self) -> &Focus {
+        let is_a_row = self.tab == Some(Tab::Team) && self.page.is_none();
+        match self.focus {
+            Focus::Goal if is_a_row => &Focus::Coordinator,
+            _ => &self.focus,
+        }
+    }
+
+    /// The tab after the one on the screen, and the first after the last.
+    pub fn next_tab(&self, progress: &RunProgress) -> Option<Tab> {
+        let tabs = self.tabs(progress);
+        let at = tabs.iter().position(|tab| Some(*tab) == self.tab)?;
+        Some(tabs[(at + 1) % tabs.len()])
     }
 
     /// Put in focus what a person chose.
@@ -549,7 +636,7 @@ impl SwarmView {
 
     /// A piece that a fold hides on the map cannot be in focus there, so its fold is.
     fn leave_folds(&mut self) {
-        if self.tab != Some(Tab::Swarm) {
+        if self.tab == Some(Tab::Map) {
             self.focus = self.shown_as().unwrap_or_default();
         }
     }
@@ -619,6 +706,7 @@ impl SwarmView {
         if self.past.as_ref().map(|past| past.number) == latest {
             self.past = None;
         }
+        self.start_lists();
     }
 
     /// Who waits for an answer from a person right now, wherever the person looks: the agents of
@@ -657,7 +745,7 @@ impl SwarmView {
     pub fn waiting<'a>(&self, progress: &'a RunProgress) -> Waiting<'a> {
         let mut asks = self.asks(progress);
         let count = asks.len();
-        let focus = Spot::Card(self.focus.clone());
+        let focus = Spot::Card(self.card().clone());
         let here = asks.iter().position(|ask| ask.spot == focus);
         let is_present = self.past.is_none() && self.replay.is_none();
         let here = here.filter(|_| is_present).map(|at| {
@@ -690,7 +778,7 @@ impl SwarmView {
             .iter()
             .filter(|agent| agent.swarm.is_none() && ProgressState::agent_needs_attention(agent));
         order.extend(agents.map(|agent| Spot::Agent(agent.key.clone())));
-        let here = Spot::Card(self.focus.clone());
+        let here = Spot::Card(self.card().clone());
         let at = order.iter().position(|spot| *spot == here);
         let next = match at.filter(|_| self.past.is_none()) {
             Some(at) => (at + 1) % order.len(),
@@ -811,10 +899,23 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
             return Some(vec![]);
         }
     }
+    let tab = s.swarm.tab;
+    if s.swarm.page.is_none()
+        && let Some(is_done) = list_key(s, key)
+    {
+        if is_done {
+            focused(s);
+        }
+        return Some(vec![]);
+    }
     let key = match key {
         ProgressKey::Swarm(key) => key,
         ProgressKey::CloseView if s.swarm.page.is_some() => {
             s.swarm.page = None;
+            if tab == Some(Tab::Board) {
+                // The page may have led on to another card.
+                s.swarm.find_line();
+            }
             s.revision += 1;
             return Some(vec![]);
         }
@@ -827,6 +928,9 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
                     // It may be in a fold.
                     s.swarm.unfold();
                     s.swarm.page = s.swarm.page.map(|_| 0);
+                    if tab == Some(Tab::Board) && s.swarm.page.is_none() {
+                        s.swarm.find_line();
+                    }
                     focused(s);
                 }
                 Some(Spot::Agent(key)) => {
@@ -837,11 +941,28 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
             }
             return Some(vec![]);
         }
-        ProgressKey::Steer
-        | ProgressKey::StopAgent
-        | ProgressKey::RestartAgent
-        | ProgressKey::CycleFilter => {
-            s.refuse("this key works in the list of agents");
+        ProgressKey::Steer | ProgressKey::StopAgent => {
+            let Some(agent) = agent_in_focus(s) else {
+                s.refuse(match s.swarm.card() {
+                    Focus::Goal => "The goal has no agent. Select a piece or the coordinator.",
+                    _ => "This piece has not started, so no agent works on it yet.",
+                });
+                return Some(vec![]);
+            };
+            let state = s.progress.agent(&agent).map(|agent| agent.state);
+            s.select_node(NodeKey::Agent(agent));
+            if state.is_some_and(AgentState::terminal) {
+                s.refuse("Its turn is over, so it cannot be steered or stopped.");
+                return Some(vec![]);
+            }
+            return None;
+        }
+        ProgressKey::RestartAgent => {
+            s.refuse("A turn of a swarm cannot be restarted.");
+            return Some(vec![]);
+        }
+        ProgressKey::CycleFilter => {
+            s.refuse("The filter works on the Board.");
             return Some(vec![]);
         }
         ProgressKey::PauseRun
@@ -873,6 +994,8 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
             // The pages follow each other whatever the map folds away.
             if view.page.is_some() {
                 view.unfold();
+            } else if tab == Some(Tab::Board) {
+                view.find_line();
             } else {
                 view.leave_folds();
             }
@@ -891,7 +1014,10 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
                 return Some(vec![]);
             }
         }
-        SwarmKey::Open => view.page = Some(0),
+        SwarmKey::Open => {
+            view.focus = view.card().clone();
+            view.page = Some(0);
+        }
         SwarmKey::Scroll(line) => {
             if view.page.is_none() || view.page == Some(*line) {
                 return Some(vec![]);
@@ -938,10 +1064,77 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
         SwarmKey::PageUp | SwarmKey::PageDown | SwarmKey::Home | SwarmKey::End => {
             return Some(vec![]);
         }
-        SwarmKey::Session | SwarmKey::Tab | SwarmKey::Show(_) | SwarmKey::Replay => {}
+        SwarmKey::Line(_)
+        | SwarmKey::Session
+        | SwarmKey::Tab
+        | SwarmKey::Show(_)
+        | SwarmKey::Replay => {}
     }
     focused(s);
     Some(vec![])
+}
+
+/// How many rows a page key moves in a list.
+const PAGE_ROWS: isize = 10;
+
+/// Handle a key that means something of its own in the team or on the board, and tell whether it
+/// changed anything. `None` for one that means there what it means on the other tabs.
+fn list_key(s: &mut ProgressState, key: &ProgressKey) -> Option<bool> {
+    let step = match key {
+        ProgressKey::Up => -1,
+        ProgressKey::Down => 1,
+        ProgressKey::Swarm(SwarmKey::PageUp) => -PAGE_ROWS,
+        ProgressKey::Swarm(SwarmKey::PageDown) => PAGE_ROWS,
+        _ => 0,
+    };
+    let view = &mut s.swarm;
+    match view.tab? {
+        Tab::Team if step != 0 => {
+            let to = view.team_step(step, &s.progress)?;
+            view.choose(to);
+        }
+        Tab::Team => {
+            use ProgressKey::{CloseView, Left, Right, Swarm};
+            use SwarmKey::{Fold, Open};
+            match (key, view.is_member_open(&s.progress)) {
+                (Swarm(Open | Fold) | Right, Some(false)) => view.open_member(&s.progress),
+                (Swarm(Fold) | Left | CloseView, Some(true)) => view.opened = None,
+                (Swarm(Fold), None) => s.refuse("This member has one piece so far."),
+                (Left | Right, _) => return Some(false),
+                _ => return None,
+            }
+        }
+        Tab::Board if step != 0 => {
+            view.line_step(step);
+            view.is_chosen = true;
+        }
+        Tab::Board => match key {
+            ProgressKey::Swarm(SwarmKey::Line(number)) => {
+                view.line = Some(*number);
+                view.follow_line();
+                view.is_chosen = true;
+            }
+            ProgressKey::Swarm(SwarmKey::Home) => {
+                view.line_step(isize::MIN);
+                view.is_chosen = true;
+            }
+            ProgressKey::Swarm(SwarmKey::End) => {
+                view.newest();
+                view.is_chosen = true;
+            }
+            ProgressKey::Swarm(SwarmKey::Open) if view.line().is_none() => {
+                s.refuse("There is no line to open.");
+            }
+            ProgressKey::CycleFilter => {
+                let next = view.next_only();
+                view.show_only(next);
+            }
+            ProgressKey::CloseView if view.only.is_some() => view.show_only(None),
+            _ => return None,
+        },
+        _ => return None,
+    }
+    Some(true)
 }
 
 fn show_agents(s: &mut ProgressState) {
@@ -959,7 +1152,7 @@ pub(super) fn show_tab(s: &mut ProgressState, key: &SwarmKey) {
     };
     let to = match key {
         SwarmKey::Show(tab) => *tab,
-        _ => from.next(),
+        _ => s.swarm.next_tab(&s.progress).unwrap_or(Tab::Swarm),
     };
     if to == Tab::Agents {
         if from != to {
@@ -967,6 +1160,10 @@ pub(super) fn show_tab(s: &mut ProgressState, key: &SwarmKey) {
             show_agents(s);
         }
         return;
+    }
+    if from == Tab::Board && to != from && !s.swarm.is_chosen {
+        // The board led the focus to its newest line, and nobody chose that.
+        s.swarm.focus = s.swarm.board().map(first_focus).unwrap_or_default();
     }
     s.swarm.tab = Some(to);
     s.swarm.page = None;
@@ -976,6 +1173,13 @@ pub(super) fn show_tab(s: &mut ProgressState, key: &SwarmKey) {
     if to == Tab::Map {
         // What is in focus is shown, so it cannot stay in a fold.
         s.swarm.unfold();
+    }
+    if to == Tab::Board {
+        if s.swarm.is_chosen {
+            s.swarm.find_line();
+        } else {
+            s.swarm.go_to_the_last_line();
+        }
     }
     s.revision += 1;
 }
@@ -1009,12 +1213,12 @@ fn focused(s: &mut ProgressState) {
 }
 
 fn agent_in_focus(s: &ProgressState) -> Option<String> {
-    let agent = s.swarm.agent(&s.swarm.focus, &s.progress)?;
+    let agent = s.swarm.agent(s.swarm.card(), &s.progress)?;
     Some(agent.key.clone())
 }
 
 fn open_session(s: &mut ProgressState) -> Vec<ProgressEffect> {
-    if s.swarm.focus == Focus::Goal {
+    if *s.swarm.card() == Focus::Goal {
         s.refuse("The goal has no session. Select a piece or the coordinator.");
         return vec![];
     }

@@ -115,6 +115,28 @@ pub enum Standing {
     NeverStarted,
 }
 
+impl Standing {
+    /// How much a piece says about what its member does now: most when a person has to act.
+    pub fn weight(self) -> u8 {
+        match self {
+            Self::NeedsYou => 3,
+            Self::Working | Self::Queued | Self::Stopping => 2,
+            Self::Waiting => 1,
+            _ => 0,
+        }
+    }
+}
+
+impl Member<'_> {
+    /// Which of its pieces stands for the member now, as a place in [`Member::pieces`]: the one
+    /// that says most, and the newest of those. `standings` has every piece of the board.
+    pub fn current(&self, standings: &[Standing]) -> usize {
+        let places = 0..self.pieces.len();
+        let current = places.max_by_key(|&at| (standings[self.pieces[at]].weight(), at));
+        current.unwrap_or(0)
+    }
+}
+
 /// How many pieces there are of each kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
@@ -148,15 +170,15 @@ impl Boards {
         boards
     }
 
-    /// Take one more line, and tell whether it says anything new. One that was seen before does
-    /// not, and neither does one of an unknown type.
+    /// Take one more line, and tell whether it is new. One of an unknown type is, though it
+    /// changes nothing here.
     pub fn apply(&mut self, line: &Line) -> bool {
         if line.n <= self.last {
             return false;
         }
         self.last = line.n;
         if line.post == Post::Unknown {
-            return false;
+            return true;
         }
         let at = self.swarms.iter().position(|s| s.number == line.swarm);
         let at = at.unwrap_or_else(|| {
@@ -336,6 +358,12 @@ impl Board {
             Some((None, _)) => Standing::Queued,
             None => Standing::Working,
         }
+    }
+
+    /// Where every piece is, in their order.
+    pub fn standings(&self, agents: Option<&RunProgress>) -> Vec<Standing> {
+        let pieces = self.pieces.iter();
+        pieces.map(|piece| self.standing(piece, agents)).collect()
     }
 
     /// Where the coordinator is. The board says only that a turn ended, so the journal has to say

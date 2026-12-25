@@ -301,7 +301,7 @@ now.
 | Map | Pieces under the piece, question or goal they came from; other pieces they need, as reference cards | `piece`, `result`, `joined` |
 | Piece | Assignment, who added it, when and why, files, results it got and gave, checks, every route with its reason, spend, its posts | Lines naming the piece; the brief and the spend by `call` from the journal |
 | Team | Members, state, current piece, route, spend | `started`, `route`, `result` |
-| Board | Every line, with a filter | `board.jsonl` |
+| Board | Every line, with a filter that takes its value from the selected line | `board.jsonl` |
 | Checks | Commands, exit codes, logs, verdicts | `checked`, `verdict` |
 
 The owner accepted a clickable mock-up of all views but the first. It settled this:
@@ -313,6 +313,7 @@ The owner accepted a clickable mock-up of all views but the first. It settled th
 - Enter opens a piece, `o` its agent's session, and Space folds a branch. Hyper's running view gets the same keys.
 - Lines may converge on a piece that joins several others when all of them fit on the screen. Otherwise it gets
   reference cards, as in Hyper.
+- Team takes the place of the list of agents. That list is a tab only when it has an agent that Team does not.
 - Below 80 columns the honeycomb and the map have no inspector beside them, and the piece page carries the details.
 
 Opening a member's session is the existing step from a workflow agent to its session, by `call`. Stepping back needs
