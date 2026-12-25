@@ -213,7 +213,7 @@ impl<'a> Claims<'a> {
         let tips = steps(&|step, id| match step {
             Step::Made => !gone.contains(id),
             Step::Taken => at_end.contains(id),
-            Step::Seen => false,
+            Step::Seen | Step::Unclear => false,
         });
         let mut own = self.lines(tree, tips, true, &mut covered)?;
         own.iter_mut().for_each(|line| line.told = true);

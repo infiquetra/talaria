@@ -1454,6 +1454,199 @@ fn work_taken_over_and_given_back_stays_with_its_maker() {
 }
 
 #[test]
+fn moving_over_the_work_of_others_takes_nothing_over() {
+    let mut run = Run::new();
+    let base = run.base.clone();
+    let parser = run.agent("parser");
+    let docs = run.agent("docs");
+    let cache = run.agent("cache");
+    let made = [(&parser, "parser"), (&docs, "docs"), (&cache, "cache")].map(|(agent, label)| {
+        ["one.txt", "two.txt"].map(|file| commit(&agent.tree, file, &format!("{label}: {file}")))
+    });
+    // Looks at every agent's work on the same scratch branch.
+    let reviewer = run.agent("reviewer");
+    for agent in [&parser, &docs, &cache] {
+        let at = agent.branch.as_str();
+        git(&reviewer.tree, &["checkout", "-q", "-B", "review", at]);
+    }
+    git(&reviewer.tree, &["switch", "-q", &reviewer.branch]);
+    git(&reviewer.tree, &["branch", "-q", "-D", "review"]);
+    // Does the same on its own branch, and moves that back.
+    let mover = run.agent("mover");
+    git(
+        &mover.tree,
+        &["switch", "-q", "-C", &mover.branch, &docs.branch],
+    );
+    git(&mover.tree, &["switch", "-q", "-C", &mover.branch, &base]);
+    // Fetches it into its own branch and resets that.
+    let fetcher = run.agent("fetcher");
+    for at in [&docs, &cache] {
+        let into = format!("+{}:{}", at.branch, fetcher.branch);
+        git(
+            &fetcher.tree,
+            &["fetch", "-q", "--update-head-ok", ".", &into],
+        );
+    }
+    git(&fetcher.tree, &["reset", "-q", "--hard", &base]);
+    // Applies patches on top of it, which stop, and gives up.
+    let applier = run.agent("applier");
+    git(&run.repo, &["switch", "-q", "-c", "patches"]);
+    commit(&run.repo, "patch.txt", "a patch that fits");
+    commit(&run.repo, "one.txt", "a patch that does not");
+    let patches = git(&run.repo, &["format-patch", "--stdout", "main"]);
+    git(&run.repo, &["switch", "-q", "main"]);
+    let file = run.temp.path().join("patches");
+    fs::write(&file, patches + "\n").unwrap();
+    git(&applier.tree, &["switch", "-q", "--detach", &docs.branch]);
+    git_stops(&applier.tree, &["am", "-q", file.to_str().unwrap()]);
+    let patched = git(&applier.tree, &["rev-parse", "HEAD"]);
+    git(&applier.tree, &["am", "--abort"]);
+    git(&applier.tree, &["switch", "-q", &applier.branch]);
+    // Rebases a merge onto it and takes that back.
+    let rebaser = run.agent("rebaser");
+    git(&rebaser.tree, &["switch", "-q", "-c", "side"]);
+    let side = commit(&rebaser.tree, "side.txt", "side");
+    git(&rebaser.tree, &["switch", "-q", &rebaser.branch]);
+    let main = commit(&rebaser.tree, "main.txt", "main");
+    git(&rebaser.tree, &["merge", "-q", "--no-edit", "side"]);
+    let merge = git(&rebaser.tree, &["rev-parse", "HEAD"]);
+    git(&rebaser.tree, &["rebase", "-q", "-r", &docs.branch]);
+    git(&rebaser.tree, &["reset", "-q", "--hard", &merge]);
+    // Begins the other kind of rebase onto it and gives up.
+    let quitter = run.agent("quitter");
+    commit(&quitter.tree, "two.txt", "its own");
+    let own = git(&quitter.tree, &["rev-parse", "HEAD"]);
+    git_stops(&quitter.tree, &["rebase", "-q", "--apply", &docs.branch]);
+    git(&quitter.tree, &["rebase", "--abort"]);
+
+    for agent in [
+        &parser, &reviewer, &mover, &fetcher, &applier, &rebaser, &quitter,
+    ] {
+        run.complete(agent);
+    }
+    run.fail(&docs);
+    run.fail(&cache);
+    run.end("completed_with_failures");
+    let plan = run.plan();
+    for (label, purpose, commits_of) in [
+        ("parser", "join", &made[0]),
+        ("docs", "saved", &made[1]),
+        ("cache", "saved", &made[2]),
+    ] {
+        assert_eq!(
+            commits(of(&plan, label), purpose),
+            commits_of,
+            "{label}: {plan:#}"
+        );
+    }
+    for label in ["reviewer", "mover", "fetcher", "applier"] {
+        assert_eq!(of(&plan, label)["sources"], json!([]), "{label}");
+    }
+    assert_eq!(loose(of(&plan, "applier")), [patched.as_str()]);
+    let mut listed = commits(of(&plan, "rebaser"), "join");
+    listed.sort();
+    let mut its = [side, main, merge];
+    its.sort();
+    assert_eq!(listed, its);
+    assert_eq!(commits(of(&plan, "quitter"), "join"), [own]);
+    assert_eq!(plan["notes"], json!([]));
+}
+
+#[test]
+fn an_entry_that_does_not_say_who_made_a_commit_is_the_weaker_claim() {
+    let mut run = Run::new();
+    let worker = run.agent("worker");
+    let half = commit(&worker.tree, "a.txt", "half done");
+    // Two that only came by, with commands whose entries say nothing.
+    let mover = run.agent("mover");
+    git(&mover.tree, &["switch", "-q", "-c", "scratch"]);
+    git(&mover.tree, &["update-ref", "HEAD", &worker.branch]);
+    git(
+        &mover.tree,
+        &["update-ref", "-m", "have a look", "HEAD", "main"],
+    );
+    git(
+        &mover.tree,
+        &["update-ref", "-m", "look again", "HEAD", &worker.branch],
+    );
+    git(&mover.tree, &["switch", "-q", "--force", &mover.branch]);
+    git(&mover.tree, &["branch", "-q", "-D", "scratch"]);
+    let pointer = run.agent("pointer");
+    for branch in [&worker.branch, &pointer.branch] {
+        let to = format!("refs/heads/{branch}");
+        git(&pointer.tree, &["symbolic-ref", "HEAD", &to]);
+    }
+    // A tool that makes commits in its own way, on a branch the agent then left.
+    let by_tool = |agent: &Agent, subject: &str| {
+        let made = git(
+            &agent.tree,
+            &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", subject],
+        );
+        git(
+            &agent.tree,
+            &["update-ref", "-m", "tool: made it", "HEAD", &made],
+        );
+        made
+    };
+    let user = run.agent("user");
+    git(&user.tree, &["switch", "-q", "-c", "tool"]);
+    let tooled = by_tool(&user, "by a tool");
+    git(&user.tree, &["switch", "-q", &user.branch]);
+    // The same by one that failed, whose commit another one still has.
+    let quitter = run.agent("quitter");
+    let quit = by_tool(&quitter, "by a tool that failed");
+    let heir = run.agent("heir");
+    git(&heir.tree, &["merge", "-q", "--ff-only", &quitter.branch]);
+    let built = commit(&heir.tree, "b.txt", "on top");
+
+    for agent in [&mover, &pointer, &user, &heir] {
+        run.complete(agent);
+    }
+    run.fail(&worker);
+    run.fail(&quitter);
+    run.end("completed_with_failures");
+    let plan = run.plan();
+    assert_eq!(
+        commits(of(&plan, "worker"), "saved"),
+        [half.as_str()],
+        "{plan:#}"
+    );
+    for label in ["mover", "pointer"] {
+        assert_eq!(of(&plan, label)["sources"], json!([]), "{label}");
+    }
+    let agent = of(&plan, "user");
+    assert_eq!(commits(agent, "join"), [tooled.as_str()]);
+    assert_eq!(agent["maker_unknown"], json!([tooled]));
+    let agent = of(&plan, "heir");
+    assert_eq!(commits(agent, "join"), [quit.as_str(), built.as_str()]);
+    let from = &not_completed(agent)[0];
+    assert_eq!(
+        (&from["commit"], &from["agent"]),
+        (&json!(quit), &json!("quitter"))
+    );
+}
+
+#[test]
+fn a_notice_tells_agents_of_one_name_apart() {
+    let mut run = Run::new();
+    let first = run.agent("fix");
+    let half = commit(&first.tree, "a.txt", "half done");
+    let second = run.agent("fix");
+    git(&second.tree, &["merge", "-q", "--ff-only", &first.branch]);
+    run.complete(&second);
+    run.fail(&first);
+    run.end("completed_with_failures");
+    let call = first.tree.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        run.plan()["notes"],
+        json!([format!(
+            "1 commit to join with the work of agent fix was made by agent {call}, which did not complete (failed): {}",
+            &half[..12]
+        )])
+    );
+}
+
+#[test]
 fn work_built_on_an_agent_that_did_not_complete_says_so() {
     let mut run = Run::new();
     let base = run.base.clone();
@@ -1572,7 +1765,7 @@ fn a_run_git_may_have_forgotten_commits_of_is_incomplete() {
         })
         .collect();
     fs::write(&log, aged).unwrap();
-    let why = "this run goes back 40 days, and in this repository Git forgets commits on no branch after 30 days, so some that its agents left may already be gone";
+    let why = "this run goes back 40 days, and in this repository Git can forget commits on no branch after 30 days, so some that its agents left may already be gone";
 
     // Nothing is lost yet, but nothing can tell.
     let plan = run.incomplete();
@@ -1596,6 +1789,7 @@ fn a_run_git_may_have_forgotten_commits_of_is_incomplete() {
     run.started(0);
     assert_eq!(run.plan()["notes"], json!([]));
     fs::write(&log, kept).unwrap();
+    let why = why.replace("this run goes back", "the logs of this run go back");
     assert_eq!(run.incomplete()["notes"], json!([why]));
 }
 
@@ -1661,7 +1855,7 @@ fn the_limit_git_uses_decides_when_a_plan_comes_too_late() {
         let note = plan["notes"][0].as_str().unwrap_or("");
         assert!(
             limit.map_or(note.is_empty(), |limit| {
-                note.contains(&format!("Git forgets commits on no branch {limit},"))
+                note.contains(&format!("Git can forget commits on no branch {limit},"))
             }),
             "{days} days, {settings_text}: {note}"
         );

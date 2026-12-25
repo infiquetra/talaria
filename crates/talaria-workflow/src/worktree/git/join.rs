@@ -27,12 +27,15 @@ pub struct Commit {
 /// How an agent's folder came to a commit, as the log of its HEAD tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// The entry made the commit. One written by a tool this does not know counts as well.
+    /// The entry made the commit.
     Made,
     /// The commit was there, and a fast-forward or a reset took it over.
     Taken,
     /// The folder only had it checked out.
     Seen,
+    /// The entry does not say. The commit is the agent's unless another agent's log tells that it
+    /// was made there.
+    Unclear,
 }
 
 /// What an agent's folder holds beside its commits.
@@ -720,51 +723,189 @@ mod tests {
             .collect()
     }
 
+    /// The messages Git writes to the log of `HEAD`, from its source and from running its
+    /// commands in versions 2.31, 2.43 and 2.52. Where only some versions write one, it says so.
+    /// A command that finds `GIT_REFLOG_ACTION` set writes that in place of its own name.
+    const MESSAGES: [(Step, &str, &[&str]); 14] = [
+        (
+            Step::Seen,
+            "checked out a commit or a branch",
+            &["checkout: moving from a to b"],
+        ),
+        (
+            Step::Seen,
+            "renamed the branch, which writes a move to no commit and one back",
+            &["Branch: renamed refs/heads/a to refs/heads/b"],
+        ),
+        (
+            Step::Seen,
+            "began a rebase at the commit to build on, ended it at the last one, or gave it up",
+            &[
+                "rebase (start): checkout main",
+                "rebase (finish): returning to refs/heads/x",
+                "rebase (abort): returning to refs/heads/x",
+                "pull --rebase https://example.invalid/x main (start): checkout 1",
+                "my tool (finish): returning to refs/heads/x",
+                // Until 2.38.
+                "rebase (abort): updating HEAD",
+                "rebase (continue) (finish): returning to refs/heads/x",
+                "rebase finished: returning to refs/heads/x",
+                "rebase finished: refs/heads/x onto 1",
+                // `--preserve-merges`, until 2.33.
+                "rebase -i (start): checkout main",
+            ],
+        ),
+        (
+            Step::Taken,
+            "reset",
+            &["reset: moving to HEAD~1", "my tool: updating HEAD"],
+        ),
+        (
+            Step::Taken,
+            "moved the branch it had checked out: `checkout -B`, `switch -C`",
+            &["branch: Reset to other", "branch: Created from other"],
+        ),
+        (
+            Step::Taken,
+            "went on to a commit that was there",
+            &[
+                "merge other: Fast-forward",
+                "merge other: Fast-forward (no commit created; -m option ignored)",
+                "pull -m 'fix: all of it' . other: Fast-forward",
+                "my tool: Fast-forward",
+                "initial pull",
+                "cherry-pick: fast-forward",
+                "rebase: fast-forward",
+            ],
+        ),
+        (
+            Step::Taken,
+            "fetched or pushed into the branch it had checked out",
+            &[
+                "fetch -q . other:x: fast-forward",
+                "fetch -q . +other:x: forced-update",
+                "fetch -q . other:x: storing head",
+                "fetch -q . v1:refs/heads/x: storing tag",
+                "fetch -q . HEAD:x: storing ref",
+                "push",
+            ],
+        ),
+        (
+            Step::Taken,
+            "went back inside a rebase or an am",
+            &[
+                "rebase (reset): 'onto'",
+                "pull --rebase=merges . other (reset): 'onto'",
+                "am --abort",
+                // `rebase --apply --abort`, until 2.38.
+                "rebase: updating HEAD",
+            ],
+        ),
+        (
+            Step::Made,
+            "committed; the first line of the commit's message follows, whatever it says",
+            &[
+                "commit: add x",
+                "commit (initial): add x",
+                "commit (amend): fast-forward",
+                "commit (merge): Merge branch 'other'",
+                "commit (cherry-pick): add x",
+                "commit: Fast-forward",
+                "commit: x: fast-forward",
+                "commit: (finish): x",
+                "commit: checkout: moving (start): x",
+                // An empty message.
+                "commit:",
+                "commit (amend):",
+            ],
+        ),
+        (
+            Step::Made,
+            "merged",
+            &[
+                "merge other: Merge made by the 'ort' strategy.",
+                "merge other: In-index merge",
+                "pull -m 'fix: all of it' . other: Merge made by the 'recursive' strategy.",
+                "my tool: Merge made by the 'octopus' strategy.",
+            ],
+        ),
+        (
+            Step::Made,
+            "applied a commit or a patch",
+            &[
+                "cherry-pick: add x",
+                "cherry-pick: x: fast-forward",
+                "revert: Revert \"add x\"",
+                "am: add x",
+                "am: fast-forward",
+                "quiltimport: x.patch",
+            ],
+        ),
+        (
+            Step::Made,
+            "applied a commit in a rebase",
+            &[
+                "rebase (pick): add x (start)",
+                "rebase (reword): add x",
+                "rebase (edit): add x",
+                "rebase (squash): add x",
+                "rebase (fixup): add x",
+                "rebase (merge): Merge branch 'side'",
+                "rebase (continue): add x",
+                "pull --rebase . other (pick): add x",
+                // Until 2.38, and a few of them in 2.43.
+                "rebase (continue) (pick): add x",
+                "rebase (skip): Merge branch 'side'",
+                "rebase -i (pick): add x",
+                "rebase: add x",
+            ],
+        ),
+        (
+            Step::Unclear,
+            "one of several things: some commits were there and some are new",
+            &[
+                "filter-branch: rewrite",
+                "fast-import",
+                "rebase -i (pick)",
+                // The start of `rebase --apply` until 2.38, or a commit whose message says that.
+                "rebase: checkout main",
+                "pull --rebase . other: checkout 1",
+                "pull --rebase=merges . other: Merge branch 'side'",
+            ],
+        ),
+        (
+            Step::Unclear,
+            "whatever `update-ref`, `symbolic-ref` or another tool was told to write",
+            &[
+                "",
+                "text",
+                "push the branch",
+                "release (start)",
+                "my tool",
+                "my tool: add x",
+                "my tool (pick): add x",
+                "fix (start): add x",
+                // Later versions of Git.
+                "replay --onto 1",
+                "reword: updating main",
+            ],
+        ),
+    ];
+
     #[test]
-    fn an_action_tells_how_the_folder_came_to_a_commit() {
-        for (step_of, actions) in [
-            (
-                Step::Seen,
-                &[
-                    "checkout: moving from a to b",
-                    "Branch: renamed refs/heads/a to refs/heads/b",
-                    "rebase (start): checkout main",
-                    "rebase (finish): returning to refs/heads/x",
-                    "rebase -i (abort): returning to refs/heads/x",
-                    "pull --rebase https://example.invalid/x main (start): checkout 1",
-                ][..],
-            ),
-            (
-                Step::Taken,
-                &[
-                    "merge other: Fast-forward",
-                    "merge other: Fast-forward (no commit created; -m option ignored)",
-                    "pull origin main: Fast-forward",
-                    "cherry-pick: fast-forward",
-                    "reset: moving to HEAD~1",
-                    "initial pull",
-                ],
-            ),
-            (
-                Step::Made,
-                &[
-                    "",
-                    "commit: checkout: moving (start): x",
-                    "commit (amend): add x",
-                    "commit: allow Fast-forward",
-                    "commit: fast-forward when it can",
-                    "commit: Fast-forward",
-                    "commit (amend): fast-forward",
-                    "merge other: Merge made by the 'ort' strategy.",
-                    "rebase (pick): add x (start)",
-                    "a tool git does not know: add x",
-                ],
-            ),
-        ] {
-            for action in actions {
-                assert_eq!(step(action), step_of, "{action}");
+    fn a_message_tells_how_the_folder_came_to_a_commit() {
+        let mut wrong = Vec::new();
+        for (what, meaning, messages) in MESSAGES {
+            for message in messages {
+                if step(message) != what {
+                    wrong.push(format!(
+                        "{message:?} is {:?}, but: {meaning}",
+                        step(message)
+                    ));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
