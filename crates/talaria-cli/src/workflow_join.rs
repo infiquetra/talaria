@@ -53,6 +53,11 @@ pub struct JoinArgs {
         help_heading = "Joining"
     )]
     pub no_check: bool,
+    /// When the check fails, look for the work that makes it fail, set that aside and join the
+    /// rest. This runs the check many more times. After a join whose check failed, it goes on
+    /// from there.
+    #[arg(long, requires = "check", help_heading = "Joining")]
+    pub find_failing: bool,
     /// Join the saved work of this agent as well: its commits if it did not complete, and its
     /// uncommitted changes. Can be given more than once.
     #[arg(long, value_name = "AGENT", value_parser = required_text)]

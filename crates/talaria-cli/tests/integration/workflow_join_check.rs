@@ -493,14 +493,14 @@ impl Waiting {
 }
 
 /// Start again after a kill. As long as the step that was going on is not over, that is refused.
-fn go_on(run: &Run, check: &str, go: &Path) -> String {
-    let refused = run.join_run(RUN, &["--check", check, "--yes"]);
+pub(crate) fn go_on(run: &Run, asked: &[&str], go: &Path) -> String {
+    let refused = run.join_run(RUN, asked);
     assert_eq!(refused.status.code(), Some(2), "{}", err(&refused));
     assert!(err(&refused).contains("still runs"), "{}", err(&refused));
     fs::write(go, "").unwrap();
     let mut text = String::new();
     until("the join never went on", || {
-        let output = run.join_run(RUN, &["--check", check, "--yes"]);
+        let output = run.join_run(RUN, asked);
         text = out(&output);
         output.status.code() != Some(2)
     });
@@ -530,7 +530,7 @@ fn a_killed_join_lands_the_same_commits_once() {
         let waiting = Waiting::at(&run, mark, before);
         waiting.kill_there(&run, &check);
         let lines = record(&run, 1);
-        let text = go_on(&run, &check, &waiting.go);
+        let text = go_on(&run, &["--check", &check, "--yes"], &waiting.go);
         assert!(
             text.contains("Commits: 3 landed, 0 set aside, 0 left out, 0 saved.\n"),
             "{mark}: {text}"
@@ -587,7 +587,7 @@ fn a_join_killed_during_its_check_runs_only_the_check_again() {
         "{}",
         err(&refused)
     );
-    go_on(&run, &check, &go);
+    go_on(&run, &["--check", &check, "--yes"], &go);
     assert_eq!(record(&run, 1)[..lines.len()], lines);
     assert_eq!(fs::read_to_string(&ran).unwrap(), "x\nx\n");
     assert_eq!(joined_branches(&run), branch(1));
