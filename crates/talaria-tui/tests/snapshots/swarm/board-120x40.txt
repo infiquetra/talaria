@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ shutdown-hang                   │ Pieces  11/11 done                      │ Tokens  1.3M of 2.0M                     │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━━━━━━━━━━━━━━━━━━━━──────────────   │
+│ Took 1h 12m                     │ 1 cut short · nothing left to do        │ $1.08 of $5.00 · 11 unpriced             │
+│ Swarm  Map  Team [Board]                                                Round ◂ Start 1 2 3 4 5 6 7 8 9 10 11 [End] ▸│
+│Coordinator  Done. The cause is named, and it can be forced in all three places.                                      │
+│┌ Board ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││  25m30s  Coordinator  new work  @kestrel: Look for the same mistake elsewh…│ │ Answer                              ││
+││  25m30s  @plover      started   Force the lost wake-up on purpose          │ │ 1h12m · Coordinator                 ││
+││  25m30s  @kestrel     started   Look for the same mistake elsewhere        │ │                                     ││
+││  41m00s  @kestrel     result    Look for the same mistake elsewhere: Found…│ │ The queue checks its count and      ││
+││  Round 7 ──────────────────────────────────────────────────────────────────│ │ then goes to sleep. An item that    ││
+││  42m06s  Coordinator  plan      The same mistake may be in two more places…│ │ finishes between the two wakes      ││
+││  42m06s  Coordinator  new work  @dunlin: Check the retry timer             │ │ nobody, so shutdown waits until     ││
+││  42m06s  Coordinator  new work  @kestrel: Check the log writer             │ │ the 90 second limit.                ││
+││  42m06s  @dunlin      started   Check the retry timer                      │ │ src/queue/drain.rs,                 ││
+││  42m06s  @kestrel     started   Check the log writer                       │ │ src/net/retry.rs and                ││
+││  44m00s  @curlew      cut short Write a test that fails fast: tests/lost_w…│ │ src/net/log.rs all have it.         ││
+││  Round 8 ──────────────────────────────────────────────────────────────────│ │ out/force-order.sh hangs each of    ││
+││  45m12s  Coordinator  plan      The fast test holds in 38 of 38 runs, whic…│ │ them every time.                    ││
+││  57m00s  @plover      result    Force the lost wake-up on purpose: Forcing…│ │                                     ││
+││  Round 9 ──────────────────────────────────────────────────────────────────│ │                                     ││
+││  58m12s  Coordinator  plan      The cause is proved. One last piece puts t…│ │                                     ││
+││  58m12s  Coordinator  new work  @heron: Put the findings together          │ │                                     ││
+││   1h03m  @dunlin      result    Check the retry timer: The retry timer can…│ │                                     ││
+││  Round 10 ─────────────────────────────────────────────────────────────────│ │                                     ││
+││   1h04m  Coordinator  plan      The retry timer has it too. Only the log w…│ │                                     ││
+││   1h05m  @kestrel     result    Check the log writer: The log writer can l…│ │                                     ││
+││   1h05m  @heron       started   Put the findings together                  │ │                                     ││
+││  Round 11 ─────────────────────────────────────────────────────────────────│ │                                     ││
+││   1h06m  Coordinator  plan      Both copies are confirmed. Waiting for the…│ │                                     ││
+││   1h11m  @heron       result    Put the findings together: The queue, the …│ │                                     ││
+││  Round 12 ─────────────────────────────────────────────────────────────────│ │                                     ││
+││   1h12m  Coordinator  plan      Done. The cause is named, and it can be fo…│ │                                     ││
+││>  1h12m  Coordinator  answer    The queue checks its count and then goes t…│ │                                     ││
+│└────────────────────────────────────────────────────────────────── 47 lines ┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓ Move · Enter Open · [ Back a round · o Session                                                                     │
+│v Result · f Only this member · i Hide inspector · Tab Swarm · Esc Close                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

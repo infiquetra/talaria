@@ -154,6 +154,8 @@ mod progress_live;
 mod progress_races;
 #[path = "integration/progress_swarm.rs"]
 mod progress_swarm;
+#[path = "integration/progress_swarm_lists.rs"]
+mod progress_swarm_lists;
 #[path = "integration/progress_swarm_view.rs"]
 mod progress_swarm_view;
 #[path = "integration/progress_tree.rs"]

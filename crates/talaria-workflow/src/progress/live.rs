@@ -1721,14 +1721,14 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
         return vec![];
     }
     match s.swarm.tab() {
-        Some(Tab::Swarm | Tab::Map) => {
-            if let Some(effects) = swarm_view::key_input(s, &key) {
-                return effects;
-            }
-        }
         Some(Tab::Agents) => {
             if let ProgressKey::Swarm(key @ (SwarmKey::Tab | SwarmKey::Show(_))) = &key {
                 swarm_view::show_tab(s, key);
+            }
+        }
+        Some(_) => {
+            if let Some(effects) = swarm_view::key_input(s, &key) {
+                return effects;
             }
         }
         None => {}

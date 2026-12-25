@@ -1,6 +1,6 @@
 ┌ Swarm run · crowd ───────────────────────────────────────────────────────────┐
 │◐ Round 1 · 21m00s  21/64 done · 1 needs you · 42 more              14.0k/2.0M│
-│[Swarm] Map  Agents                                            Round ◂ 0 [1] ▸│
+│[Swarm] Map  Team  Board                                       Round ◂ 0 [1] ▸│
 │Everyone takes one part.                                                      │
 │┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
 ││          ▁▁▁▁▁▁▁▁          ▁▁▁▁▁▁▁▁           │ │ Check part 1 of the      ││

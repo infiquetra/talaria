@@ -4,9 +4,9 @@ use talaria_core::background::format_elapsed;
 use talaria_workflow::{
     engine::budgets_to_raise,
     progress::{
-        AgentNode, RunProgress, RunState, format_money, format_tokens,
+        AgentNode, AgentState, RunProgress, RunState, format_money, format_tokens,
         live::ProgressState,
-        swarm::{Board, Piece, Standing, Tally},
+        swarm::{Board, Member, Piece, Standing, Tally},
         swarm_view::{Focus, Spend, Tab},
     },
     schedule::BudgetKind,
@@ -16,7 +16,7 @@ use talaria_workflow::{
 pub(super) struct Facts<'a> {
     pub(super) state: &'a ProgressState,
     pub(super) board: &'a Board,
-    /// The swarm or its map, also behind a page.
+    /// The tab on the screen, also behind a page.
     pub(super) tab: Tab,
     /// What the agents do now, or `None` for an earlier round.
     pub(super) agents: Option<&'a RunProgress>,
@@ -83,6 +83,11 @@ impl<'a> Facts<'a> {
             tally: board.tally(agents),
             spend: state.swarm.spend(state),
         })
+    }
+
+    /// The card that the keys mean.
+    pub(super) fn focus(&self) -> &'a Focus {
+        self.state.swarm.card()
     }
 
     /// Nothing goes on, so nothing on the screen may promise that something will.
@@ -215,6 +220,19 @@ impl<'a> Facts<'a> {
         self.state.swarm.agent(focus, &self.state.progress)
     }
 
+    /// The agent of a member: the one of `piece`, or its latest while that has none.
+    pub(super) fn agent_of(&self, member: &Member<'_>, piece: usize) -> Option<&'a AgentNode> {
+        let pieces = [&piece].into_iter().chain(member.pieces.iter().rev());
+        let mut calls = pieces.filter_map(|&at| self.board.pieces[at].calls.last());
+        calls.find_map(|call| self.state.progress.for_call(call, 0))
+    }
+
+    /// The agent of the card in focus is at work, so it can be told something or be stopped.
+    pub(super) fn can_steer(&self) -> bool {
+        let agent = self.agents.and_then(|_| self.agent(self.focus()));
+        self.state.connected && agent.is_some_and(|agent| agent.state == AgentState::Running)
+    }
+
     /// `o` can open the session of a card.
     pub(super) fn has_session(&self, focus: &Focus) -> bool {
         let agent = self.agent(focus);
@@ -301,6 +319,12 @@ pub(super) fn spend_line(spend: &Spend) -> String {
     }
     let cache = partial_cache(spend);
     format!("{tokens} tokens{cache} · {}", money(spend, None))
+}
+
+/// "1 piece" or "3 pieces".
+pub(super) fn count(number: usize, what: &str) -> String {
+    let end = if number == 1 { "" } else { "s" };
+    format!("{number} {what}{end}")
 }
 
 /// `text` with a capital first letter.
