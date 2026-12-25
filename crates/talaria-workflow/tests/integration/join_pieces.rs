@@ -13,7 +13,7 @@ use talaria_workflow::join::{
 };
 use tokio_util::sync::CancellationToken;
 
-fn git(folder: &Path, args: &[&str]) -> String {
+pub(crate) fn git(folder: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(folder)
@@ -31,7 +31,7 @@ fn git(folder: &Path, args: &[&str]) -> String {
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
-fn commit(folder: &Path, files: &[(&str, &str)], subject: &str) -> String {
+pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], subject: &str) -> String {
     for (file, text) in files {
         let path = folder.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -48,14 +48,14 @@ fn program(path: &Path, text: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     temp: tempfile::TempDir,
-    root: PathBuf,
-    repo: PathBuf,
-    start: String,
+    pub(crate) root: PathBuf,
+    pub(crate) repo: PathBuf,
+    pub(crate) start: String,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let repo = root.join("repo");
@@ -74,7 +74,7 @@ impl Fixture {
         }
     }
     /// The worktree of an agent, on a branch with its name.
-    fn agent(&self, name: &str) -> PathBuf {
+    pub(crate) fn agent(&self, name: &str) -> PathBuf {
         let folder = self.root.join("agents").join(name);
         let path = folder.to_str().unwrap();
         git(
@@ -84,26 +84,27 @@ impl Fixture {
         folder
     }
     /// A piece with one commit that writes `text` to `file`.
-    fn piece(&self, name: &str, file: &str, text: &str) -> Piece {
+    pub(crate) fn piece(&self, name: &str, file: &str, text: &str) -> Piece {
         let folder = self.agent(name);
         Piece {
             name: name.into(),
             tips: vec![commit(&folder, &[(file, text)], &format!("{name} work"))],
         }
     }
-    fn request(&self, pieces: Vec<Piece>, check: Option<&str>) -> JoinRequest {
+    pub(crate) fn request(&self, pieces: Vec<Piece>, check: Option<&str>) -> JoinRequest {
         JoinRequest {
             repo: self.repo.clone(),
             start: self.start.clone(),
             pieces,
             check: check.map(str::to_owned),
             branch: "joined/one".into(),
+            find_failing: false,
         }
     }
-    fn records(&self) -> PathBuf {
+    pub(crate) fn records(&self) -> PathBuf {
         self.root.join("records")
     }
-    async fn join(&self, request: &JoinRequest) -> Result<Joined, NotJoined> {
+    pub(crate) async fn join(&self, request: &JoinRequest) -> Result<Joined, NotJoined> {
         join_pieces(
             request.clone(),
             self.records(),
@@ -113,11 +114,11 @@ impl Fixture {
         .await
     }
     /// The lines of the record.
-    fn record(&self) -> Vec<String> {
+    pub(crate) fn record(&self) -> Vec<String> {
         let text = fs::read_to_string(self.records().join("join.jsonl")).unwrap();
         text.lines().map(str::to_owned).collect()
     }
-    fn tip(&self, branch: &str) -> Option<String> {
+    pub(crate) fn tip(&self, branch: &str) -> Option<String> {
         let list = git(
             &self.repo,
             &[
@@ -128,16 +129,16 @@ impl Fixture {
         );
         (!list.is_empty()).then_some(list)
     }
-    fn tree(&self, commit: &str) -> String {
+    pub(crate) fn tree(&self, commit: &str) -> String {
         git(&self.repo, &["rev-parse", &format!("{commit}^{{tree}}")])
     }
-    fn holds(&self, commit: &str, of: &str) -> bool {
+    pub(crate) fn holds(&self, commit: &str, of: &str) -> bool {
         git(&self.repo, &["rev-list", commit])
             .lines()
             .any(|id| id == of)
     }
     /// Everything of the person's and the agents' that a join must leave alone.
-    fn theirs(&self) -> (String, String, String, BTreeMap<PathBuf, Vec<u8>>) {
+    pub(crate) fn theirs(&self) -> (String, String, String, BTreeMap<PathBuf, Vec<u8>>) {
         let refs = git(&self.repo, &["for-each-ref"]);
         let refs: Vec<&str> = refs.lines().filter(|l| !l.contains("joined/")).collect();
         let mut files = BTreeMap::new();
@@ -172,17 +173,17 @@ impl Fixture {
     }
 }
 
-fn landed(pieces: usize) -> Vec<Place> {
+pub(crate) fn landed(pieces: usize) -> Vec<Place> {
     vec![Place::Landed; pieces]
 }
-fn clash(file: &str, rivals: &[&str]) -> Clash {
+pub(crate) fn clash(file: &str, rivals: &[&str]) -> Clash {
     Clash {
         file: file.into(),
         also_changed_by: rivals.iter().map(|&name| name.to_owned()).collect(),
         changed_at_start: false,
     }
 }
-fn conflict(files: &[Clash]) -> Place {
+pub(crate) fn conflict(files: &[Clash]) -> Place {
     Place::SetAside(SetAside::Conflict(files.to_vec()))
 }
 

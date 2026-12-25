@@ -231,6 +231,169 @@ fn a_check_that_fails_makes_no_branch_and_keeps_the_files_and_the_log() {
     assert!(!folder.join("joins/2").exists());
 }
 
+/// The command that the end of the run names after a failed check. It goes on with the join that
+/// the run made: nothing is merged again, and the check does not run again on all of the work.
+fn goes_on(folder: &Path, outcome: &Value) -> String {
+    use talaria_workflow::join::{Choice, JoinRequest, Progress, Selection, plan, slot};
+    let command = outcome["joined_work"]["find_failing"]["command"].as_str();
+    let command = command.unwrap_or_else(|| panic!("{outcome}"));
+    let plan = plan(folder).unwrap();
+    let base = command.split_once(" --base ").map(|(_, more)| more);
+    let choice = Choice {
+        base: base.and_then(|more| more.split(' ').next().map(str::to_owned)),
+        ..Choice::default()
+    };
+    let selection = Selection::of(&plan, &choice).unwrap();
+    let request = JoinRequest {
+        repo: plan.source_checkout.clone().into(),
+        start: selection.start.clone(),
+        pieces: selection.pieces.clone(),
+        check: outcome["joined_work"]["check"]["command"]
+            .as_str()
+            .map(str::to_owned),
+        branch: String::new(),
+        find_failing: true,
+    };
+    let slot = slot(folder, &request).unwrap();
+    assert_eq!(slot.progress, Progress::CheckFailed, "{command}");
+    assert!(slot.records.ends_with("joins/1"), "{command}");
+    assert_eq!(command.contains(" --accept-incomplete"), !plan.complete);
+    command.to_owned()
+}
+
+#[test]
+fn a_failed_check_names_the_command_that_goes_on_and_looks_for_the_work_that_fails() {
+    // One start needs no naming. A crash is a failure like any other.
+    for (check, how) in [
+        ("echo 'no'; exit 9", "failed with exit code 9"),
+        ("ulimit -c 0; kill -SEGV $$", "crashed"),
+    ] {
+        let hyper = Hyper::new();
+        hyper.writes("a", "a.txt", "from a");
+        hyper.writes("b", "b.txt", "from b");
+        let (code, folder, outcome) = hyper.run(Some(check), &["a", "b"]);
+        assert_eq!(code, 5, "{outcome}");
+        assert_eq!(outcome["reason"], "the check failed on the joined work");
+        assert_eq!(join_events(&folder), ["joining", "checking"]);
+        let run = folder.file_name().unwrap().to_str().unwrap();
+        let runs = hyper.h.runs.canonicalize().unwrap();
+        let command = format!(
+            "talaria workflow join {run} --runs-dir {} --check='{}' --find-failing",
+            runs.display(),
+            check.replace('\'', r"'\''")
+        );
+        assert_eq!(goes_on(&folder, &outcome), command);
+        let said = said(&folder);
+        let words = format!("The check {how}, so no branch was made: {check}\n");
+        assert!(said.contains(&words), "{said}");
+        let end = format!(
+            "\nTo find the work that makes the check fail and join the rest: {command}\nThat goes on from this join. It takes up to 5 more checks, and more if the work of several agents fails. The one that failed took less than a second; one that passes can take longer."
+        );
+        assert!(said.ends_with(&end), "{said}");
+    }
+
+    // Assignments that started from different commits, and work that may be missing.
+    let hyper = Hyper::new();
+    let repo = hyper.repo.clone();
+    hyper.works("a", move |dir| {
+        commit(dir, "a.txt", "from a");
+        commit(&repo, "mine.txt", "from the person");
+    });
+    hyper.writes("b", "b.txt", "from b");
+    hyper.works("c", |dir| {
+        let log = git(dir, &["rev-parse", "--git-path", "logs/HEAD"]);
+        fs::remove_file(dir.join(log)).unwrap();
+    });
+    let (_, folder, outcome) = a_then_b(&hyper, "! test -f b.txt", &["c"]);
+    let start = git(&hyper.repo, &["rev-parse", "HEAD"]);
+    let options = format!(" --base {start} --accept-incomplete --check='! test -f b.txt' --find-");
+    let command = goes_on(&folder, &outcome);
+    assert!(command.contains(&options), "{command}");
+}
+
+#[test]
+fn a_command_that_cannot_be_shown_as_it_is_is_not_printed() {
+    use talaria_workflow::runner::JoinedWork;
+    let find = "To find the work that makes the check fail and join the rest";
+    for (check, folder, what) in [
+        ("echo 'a\u{a0}b'; exit 9", "runs", "the check"),
+        ("exit 9", "ru\u{3000}ns", "the runs folder"),
+    ] {
+        let mut hyper = Hyper::new();
+        hyper.h.runs = hyper.h.root.join(folder);
+        hyper.writes("a", "a.txt", "from a");
+        hyper.works("b", |dir| {
+            commit(dir, "b.txt", "from b");
+            git(dir, &["commit", "-q", "--amend", "-m", "in better words"]);
+        });
+        let (_, folder, outcome) = hyper.run(Some(check), &["a", "b"]);
+        // A program reads it as it is, and it goes on with the join.
+        let command = goes_on(&folder, &outcome);
+        let runs = hyper.h.runs.canonicalize().unwrap();
+        let options = command.split_once(" --runs-dir ").unwrap().1;
+        assert!(options.contains(runs.to_str().unwrap()), "{command}");
+        assert!(options.contains(&check.replace('\'', r"'\''")), "{command}");
+        let has = format!(
+            "{what} has characters that cannot be shown here. The command is in the run's outcome.json."
+        );
+        let text = said(&folder);
+        assert!(
+            text.contains(&format!("\n{find}: {has}\nThat goes on ")),
+            "{text}"
+        );
+        let see = match what {
+            "the check" => " To see them: talaria workflow join ",
+            _ => "\n",
+        };
+        let note = format!("\nNot in it: 1 commit on no branch.{see}");
+        assert!(text.contains(&note), "{text}");
+        let printed = text.matches("talaria workflow join ").count();
+        assert_eq!(printed, usize::from(what == "the check"), "{text}");
+
+        // The same for a join that is still to be done.
+        let work = JoinedWork::of_run(&folder).unwrap();
+        let work = JoinedWork {
+            join_later: work.find_failing.map(|find| find.command),
+            check: work.check,
+            ..JoinedWork::default()
+        };
+        assert_eq!(
+            work.lines().last().unwrap(),
+            &format!("To join it later: {has}")
+        );
+    }
+}
+
+#[test]
+fn a_check_that_came_to_no_answer_is_told_apart_and_blames_nobody() {
+    for (check, how) in [
+        ("exit 127", "could not run a command (exit code 127)"),
+        ("kill -TERM $$", "was ended by a signal"),
+        ("exit 143", "was ended by a signal (exit code 143)"),
+    ] {
+        let hyper = Hyper::new();
+        hyper.writes("a", "a.txt", "from a");
+        let (code, folder, outcome) = hyper.run(Some(check), &["a"]);
+        assert_eq!(code, 5, "{outcome}");
+        let why = "the check came to no answer on the joined work";
+        assert_eq!(outcome["reason"], why);
+        let work = &outcome["joined_work"];
+        assert!(work.get("find_failing").is_none(), "{outcome}");
+        assert_eq!(work["check"]["no_answer"], true, "{outcome}");
+        let said = said(&folder);
+        let words = format!("The check {how}, so no branch was made: {check}\n");
+        assert!(said.contains(&words), "{said}");
+    }
+    // One that fails with the work of one assignment leaves nothing to look for.
+    let hyper = Hyper::new();
+    hyper.writes("a", "a.txt", "from a");
+    let (_, folder, outcome) = hyper.run(Some("exit 9"), &["a"]);
+    assert_eq!(outcome["reason"], "the check failed on the joined work");
+    let work = &outcome["joined_work"];
+    assert!(work.get("find_failing").is_none(), "{outcome}");
+    assert!(said(&folder).ends_with("branches are unchanged."));
+}
+
 #[test]
 fn without_a_check_the_work_is_joined_and_the_run_completes() {
     let hyper = Hyper::new();
@@ -746,9 +909,11 @@ fn a_failed_check_of_a_run_that_was_not_closed_runs_once_more() {
     assert!(log.ends_with("joins/2/check.log"), "{log}");
 }
 
-/// Run assignment `b` after `a`, from the checkout: it waits for one that has no folder.
-fn a_then_b(hyper: &Hyper, check: &str) -> (i32, PathBuf, Value) {
-    let worker = hyper.start_with(Some(check), &["a", "w:hold", "b<w"], |request| {
+/// Run assignment `b` after `a`, from the checkout: it waits for one that has no folder. `more` run
+/// beside them.
+fn a_then_b(hyper: &Hyper, check: &str, more: &[&str]) -> (i32, PathBuf, Value) {
+    let nodes = [&["a", "w:hold", "b<w"][..], more].concat();
+    let worker = hyper.start_with(Some(check), &nodes, |request| {
         let plan = request.approved_plan.as_mut().unwrap();
         plan.nodes[1].toolsets = vec!["web".into()];
     });
@@ -769,7 +934,7 @@ fn a_checkout_that_moved_during_the_run_gives_the_newest_start() {
     });
     hyper.writes("b", "b.txt", "from b");
     // The second assignment starts when the first is done, so from the person's commit.
-    let (code, _, outcome) = a_then_b(&hyper, "test -f mine.txt");
+    let (code, _, outcome) = a_then_b(&hyper, "test -f mine.txt", &[]);
     assert_eq!(code, 0, "{outcome}");
     let work = &outcome["joined_work"];
     assert_eq!(work["assignments"], json!(["Title a", "Title b"]));
@@ -790,7 +955,7 @@ fn starts_that_no_commit_holds_are_not_joined_and_the_run_says_what_to_do() {
         );
     });
     hyper.writes("b", "b.txt", "from b");
-    let (code, folder, outcome) = a_then_b(&hyper, "test -f 'a.txt'");
+    let (code, folder, outcome) = a_then_b(&hyper, "test -f 'a.txt'", &[]);
     assert_eq!(
         (code, &outcome["reason"]),
         (5, &json!("the work was not joined")),
@@ -811,7 +976,7 @@ fn starts_that_no_commit_holds_are_not_joined_and_the_run_says_what_to_do() {
     let run = folder.file_name().unwrap().to_str().unwrap();
     let runs = hyper.h.runs.canonicalize().unwrap();
     let later = format!(
-        r"talaria workflow join {run} --runs-dir {} --check 'test -f '\''a.txt'\'''",
+        r"talaria workflow join {run} --runs-dir {} --check='test -f '\''a.txt'\'''",
         runs.display()
     );
     assert_eq!(work["join_later"], later);

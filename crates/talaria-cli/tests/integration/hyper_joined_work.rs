@@ -308,6 +308,103 @@ fn a_failed_check_and_work_that_does_not_fit_are_in_the_printed_end_and_in_its_j
     );
 }
 
+/// Run the command that the end of a run names after a failed check, and set some work aside. Gives
+/// what it printed.
+fn find_failing(hyper: &Hyper, end: &str) -> String {
+    let words = "To find the work that makes the check fail and join the rest: talaria ";
+    let command = end.lines().find_map(|line| line.strip_prefix(words));
+    let command = command.unwrap_or_else(|| panic!("{end}"));
+    // A shell reads it as it stands there. Nobody is asked, because there is no terminal.
+    let mut shell = Command::new("sh");
+    let talaria = hyper.command(&[]);
+    shell.envs(
+        talaria
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    shell
+        .arg("-c")
+        .arg(format!("\"$0\" {command} --yes"))
+        .arg(talaria.get_program());
+    let output = shell.current_dir(hyper.home.path()).output().unwrap();
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(5), "{text}");
+    text
+}
+
+#[test]
+fn work_that_starts_from_work_that_fails_is_set_aside_with_it_and_says_so() {
+    let mut hyper = Hyper::new();
+    let nodes: [(&str, &[&str]); 3] = [
+        ("lexer", &[]),
+        ("grammar", &[]),
+        ("docs", &["lexer", "grammar"]),
+    ];
+    let (plan, revision) = hyper.plan_of(&nodes, Some("! grep -sx bad *.txt"), "now");
+    let agents = [
+        ("write lexer now", "lexer.txt", "bad\n"),
+        ("write grammar now", "grammar.txt", "good\n"),
+        ("write docs now", "docs.txt", "good\n"),
+    ];
+    let (output, run) = hyper.run(&[&plan, "--plan-revision", &revision], &agents);
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(5), "{text}");
+    // The docs hold the work of both and are judged first. Talaria's merge for their start is
+    // nobody's work.
+    let text = find_failing(&hyper, &text);
+    let judged = "(1 commit): the check passed without it and failed with it (2 of 2 each)";
+    for words in [
+        "Joined the work of 1 of 3 agents. The check passed.\n",
+        "Commits: 1 landed, 2 set aside, 0 left out, 0 saved.\n",
+        &format!("\n  Write docs {judged}; it is built on Write lexer\n"),
+        &format!("\n  Write lexer {judged}\n"),
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    let id = run.file_name().unwrap().to_str().unwrap();
+    let branch = format!("talaria/joined/{id}-1");
+    let files = git(&hyper.repo, &["ls-tree", "--name-only", &branch]);
+    assert_eq!(files, "README.md\ngrammar.txt");
+    assert!(!run.join("joins/2").exists());
+}
+
+#[test]
+fn the_command_a_failed_check_names_goes_on_with_the_join_and_the_check_of_the_run() {
+    let mut hyper = Hyper::new();
+    let ran = hyper.home.path().join("ran");
+    let check = format!("-x; echo x >> '{}'; ! grep -sx bad *.txt", ran.display());
+    let (plan, revision) = hyper.plan(Some(&check), "now");
+    let (output, run) = hyper.run(
+        &[&plan, "--plan-revision", &revision],
+        &[
+            ("write lexer", "lexer.txt", "good\n"),
+            ("write grammar", "grammar.txt", "bad\n"),
+        ],
+    );
+    let text = shown(&output);
+    assert_eq!(output.status.code(), Some(5), "{text}");
+    let ran = || fs::read_to_string(&ran).unwrap().lines().count();
+    assert_eq!(ran(), 1, "a run checks once: {text}");
+    let join = run.join("joins/1/join.jsonl");
+    let before = fs::read_to_string(&join).unwrap();
+    let text = find_failing(&hyper, &text);
+    let id = run.file_name().unwrap().to_str().unwrap();
+    assert!(
+        text.contains("Joined the work of 1 of 2 agents. The check passed.\n"),
+        "{text}"
+    );
+    let words = "  Write grammar (1 commit): the check passed without it and failed with it (2 of 2 each), after 1 other\n";
+    assert!(text.contains(words), "{text}");
+    let branch = format!("talaria/joined/{id}-1");
+    let files = git(&hyper.repo, &["ls-tree", "--name-only", &branch]);
+    assert_eq!(files, "README.md\nlexer.txt");
+    // The whole, which had failed, the start and the first piece, and both answers once more. The
+    // first piece alone is what is left, so nothing runs behind them.
+    assert_eq!(ran(), 5, "{text}");
+    assert!(fs::read_to_string(&join).unwrap().starts_with(&before));
+    assert!(!run.join("joins/2").exists());
+}
+
 #[test]
 fn work_that_an_older_run_made_is_named_when_only_its_answer_was_taken_over() {
     let mut hyper = Hyper::new();
@@ -486,7 +583,7 @@ fn a_resume_waits_for_the_check_of_a_runner_that_was_killed() {
 
 /// A folder with a `git` that runs `before` ahead of the real one.
 #[cfg(unix)]
-fn other_git(home: &Path, before: &str) -> std::ffi::OsString {
+pub(crate) fn other_git(home: &Path, before: &str) -> std::ffi::OsString {
     use std::os::unix::fs::PermissionsExt;
     let real = Command::new("sh").args(["-c", "command -v git"]).output();
     let real = String::from_utf8(real.unwrap().stdout).unwrap();

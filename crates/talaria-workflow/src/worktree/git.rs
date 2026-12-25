@@ -21,7 +21,7 @@ pub use manage::{
 };
 pub(crate) use merge::{
     Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
-    different_since, independent, merge_program, no_commit,
+    different_since, independent, merge_program, no_commit, tree_of,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};

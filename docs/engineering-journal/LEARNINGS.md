@@ -2,6 +2,40 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A command that was cleaned for the terminal is another command
+
+**Evidence.** The end of a Hyper run cleaned every line it printed, also the one with a command to copy. A check
+with a no-break space came out with `‹U+00A0›` in it, inside the quotes. Pasted with `--yes`, that ran another check,
+started a second join and made a branch. No error said so.
+`a_command_that_cannot_be_shown_as_it_is_is_not_printed` in the
+[tests of the run's end](../../crates/talaria-workflow/tests/integration/hyper_joined_work.rs) holds the rule.
+
+**Mechanism.** Cleaning is made for reading. A shell takes the stand-ins for part of the text.
+
+**Generalizable rule.** Print a command only when cleaning it changes nothing. Otherwise say why it is missing and
+where the exact one is.
+
+## 2026-12-25 — Count what a stopping rule does with answers at random
+
+**Evidence.** A join sets work aside for a failing check when each answer leads the other one by two, and was to
+give up after five runs of the same files. Written out, the fifth run can never help: after two passes and two
+failures the lead is one at most. A check that passes or fails by chance, on 30 pieces that are all fine, gave
+these results in 4,000 joins each. `wrong_answers_end_the_search_and_no_answer_counts_without_a_lead` in
+`crates/talaria-workflow/src/join/record.rs` holds the rule itself.
+
+| Wrong answers | Searches | Fine work set aside | Stopped without a name |
+| --- | --- | --- | --- |
+| 1 of 2 | 2,001 | 507 (25%) | 1,630 |
+| 1 of 5 | 781 | 202 (26%) | 430 |
+| 1 of 10 | 393 | 61 (16%) | 118 |
+| 1 of 20 | 212 | 10 (5%) | 33 |
+
+**Mechanism.** Two equal answers in a row are common by chance, and a search asks many times. The lead of two
+stops most mistakes and not all of them.
+
+**Generalizable rule.** Before you promise what a rule for unsteady answers does, run it on answers at random
+and write down how often it is wrong. Say in the report how many answers there were.
+
 ## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
 
 **Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent

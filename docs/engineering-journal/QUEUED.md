@@ -428,3 +428,15 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - A `workflow join` that an older version left half done starts afresh when the order of the agents is now another one.
 - Work that a prerequisite put on the stash is named at the end of the run and not to the next agent. The repository
   has one stash for all worktrees, and only the message of an entry tells whose it is.
+
+### A join that was killed and then met `git gc --prune=now`
+
+**Priority.** P3. No work is lost: every commit of an agent is on its branch.
+
+**Evidence.** While a search checks a part of the join, only the record names the merge commits behind that part, and
+Git does not know the record. An ordinary `git gc` keeps new objects for two weeks. `git gc --prune=now` between a kill
+and the next start removes them. The same command then refuses and says to remove the join's folder, so the checks that
+have run are lost (`join/pieces.rs`, `run`).
+
+**Worth it when.** Somebody meets it. The merges are dated by the record and come out with the same ids, so the next
+start could make them again from the record. The other way is a ref of the join's own while it works.

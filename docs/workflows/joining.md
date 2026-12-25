@@ -42,7 +42,7 @@ This is a plan. Nothing was changed.
 With `--check '<command>'` Talaria merges the commits listed under **To join**, one agent after the
 other in the order of the plan, in a folder of its own. Work that is built on that of other agents,
 for example because they [started from it](worktrees.md#start-from-the-work-of-others), comes before
-the rest, so that nothing keeps out both at once. It then runs your command there once, on the result.
+the rest, so that nothing keeps out both at once. It then runs your command there, on the result.
 Only when that succeeds it creates the branch `talaria/joined/<run-id>-<number>`. It never pushes,
 never moves a branch that exists, and leaves your checkout and your branches alone. Merge the
 new branch yourself when you like it. `--no-check` joins without a check.
@@ -73,7 +73,8 @@ Saved, not joined:
   the files and the agents that changed them too, and the rest goes on. The exit code is then 5. When
   Talaria cannot find out what else changed a file, for example after it was moved, it says so.
 - **A failed check makes no branch.** The exit code is 1. The report names the log and the folder with
-  the joined files, which stays for a look at it, and the command that removes the folder.
+  the joined files, which stays for a look at it, and the command that removes the folder. Talaria can
+  [find the work that makes it fail](#when-the-check-fails).
 - **Every commit has a place.** Each one the plan has to join or as saved is in the branch, set aside,
   left out or saved. So is work that the plan does not list again because another agent started from it,
   when it does not fit. Talaria asks Git for that at the end. If a commit is missing, it is named and the
@@ -90,6 +91,7 @@ Saved, not joined:
 | `--include <agent>` | Joins the saved work of this agent as well: its commits if it did not complete, and its uncommitted changes. It comes last, behind the work of the agents that completed. |
 | `--skip <agent>` | Leaves the work of this agent out. If other work is built on it, it comes in all the same, and the report says so. |
 | `--base <commit>` | Where the branch starts. Needed when the agents started from different commits. It can also be the newest commit of your own branch. With an older one, the branch also brings what lies between it and where the agents started. |
+| `--find-failing` | When the check fails, [looks for the work that makes it fail](#when-the-check-fails), sets that aside and joins the rest. |
 | `--accept-incomplete` | Joins although the [plan is incomplete](#an-incomplete-plan). The exit code is then never 0, because work may be missing. |
 
 Agents go by the names in the plan. If two have the same label, add the part in brackets:
@@ -98,12 +100,14 @@ Agents go by the names in the plan. If two have the same label, add the part in 
 **If it is interrupted,** by Ctrl+C, a crash or a power cut, give the same command again. It goes on
 behind the last finished step and gives the same commits. While the check or a Git command of the old
 join still runs, Talaria refuses and says so. Once the branch is there, the same command
-prints the report again and runs nothing. A join after a failed check starts afresh under the next number.
+prints the report again and runs nothing. A join after a failed check starts afresh under the next number,
+unless `--find-failing` asks to go on with it.
 If the check itself made a branch of that name, Talaria refuses. Rename or delete it and give the same
 command again; the check does not run a second time.
 
 Nobody can resume, clean up or join the run while a join of it works. Those commands then say so. The
-records are in `joins/<number>/` in the run's folder: `join.jsonl` with the finished steps and `check.log`.
+records are in `joins/<number>/` in the run's folder: `join.jsonl` with the finished steps, and the logs
+`check.log`, `check-2.log` and so on, one for each time the check ran.
 
 In that folder Talaria opens and removes only what the join made. When a link, or a file or folder that
 is not the join's, is in the place of something it needs, Talaria leaves it alone, names it and refuses
@@ -113,6 +117,68 @@ and give the same command again.
 Talaria merges only what Git can merge by itself. When the repository's own configuration names a merge
 program (`merge.<name>.driver`), it refuses, because an agent could have written that. Move it to your
 global configuration if it is yours.
+
+### When the check fails
+
+In a terminal, Talaria then asks whether it should look for the work that makes the check fail:
+
+```text
+The check failed. Look for the work that makes it fail? That takes up to 9 more checks, and more if the work of several agents fails. The one that failed took about 6 minutes; one that passes can take longer. [y/N]
+```
+
+It does not ask after `--yes`, or when only one agent's work was joined. Say `--find-failing` to have it
+look without a question. The same command with this option also goes on from a join whose check has failed.
+The report then names what was set aside for the check, and the rest is joined into a branch that has
+passed it:
+
+```text
+Joined the work of 29 of 30 agents. The check passed.
+Branch talaria/joined/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1 is at 5e0d31c7a94b. It is not pushed and not merged.
+Commits: 41 landed, 1 set aside, 0 left out, 0 saved.
+
+Set aside:
+  parser-fix (1 commit): the check passed without it and failed with it (2 of 2 each), after 11 others
+    9c1f7be20d34 on talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/6f0e…-0
+    Log: /home/me/.talaria/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/joins/1/check-8.log
+```
+
+- **How it looks.** It checks the commit the branch starts from first. Then it halves: it checks the first
+  half of the work in the order of the join, then half of what is left, until one agent's work makes the
+  difference. It sets that aside, joins what comes after it again and checks the whole, until that passes.
+  Work that conflicted with what is gone now gets another try. Each check runs in a new folder.
+- **How long it takes.** One failing piece of work among 30 takes 10 checks with the first one, and three of
+  them take up to 26. The same files are checked again only before work is set aside for them. Talaria says
+  which check runs, such as `Check 3, up to 10`. The second number grows when more work fails.
+- **Work that is set aside may be fine by itself.** The check does not run on it alone, but on top of the
+  work before it. So it can fail only together with that work: then the later of the two is named. It can
+  also fail only because work that it needs came later or was set aside, such as tests that finished before
+  the code they test, or two halves of one change. The report says so. To join it, give the command again
+  with `--skip` for the work that is really broken, and only that.
+- **Work that is built on work that fails** is judged for itself. If it brings the failure in, it is set
+  aside as well, and the report names the work it is built on that was set aside too. If it mends the
+  failure, both are in the branch.
+- **A check that gives different answers.** Before anybody's work is set aside, the check has to fail with it
+  and pass without it at least twice, and each answer has to lead the other one by two. If the same files
+  pass twice and fail twice, Talaria stops and names nobody. This makes a mistake less likely and does not
+  rule it out: a check that fails every tenth time for no reason can still fail twice in a row. When the same
+  files gave different answers anywhere, the report says so and the exit code is not 0.
+- **A check that reads more than the files,** such as the messages of the commits. The search keeps
+  each answer for the files, whatever commit has them, but a branch is only made of a commit that has passed the check
+  itself. When the files had passed on another commit, the check runs once more. If it fails there, no
+  branch is made, and what the search found cannot be relied on.
+- **When it says nothing about the work.** If the check fails on the commit the branch starts from too, the
+  search ends. If the check cannot find or run a command (exit code 127 or 126), is ended from outside by a
+  signal or wants to ask something, the search stops, and the same command goes on with that check. The exit
+  codes 129, 130, 131, 137 and 143 count as such a signal too: a shell gives them when one ended a command
+  of the check. In all of these nobody's work is set aside for it, no branch is made, and the exit code
+  is 1.
+- **A crash is a failure.** That is a check that ends itself with `SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGILL`,
+  `SIGFPE`, `SIGTRAP` or `SIGSYS`. The exit codes a shell makes of them, such as 139, count as a failure too.
+
+An interrupted search goes on like any join, and repeats at most the check that was running.
+
+An approved Hyper plan checks once and never looks by itself. The end of its run
+[names the command](hyper.md#when-the-check-fails) that goes on from there.
 
 ## Which runs
 
@@ -326,4 +392,4 @@ For scripts, `--json` prints the plan as [one object](../formats/workflow-join-p
 no JSON report yet. The [exit codes](../formats/exit-codes.md) of a plan are 0 for a complete one, 1
 for an incomplete one or a run that cannot be read, and 2 for a run that is not finished or does not
 exist. A join ends with 0 when everything was joined and the check passed, 5 when something was set
-aside or left out, 1 when there is no branch, and 2 when it was refused or not confirmed.
+aside or left out or the check gave different answers for the same files, 1 when there is no branch, and 2 when it was refused or not confirmed.

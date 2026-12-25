@@ -61,6 +61,8 @@ impl Drop for HeldRun {
 pub enum Progress {
     New,
     CutShort,
+    /// The check failed, and the join goes on with looking for the work that makes it fail.
+    CheckFailed,
     Finished,
 }
 
@@ -100,8 +102,9 @@ pub fn at_work(run_dir: &Path) -> bool {
 }
 
 /// Find the place for `request`, whose branch gets its name here. A join of the same that was cut
-/// short goes on, and one whose result is still true gives it again. Anything else gets a new
-/// number, so a join after a failed check starts afresh and keeps the older log.
+/// short goes on, and one whose result is still true gives it again. One whose check failed goes on
+/// when `request` asks to look for the work that makes it fail. Anything else gets a new number, so
+/// a join after a failed check starts afresh and keeps the older log.
 ///
 /// The run's folder may be anywhere. A link below it is refused, and a file where a folder belongs.
 pub fn slot(run_dir: &Path, request: &JoinRequest) -> Result<Slot, NotJoined> {
@@ -163,22 +166,26 @@ fn find(
         let Ok(Some((state, _))) = record::read(&slot.records) else {
             continue;
         };
-        if state.request != slot.request {
+        if !state.request.same_work(&slot.request) {
             continue;
         }
         // Git forgets a commit that nothing holds after some weeks.
-        let gone = || no_commit(&request.repo, &[&state.commit]).map_err(failed);
+        let gone = || no_commit(&request.repo, &[state.commit()]).map_err(failed);
         if branch.is_empty() && gone()?.is_some() {
             break;
         }
-        pieces::look(&slot.records)?;
+        pieces::look(&slot.records, state.checks.len())?;
         if state.next() != Next::Nothing {
             return Ok(slot);
         }
+        if state.goes_on(request) {
+            return Ok(at(number, Progress::CheckFailed));
+        }
         let holds = if state.published {
-            branch_tip(&request.repo, &slot.request.branch).map_err(failed)? == Some(state.commit)
+            let tip = branch_tip(&request.repo, &slot.request.branch).map_err(failed)?;
+            tip.as_deref() == Some(state.commit())
         } else {
-            state.check.is_none()
+            !state.landed() || (branch.is_empty() && state.passed())
         };
         if holds {
             return Ok(at(number, Progress::Finished));

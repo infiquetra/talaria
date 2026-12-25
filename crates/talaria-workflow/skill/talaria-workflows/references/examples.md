@@ -35,6 +35,8 @@ the plan: show it in your summary, or say that there is none. It stands beside `
 The run's `joined_work` says what became of it: `branch` and `commit`, the `check` (`command`,
 `passed`, `exit`, `log`), `set_aside` and `left_out` for work that is not in the branch and why,
 `notes` on what else may be missing, and `problem` with `join_later` when nothing could be joined.
+After a failed check, `find_failing` has the `command` that finds the work that fails and joins the
+rest, and what it `takes`: many more checks, so ask the operator before you run it.
 Tell the operator the branch, whether the check passed, failed or did not run, or that nothing
 tested it, and everything that is not in it. Never merge the branch without their yes.
 

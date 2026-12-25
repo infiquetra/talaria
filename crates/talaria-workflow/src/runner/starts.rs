@@ -222,6 +222,7 @@ impl Inner {
             pieces: selection.pieces.clone(),
             check: None,
             branch: String::new(),
+            find_failing: false,
         };
         let run = self.worktrees.run_dir();
         let joined = join::start_slot(run, &name(call), &request).and_then(|slot| {

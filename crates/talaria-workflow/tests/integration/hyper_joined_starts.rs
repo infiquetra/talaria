@@ -379,6 +379,11 @@ fn a_run_killed_at_any_point_of_a_start_gives_the_agent_the_same_folder() {
     let steps = fs::read_to_string(&steps_file).unwrap();
     let all = steps.lines().count();
     assert_eq!(all, 4, "{steps}");
+    // It has no check, and never looks for work that fails one.
+    let asked: Value = serde_json::from_str(steps.lines().next().unwrap()).unwrap();
+    let asked = &asked["request"];
+    assert_eq!(asked["check"], Value::Null, "{steps}");
+    assert_eq!(asked["find_failing"], false, "{steps}");
 
     // At work: the same folder, as the agent left it, and no second join.
     let half = folder.join("worktrees").join(name).join("half.txt");
@@ -424,6 +429,7 @@ fn a_run_killed_at_any_point_of_a_start_gives_the_agent_the_same_folder() {
         assert_eq!(told(&hyper, "d").pop().unwrap(), words, "{place}");
         if kept > 0 {
             assert_eq!(now, unbroken, "{place}");
+            assert!(!starts.join("2").exists(), "{place}");
         } else {
             let tree =
                 |commit: &str| git(&hyper.repo, &["rev-parse", &format!("{commit}^{{tree}}")]);

@@ -42,7 +42,18 @@ pub fn runs_dir(explicit: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| configuration_dir().join("runs"))
 }
 /// ` --runs-dir <path>` for a command, when `runs_dir` is not the default runs folder, else nothing.
+/// What cannot be shown has a stand-in there.
 pub fn runs_dir_flag(runs_dir: Option<&Path>) -> String {
+    let flag = exact_runs_dir_flag(runs_dir).replace('\n', "\\n");
+    talaria_core::text::sanitize_with_options(
+        &flag.replace('\r', "\\r"),
+        talaria_core::text::SanitizeOptions::CLI,
+        talaria_core::text::Replacement::Char('?'),
+    )
+    .into_owned()
+}
+/// [`runs_dir_flag`] with the path as it is, for a program.
+pub(super) fn exact_runs_dir_flag(runs_dir: Option<&Path>) -> String {
     let Some(used) = runs_dir.and_then(|dir| std::path::absolute(dir).ok()) else {
         return String::new();
     };
@@ -52,13 +63,7 @@ pub fn runs_dir_flag(runs_dir: Option<&Path>) -> String {
     if default.is_ok_and(|default| resolved(&default) == resolved(&used)) {
         return String::new();
     }
-    let text = used.to_string_lossy().replace('\n', "\\n");
-    let text = talaria_core::text::sanitize_with_options(
-        &text.replace('\r', "\\r"),
-        talaria_core::text::SanitizeOptions::CLI,
-        talaria_core::text::Replacement::Char('?'),
-    )
-    .into_owned();
+    let text = used.to_string_lossy();
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@%".contains(c);
     if text.chars().all(is_plain) {
         format!(" --runs-dir {text}")
