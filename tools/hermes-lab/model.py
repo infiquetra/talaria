@@ -54,6 +54,21 @@ def call(name: str, arguments: dict) -> dict:
     return {"name": name, "arguments": arguments}
 
 
+def plan_steps() -> List[dict]:
+    """The calls of the plan prompt: write the plan, then mark, do and tick each of its items."""
+    items = [("create a.txt", "touch a.txt"), ("run sleep 30", "sleep 30"), ("create b.txt", "touch b.txt")]
+
+    def plan(done: int, running: bool) -> dict:
+        status = lambda i: "completed" if i < done else "in_progress" if running and i == done else "pending"  # noqa: E731
+        return call("todo_list", {"todos": [{"id": str(i + 1), "content": name, "status": status(i)}
+                                            for i, (name, _) in enumerate(items)]})
+
+    steps = [plan(0, False)]
+    for i, (_, command) in enumerate(items):
+        steps += [plan(i, True), call("terminal", {"command": command, "timeout": 60}), plan(i + 1, False)]
+    return steps
+
+
 def script(messages: List[dict]) -> Reply:
     """Choose the answer to a conversation."""
     at = last_ask(messages)
@@ -67,6 +82,30 @@ def script(messages: List[dict]) -> Reply:
         return Reply("title", [TITLE])
     if "Diff to describe:" in ask:
         return Reply("commit-message", ["chore: describe the change in the lab"])
+
+    joined = re.search(r"join these two words with a hyphen[^:]*: (\S+) and (\S+)", ask)
+    if "Use your todo_list tool to write a plan" in ask:
+        steps = plan_steps()
+        if len(results) < len(steps):
+            return Reply("plan", [], [steps[len(results)]])
+        return Reply("plan-done", ["done"])
+    if "file editing tool" in ask and "beta to gamma" in ask:
+        if not results:
+            return Reply("edit", [], [call("patch", {"mode": "replace", "path": "notes.txt",
+                                                     "old_string": "beta", "new_string": "gamma"})])
+    found = re.search(r"Run the shell command (.+?), then join", ask)
+    if found and not results:
+        return Reply("command", [], [call("terminal", {"command": found[1]})])
+    if "which two words did I ask you to join" in ask:
+        first = re.search(r"only the result: (\S+) and (\S+)", "\n".join(map(text_of, messages)))
+        return Reply("side-recall", ["{} and {}".format(first[1], first[2]) if first else "I see no such message."])
+    if "Summarize" in ask and "in one sentence" in ask:
+        known = "def average(values)" in ask
+        return Reply("mention", ["It computes the average of its values." if known else "I was not given the file."])
+    if "What is the marker" in ask or "What is the secret word" in ask:
+        found = re.search(r"(?:the marker|The secret word) is (\S+)", "\n".join([ask] + results))
+        if found:
+            return Reply("read-aloud", [found[1].rstrip(".")])
 
     # Delegation comes first: these prompts quote what the child should do and say.
     if "delegate_task tool" in ask:
@@ -103,9 +142,8 @@ def script(messages: List[dict]) -> Reply:
         return Reply("read-done", ["It says: " + results[-1][:80]]) if results else Reply(
             "read-notes", [], [call("read_file", {"path": "notes.txt"})])
 
-    found = re.search(r"join these two words with a hyphen[^:]*: (\S+) and (\S+)", ask)
-    if found:
-        return Reply("join", [found[1], "-", found[2].rstrip(".")])
+    if joined:
+        return Reply("join", [joined[1], "-", joined[2].rstrip(".")])
     found = re.search(r"(\d+) plus (\d+)", ask)
     if found:
         return Reply("sum", [str(int(found[1]) + int(found[2]))])
@@ -123,6 +161,16 @@ def script(messages: List[dict]) -> Reply:
     if found:
         return Reply("word", [found[1]])
     return Reply("unscripted", [UNSCRIPTED])
+
+
+def through_tool_call(reply: Reply, request: dict) -> Reply:
+    """Call a tool Hermes keeps behind its `tool_call` tool the way a model has to."""
+    if missing_tools(Reply("", [], [call("tool_call", {})]), request):
+        return reply
+    missing = missing_tools(reply, request)
+    return reply._replace(calls=[
+        call("tool_call", {"name": item["name"], "arguments": item["arguments"]}) if item["name"] in missing else item
+        for item in reply.calls])
 
 
 def missing_tools(reply: Reply, request: dict) -> List[str]:
@@ -171,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": {"message": "the lab does not serve " + path}}, 404)
             return
         messages = request.get("messages") or []
-        reply = script(messages)
+        reply = through_tool_call(script(messages), request)
         missing = missing_tools(reply, request)
         if missing:
             reply = Reply("tool-not-offered", ["Hermes did not offer the tool " + ", ".join(missing) + "."])

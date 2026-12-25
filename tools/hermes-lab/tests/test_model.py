@@ -73,6 +73,32 @@ class Rules(unittest.TestCase):
         self.assertIn("paused", self.text(ask, tool("Delegation spawning is paused")))
         self.assertEqual(self.text(ask, tool("{}")), "done")
 
+    def test_a_command_before_a_join_runs_first(self):
+        ask = user("Run the shell command ls /none, then join these two words with a hyphen and reply with only the result: oak and 7")
+        self.assertEqual(self.command(ask), ("terminal", {"command": "ls /none"}))
+        self.assertEqual(self.text(ask, tool("no such file")), "oak-7")
+
+    def test_an_edit_uses_the_file_tool(self):
+        ask = user("In notes.txt change the word beta to gamma. Use your file editing tool, then join these two words "
+                   "with a hyphen and reply with only the result: oak and 7")
+        name, arguments = self.command(ask)
+        self.assertEqual((name, arguments["old_string"], arguments["new_string"]), ("patch", "beta", "gamma"))
+        self.assertEqual(self.text(ask, tool("ok")), "oak-7")
+
+    def test_a_mention_and_a_marker_are_read_from_what_arrived(self):
+        self.assertIn("average", self.text(user("Summarize @file:calc.py in one sentence\ndef average(values): ...")))
+        self.assertIn("not given", self.text(user("Summarize @file:calc.py in one sentence")))
+        self.assertEqual(self.text(user("line 87 the marker is oak-7\nWhat is the marker on line 87?")), "oak-7")
+        self.assertEqual(model.script([user("What is the marker on line 87?")]).rule, "unscripted")
+
+    def test_a_plan_ticks_every_item(self):
+        ask = user("Use your todo_list tool to write a plan with exactly three items: ...")
+        steps = model.plan_steps()
+        self.assertEqual(steps[-1]["arguments"]["todos"][-1]["status"], "completed")
+        self.assertEqual([step["arguments"]["command"] for step in steps if step["name"] == "terminal"],
+                         ["touch a.txt", "sleep 30", "touch b.txt"])
+        self.assertEqual(self.text(ask, *[tool("ok")] * len(steps)), "done")
+
     def test_an_unknown_prompt_is_never_answered_as_if_it_were_known(self):
         self.assertEqual(model.script([user("Sing.")]).rule, "unscripted")
         self.assertEqual(model.script([]).rule, "unscripted")
@@ -108,6 +134,13 @@ class Wire(unittest.TestCase):
         refused = json.loads(self.post("/chat/completions", {"messages": ask}))
         self.assertIn("did not offer the tool terminal", refused["choices"][0]["message"]["content"])
         self.assertEqual([row["rule"] for row in model.unscripted(self.log)], ["tool-not-offered"])
+
+    def test_a_tool_behind_tool_call_is_reached_through_it(self):
+        ask = [user("Run this exact shell command: ls")]
+        gate = {"type": "function", "function": {"name": "tool_call"}}
+        (only,) = json.loads(self.post("/chat/completions", {"messages": ask, "tools": [gate]}))["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(only["function"]["name"], "tool_call")
+        self.assertEqual(json.loads(only["function"]["arguments"]), {"name": "terminal", "arguments": {"command": "ls"}})
 
     def test_the_model_list_names_the_context_window(self):
         with urllib.request.urlopen(self.server.base_url + "/models", timeout=10) as answer:

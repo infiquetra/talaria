@@ -40,6 +40,7 @@ DEFAULT_CHECKS = ("smoke-phase1", "live-tests")
 # These suites compare the screen with texts recorded from one named provider and model, so an
 # answer from a script says nothing about them.
 NEEDS_REAL_MODEL = ("smoke-phase2b", "smoke-phase3", "smoke-phase4a", "smoke-phase4b", "smoke-phase5")
+HERDR_CONFIG = "onboarding = false\n[server]\nheadless_cols = 240\nheadless_rows = 70\n"
 # What a check may see of the caller's environment. Keys and tokens never pass.
 PASSED_THROUGH = (
     "PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "TMPDIR", "CARGO_TARGET_DIR", "CARGO_BUILD_JOBS",
@@ -290,8 +291,12 @@ class Lab:
         if "herdr" not in self.running():
             if not shutil.which("herdr"):
                 raise LabError("the smoke checks need herdr on PATH (https://herdr.dev)")
+            folder = self.home / ".config/herdr"
+            folder.mkdir(parents=True, exist_ok=True)
+            # Nobody looks at this Herdr, so it needs a size of its own that fits the longest screens.
+            (folder / "config.toml").write_text(HERDR_CONFIG, encoding="utf-8")
             child = self.spawn("herdr", ["herdr", "server"], self.check_env())
-            sock = self.home / ".config/herdr/herdr.sock"
+            sock = folder / "herdr.sock"
             self.wait_for("herdr", child, sock.exists)
         made = self.herdr("workspace", "create", "--cwd", str(self.home), "--label", "lab", "--no-focus")
         return made["result"]["workspace"]["workspace_id"]
