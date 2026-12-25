@@ -70,6 +70,7 @@ struct Report {
     detaches: Vec<mock_gateway::DetachSeen>,
     violations: Vec<mock_gateway::Violation>,
     flushes: Vec<(usize, Instant)>,
+    written: Vec<mock_gateway::Written>,
 }
 fn launch() -> Launch {
     Launch {
@@ -206,6 +207,7 @@ where
         detaches: gateway.detaches(),
         violations: gateway.violations(),
         flushes,
+        written: gateway.written(),
     }
 }
 
@@ -874,7 +876,6 @@ fn records_flushed_within_50ms() {
     check_flushes(&report, &times);
 
     let held = Arc::new(Mutex::new(Vec::new()));
-    let before_reply = held.clone();
     let delayed = run_observed_case(
         HeadlessScenario::StreamManual,
         Input::Prompt,
@@ -884,14 +885,11 @@ fn records_flushed_within_50ms() {
         move |mock, capture, _, _| async move {
             mock.set_behavior(
                 "prompt.submit",
-                mock_gateway::Behavior::Delay(Duration::from_millis(200)),
+                mock_gateway::Behavior::Delay(Duration::from_secs(1)),
             );
             start(&mock, 1).await;
             mock.send_stream_event("message.delta", "adm-1", 1, json!({"text":"early"}))
                 .await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert!(capture.records().iter().all(|r| r["type"] == "system"));
-            assert!(before_reply.lock().unwrap().is_empty());
             wait_for(|| capture.records().iter().any(|r| r["type"] == "text")).await;
             complete(&mock, 1, "completed").await;
         },
@@ -901,6 +899,37 @@ fn records_flushed_within_50ms() {
     let times = held.lock().unwrap().clone();
     assert_eq!(times.len(), 1);
     check_flushes(&delayed, &times);
+    // The text came before the reply to the submit, and was held back until that reply. The
+    // gateway notes each time just before it writes.
+    let written = |kind: mock_gateway::WrittenKind, event: Option<&str>, method: &str| {
+        delayed
+            .written
+            .iter()
+            .find(|frame| {
+                frame.kind == kind && frame.method == method && frame.event_type.as_deref() == event
+            })
+            .expect("the gateway wrote it")
+            .at
+    };
+    let early = written(
+        mock_gateway::WrittenKind::Event,
+        Some("message.delta"),
+        "event",
+    );
+    let reply = written(mock_gateway::WrittenKind::Reply, None, "prompt.submit");
+    assert!(early < reply, "the text was early");
+    assert!(
+        times[0].1 >= reply,
+        "the text was looked at before the reply"
+    );
+    let shown = delayed
+        .records
+        .iter()
+        .position(|record| record["type"] == "text")
+        .and_then(|index| delayed.flushes.iter().find(|(lines, _)| *lines > index))
+        .expect("the text was shown")
+        .1;
+    assert!(shown >= reply, "the text was shown before the reply");
 }
 
 #[test]

@@ -31,13 +31,18 @@ fn start(home: &std::path::Path, cfg: FleetConfig) -> (StandaloneGateway, FleetH
     (gateway, handle)
 }
 
-async fn wait_connected(handle: &FleetHandle, budget: Duration) -> Arc<FleetSnapshot> {
+async fn wait_connected(handle: &FleetHandle) -> Arc<FleetSnapshot> {
     let started = Instant::now();
     loop {
         let snapshot = handle.snapshot();
-        if matches!(snapshot.link, FleetLinkState::Connected) || started.elapsed() >= budget {
+        if matches!(snapshot.link, FleetLinkState::Connected) {
             return snapshot;
         }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the fleet never connected: {:?}",
+            snapshot.link
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -94,7 +99,7 @@ async fn lists_every_served_profile_with_exact_params() {
     let names = names_30();
     let (gateway, handle) = start(home.path(), FleetConfig::default());
     gateway.set_fleet_profiles(names.clone());
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(
         matches!(snapshot.link, FleetLinkState::Connected),
         "the link is connected"
@@ -153,7 +158,7 @@ async fn host_scope_refused_falls_back_to_one_profile() {
     let home = home();
     let (gateway, handle) = start(home.path(), FleetConfig::scaled_for_tests());
     gateway.set_refuse_host_scope(true);
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     match &snapshot.scope {
         SideScope::ProfileOnly { profile, why } => {
             assert_eq!(profile, "fixture");
@@ -171,7 +176,7 @@ async fn host_scope_refused_falls_back_to_one_profile() {
     }
     gateway.set_refuse_host_scope(false);
     handle.refresh_now();
-    let again = wait_connected(&handle, Duration::from_secs(2)).await;
+    let again = wait_connected(&handle).await;
     assert!(
         matches!(again.scope, SideScope::Host { .. }),
         "a later dial retries host scope"
@@ -194,7 +199,7 @@ async fn sessions_changed_coalesces_and_respects_gaps() {
     cfg.cold_poll = Duration::from_secs(30);
     cfg.backstop = Duration::from_secs(30);
     let (gateway, handle) = start(home.path(), cfg);
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     let per_round = snapshot.profiles.len();
     assert!(
         per_round >= 1,
@@ -258,6 +263,7 @@ async fn hot_and_cold_polls_follow_their_intervals() {
     let cfg = FleetConfig {
         // This test is about when a call is made, not about giving up on one.
         call_timeout: Duration::from_secs(20),
+        connect_timeout: Duration::from_secs(20),
         ..FleetConfig::scaled_for_tests()
     };
     let gateway = StandaloneGateway::start(home.path());
@@ -278,7 +284,7 @@ async fn hot_and_cold_polls_follow_their_intervals() {
     gateway.set_fleet_session("fixture", session("hot-1", "waiting", 1));
     gateway.set_fleet_approvals("fixture", "hot-1", vec![approval("a1b2")]);
     gateway.set_fleet_profile_empty("fixture-1");
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(
         snapshot
             .queue
@@ -347,7 +353,7 @@ async fn backstop_rediscovers_profiles() {
     let home = home();
     let (gateway, handle) = start(home.path(), FleetConfig::scaled_for_tests());
     gateway.set_fleet_profiles(vec!["fixture".into()]);
-    let _ = wait_connected(&handle, Duration::from_secs(2)).await;
+    let _ = wait_connected(&handle).await;
     gateway.set_fleet_profiles(vec!["fixture".into(), "fixture-1".into()]);
     tokio::time::sleep(FleetConfig::scaled_for_tests().backstop + Duration::from_millis(400)).await;
     let snapshot = handle.snapshot();
@@ -366,7 +372,7 @@ async fn waiting_session_reads_pending_approvals() {
     gateway.set_live_session_ids(["local-3f2a"]);
     gateway.set_fleet_session("fixture", session("local-3f2a", "waiting", 4));
     gateway.set_fleet_approvals("fixture", "local-3f2a", vec![approval("a1b2")]);
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     let reads = gateway.requests("approval.pending");
     assert!(
         !reads.is_empty(),
@@ -405,7 +411,7 @@ async fn never_reads_a_session_that_is_not_live() {
     gateway.set_live_session_ids(["local-live"]);
     gateway.set_fleet_session("fixture", session("local-live", "waiting", 1));
     gateway.set_fleet_approvals("fixture", "local-live", vec![approval("a1b2")]);
-    let _ = wait_connected(&handle, Duration::from_secs(2)).await;
+    let _ = wait_connected(&handle).await;
     gateway.set_fleet_approvals("fixture", "local-live", Vec::new());
     gateway.set_fleet_session("fixture", session("local-live", "idle", 3));
     let started = Instant::now();
@@ -460,7 +466,7 @@ async fn outcome_probe_uses_epoch_and_tail() {
     let mut ring: Vec<serde_json::Value> = (50..=120).map(delta).collect();
     ring[118 - 50] = completion(118, "error");
     gateway.set_fleet_ring("fixture", "local-3f2a", "e1", ring, 50);
-    let _ = wait_connected(&handle, Duration::from_secs(2)).await;
+    let _ = wait_connected(&handle).await;
     gateway.set_fleet_session("fixture", session("local-3f2a", "idle", 6));
     let snapshot = wait_for(&handle, Duration::from_secs(2), |snapshot| {
         snapshot
@@ -500,7 +506,7 @@ async fn delayed_probe_head_does_not_advance_a_newer_probe() {
         vec![completion(1, "complete")],
         1,
     );
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(matches!(snapshot.link, FleetLinkState::Connected));
     gateway.push_method_result_after(
         "session.events.since",
@@ -606,7 +612,7 @@ async fn outcome_probe_unknown_cases() {
         1,
     );
     gateway.set_silent_profile("fixture-2", "session.events.since", true);
-    let _ = wait_connected(&handle, Duration::from_secs(2)).await;
+    let _ = wait_connected(&handle).await;
     for (profile, id) in [
         ("fixture", "s-evicted"),
         ("fixture", "s-empty"),
@@ -668,7 +674,7 @@ async fn one_failing_profile_keeps_the_others() {
         gateway.set_silent_profile(profile, "session.list", true);
         gateway.set_silent_profile(profile, "session.active_list", true);
     }
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(
         snapshot.profiles.iter().any(|(name, status)| {
             name == "fixture" && matches!(status, ProfileStatus::Listed { .. })
@@ -706,7 +712,7 @@ async fn reconnect_marks_stale_then_refreshes() {
     let home = home();
     let (gateway, handle) = start(home.path(), FleetConfig::scaled_for_tests());
     gateway.set_fleet_session("fixture", session("local-3f2a", "idle", 1));
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(
         matches!(snapshot.link, FleetLinkState::Connected),
         "the link connected before the drop"
@@ -722,7 +728,7 @@ async fn reconnect_marks_stale_then_refreshes() {
         dropped.rows.iter().all(|row| row.stale),
         "a dropped link marks every row stale"
     );
-    let refreshed = wait_connected(&handle, Duration::from_secs(5)).await;
+    let refreshed = wait_connected(&handle).await;
     assert!(
         matches!(refreshed.link, FleetLinkState::Connected),
         "the link is connected again"
@@ -737,7 +743,7 @@ async fn reconnect_marks_stale_then_refreshes() {
 async fn server_requests_are_ignored() {
     let home = home();
     let (gateway, handle) = start(home.path(), FleetConfig::scaled_for_tests());
-    let _ = wait_connected(&handle, Duration::from_secs(2)).await;
+    let _ = wait_connected(&handle).await;
     let mock = MockGateway::clone(&gateway);
     let id = mock.server_request("approval").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -815,7 +821,7 @@ async fn fleet_link_sends_only_allowed_methods() {
     gateway.set_live_session_ids(["local-3f2a"]);
     gateway.set_fleet_session("fixture", session("local-3f2a", "waiting", 1));
     gateway.set_fleet_approvals("fixture", "local-3f2a", vec![approval("a1b2")]);
-    let _ = wait_connected(&handle, Duration::from_secs(2)).await;
+    let _ = wait_connected(&handle).await;
     gateway.set_fleet_session("fixture", session("local-3f2a", "idle", 2));
     let started = Instant::now();
     while gateway.requests("session.events.since").is_empty()
@@ -1084,7 +1090,7 @@ async fn picker_fields_and_roster_counts_reach_the_rows() {
     let (gateway, handle, _) = start_one_profile(home.path());
     gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
     gateway.set_fleet_session("fixture", session("local-9c1d", "idle", 1));
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(matches!(snapshot.link, FleetLinkState::Connected));
     let placed = snapshot
         .rows
@@ -1163,7 +1169,7 @@ async fn refused_picker_keeps_the_profile(code: i64, reason: &str) {
     let (gateway, handle, failed) = start_one_profile(home.path());
     gateway.set_fleet_session("fixture", placed_session("local-3f2a", 0, 0));
     gateway.script_error_for_flag("session.list", "picker", true, code, reason);
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(matches!(snapshot.link, FleetLinkState::Connected));
     assert_eq!(
         status_of(&snapshot, "fixture"),
@@ -1236,7 +1242,7 @@ async fn every_profile_refused_for_picker_stays_listed() {
     for _ in 0..=names.len() {
         gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
     }
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(matches!(snapshot.link, FleetLinkState::Connected));
     for name in names {
         assert_eq!(
@@ -1270,7 +1276,7 @@ async fn a_listing_that_fails_for_another_reason_is_not_repeated_without_picker(
     let (gateway, handle, _) = start_one_profile(home.path());
     gateway.set_fleet_session("fixture", placed_session("local-3f2a", 0, 0));
     gateway.script_error("session.list", Some("fixture"), 4001, "permission_denied");
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(
         matches!(
             status_of(&snapshot, "fixture"),
@@ -1306,7 +1312,7 @@ async fn a_repeat_without_picker_that_also_fails_is_reported_and_picker_is_tried
     // first, and its repeat without picker takes the second.
     gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
     gateway.script_error("session.list", Some("fixture"), 4001, "permission_denied");
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(
         matches!(
             status_of(&snapshot, "fixture"),
@@ -1340,7 +1346,7 @@ async fn a_gateway_without_subagent_roster_leaves_counts_absent_and_is_not_asked
     let (gateway, handle, _) = start_one_profile(home.path());
     gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
     gateway.script_error("subagent.roster", None, -32601, "Method not found");
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     assert!(matches!(snapshot.link, FleetLinkState::Connected));
     let row = snapshot
         .rows
@@ -1394,7 +1400,7 @@ async fn a_refused_subagent_roster_leaves_counts_absent_and_is_asked_again_next_
     let (gateway, handle, _) = start_one_profile(home.path());
     gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
     gateway.script_error("subagent.roster", None, 4001, "permission_denied");
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     let row = snapshot
         .rows
         .iter()
@@ -1443,7 +1449,7 @@ async fn a_new_connection_asks_for_picker_and_the_roster_again() {
     gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
     gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
     gateway.script_error("subagent.roster", None, -32601, "Method not found");
-    let first = wait_connected(&handle, Duration::from_secs(2)).await;
+    let first = wait_connected(&handle).await;
     assert!(matches!(first.link, FleetLinkState::Connected));
     assert!(first.rows.iter().all(|row| row.context.cwd.is_none()));
     assert!(first.rows.iter().all(|row| row.context.subagents.is_none()));
@@ -1490,7 +1496,7 @@ async fn a_roster_entry_that_cannot_be_read_leaves_that_session_without_counts()
             {"session_id": "local-good", "subagents": 1, "background": 2}
         ]}),
     );
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     let counts = |id: &str| {
         let row = snapshot
             .rows
@@ -1532,7 +1538,7 @@ async fn an_unreadable_roster_entry_that_names_no_session_makes_every_omission_u
             {"session_id": "local-good", "subagents": 1, "background": 2}
         ]}),
     );
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     let counts = |id: &str| {
         let row = snapshot
             .rows
@@ -1568,7 +1574,7 @@ async fn a_reply_holding_a_credential_is_withheld_before_the_row_is_kept() {
         gateway.set_fleet_session("fixture", session);
     }
     gateway.set_fleet_session("fixture", placed_session("local-plain", 0, 0));
-    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let snapshot = wait_connected(&handle).await;
     for (id, _, credential) in replies {
         let row = snapshot
             .rows
