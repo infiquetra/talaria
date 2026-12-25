@@ -947,3 +947,71 @@ fn a_resumed_started_row_is_not_drawn_again_by_its_start() {
     update(&mut state, start(11, 1, "run"));
     assert_eq!(user_texts(&state), ["the running prompt"]);
 }
+
+/// The text Hermes hands the agent when background processes end.
+const PROCESSES_ENDED: &str = "[IMPORTANT: 2 background processes completed for this session.\nTreat these results as one completion batch.]";
+
+/// A fanout of one typed prompt `p` and one finished background result `r`, in this order.
+fn prompt_and_result(seq: u64, order: [&str; 2], status: &str) -> Event {
+    let pending: Vec<Value> = order
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let result = *id == "r";
+            json!({
+                "admission_id": id,
+                "authority_epoch": 1,
+                "execution_generation": null,
+                "input_id": format!("in-{id}"),
+                "outcome": null,
+                "ref": {"profile_id": "fixture", "session_id": SESSION},
+                "sequence": index + 1,
+                "status": status,
+                "text": if result { PROCESSES_ENDED } else { "what now?" },
+                "controls": [],
+                "steering": false,
+                "automation": result
+            })
+        })
+        .collect();
+    session_event(
+        SESSION,
+        json!({
+            "type": "session.info",
+            "session_id": SESSION,
+            "replay_epoch": EPOCH,
+            "seq": seq,
+            "authority_epoch": 1,
+            "payload": {
+                "pending": pending,
+                "running": true,
+                "authority_epoch": 1,
+                "desktop_protocol": "hermes-gateway-v1",
+                "stored_session_id": "stored",
+                "revision": seq
+            }
+        }),
+    )
+}
+
+/// Hermes 1.1 runs a waiting prompt and a finished background result as one turn. Only the first
+/// of them gets a start, so the other is drawn from its queue row.
+#[test]
+fn a_result_that_shares_a_turn_with_a_prompt_is_not_shown_as_typed() {
+    for order in [["p", "r"], ["r", "p"]] {
+        let mut state = running();
+        update(&mut state, prompt_and_result(3, order, "queued"));
+        update(&mut state, start(4, 2, order[0]));
+        update(&mut state, prompt_and_result(5, order, "started"));
+        assert_eq!(user_texts(&state), ["what now?"], "{order:?}");
+        let notices = notice_texts(&state);
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|text| text.contains("Background process finished"))
+                .count(),
+            1,
+            "{order:?}: {notices:?}"
+        );
+    }
+}

@@ -248,7 +248,7 @@ fn draw_started_row(state: &mut SessionState, row: &QueuedRow) {
         forget_waiting(state, id);
     } else if foreign || state.queue.known.contains(id) {
         state.queue.drawn.insert(id.clone());
-        crate::session::injected::draw_user_row(state, None, None, None, &row.text);
+        crate::session::injected::draw_user_row(state, row.display_kind, None, None, &row.text);
     }
 }
 
@@ -327,10 +327,13 @@ pub(crate) fn start_cell(state: &mut SessionState, admission: Option<&str>, inje
     }
     // A row already listed as started, before its start arrived, is drawn from its text here.
     if state.queue.known.contains(&id) || state.queue.started_seen.contains(&id) {
-        let text = state.queue.row(&id).map(|row| row.text.clone());
-        if let Some(text) = text {
+        let row = state
+            .queue
+            .row(&id)
+            .map(|row| (row.display_kind, row.text.clone()));
+        if let Some((kind, text)) = row {
             state.queue.drawn.insert(id.clone());
-            crate::session::injected::draw_user_row(state, None, None, None, &text);
+            crate::session::injected::draw_user_row(state, kind, None, None, &text);
             forget_waiting(state, &id);
         }
         return;
