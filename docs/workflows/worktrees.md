@@ -61,15 +61,23 @@ Moving a run's data folder is unsupported because stored launches use absolute p
 
 ## Saving work an agent left uncommitted
 
-When a call that ran with `isolation: 'worktree'` ends badly (Hermes cut it short at its step
-cap, it failed, or it was stopped) and its worktree holds uncommitted changes, the runner saves
-them to a new branch before it records how the call ended. Tracked changes, staged or not, and
-new files are saved; files the repository ignores are not. The worktree is not disturbed: its
-branch, its index and its files stay exactly as they were, and nothing is stashed. The snapshot
-is built in a temporary index file under the worktree's own Git folder (`GIT_INDEX_FILE`, then
-`git add --all`, `git write-tree`, `git commit-tree` with the worktree's `HEAD` as parent and
-`git update-ref` that refuses to overwrite an existing branch), and the temporary index is
-deleted afterwards.
+When an agent that ran with `isolation: 'worktree'` leaves uncommitted changes in its worktree,
+the runner saves them to a new branch. For a call that ends badly (Hermes cut it short at its
+step cap, it failed, or it was stopped) it does so before it records how the call ended. For
+every other agent, finished ones included, it does so when the run ends. Tracked changes, staged
+or not, and new files are saved. Two kinds of files are left out: new build output that Talaria
+recognises, and files the repository ignores, unless the agent staged them. Every other new or
+changed file is in the save, or a note names it or the folder it is in.
+
+The worktree is not disturbed: its branch, its index and its files stay exactly as they were, and
+nothing is stashed. The snapshot is built in a temporary index file under the worktree's own Git
+folder (`GIT_INDEX_FILE`, then `git add --all`, `git write-tree`, `git commit-tree` with the
+worktree's `HEAD` as parent and `git update-ref` that refuses to overwrite an existing branch), and
+the temporary index is deleted afterwards.
+
+A save holds the files as they are on disk. When the agent staged a file and changed it
+afterwards, the changed file is saved. When it staged a new file and deleted it afterwards, the
+file is not saved; the staged copy is still in the worktree's index.
 
 The branch is the worktree's own branch with `-saved` added:
 `talaria/wf/<run-id>/<full-digest>-0-saved`. If that name already holds exactly the same work on
@@ -77,16 +85,49 @@ the same `HEAD`, it is named again and nothing new is made; if it holds other wo
 free name (`-saved-2`, `-saved-3` and so on) is used. The commit takes the repository's
 configured identity. When none is configured, it is written as `Talaria workflow
 <talaria-workflow@localhost.invalid>` through the environment of that one command; the
-repository's configuration is never changed. No hook runs (`core.hooksPath` points nowhere for
-these commands) and no signing program starts.
+repository's configuration is never changed. No signing program starts and no hook runs:
+`core.hooksPath` points nowhere for these commands, and every hook that a configuration names,
+which Git 2.54 and newer run from there, is switched off with `hook.<name>.enabled=false`.
 
-A path Git cannot read does not stop the save. A file the user may not open, a folder that
-cannot be listed, or a nested repository with no commit is left out, and everything else is
-still saved. The saved commit's message lists the paths that were left out, under "Git could not
-read these paths", and the journal note that names the branch says how many there were and names
-the first few. Those paths are still in the worktree. When nothing else changed, no branch is
-made and the note still names them. The save fails only when Git cannot write the snapshot at
-all.
+New build output is left out: `__pycache__`, `node_modules`, `target` and the other names that
+[`remove` lists](#cleaning-up-from-the-command-line), with the same evidence, at any depth inside
+a new folder. A new `dist` or `build` folder is saved, because people also keep files of their own
+in folders with those names. So is a folder of any name that holds a file the agent staged or its
+`HEAD` tracks. The evidence shows what kind of folder it is, not that a tool wrote every file in
+it, so a file written by hand in a new `node_modules` or `target` is not saved. The saved commit's
+message names the folders that were left out, and they are still in the worktree. When a worktree
+holds nothing but new build output, no branch is made. When Git cannot read the worktree's index,
+Talaria cannot tell build output apart. It is then saved too, and the note says so. There is no
+size limit and no time limit: a big new folder whose name is not known as build output is saved
+too, and the run ends when the save is done.
+
+A path that cannot be saved does not stop the save. It is left out, and everything else is still
+saved. These are:
+
+- a file the user may not open, and a folder that cannot be listed;
+- a repository inside the folder. When it has a commit, the save holds the id of that commit and
+  none of its files. A file the agent staged there before it became a repository is named by itself
+  when Git ignores it;
+- a submodule in which the agent made or checked out another commit. The save holds the id of that
+  commit, and the commit itself is only in the submodule;
+- a submodule with changes that are not committed there, and one with files in it that Git cannot
+  read as a repository. A new worktree has an empty folder for each submodule, and what an agent
+  writes there belongs to no repository;
+- a new or changed file outside a sparse checkout.
+
+The saved commit's message lists these paths under "Git could not add these paths", and a journal
+note says how many there were and names the first few. They are still in the worktree. When nothing
+else changed, no branch is made and the note still names them. When Git reports a problem and no
+path is found missing, the message and the note say that the save may be incomplete and repeat what
+Git said. The save fails only when Git cannot write the snapshot at all.
+
+To see what a submodule holds, the save runs `git status` in it, with the same precautions as in the
+worktree. A submodule without changes is not named. When the agent took a submodule out of the
+index and put files in its place, they are saved like any other.
+
+One change can go unnoticed: a tracked file marked with `git update-index --assume-unchanged` or
+`--skip-worktree`. Git does not report it, so a worktree in which nothing else changed is neither
+saved nor listed. When something else changed, the marked file is saved with it.
 
 The save does not run filter programs that the repository's own configuration names. An agent
 can write `filter.<name>.clean` or `filter.<name>.process` into the repository's configuration
@@ -95,25 +136,44 @@ commands set the clean and process programs to nothing and `required` to false, 
 `GIT_CONFIG_COUNT` for those commands only. A file such a filter manages is saved as it is in the
 folder. Filters from the user's global or system configuration, such as Git LFS, still run: they
 are the user's own programs, and without them every file they manage would be saved in its raw
-form. The read-only `git status` checks (the leftover-edits list, `worktrees list`) do not set
-these overrides, so Git can run a repository's clean filter there on a file whose recorded
-details changed, as it would for any `git status` the user runs.
+form. The read-only `git status` checks (the leftover-edits list, `worktrees list`) set the same
+overrides.
+
+The save and the leftover-edits list fetch nothing. In a partial clone Git would fetch an object
+it lacks with a program that the repository's configuration can name. A save that needs such an
+object fails and says so.
 
 The branch name is carried everywhere the call's end is reported: in the journal's
 `call_finished` record (as `saved_branch` in the `cut_short` mark of a call cut short, or at the
 end of the reason of a failed or stopped call, as "(uncommitted work saved to branch ...)"), in
 the mark the script reads (`savedBranch` in the hidden `cutShort` property and in the entries of
 `cutShort()`), in the run's `failed_agents` and `cut_short_agents` entries (`saved_branch`), and
-in a journal note that is also printed live. A call that completed in full is not saved.
+in a journal note that is also printed live. A call that completed in full has no such note: its
+branch is named in `leftover_edits`.
 
 When the run ends, every agent worktree that still holds uncommitted changes is listed in
-`leftover_edits`. For an agent that ended badly, including one that never finished because the
-run was aborted, the save is made then if it was not made already, and the entry's
-`saved_branch` names the branch. The worktree itself keeps its changes either way.
+`leftover_edits`, however its agent ended, and is saved then if that exact work was not saved
+already. The entry's `saved_branch` names the branch. An entry without one had nothing to put on a
+branch, or could not be saved, and then a note says why. Nothing to put on a branch means: only new
+build output, only a new file that was staged and then deleted, or only paths that a note names. The
+worktree itself keeps its changes either way. When `git status` fails or takes too long in a
+worktree, the save is tried all the same. The worktree is then listed with `"changed_files": 0`,
+unless the save finds that nothing changed. One in which only a submodule holds changes is listed
+like that too, because Git does not count them.
 
-Saving never fails the call or the run. When it cannot be done (the folder is gone, Git
-refuses, the folder is not one of the run's worktrees), the journal and the run's output say
-why, and the run carries on. Only a folder inside the run's own `worktrees` folder is saved.
+A branch saved at the end of a run holds the folder as it was then. What changes in the folder
+afterwards is only in the folder, until a resumed or restarted run ends again and saves it under
+the next free name. A runner that is killed saves nothing for its finished agents; their files
+stay in their worktrees, and the save is made when the run is resumed and ends.
+
+Saving never fails the call or the run. When it cannot be done (Git refuses, or the folder is not
+one of the run's worktrees), the journal and the run's output say why, and the run carries on. A
+folder that is gone is named there too, unless Talaria removed it together with its branch. Only a
+folder inside the run's own `worktrees` folder is saved, and only while Git sees it as a worktree
+of the repository the run was started from, with an index of its own. When an agent moved the
+folder away and left a link, deleted the folder's `.git` file or pointed it at another folder's
+data, made the folder a repository of its own or set `core.worktree`, nothing is written, and the
+output names the agent and the folder.
 
 An agent without worktree isolation, including every agent of a run whose folder is not a Git
 repository, runs in the run's folder itself. Anything it changed is already where the run's

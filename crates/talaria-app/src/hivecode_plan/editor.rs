@@ -4,7 +4,7 @@ use talaria_core::models::{
     PickerView, RowKey as RouteKey, browse_rows,
 };
 use talaria_workflow::{
-    hivecode_plan::{HivecodePlan, PlanNode},
+    hivecode_plan::{HivecodePlan, PlanNode, SharedFile},
     staffing::{Price, PriceBook, PriceValue, StaffingTable},
 };
 
@@ -172,6 +172,8 @@ pub struct Editor {
     edit: Option<TextEdit>,
     overlay: Option<Overlay>,
     confirmation: Option<Confirmation>,
+    /// Taken when the approval opens, so that drawing it reads no prompts.
+    shared_files: Vec<SharedFile>,
     graph: Option<PlanGraph>,
     from_graph: bool,
     prices: Option<(String, Arc<PriceBook>)>,
@@ -322,6 +324,7 @@ impl Editor {
             edit: None,
             overlay: None,
             confirmation: None,
+            shared_files: Vec::new(),
             graph: None,
             from_graph: false,
             prices: None,
@@ -646,6 +649,11 @@ impl Editor {
         self.confirmation
     }
 
+    /// Files that assignments may both change at the same time, while the approval is open.
+    pub fn shared_files(&self) -> &[SharedFile] {
+        &self.shared_files
+    }
+
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
     }
@@ -750,7 +758,10 @@ impl Editor {
                 (true, Char('a')) if self.dirty => {
                     self.status = Some("Save your edits with Ctrl+S before approval.".into());
                 }
-                (true, Char('a')) => self.confirmation = Some(Confirmation::Approve),
+                (true, Char('a')) => {
+                    self.shared_files = self.plan.shared_files();
+                    self.confirmation = Some(Confirmation::Approve);
+                }
                 (true, Char('n')) => {
                     self.from_graph |= self.graph.is_some();
                     self.add_assignment();

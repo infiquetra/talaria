@@ -480,7 +480,8 @@ Then it adds an `Attention:` sentence when agents left uncommitted edits (and ho
 to a branch), were cut short or failed, most important last. The hint is `Full result: talaria
 workflow result --json <run-id>`, with `--runs-dir` for a custom runs folder. `failed_agents`,
 `cut_short_agents` and `leftover_edits` entries name `saved_branch` when an isolated agent's
-uncommitted work was saved (see [Worktrees](worktrees.md)); a `leftover_edits` entry with
+uncommitted work was saved, which for a finished agent is in `leftover_edits` only (see
+[Worktrees](worktrees.md#saving-work-an-agent-left-uncommitted)); a `leftover_edits` entry with
 `in_place: true` names a folder agents ran in without isolation: anything they changed is already
 there, and nothing was saved.
 

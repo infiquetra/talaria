@@ -2,8 +2,9 @@ use super::provenance::{Sidecar, canonical, legacy_paths, valid_commit, valid_di
 use std::{
     ffi::{OsStr, OsString},
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     sync::{Mutex, MutexGuard},
 };
 
@@ -17,6 +18,7 @@ pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,
 };
+pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
 
 /// One provider owns a run's provenance and serialises its local Git operations.
@@ -49,6 +51,36 @@ fn run(repo: &Path, args: &[&OsStr]) -> Result<Output, String> {
     run_with(repo, args, &[])
 }
 
+/// What keeps a command from fetching an object that a partial clone lacks. An agent can write
+/// configuration that names the program to fetch with. Older Git does not know the first setting,
+/// and the second one allows no transport at all. Commands that check files out, compare commits
+/// or apply them go without, because a partial clone has to fetch for those.
+const NO_FETCH: [(&str, &str); 2] = [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+
+/// Variables that point git at another repository, index or object store than those of the folder
+/// it runs in. Talaria can have inherited them, for example from a Git hook.
+pub(crate) const POINTS_ELSEWHERE: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
+/// The status that tells whether an agent left something in a folder. Each entry ends with a NUL.
+/// A submodule counts when another commit is checked out in it, which git can tell without running
+/// in it.
+pub(crate) const STATUS: [&str; 6] = [
+    "status",
+    "--porcelain",
+    "-z",
+    "--no-renames",
+    "--untracked-files=normal",
+    "--ignore-submodules=dirty",
+];
+
 /// Git options that prevent repository configuration from starting another program.
 fn hardened<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
     let mut all: Vec<&OsStr> = vec![
@@ -67,6 +99,9 @@ fn hardened<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
 
 fn base_command(repo: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Command {
     let mut command = Command::new("git");
+    for name in POINTS_ELSEWHERE {
+        command.env_remove(name);
+    }
     command
         .args([
             "-c",
@@ -82,9 +117,11 @@ fn base_command(repo: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Command
     command
 }
 
-/// Configuration that switches off every filter driver the repository's own configuration
-/// (local, worktree or an included file) sets. User and system filters such as Git LFS remain.
-fn filter_overrides(
+/// Configuration that switches off every program the repository's configuration can name: each
+/// filter driver that its own configuration (local, worktree or an included file) sets, and each
+/// hook in any configuration, which Git 2.54 and newer runs whatever `core.hooksPath` says. User
+/// and system filters such as Git LFS remain.
+fn program_overrides(
     repo: &Path,
     env: &[(&str, &OsStr)],
 ) -> Result<Vec<(String, OsString)>, String> {
@@ -97,7 +134,7 @@ fn filter_overrides(
             "--show-scope".as_ref(),
             "-z".as_ref(),
             "--get-regexp".as_ref(),
-            r"^filter\.".as_ref(),
+            r"^(filter|hook)\.".as_ref(),
         ]),
         &config_env,
     )
@@ -110,24 +147,21 @@ fn filter_overrides(
             reason(&output)
         ));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let fields: Vec<&str> = text.split('\0').collect();
-    let mut drivers = Vec::new();
+    let fields: Vec<&[u8]> = output.stdout.split(|&b| b == 0).collect();
+    // `filter.<name>` and `hook.<name>`, in the bytes git printed: a name need not be UTF-8.
+    let mut programs: Vec<&[u8]> = Vec::new();
     for pair in fields.chunks(2) {
         let [scope, entry] = pair else { continue };
-        if matches!(*scope, "global" | "system" | "command") {
-            continue;
-        }
-        let key = entry.split('\n').next().unwrap_or_default();
-        let Some(driver) = key
-            .strip_prefix("filter.")
-            .and_then(|rest| rest.rsplit_once('.'))
-            .map(|(driver, _)| driver.to_owned())
-        else {
+        let key = entry.split(|&b| b == b'\n').next().unwrap_or_default();
+        let Some(end) = key.iter().rposition(|&b| b == b'.') else {
             continue;
         };
-        if !drivers.contains(&driver) {
-            drivers.push(driver);
+        let program = &key[..end];
+        let the_persons = matches!(*scope, b"global" | b"system" | b"command");
+        let named =
+            program.starts_with(b"hook.") || (program.starts_with(b"filter.") && !the_persons);
+        if named && !programs.contains(&program) {
+            programs.push(program);
         }
     }
     let from = env
@@ -139,16 +173,22 @@ fn filter_overrides(
         .unwrap_or(0);
     let mut overrides = Vec::new();
     let mut number = from;
-    for driver in drivers {
-        for (variable, value) in [
-            ("clean", ""),
-            ("smudge", ""),
-            ("process", ""),
-            ("required", "false"),
-        ] {
+    for program in programs {
+        let settings: &[(&str, &str)] = if program.starts_with(b"hook.") {
+            &[("enabled", "false")]
+        } else {
+            &[
+                ("clean", ""),
+                ("smudge", ""),
+                ("process", ""),
+                ("required", "false"),
+            ]
+        };
+        for (variable, value) in settings {
+            let key = [program, b".", variable.as_bytes()].concat();
             overrides.push((
                 format!("GIT_CONFIG_KEY_{number}"),
-                OsString::from(format!("filter.{driver}.{variable}")),
+                manage::os_path(&key).into_os_string(),
             ));
             overrides.push((format!("GIT_CONFIG_VALUE_{number}"), OsString::from(value)));
             number += 1;
@@ -163,26 +203,48 @@ fn filter_overrides(
     Ok(overrides)
 }
 
+/// A command that only looks, for a caller that runs it itself. It fetches nothing.
 pub(crate) fn safe_command(repo: &Path, args: &[&OsStr]) -> Result<Command, String> {
-    let overrides = filter_overrides(repo, &[])?;
+    let overrides = program_overrides(repo, &[])?;
     let mut command = base_command(repo, &hardened(args), &[]);
-    command.envs(overrides);
+    command.envs(NO_FETCH).envs(overrides);
     Ok(command)
 }
 
 /// `run` with extra environment variables for this one command.
 fn run_with(repo: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Result<Output, String> {
-    let overrides = filter_overrides(repo, env)?;
-    base_command(repo, &hardened(args), env)
+    run_on(repo, args, env, &[])
+}
+
+/// [`run_with`] with `input` on the command's standard input, which git has to read before it
+/// answers.
+fn run_on(
+    repo: &Path,
+    args: &[&OsStr],
+    env: &[(&str, &OsStr)],
+    input: &[u8],
+) -> Result<Output, String> {
+    let overrides = program_overrides(repo, env)?;
+    let mut child = base_command(repo, &hardened(args), env)
         .envs(overrides)
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 format!("worktree isolation needs git on PATH: {e}")
             } else {
                 format!("cannot run git: {e}")
             }
-        })
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A git that stops before it has read everything says why itself.
+        let _ = stdin.write_all(input);
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| format!("cannot run git: {e}"))
 }
 
 fn reason(output: &Output) -> String {
@@ -203,12 +265,17 @@ fn success(output: Output) -> Result<Vec<u8>, String> {
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        let message = reason(&output);
-        Err(if message.is_empty() {
-            format!("git exited with {}", output.status)
-        } else {
-            message
-        })
+        Err(failure(&output))
+    }
+}
+
+/// Why a command that did not succeed says it failed.
+fn failure(output: &Output) -> String {
+    let message = reason(output);
+    if message.is_empty() {
+        format!("git exited with {}", output.status)
+    } else {
+        message
     }
 }
 
@@ -231,6 +298,14 @@ fn path_output(bytes: &[u8]) -> Result<PathBuf, String> {
     #[cfg(not(unix))]
     let path = PathBuf::from(String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?);
     canonical(&path)
+}
+
+/// The path of a `git ls-files --stage` entry (`<mode> <id> <stage>`, a tab and the path) when its
+/// mode is that of a commit in another repository.
+fn submodule_path(entry: &[u8]) -> Option<&[u8]> {
+    entry
+        .strip_prefix(b"160000 ")
+        .and_then(|rest| rest.splitn(2, |&b| b == b'\t').nth(1))
 }
 
 fn present(path: &Path) -> bool {
@@ -351,16 +426,7 @@ impl GitWorktrees {
     }
 
     fn owns_folder(&self, folder: &Path, repo: &Path, branch: &str) -> bool {
-        folder.is_dir()
-            && checked(folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()])
-                .ok()
-                .and_then(|root| path_output(&root).ok())
-                .as_deref()
-                == Some(folder)
-            && Self::common(folder)
-                .ok()
-                .zip(Self::common(repo).ok())
-                .is_some_and(|(a, b)| a == b)
+        Self::is_repo_worktree(folder, repo)
             && text(folder, &["branch".as_ref(), "--show-current".as_ref()]).as_deref()
                 == Ok(branch)
     }
@@ -687,6 +753,55 @@ impl GitWorktrees {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variable_that_points_git_elsewhere_is_not_passed_on() {
+        let index = [("GIT_INDEX_FILE", OsStr::new("own"))];
+        let command = base_command(Path::new("folder"), &[], &index);
+        let set: Vec<_> = command.get_envs().collect();
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"] {
+            assert!(set.contains(&(OsStr::new(name), None)), "{name}: {set:?}");
+        }
+        // What the caller itself asks for stays.
+        let own = (OsStr::new("GIT_INDEX_FILE"), Some(OsStr::new("own")));
+        assert!(set.contains(&own), "{set:?}");
+    }
+
+    // Other systems refuse a name that is not UTF-8 on a command line.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_is_switched_off_whatever_its_name_is() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        checked(repo, &["init".as_ref(), "-q".as_ref()]).unwrap();
+        let marker = repo.join("ran");
+        for (key, value) in [
+            (
+                &b"filter.caf\xe9.clean"[..],
+                format!("touch '{}'; cat", marker.display()),
+            ),
+            // Git runs these since 2.54, whatever `core.hooksPath` says.
+            (b"hook.caf\xe9.command", "touch ran".to_owned()),
+            (b"hook.caf\xe9.event", "post-index-change".to_owned()),
+        ] {
+            let args = [
+                OsStr::new("config"),
+                OsStr::from_bytes(key),
+                OsStr::new(&value),
+            ];
+            checked(repo, &args).unwrap();
+        }
+        fs::write(repo.join(".gitattributes"), b"* filter=caf\xe9\n").unwrap();
+        checked(repo, &["add".as_ref(), ".".as_ref()]).unwrap();
+        assert!(!marker.exists(), "the filter ran");
+        let overrides = program_overrides(repo, &[]).unwrap();
+        let at = overrides
+            .iter()
+            .position(|(_, value)| value.as_bytes() == b"hook.caf\xe9.enabled")
+            .expect("the hook is not switched off");
+        assert_eq!(overrides[at + 1].1, "false");
+    }
 
     #[cfg(unix)]
     #[test]
