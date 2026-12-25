@@ -666,13 +666,17 @@ fn need_json(item: &NeedItem) -> Option<Value> {
 }
 
 /// One JSON value as the line that is printed for it.
+pub fn json_line(value: &Value) -> String {
+    escape_line(&value.to_string())
+}
+
+/// `text`, one JSON value in its compact form, as a line that is safe to print.
 ///
 /// JSON lets a string hold a direction override or a one-byte control sequence introducer as
 /// it stands, and a terminal that shows the line would obey it. Every character the terminal
 /// views replace with a stand-in is written as its `\uXXXX` escape instead. A reader that
 /// decodes the line still gets the exact text.
-pub fn json_line(value: &Value) -> String {
-    let text = value.to_string();
+pub fn escape_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     let mut units = [0_u16; 2];
     for c in text.chars() {

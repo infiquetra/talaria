@@ -215,19 +215,19 @@ fn ordinary_input_survives_probe_replies_and_late_replies() {
 #[test]
 fn read_probe_reply_stops_at_marker_or_deadline() {
     let deadline = Duration::from_millis(200);
+    // A read that should end at once gets a deadline that it cannot be mistaken for.
+    let far = Duration::from_secs(60);
+    let at_once = Duration::from_secs(20);
 
     // The four replies are already waiting: the end marker ends the read at once. The write end
     // stays open, so only the marker can stop it.
     let (read_end, write_end) = pipe().expect("pipe");
     write_all(&write_end, &full_reply());
     let started = Instant::now();
-    let reply = read_probe_reply(&read_end, deadline).expect("read the full reply");
+    let reply = read_probe_reply(&read_end, far).expect("read the full reply");
     let elapsed = started.elapsed();
     assert_eq!(reply, probe(true, true, Some((0, 23))));
-    assert!(
-        elapsed < Duration::from_millis(100),
-        "a full reply took {elapsed:?}"
-    );
+    assert!(elapsed < at_once, "a full reply took {elapsed:?}");
     drop(write_end);
 
     // Silence with the write end open: defaults, after the deadline and not much after it.
@@ -272,13 +272,10 @@ fn read_probe_reply_stops_at_marker_or_deadline() {
     let (read_end, write_end) = pipe().expect("pipe");
     drop(write_end);
     let started = Instant::now();
-    let reply = read_probe_reply(&read_end, deadline).expect("read end of file");
+    let reply = read_probe_reply(&read_end, far).expect("read end of file");
     let elapsed = started.elapsed();
     assert_eq!(reply, nothing());
-    assert!(
-        elapsed < Duration::from_millis(100),
-        "end of file took {elapsed:?}"
-    );
+    assert!(elapsed < at_once, "end of file took {elapsed:?}");
 }
 
 #[test]

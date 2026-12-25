@@ -730,6 +730,10 @@ pub fn summarize_run(path: &Path) -> RunSummary {
         .unwrap_or_default();
     summarize(path, &id, true)
 }
+/// The run in `path` by its own folder alone: nothing Hermes keeps is read.
+pub(crate) fn summarize_folder(path: &Path) -> RunSummary {
+    summarize(path, "", false)
+}
 pub fn discover_runs(runs_dir: &Path) -> Vec<RunSummary> {
     discover_runs_with_local_cache(runs_dir, true)
 }

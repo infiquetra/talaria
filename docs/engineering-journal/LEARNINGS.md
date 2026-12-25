@@ -18,6 +18,73 @@ one waiting for the answer holds that last sender.
 **Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
 lost while the other side is on its way out.
 
+## 2026-12-24 — A folder's reflog, not its branch, says what an agent committed there
+
+**Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
+runs eight agents that switch, rename and delete branches or commit on none.
+The branches the run made for them hold 3 of the 12 commits its plan names. The
+other 9 are found only through what each folder has, or had, checked out.
+
+Two versions of the plan tried to tell which commits on no branch were no longer
+wanted, and both hid real work in a plan that said it was complete. The first
+took every commit it could not place for a dropped one. The second asked for
+proof, an amend entry in the log or a listed commit with the same change. An
+agent can take an amend back, though, and the same line added in two places of a
+file is two changes that look like one. The
+[test for commits on no branch](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
+has these cases.
+
+The third version named every commit, but some under the wrong agent. A completed
+agent that only looked at a failed agent's commit got it as work to join, and the
+failed agent was not mentioned. A random check over thousands of runs had passed:
+it asked whether each commit was there once, never who had made it.
+
+Two more versions fixed that with a special case each, and each case opened the
+next hole. The last of them still gave a completed agent the commit it had
+fast-forwarded to and then reset away from. One ordered list of claims replaced
+them all: completed agents, the others, saved work, what was only checked out.
+Each commit goes to the first claim that reaches it.
+
+**Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
+repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
+Both can be read there without the folder. The
+[reader](../../crates/talaria-workflow/src/worktree/git/join.rs) relies on three
+facts about that log, which hold in Git 2.31, 2.43 and 2.52:
+
+- Its first line goes from an id of zeros to the starting commit. Any other first
+  line means that older entries are gone.
+- Each line starts where the one before it ended, and the last one ends at the
+  commit a detached `HEAD` is on. Where that is not so, entries are missing. On a
+  branch, it can also mean that another folder moved the branch.
+- The action tells a commit made there from one that was only checked out. A reset
+  is either: `reset: moving to HEAD` goes nowhere, and one to an older commit of
+  the same line goes back. Some actions tell neither, such as the empty one of
+  `git update-ref`.
+
+The reader first took every action it did not know for a commit made there. It
+misread `commit: Fast-forward`, which is a commit, and later `branch: Reset to …`
+and `rebase (reset): …`, which only move the folder. The list beside its unit
+test now has every message Git writes to that log, from its source and from
+running its commands in the three versions. What is not in the list counts as
+unknown: a claim that gives way to a clear one and never names a maker. The
+random check had missed the last two messages because it read them by the same
+rules. It now notes after each command whether the commit had been there before.
+
+The list still had a mistake: `rebase (reset): 'onto': Merge branch …` is a new merge
+commit. `reset: moving to …` can also be the only entry for a new commit, after `git
+subtree add` for example. So the plan no longer depends on the list being right. It
+marks every commit that no log shows being made, or names its branch in a note. A test
+changes entries of known commits at random and accepts less knowledge, but no commit
+under another agent, or left out, without a word.
+
+**Generalizable rule.** Do not decide for a person that work is obsolete: name it,
+say what it usually is, and let them look. When a check sorts things, make it ask
+where each one went, not only that none is missing. When its rules need a third
+exception, look for the one rule they are exceptions to. Give input that is not
+recognised a meaning of its own, not that of the most common case. And check a
+reader against what happened, not against a second copy of its rules. Where a list of
+known inputs can be wrong, make a mistake in it visible and test that.
+
 ## 2026-12-24 — Jobs that share a cache key save the build of whichever ends first
 
 **Evidence.** #1094 added `target/tests` to the cache of the macOS test parts. In the first `main` run
