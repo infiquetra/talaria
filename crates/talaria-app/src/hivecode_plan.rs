@@ -4,10 +4,12 @@ mod graph;
 #[cfg(test)]
 mod tests;
 
-pub use editor::{
-    BatchScope, Checklist, ChecklistRow, Confirmation, Decision, Editor, EditorHandoff,
-    EffortSelector, Field, TOOLSETS,
+pub use crate::drafts::{
+    MAX_BYTES,
+    checklist::{Checklist, ChecklistRow, TOOLSETS},
+    effort::EffortSelector,
 };
+pub use editor::{BatchScope, Confirmation, Decision, Editor, EditorHandoff, Field};
 pub use graph::PlanGraph;
 
 use hermes_client::{CallOptions, Client};
@@ -38,9 +40,6 @@ use crate::{
     hivecode::{Action, HivecodeService},
     profiles_editor::RawEdit,
 };
-
-/// The largest plan file, and the largest text the external editor may return.
-pub const MAX_BYTES: u64 = 1024 * 1024;
 
 /// The fixed name of the file the external editor opens. It never carries an assignment's
 /// ID or title, so nothing from the plan reaches a file name.
