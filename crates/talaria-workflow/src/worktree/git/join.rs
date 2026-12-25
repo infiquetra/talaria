@@ -859,6 +859,8 @@ mod tests {
             "went back inside a rebase or an am",
             &[
                 "rebase (reset): 'onto'",
+                // Git starts a new root on an empty commit it makes for that.
+                "rebase (reset): '[new root]'",
                 "pull --rebase=merges . other (reset): 'onto'",
                 "am --abort",
                 // `rebase --apply --abort`, until 2.38.
