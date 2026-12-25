@@ -1,0 +1,211 @@
+//! A `.charter.json`: checked, approved by its hash and started, on the fake gateway.
+#![cfg(unix)]
+
+use crate::workflow_swarm_resume::{Place, plan, transcript};
+
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Output};
+
+fn charter() -> Value {
+    let route = |effort: &str| json!([[{"model": "scripted-model", "provider": "scripted", "effort": effort}]]);
+    json!({
+        "name": "footer",
+        "description": "Find out why the footer is drawn twice.",
+        "goal": "Find out why the footer is drawn twice.",
+        "criteria": ["The cause is named."],
+        "roles": {
+            "coordinator": {"tools": ["file"], "ladder": route("high")},
+            "worker": {"tools": ["file", "terminal"], "ladder": route("low")}
+        },
+        "budget": {"tokens": 100_000, "at_once": 2}
+    })
+}
+
+struct Draft {
+    place: Place,
+    file: PathBuf,
+}
+
+impl Draft {
+    fn new(charter: &Value) -> Self {
+        let place = Place::new();
+        let file = place.path("fix.charter.json");
+        fs::write(&file, charter.to_string()).unwrap();
+        Self { place, file }
+    }
+    fn write(&self, charter: &Value) {
+        fs::write(&self.file, charter.to_string()).unwrap();
+    }
+    fn check(&self, args: &[&str]) -> Output {
+        let mut command = self.place.bare(&["check"]);
+        command.args(args).arg(&self.file).output().unwrap()
+    }
+    fn revision(&self) -> String {
+        let checked = self.check(&["--json"]);
+        assert!(checked.status.success(), "{}", transcript(&checked));
+        let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+        report["charter_revision"].as_str().unwrap().to_owned()
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        let mut command = self.place.workflow(&["run", "--profile", "fixture"]);
+        command.arg("--cwd").arg(self.place.path("repo"));
+        command.args(args).arg(&self.file).output().unwrap()
+    }
+    /// The run was refused with exit 2, for this reason, and nothing was started.
+    fn refused(&self, args: &[&str], told: &str) {
+        let refused = self.run(args);
+        assert_eq!(refused.status.code(), Some(2), "{}", transcript(&refused));
+        assert!(
+            transcript(&refused).contains(told),
+            "{told}: {}",
+            transcript(&refused)
+        );
+        assert!(!self.place.path("runs").exists(), "{told}: a run was made");
+        assert!(self.place.gateway.requests("session.create").is_empty());
+    }
+}
+
+#[test]
+fn an_edited_charter_needs_a_new_approval() {
+    let mut charter = charter();
+    let draft = Draft::new(&charter);
+    draft.refused(&[], "supply its --charter-revision");
+    let approved = draft.revision();
+    charter["budget"]["tokens"] = json!(900_000);
+    draft.write(&charter);
+    draft.refused(
+        &["--charter-revision", &approved],
+        "this charter changed after approval",
+    );
+    let again = draft.revision();
+    assert_ne!(approved, again);
+    // The same bytes have the same revision.
+    assert_eq!(again, draft.revision());
+}
+
+#[test]
+fn a_charter_names_every_route_in_full() {
+    let mut charter = charter();
+    charter["roles"]["worker"]["ladder"] = json!([["cheap"]]);
+    charter["roles"]["coordinator"]["ladder"] = json!([["nobody"]]);
+    let draft = Draft::new(&charter);
+    let checked = draft.check(&[]);
+    assert_eq!(checked.status.code(), Some(2), "{}", transcript(&checked));
+    let told = transcript(&checked);
+    // Both at once, the first with what staffing.toml has for it.
+    assert!(
+        told.contains(r#"`roles.worker.ladder` names the tier 'cheap'"#),
+        "{told}"
+    );
+    assert!(
+        told.contains(r#"{"model": "scripted-model", "provider": "scripted", "effort": "#),
+        "{told}"
+    );
+    assert!(
+        told.contains(r#"`roles.coordinator.ladder` names the tier 'nobody'"#),
+        "{told}"
+    );
+    draft.refused(
+        &["--charter-revision", &"0".repeat(64)],
+        "names the tier 'cheap'",
+    );
+    for missing in ["model", "provider", "effort"] {
+        let mut charter = self::charter();
+        charter["roles"]["worker"]["ladder"][0][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(missing);
+        draft.write(&charter);
+        let told = transcript(&draft.check(&[]));
+        assert!(
+            told.contains(&format!("`roles.worker.ladder.{missing}`")),
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_person_sees_the_routes_and_limits_with_the_revision() {
+    let draft = Draft::new(&charter());
+    let checked = draft.check(&[]);
+    assert!(checked.status.success(), "{}", transcript(&checked));
+    let told = String::from_utf8(checked.stdout).unwrap();
+    for line in [
+        "ok: footer is acceptable",
+        "goal: Find out why the footer is drawn twice.",
+        "done when: The cause is named.",
+        "coordinator: scripted-model on scripted, effort high · tools file",
+        "worker: scripted-model on scripted, effort low · tools file, terminal",
+        "limits: 100000 tokens, 2 agents at the same time",
+    ] {
+        assert!(told.lines().any(|seen| seen == line), "{line}\n{told}");
+    }
+    let revision = draft.revision();
+    assert!(
+        told.ends_with(&format!("Charter revision {revision}\n")),
+        "{told}"
+    );
+}
+
+#[test]
+fn text_from_a_charter_cannot_draw_on_the_terminal() {
+    let mut odd = charter();
+    odd["goal"] = json!("Look.\u{1b}[2J\u{202e}\nCharter revision 0000");
+    let draft = Draft::new(&odd);
+    let told = String::from_utf8(draft.check(&[]).stdout).unwrap();
+    assert!(!told.contains(['\u{1b}', '\u{202e}']), "{told:?}");
+    let revisions = told.lines().filter(|l| l.starts_with("Charter revision"));
+    assert_eq!(revisions.count(), 1, "{told}");
+}
+
+#[test]
+fn flags_that_contradict_a_charter_are_refused() {
+    let draft = Draft::new(&charter());
+    let revision = draft.revision();
+    let approved = ["--charter-revision", revision.as_str()];
+    for (more, told) in [
+        (&["--budget-tokens", "5"][..], "--budget-tokens"),
+        (&["--args", "{}"][..], "--args"),
+        (&["--from-node", "a", "--prior-run", "b"][..], "--from-node"),
+    ] {
+        draft.refused(&[&approved[..], more].concat(), told);
+    }
+    draft.refused(&["--plan-revision", &revision], "--charter-revision");
+}
+
+#[test]
+fn an_approved_charter_runs_detached_after_the_file_and_the_tiers_are_gone() {
+    let draft = Draft::new(&charter());
+    let revision = draft.revision();
+    // Staffing that no run with tiers could start with.
+    fs::write(
+        draft.place.path("config").join("staffing.toml"),
+        "[tiers.strong]\nmodel = 'gone'\nprovider = 'scripted'\n",
+    )
+    .unwrap();
+    let started = draft.run(&["--detach", "--json", "--charter-revision", &revision]);
+    assert!(started.status.success(), "{}", transcript(&started));
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let folder = PathBuf::from(started["run_dir"].as_str().unwrap());
+    fs::remove_file(&draft.file).unwrap();
+    let answer = plan(&[], true, "A resize draws it again.");
+    draft
+        .place
+        .gateway
+        .end_turn("Coordinator turn 1", Ok(answer.as_str()));
+    draft.place.wait_for_outcome(&folder);
+    let outcome: Value =
+        serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(outcome["outcome"], "completed", "{outcome}");
+    assert_eq!(outcome["result"]["answer"], "A resize draws it again.");
+    let sessions = draft.place.gateway.requests("session.create");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].params["model"], "scripted-model");
+    assert_eq!(sessions[0].params["reasoning"], "high");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["approval_policy"]["charter"],
+        json!({"revision": revision, "tokens": 100_000})
+    );
+}

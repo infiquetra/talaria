@@ -44,6 +44,24 @@ others would run into the line of another piece, or do not all fit, the map show
 
 **Rejected.** Times and agent states on the board: the journal has them, and a second record can disagree.
 
+### A charter file is a script with one swarm, and names every route
+
+**Decision.** A `.charter.json` becomes a script with one `swarm()` call that holds the whole charter. The run stores
+and hashes it as any script. The file takes no tier: the check prints the route to write instead. A run from a
+charter reads the limits and the money budget of `staffing.toml` and none of its tiers.
+
+**Rationale.** The engine, the journal and the board need nothing new, and what was approved cannot differ from what
+runs. Filling a tier in at the start would run something that nobody saw. A tier that is edited or names a wrong
+route must not stop a run that uses none.
+
+**A larger token budget on a resume is allowed.** The number that a person types is the approval. The resume shows it
+beside the approved one, `run_resumed` records it, and the charter's revision stays. Refusing it would make paid work
+a dead end.
+
+**Rejected.** Reading the file again on a resume: a run that goes on for days would depend on a file that people edit.
+
+**Revisit when.** A charter can be raised while its swarm runs, step 8 of [Swarms](../explorations/blackboard-swarms.md).
+
 ### Live checks can run against stock Hermes with a scripted model
 
 **Decision.** [`tools/hermes-lab`](../../tools/hermes-lab/README.md) starts stock Hermes at a release tag in

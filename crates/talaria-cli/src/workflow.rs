@@ -10,6 +10,7 @@ use std::{
 use clap::{Args, ColorChoice, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
+use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
     runner::{
@@ -254,6 +255,9 @@ pub struct RunArgs {
     /// SHA-256 of the reviewed .plan.json file, required when launching a Hyper plan.
     #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file"])]
     pub plan_revision: Option<String>,
+    /// SHA-256 of the reviewed .charter.json file, required when starting a swarm from one.
+    #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file", "budget_tokens", "from_node", "plan_revision"])]
+    pub charter_revision: Option<String>,
     /// Run this Hyper assignment and all assignments that depend on it.
     #[arg(long, value_name = "ID", value_parser = required_text, requires = "prior_run", conflicts_with = "foreground_child")]
     pub from_node: Option<String>,
@@ -261,7 +265,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "RUN-ID", value_parser = required_text, requires = "from_node", conflicts_with = "foreground_child")]
     pub prior_run: Option<String>,
     /// A script file, the name of a workflow in the workflows folder, or a reviewed
-    /// .plan.json file.
+    /// .plan.json or .charter.json file.
     #[arg(value_name="SCRIPT",value_parser=required_path,required_unless_present="foreground_child",conflicts_with="foreground_child")]
     pub script: Option<PathBuf>,
     /// Start the run in the background and return once it has started.
@@ -1859,6 +1863,7 @@ pub async fn launch_second_opinion(
         let req = RunRequest {
             script: "review-branch.js".into(),
             approved_plan: None,
+            approved_charter: None,
             args: json!({"base": base, "head": head}),
             profile,
             session_model: None,
@@ -1946,6 +1951,27 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
         Ok(path) => path,
         Err((message, code)) => return fail(message, code),
     };
+    let charter = if is_charter_path(&script) {
+        let revision = args.charter_revision.as_deref();
+        match crate::workflow_charter::approved(&script, revision, args.staffing.as_deref()) {
+            Ok(charter) => Some(Box::new(charter)),
+            Err(problems) => {
+                for problem in problems {
+                    fail(problem, 2);
+                }
+                return 2;
+            }
+        }
+    } else if args.charter_revision.is_some() {
+        return fail("--charter-revision requires a .charter.json file", 2);
+    } else {
+        None
+    };
+    // A charter holds the run's token budget.
+    let budget_tokens = charter
+        .as_ref()
+        .map(|charter| charter.tokens)
+        .or(args.budget_tokens);
     let mut extra = Vec::new();
     // The detached child starts a fresh CLI and reads the same default remote.
     if local {
@@ -1961,7 +1987,7 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
             extra.push(value.to_string_lossy().into_owned());
         }
     }
-    if let Some(tokens) = args.budget_tokens {
+    if let Some(tokens) = budget_tokens {
         extra.extend(["--budget-tokens".into(), tokens.to_string()]);
     }
     if let Some(usd) = args.budget_usd {
@@ -2002,13 +2028,14 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
         } else {
             None
         },
+        approved_charter: charter,
         script,
         args: input,
         profile: args.profile,
         session_model: args.session_model.zip(args.session_provider),
         staffing: args.staffing,
         cwd,
-        budget_tokens: args.budget_tokens,
+        budget_tokens,
         budget_usd: args.budget_usd,
         on_unknown: if args.on_unknown == "fail" {
             OnUnknown::Fail
