@@ -6126,9 +6126,12 @@ impl<W: io::Write> StatusHost for TuiScreen<W> {
     /// scheduled while no tool runs and no working row is on screen, so an idle screen draws at
     /// most once more, when the prompt cache's end or the plan's reset passes.
     fn next_wake(&self, now: Instant) -> Option<Instant> {
+        // The command needs a session. While there is none `on_tick` cannot start it, and a wake
+        // for it would come again at once.
         let status = self
             .status
             .as_ref()
+            .filter(|_| self.inputs.session.is_some())
             .and_then(|service| service.next_wake(now));
         let tick = match (status, self.clock.next_tick(now)) {
             (Some(status), Some(tick)) => Some(status.min(tick)),
@@ -13946,6 +13949,28 @@ mod tests {
         let text = draw_rows(&mut screen, &state).join("\n");
         assert!(!text.contains("cache warm"), "{text}");
         assert_eq!(screen.status_wake, None);
+    }
+
+    /// The status command cannot start without a session. A wake for it would come again at
+    /// once, for as long as no session is open.
+    #[test]
+    fn a_status_command_wakes_nothing_while_no_session_is_open() {
+        use super::StatusHost as _;
+
+        let home = tempfile::tempdir().unwrap();
+        let loaded = super::config::parse("[status]\ncommand = \"true\"\n");
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen.status = super::status_service(&loaded, home.path(), &mut Vec::new());
+        assert!(screen.status.is_some());
+        let now = Instant::now();
+        screen.on_tick(now);
+        assert_eq!(screen.next_wake(now), None);
+
+        screen.inputs.session = Some(super::SessionRef {
+            id: "local-session-1".into(),
+            title: None,
+        });
+        assert_eq!(screen.next_wake(now), Some(now), "it is due now");
     }
 
     #[test]

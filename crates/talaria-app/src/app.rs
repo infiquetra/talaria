@@ -6475,7 +6475,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::AttachmentTick(now) => {
             let Some(opened) = &state.opened else {
-                state.attachments.mention.close();
+                state.attachments.drop_deadlines();
                 return vec![AppEffect::Redraw];
             };
             let effects = state

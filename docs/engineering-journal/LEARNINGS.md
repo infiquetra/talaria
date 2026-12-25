@@ -35,6 +35,19 @@ answers in milliseconds puts the read between the two more often than a slow one
 
 **Generalizable rule.** Wait for the text a check is about, not for something that is drawn near it.
 
+## 2026-12-25 — A wake-up time may only name work the next tick can do
+
+**Evidence.** A Talaria whose gateway was killed 60 ms after a changed session used 22 s of processor time in
+20 s at "reconnecting…", and 0.6 s with the fix. The fleet task asked to be woken for a session list that was
+due, but without a connection no tick could read it, so the time stayed in the past and the task woke again at
+once. Gateways killed at an arbitrary moment did not show it.
+
+**Mechanism.** `next_wake` counted every timer; `timers` moved only some of them when there was no connection.
+The two lists were kept by hand. A status command and a clipboard hint had the same gap while no session was open.
+
+**Generalizable rule.** Let `next_wake` skip exactly what the tick skips, and test it: after a tick, the next
+wake-up lies in the future.
+
 ## 2026-12-25 — Ask a helper program whether it has a command before reading its failure
 
 **Evidence.** `talaria update` stopped on Ubuntu 24.04, because GitHub CLI 2.45 has no `gh attestation`
