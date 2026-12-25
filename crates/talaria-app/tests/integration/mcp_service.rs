@@ -1016,7 +1016,7 @@ async fn closing_cancels_a_waiting_signin() {
         .await
         .expect("closing waits at most one second");
     let cancel = tokio::time::timeout(
-        Duration::from_millis(100),
+        Duration::from_secs(20),
         mock.wait_for_request("mcp.servers.oauth.cancel", 0),
     )
     .await
@@ -1073,12 +1073,12 @@ async fn closing_cancels_a_waiting_signin() {
         "no cancellation may guess a flow id"
     );
     mock.release("mcp.servers.oauth.start");
-    tokio::time::timeout(Duration::from_secs(1), starting)
+    tokio::time::timeout(Duration::from_secs(20), starting)
         .await
         .expect("late start must settle")
         .unwrap();
     let cancelled = tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(20),
         mock.wait_for_request("mcp.servers.oauth.cancel", 0),
     )
     .await

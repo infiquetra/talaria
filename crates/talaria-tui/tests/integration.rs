@@ -8,10 +8,14 @@ mod composer_support;
 mod events;
 #[path = "markdown_support/mod.rs"]
 mod markdown_support;
+#[path = "support/nested_cargo.rs"]
+mod nested_cargo;
 mod pager_support;
 #[cfg(unix)]
 #[path = "status_support/mod.rs"]
 mod status_support;
+#[path = "support/stopwatch.rs"]
+mod stopwatch;
 mod support;
 #[path = "integration/theme_readability.rs"]
 mod theme_readability;
@@ -292,6 +296,8 @@ mod view_colours_off;
 mod view_colours_themed;
 #[path = "integration/voice_view.rs"]
 mod voice_view;
+#[path = "integration/work_map.rs"]
+mod work_map;
 #[path = "integration/work_panel_content.rs"]
 mod work_panel_content;
 #[path = "integration/workflow_dock.rs"]

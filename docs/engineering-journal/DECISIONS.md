@@ -2,7 +2,155 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
-## 2026-12-24 — A finished agent's uncommitted files are saved too, without build output
+## 2026-12-25
+
+### The Hermes contract is generated without builders
+
+**Decision.** `contract_gen.py` runs cargo-typify with `--no-builder` and refuses output that
+contains builders. Write a struct literal, or decode JSON in a test. This replaces the default
+builder mode chosen in
+[2026-10-23](#2026-10-23--generate-hermes-protocol-bindings-offline-with-narrow-schema-corrections).
+
+**Rationale.** Builders were 95,784 of the 117,843 lines in `schemas.rs`, and six call sites used
+them. Every build of the workspace waits for this crate. On four Linux cores its library build went
+from 37 to 25 seconds, and its unit-test build from 33 to 28 seconds. The types, their serde
+attributes and the wire format did not change. A struct literal also fails to compile when a new
+required field arrives, where a builder failed at run time.
+
+**Revisit when.** Hermes parameters gain so many optional fields that literals become hard to read.
+
+### The macOS suite is not divided by crate
+
+Built and measured, not merged: the slowest macOS part would get about 1.2 minutes shorter after a change to
+`app.rs`, no shorter when only tests change, and the daily cache would grow by about 1 GB of the 10 GB.
+
+### A change of documents runs only the tests that read documents
+
+**Decision.** A pull request that changes only documents runs the 49 tests in
+[`document-tests.txt`](../../tools/ci/document-tests.txt) on both systems, the document scan and the package
+tests. Everything else runs on `main` after the merge and in the nightly run. The owner agreed to this,
+because a mistake that only another test would find can now stay on `main` until its run ends.
+
+**What a document is.** [`change-scope.sh`](../../tools/ci/change-scope.sh) decides, from the base branch's
+copy: a Markdown page in `docs/` or `platform-specs/`, or one of six in the root. Seven pages that Rust
+code embeds are not documents, and neither is `docs/fixtures/`. Any doubt runs everything.
+
+**How the lists stay true.** The full Linux run watches every other test through inotify. It fails when
+one of them opens a document, lists a folder of documents, or opens Git's index. It also fails when the
+build embeds a document. So the pull request that adds such a test or such code is red until the list
+is right. A complete trace of 7,937 tests gave the first list.
+
+**What stays open.** A test that only asks whether a document exists is not seen; the trace found none.
+Neither is one that compiles only on macOS. `tools/prepush.sh` does not watch, so CI is the first to say it.
+
+**Replaces** the older skip for one handoff folder, which ran no Rust test at all and which one of
+the last 42 merged changes of only Markdown files would have used.
+
+**Revisit when.** `main` turns red after a change of documents.
+
+## 2026-12-24
+
+### The coverage build reuses main's objects too
+
+**Decision.** The Linux test parts restore the instrumented build with its record of sources, as the
+other jobs do since #1086, and no longer clean the workspace first. After the build,
+[`drop_stale_binaries.py`](../../tools/ci/drop_stale_binaries.py) removes every program that Cargo did
+not list as current. With no
+matching save, or a record that cannot be read, everything is built as before. The nightly run
+restores nothing, so once a day the whole suite is built and measured from an empty directory.
+
+**Rationale.** The coverage report reads every program it finds. A restored directory can hold a program
+whose test was deleted, or a variant that only some test builds for itself, and Cargo does not look at
+those. For three commits, coverage from a build restored from the parent was compared with coverage
+from an empty directory, with a fixed seed for property tests (`PROPTEST_RNG_SEED`):
+
+| Commit | Change | Files | Lines | Covered, both builds | Lines that differ |
+| --- | --- | --- | --- | --- | --- |
+| `73a1bc48` | Source and a test | 656 | 274,660 | 54,456 | 0 |
+| `3ef45966` | Six Rust files deleted | 605 | 201,648 | 45,403 | 0 |
+| `5c1a813c` | Only a test | 656 | 274,660 | 54,456 | 0 |
+
+Without the seed, 17 and 20 lines differed on the first two commits, because random inputs reach
+different lines. The comparison ran about 1,500 to 1,900 tests, not the whole suite.
+
+**Cost.** The daily saves grow from about 3.6 to 5.4 GB, so GitHub's 10 GB hold one day and most of the day
+before. Jobs read only the newest.
+
+**Revisit when.** The nightly figure and the merged figure of the same commit move apart.
+
+### Choosing tests by what a change touches was tried and does not pay
+
+**Outcome.** The trial stopped and nothing was built. Every pull request still runs the whole suite. This
+records why the trial failed. Whether to skip tests at all is the operator's decision, not made here.
+
+**Rationale.** Two rules were tried on 276 merged changes from before 2026-12-02, against failures that
+CI had recorded. The bar, set beforehand, was a median change that runs under about 30% of the test time.
+
+| Rule | Median share of test time that still runs |
+| --- | --- |
+| Tests of every crate that depends on a change, and tests that read a changed file | 75% |
+| Tests that execute a changed function, for the 227 changes to Rust files | 72% |
+| The same, leaving out changes outside functions, which is not safe | 34% |
+
+The crates depend on each other, so the first rule mostly saves the smoke tests. The second must fall
+back to the first when a change touches a type, a constant or an import, and most do. Even the unsafe
+version misses the bar, and it could not place 3,485 of 15,501 changed functions, so its real share is
+higher. No rule shortens compiling.
+
+One trap on the way: a test that asks Git for the file list has no open file to trace. A documentation
+change broke `python_and_node_toolchain_files_are_gone`, and the first file map did not link the two.
+
+**Revisit when.** The product crates stop depending on each other, or the smoke tests become the main
+cost again. A later attempt starts with the failures since 2026-12-02, which were never looked at.
+
+### Swarms beside Hyper, led by a coordinator that assigns the work
+
+**Context.** Hyper plans once: every assignment is approved, then the plan runs. #1064 and #1065 ask for a second way to
+work, for jobs whose parts are found on the way. A study compared Hyper's shape with equal agents that claim work on a
+board. It did not test a coordinator, and all its tasks listed their parts at the start, so it says nothing against a
+swarm. It does suggest that claims go badly and that one writer per file avoids conflicts. Design, numbers and limits:
+[Swarms](../explorations/blackboard-swarms.md).
+
+**Decision.**
+
+1. Talaria gets `swarm()` beside Hyper. A live coordinator hands out pieces of work and their files, reads results,
+   changes the plan and decides when to stop. Nobody claims or bids for work.
+2. A charter is approved before the start, by its SHA-256 like a Hyper plan: goal, checks, criteria, files, models,
+   agents, tokens and money. No member can use a model, provider or effort that is not in it.
+3. Each role has a ladder of steps. A piece moves up after two failed checks at one step, the coordinator after a round
+   without progress, the verifier when it cannot decide. A usage limit only moves a turn to another route of the same
+   step, or pauses it. Every change gets a new session in the same worktree.
+4. A file has one writer at a time. A change outside a piece's files is kept on its branch and not joined.
+5. `journal.jsonl` alone decides the order. `board.jsonl` is written from it for people and members, and can be rebuilt.
+   Two new line types carry what the runner finds out itself. The journal stays at version 1.
+6. The runner joins finished work with the library of `talaria workflow join` and runs the checks. The verifier cannot
+   accept a failed one.
+7. A swarm that makes no progress replans once and then asks the owner. A question about one piece holds up only the
+   work that depends on it.
+
+**Recorded decisions this touches.** None is reversed.
+
+- "Workflow runs get no artificial limits" (2026-11-22) says: "The run's token budget remains the only limit." Points 2 and
+  7 add limits that the owner sets for one swarm. Reaching one asks the owner or ends that
+  swarm, not the run. Other workflows get none.
+- "What Talaria will not build" names a "client-side approval classifier or reviewer agent" and "any key that spends
+  money". The verifier is an ordinary workflow agent that looks at code and never answers an approval. Raising a ceiling
+  needs a new approval of the charter, and moving a piece to another step asks first.
+- ADR-0011 stands: a headless runner with an append-only journal. Its list of script functions grows by one.
+- ADR-0012 says: "No per-release receipt schemas, digest-bound evidence trees or release-record tests." The verdict is a
+  line on the board, not a new receipt format.
+- [Staffing](../workflows/staffing.md#roster-and-routing) says that limits never change the resolved launch or its journal
+  key. That stays true: a fallback is a new call with its own launch.
+
+**Rejected.** Bidding: workers start with an empty session, so they know nothing the coordinator does not. Hermes
+`groups` rooms: they carry messages, not files or commits. Globs for file lists: whether two overlap can depend on files
+that do not exist yet. The board as a second source of order: after a kill the two files can disagree. Changing the model
+inside a session: the journal ties a call to one launch.
+
+**Revisit when.** Swarms run and can be compared with Hyper and with one agent on work with unknown parts, or workers keep
+their sessions between pieces and could then judge what suits them.
+
+### A finished agent's uncommitted files are saved too, without build output
 
 This amends "An isolated agent's uncommitted work is saved to a branch" (2026-11-23), which saved
 only agents that ended badly.
@@ -26,6 +174,69 @@ end of the run saves the same files, and a killed run keeps its folders). A sett
 
 **Revisit when.** Somebody loses work that was in a folder taken for build output, or saved
 branches pile up and need a clean-up rule.
+
+### Continuous integration reuses main's build for sources that did not change
+
+**Decision.** The first successful run on `main` each day saves the native `target/debug`, with a
+record of every tracked file: its mode, content and modification time. A later job restores the
+newest save made with the same platform, compiler, lockfile, manifests, workflows and flags. It gives
+a file its recorded time back only when mode and content are the same
+([`sources.py`](../../.github/actions/rust-cache/sources.py)). Cargo then rebuilds what changed and
+what depends on it. Every test still runs. `nightly.yml` runs every check on both systems without a
+cache.
+
+**Rationale.** A checkout gives every file the current time, so Cargo compiled the whole workspace
+again after every cache hit. This amends the rule against restore prefixes from
+[2026-10-29](LEARNINGS.md#2026-10-29--rust-cache-identity-includes-compiler-mode-and-writer-provenance):
+the one prefix allowed differs from the key only by the day of the save.
+
+**Rejected.** One old time for every unchanged file: an object that an earlier job did not rebuild
+would then look newer than a source that had changed after it. Commit times have the same fault,
+because a commit made before the save can merge after it.
+
+**Revisit when.** A nightly run fails on a commit whose pull request passed because of a reused build,
+or the saves push other caches out of the repository's cache allowance.
+
+### CI runs its checks beside the test suite, and the suite in parts
+
+**Decision.** `ci.yml` runs lints, doctests, the keystroke budget and the screenshots in `checks`,
+beside the suite instead of before it. The suite runs in two parts on macOS and three on Linux, by
+cargo-nextest's `slice` partition. The required names, `rust-check (macos-14)` and
+`rust-check (ubuntu-latest)`, belong to a job that waits for all the others and accepts only
+success from each. The coverage floor is judged on the merged parts by
+[`merge_coverage.py`](../../tools/ci/merge_coverage.py), at 82%.
+
+**Rationale.** One job per system did everything in turn, so a result took about 30 minutes. Replaying
+recorded test times puts three Linux parts at 314 seconds against 796 for the whole, and two macOS
+parts at 619 against 1,115. LCOV counts a line of a generic function once, where cargo-llvm-cov
+counts it once for each use: one run read 87.82% merged and 86.83% from cargo-llvm-cov. The merged
+floor is higher so that it is not a looser check; `tools/prepush.sh` keeps the 80% figure.
+
+**Risk.** Branch protection counts a skipped job as passed. The required job therefore always runs,
+and a [test](../../crates/talaria-cli/tests/repository.rs) runs its script with every bad result
+from every job.
+
+**Rejected.** Three macOS parts, on the belief that GitHub allows few macOS jobs at once. That was
+wrong; the next entry corrects it.
+
+**Revisit when.** macOS jobs start to queue, or one part takes much longer than the others.
+
+### The suite runs in three parts on macOS
+
+**Decision.** Split the macOS suite in three, like the Linux one.
+
+**Rationale.** macOS decides how long a result takes. The entry above kept it at two parts because of a
+supposed limit of about five macOS jobs at once. Job times on 2026-12-24 show 34 running together, and
+one job of 92 waiting more than 20 seconds for a runner, for 30 seconds. Replaying the test times of
+two runs, the slowest part's test run goes from 10.2 and 11.6 minutes with two parts to 8.6 and 8.0
+with three.
+
+**Rejected.** Four parts: 6.1 and 8.0 minutes in the same replay, because one test alone takes four to
+six minutes. A pull request would then use five macOS jobs instead of four, and eleven pull requests
+ran at once that day.
+
+**Revisit when.** That long test gets shorter, or macOS jobs wait for a runner. Any limit above 34
+jobs is not known.
 
 ## 2026-12-22
 

@@ -11,7 +11,7 @@ commits a finished run's agents left and what their folders hold. See
   "run_status": "completed",
   "source_checkout": "/work/project",
   "starting_commits": ["8ee27f60d82385e68b4ddf81a2287df8474c475a"],
-  "commits": {"to_join": 1, "saved": 0},
+  "commits": {"to_join": 1, "saved": 0, "on_no_branch": 0},
   "agents": [
     {
       "agent": "parser",
@@ -31,7 +31,9 @@ commits a finished run's agents left and what their folders hold. See
           "counted_elsewhere": 0
         }
       ],
-      "replaced": [],
+      "on_no_branch": [],
+      "maker_unknown": [],
+      "from_incomplete_agents": [],
       "folder": {
         "path": "/work/runs/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/worktrees/5f0c…-0",
         "exists": true,
@@ -55,9 +57,9 @@ commits a finished run's agents left and what their folders hold. See
 | `run_id`, `run_status` | The run and how it ended: `completed`, `completed_with_failures`, `budget_exhausted`, `failed` or `aborted`. |
 | `source_checkout` | The checkout the run was started from. |
 | `starting_commits` | The distinct commits the agents started from, first agent first. |
-| `commits` | How many distinct commits are to join and how many are saved. |
+| `commits` | How many distinct commits are to join, how many are saved, and how many are on no branch. |
 | `agents` | One entry per agent with a worktree of its own, in the order they finished. Agents without a recorded end come last. |
-| `notes` | Sentences about work or agents that no entry covers. |
+| `notes` | Sentences about work or agents that no entry covers, about commits to join that a failed agent made, and about a run so old that Git may have deleted some of its commits. |
 | `complete` | `false` when Git cannot tell of all the work, so that some may be missing. The agents' `problem` fields and `notes` say why. The command then exits with 1. |
 
 In an agent's entry:
@@ -69,7 +71,9 @@ In an agent's entry:
 | `ending` | `completed`, `cut_short`, `failed`, `stopped`, `skipped` or `unfinished`. `null` when the journal does not know the agent. |
 | `starting_commit` | The commit its worktree was made from. |
 | `sources` | The branches and checkouts that hold its commits. Empty when it added none. |
-| `replaced` | Commits on no branch that something listed stands for: the agent amended them, or a listed commit makes the same change. |
+| `on_no_branch` | Its other commits: no branch, tag or remote branch holds them, and no agent's folder has them checked out, other than as the commit it started from. Usually older versions of commits in `sources`, but nothing checks that. |
+| `maker_unknown` | The ids of its commits, in `sources` or `on_no_branch`, whose maker no agent's log shows. The agent made them in a way its log does not tell of, took them over, or had them checked out or on its branch. A commit in `from_incomplete_agents` is not repeated here. |
+| `from_incomplete_agents` | The commits of a completed agent, in `sources` or `on_no_branch`, that an agent made which did not complete. One object each: the `commit`, and the label (`agent`), `call` and `ending` of the agent that made it. Its own work is built on them, or it took them over and still has them. `notes` names those to join. |
 | `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. `not_examined` names the submodules and other repositories inside it that hold files. All lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
 | `problem` | What could not be read, or `null`. |
 
@@ -78,12 +82,12 @@ In a source:
 | Field | Meaning |
 | --- | --- |
 | `use` | `join` for the work of an agent that completed, `saved` for work that is kept and not joined. |
-| `saved_because` | `agent_did_not_complete`, `uncommitted_work` (Talaria saved it; the agent may have completed) or `on_no_branch`; `null` for `join`. |
-| `branch` | A branch that holds the commits, or `null` when nothing holds them. When only a tag or a remote branch does, it is named as `tags/…` or `remotes/…`. |
+| `saved_because` | `agent_did_not_complete` or `uncommitted_work` (Talaria saved it; the agent may have completed); `null` for `join`. |
+| `branch` | A branch that holds `tip`, or `null` when only an agent's folder has it checked out. When only a tag or a remote branch does, it is named as `tags/…` or `remotes/…`. |
 | `tip` | The newest commit. |
-| `commits` | Oldest first. Each commit of the run appears under one source only. |
+| `commits` | Oldest first. Each commit of the run appears once, in one source or one `on_no_branch`. |
 | `in_starting_commits` | Commits of this source that another agent started from and that are not listed again: one object for each such `starting_commit`, with the number of `commits` it holds. |
-| `counted_elsewhere` | How many more commits this source has that are listed under another source. |
+| `counted_elsewhere` | How many more commits this source has that are listed, or counted in a starting commit, under another source. |
 
 Control and formatting characters in names and subjects are written as `\u` escapes, so the
 line is safe to print. A name that is not UTF-8 is shown with replacement characters.

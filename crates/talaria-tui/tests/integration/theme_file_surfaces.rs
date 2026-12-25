@@ -1226,14 +1226,14 @@ fn dracula_styles_the_subagent_panel_and_its_selected_row() {
     };
     let goals = ["Inspect the changes", "Review the tests"];
     for (index, goal) in goals.into_iter().enumerate() {
-        let payload = SubagentEventPayload::builder()
-            .subagent_id(Some(format!("child-{index}")))
-            .goal(goal.to_owned())
-            .model(Some("example-model".to_owned()))
-            .task_index(index as i64)
-            .task_count(2)
-            .try_into()
-            .unwrap();
+        let payload: SubagentEventPayload = serde_json::from_value(serde_json::json!({
+            "subagent_id": format!("child-{index}"),
+            "goal": goal,
+            "model": "example-model",
+            "task_index": index,
+            "task_count": 2,
+        }))
+        .unwrap();
         tree.apply(
             &SubagentEvent {
                 kind: SubagentEventKind::Start,

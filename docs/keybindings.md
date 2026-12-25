@@ -452,6 +452,8 @@ where the shell supports job control.
 
 When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` pick the numbered option directly (with the last displayed row opening the correction editor when `deny` is offered on the main conversation stack), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` backs out of the note or correction editor, sends `deny` when Hermes offered it, or dismisses the card locally without sending an answer when `deny` is not offered, and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection (a card whose sole offered choice is `always` starts unselected until you select it explicitly).
 
+While your answer is on its way to Hermes, the card shows `sending once…` and takes no more answers. What you type then goes to the message box: letters and pasted text at once, and digits and spaces as soon as you have begun a text. `Enter` and `Esc` do nothing until Hermes has the answer, so you cannot answer the next card or send an unfinished message by accident. If a card that asks for a password follows, `Enter` does not send the text you have begun, as it may be that password: clear it, then type the password at the card.
+
 ## Per-screen bindings
 
 The key sheet also lists the keys of capabilities, scheduled jobs, connectors, settings,

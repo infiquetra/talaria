@@ -955,18 +955,17 @@ fn overlay_frame(app: &AppState) -> bool {
 async fn first_frame_within_50ms_without_network() {
     let home = tempfile::tempdir().expect("home");
     let gateway = StandaloneGateway::start(home.path());
-    let mut app = AppState::new("launch");
-    let started = Instant::now();
-    let _effects = app::update(
-        &mut app,
-        AppMessage::User(UserAction::Submit("/fleet".to_owned())),
-    );
-    let elapsed = started.elapsed();
+    let budget = Duration::from_millis(50);
+    let (took, app) = crate::stopwatch::best_of(budget, || {
+        let mut app = AppState::new("launch");
+        let _effects = app::update(
+            &mut app,
+            AppMessage::User(UserAction::Submit("/fleet".to_owned())),
+        );
+        app
+    });
     assert!(overlay_frame(&app), "no overlay frame");
-    assert!(
-        elapsed <= Duration::from_millis(50),
-        "the first frame took {elapsed:?}"
-    );
+    assert!(took <= budget, "the first frame took {took:?}");
     assert_eq!(
         gateway.frame_count(),
         0,

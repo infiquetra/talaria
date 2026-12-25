@@ -20,6 +20,44 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The start of the binary's start-up query: the cursor position request.
 const QUERY_MARK: &[u8] = b"\x1b[6n";
 
+/// The marks around one redraw when the terminal supports synchronized output.
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
+/// Output that is not on the screen yet. A redraw can reach the reader in several pieces, and
+/// a terminal with synchronized output shows none of it until its end mark. Without this a
+/// test can read a screen that has the new text but not yet its colours or its other half.
+#[derive(Default)]
+struct Unshown(Vec<u8>);
+
+impl Unshown {
+    /// Take more output and return what the terminal shows now, in order.
+    fn shown_after(&mut self, output: &[u8]) -> Vec<u8> {
+        self.0.extend_from_slice(output);
+        let find = |from: usize, mark: &[u8]| {
+            self.0[from..]
+                .windows(mark.len())
+                .position(|window| window == mark)
+                .map(|at| from + at)
+        };
+        let mut from = 0;
+        let shown = loop {
+            let Some(begin) = find(from, SYNC_BEGIN) else {
+                // The last bytes may be the first part of a begin mark.
+                let cut = (1..SYNC_BEGIN.len())
+                    .rev()
+                    .find(|&len| self.0[from..].ends_with(&SYNC_BEGIN[..len]));
+                break self.0.len() - cut.unwrap_or(0);
+            };
+            let Some(end) = find(begin, SYNC_END) else {
+                break begin;
+            };
+            from = end + SYNC_END.len();
+        };
+        self.0.drain(..shown).collect()
+    }
+}
+
 fn search_path(prefix: Option<&Path>) -> String {
     match prefix {
         Some(dir) => format!("{}:/usr/bin:/bin", dir.display()),
@@ -387,7 +425,7 @@ impl Launch {
         let changed = Arc::new(Condvar::new());
         let raw = Arc::new(Mutex::new(Vec::new()));
         let first_screen = Arc::new(Mutex::new(None));
-        {
+        let reading = {
             let parser = Arc::clone(&parser);
             let changed = Arc::clone(&changed);
             let raw = Arc::clone(&raw);
@@ -396,6 +434,7 @@ impl Launch {
             let answer_queries = self.answer_queries;
             std::thread::spawn(move || {
                 let mut answered = false;
+                let mut unshown = Unshown::default();
                 let mut chunk = [0u8; 4096];
                 loop {
                     let count = match reader.read(&mut chunk) {
@@ -403,9 +442,11 @@ impl Launch {
                         Ok(count) => count,
                     };
                     let read_at = Instant::now();
-                    lock(&raw).extend_from_slice(&chunk[..count]);
+                    // Taken before the bytes are counted, so whoever has seen them counted and
+                    // then asks for the screen gets one that includes them.
                     let mut parser = lock(&parser);
-                    parser.process(&chunk[..count]);
+                    lock(&raw).extend_from_slice(&chunk[..count]);
+                    parser.process(&unshown.shown_after(&chunk[..count]));
                     changed.notify_all();
                     if answer_queries && !answered {
                         let seen = lock(&raw);
@@ -427,13 +468,14 @@ impl Launch {
                         *first = Some(read_at);
                     }
                 }
-            });
-        }
+            })
+        };
         Terminal {
             pid: child.process_id(),
             child,
             master: pair.master,
-            _slave: pair.slave,
+            slave: Some(pair.slave),
+            reading,
             writer,
             parser,
             changed,
@@ -448,7 +490,8 @@ impl Launch {
 pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
-    _slave: Box<dyn SlavePty + Send>,
+    slave: Option<Box<dyn SlavePty + Send>>,
+    reading: std::thread::JoinHandle<()>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     parser: Arc<Mutex<vt100::Parser>>,
     changed: Arc<Condvar>,
@@ -562,19 +605,11 @@ impl Terminal {
         }
     }
 
-    /// Wait until the screen shows this text. False when the limit passes or the child exits
-    /// first and the text is not there.
+    /// Wait until the screen shows this text. False when the limit passes first. The child's
+    /// exit does not end the wait: its last output can still be on the way through the reader
+    /// thread.
     pub fn wait_for_text(&mut self, needle: &str, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
-        loop {
-            if self.screen_text().contains(needle) {
-                return true;
-            }
-            if self.exited() || Instant::now() >= deadline {
-                return self.screen_text().contains(needle);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        self.wait_screen(limit, |screen| screen.contains(needle))
     }
 
     /// Write keys to the terminal, as typed.
@@ -609,16 +644,33 @@ impl Terminal {
         }
     }
 
-    /// Wait for the exit, let the last output arrive, and read the screen and the terminal
+    /// Wait for the exit, read the output to its end, and return the screen and the terminal
     /// flags.
     pub fn finish(mut self, limit: Duration) -> Screen {
         let exit = self.wait_exit(limit);
-        self.settle();
+        // Read before the last handle on the program's side is closed.
+        let termios = self.termios();
+        self.read_to_end();
         Screen {
             text: self.screen_text(),
             exit_code: exit.code,
             signal: exit.signal,
-            termios: self.termios(),
+            termios,
+        }
+    }
+
+    /// Close this side's handle on the ended program's terminal, so that the reader comes to
+    /// the end of the output, and wait for it. A program left running in the background can
+    /// hold the terminal open; then the output only has to pause.
+    fn read_to_end(&mut self) {
+        self.slave.take();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.reading.is_finished() {
+            if Instant::now() >= deadline {
+                self.settle();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -802,6 +854,30 @@ pub fn signal(pid: u32, name: &str) {
     let _ = Command::new("/bin/kill")
         .args([name, &pid.to_string()])
         .status();
+}
+
+#[cfg(test)]
+mod whole_frame_tests {
+    use super::Unshown;
+
+    #[test]
+    fn a_redraw_is_shown_only_once_it_is_whole() {
+        let output = b"a\x1b[?2026$p\x1b[?2026hold\x1b[?2026lb\x1b[?2026h\x1b[1mnew\x1b[?2026lc";
+        for size in 1..=output.len() {
+            let mut unshown = Unshown::default();
+            let mut screen = Vec::new();
+            for piece in output.chunks(size) {
+                screen.extend(unshown.shown_after(piece));
+                let text = String::from_utf8_lossy(&screen);
+                assert_eq!(
+                    text.matches("\x1b[?2026h").count(),
+                    text.matches("\x1b[?2026l").count(),
+                    "part of a redraw is on the screen in pieces of {size}: {text:?}"
+                );
+            }
+            assert_eq!(screen, output, "in pieces of {size}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -575,6 +575,71 @@ fn subagents_nest_and_stay_terminal() {
     assert_eq!(state.progress().run().counts.total, 1);
 }
 
+/// Fails, instead of waiting for ever, when `act` does not come back.
+fn in_time<T: Send + 'static>(what: &str, act: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(act()));
+    answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|problem| panic!("{what}: {problem}"))
+}
+
+fn child_of(state: &mut ProgressState, id: &str, parent: &str) {
+    let mut event = subagent(SubagentEventKind::Start, id, "running");
+    event.payload.parent_id = Some(parent.into());
+    let session_id = "sess-running".into();
+    update(state, ProgressInput::Subagent { session_id, event });
+}
+
+/// The selection after `hide` takes a selected subagent off the screen.
+fn selection_after(
+    parents: [(&'static str, &'static str); 2],
+    hide: impl FnOnce(&mut ProgressState) + Send + 'static,
+) -> NodeKey {
+    in_time("a new selection", move || {
+        let mut state = seeded(&lines::live_running(lines::KEY_RUNNING, "sess-running", 3));
+        for (id, parent) in parents {
+            child_of(&mut state, id, parent);
+        }
+        let selected = NodeKey::Subagent {
+            key: lines::KEY_RUNNING.into(),
+            id: parents[0].0.into(),
+        };
+        let select = ProgressKey::SelectNode(selected.clone());
+        update(&mut state, ProgressInput::Key(select));
+        assert_eq!(state.selection, selected);
+        hide(&mut state);
+        state.selection
+    })
+}
+
+#[test]
+fn folding_subagents_that_are_each_others_parents_selects_their_agent() {
+    // The folded parent turns out to be a child of its own child, so the fold hides both.
+    let selection = selection_after([("child-1", ""), ("child-2", "child-1")], |state| {
+        update(state, ProgressInput::Key(ProgressKey::Left));
+        assert!(state.collapsed.contains(&state.selection));
+        child_of(state, "child-1", "child-2");
+    });
+    assert_eq!(selection, NodeKey::Agent(lines::KEY_RUNNING.into()));
+}
+
+#[test]
+fn a_filter_that_hides_subagents_in_a_ring_selects_the_run() {
+    for parents in [
+        [("child-1", "child-2"), ("child-2", "child-1")],
+        [("child-1", "child-1"), ("child-2", "child-1")],
+    ] {
+        let selection = selection_after(parents, |state| {
+            for _ in 0..3 {
+                update(state, ProgressInput::Key(ProgressKey::CycleFilter));
+            }
+            assert_eq!(state.filter, Filter::Failed);
+        });
+        assert_eq!(selection, NodeKey::Run, "nothing else is on the screen");
+    }
+}
+
 #[test]
 fn waiting_badge_follows_approval_lifecycle() {
     let mut state = seeded(&lines::live_running(lines::KEY_RUNNING, "sess-running", 4));

@@ -3,6 +3,8 @@
 
 #[path = "../../talaria-app/tests/support/capabilities_fixture.rs"]
 mod capabilities_fixture;
+#[path = "../../talaria-tui/tests/support/nested_cargo.rs"]
+mod nested_cargo;
 mod support;
 
 use capabilities_fixture::mock_gateway::{
@@ -857,12 +859,11 @@ impl Gated {
             .unwrap()
             .to_owned();
         let binary = debug.join("examples/mock_gated_gateway");
-        let status = Command::new(env!("CARGO"))
+        let status = nested_cargo::cargo()
             .args([
                 "build",
                 "--locked",
-                "-p",
-                "hermes-client",
+                "--workspace",
                 "--example",
                 "mock_gated_gateway",
                 "--target-dir",

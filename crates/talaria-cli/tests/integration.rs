@@ -1,6 +1,8 @@
 #[path = "../../talaria-app/tests/support/capabilities_fixture.rs"]
 mod capabilities_fixture;
 use capabilities_fixture::mock_gateway;
+#[path = "../../talaria-tui/tests/support/nested_cargo.rs"]
+mod nested_cargo;
 #[path = "support/mod.rs"]
 mod support;
 

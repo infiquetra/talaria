@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A message sent while its receiver is being dropped may be neither read nor dropped
+
+**Evidence.** `journal_crash_points::every_crash_point_is_safe` hung for 13 minutes in one full check. The
+debugger showed the second `stop_and_wait` of the journal writer waiting for an answer from a thread that
+had ended. A loop that starts a writer and stops it twice froze in 6 of 6 tries, after 7,461 to 164,257
+rounds. With the change it ran 3,000,000 rounds.
+
+**Mechanism.** `finish` stops the writer, and dropping the journal stops it again. The thread answered the
+first request and then dropped its tokio receiver. An unbounded `send` first counts the message and then
+stores it. When the receiver is dropped between the two, `send` still succeeds, and the message stays in
+the channel until the last sender goes. The sender inside it for the answer therefore stays alive, and the
+one waiting for the answer holds that last sender.
+
+**Generalizable rule.** To know that a thread has ended, join it. An answer sent through a channel can be
+lost while the other side is on its way out.
+
 ## 2026-12-24 — Two worktrees that share a Cargo target directory can run each other's tests
 
 **Evidence.** A runner test that needs 0.7 seconds passed in 0.009 seconds while another worktree of
@@ -33,30 +49,144 @@ that comparison, so a folder is named whole only when neither knows a file in it
 
 **Evidence.** The [test for switched and detached heads](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
 runs eight agents that switch, rename and delete branches or commit on none.
-The branches the run made for them hold 3 of the 10 commits its plan lists. The
-other 7 are found only through what each folder has, or had, checked out. The
-first version of the plan took a commit it could not place for one the agent had
-dropped. A stopped rebase, or a second agent that used the same branch name, then
-hid real work in a plan that said it was complete.
+The branches the run made for them hold 3 of the 12 commits its plan names. The
+other 9 are found only through what each folder has, or had, checked out.
+
+Two versions of the plan tried to tell which commits on no branch were no longer
+wanted, and both hid real work in a plan that said it was complete. The first
+took every commit it could not place for a dropped one. The second asked for
+proof, an amend entry in the log or a listed commit with the same change. An
+agent can take an amend back, though, and the same line added in two places of a
+file is two changes that look like one. The
+[test for commits on no branch](../../crates/talaria-cli/tests/integration/workflow_join_cli.rs)
+has these cases.
+
+The third version named every commit, but some under the wrong agent. A completed
+agent that only looked at a failed agent's commit got it as work to join, and the
+failed agent was not mentioned. A random check over thousands of runs had passed:
+it asked whether each commit was there once, never who had made it.
+
+Two more versions fixed that with a special case each, and each case opened the
+next hole. The last of them still gave a completed agent the commit it had
+fast-forwarded to and then reset away from. One ordered list of claims replaced
+them all: completed agents, the others, saved work, what was only checked out.
+Each commit goes to the first claim that reaches it.
 
 **Mechanism.** Git keeps `HEAD` and its reflog for each worktree in the main
 repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
 Both can be read there without the folder. The
 [reader](../../crates/talaria-workflow/src/worktree/git/join.rs) relies on three
-facts about that log, which hold in Git 2.31 and 2.43:
+facts about that log, which hold in Git 2.31, 2.43 and 2.52:
 
 - Its first line goes from an id of zeros to the starting commit. Any other first
   line means that older entries are gone.
-- Each line starts where the one before it ended. Where it does not, entries are
-  missing or another folder moved the branch.
-- The action tells a commit made there from one that was only checked out.
+- Each line starts where the one before it ended, and the last one ends at the
+  commit a detached `HEAD` is on. Where that is not so, entries are missing. On a
+  branch, it can also mean that another folder moved the branch.
+- The action tells a commit made there from one that was only checked out. A reset
+  is either: `reset: moving to HEAD` goes nowhere, and one to an older commit of
+  the same line goes back. Some actions tell neither, such as the empty one of
+  `git update-ref`.
 
-`git gc` removes old entries of unheld commits and joins up their neighbours, so
-that loss alone cannot be seen.
+The reader first took every action it did not know for a commit made there. It
+misread `commit: Fast-forward`, which is a commit, and later `branch: Reset to …`
+and `rebase (reset): …`, which only move the folder. The list beside its unit
+test now has every message Git writes to that log, from its source and from
+running its commands in the three versions. What is not in the list counts as
+unknown: a claim that gives way to a clear one and never names a maker. The
+random check had missed the last two messages because it read them by the same
+rules. It now notes after each command whether the commit had been there before.
 
-**Generalizable rule.** Call work replaced only with proof, such as an amend entry
-or a listed commit with the same change. When the log cannot tell, report the gap
-and do not guess.
+The list still had a mistake: `rebase (reset): 'onto': Merge branch …` is a new merge
+commit. `reset: moving to …` can also be the only entry for a new commit, after `git
+subtree add` for example. So the plan no longer depends on the list being right. It
+marks every commit that no log shows being made, or names its branch in a note. A test
+changes entries of known commits at random and accepts less knowledge, but no commit
+under another agent, or left out, without a word.
+
+**Generalizable rule.** Do not decide for a person that work is obsolete: name it,
+say what it usually is, and let them look. When a check sorts things, make it ask
+where each one went, not only that none is missing. When its rules need a third
+exception, look for the one rule they are exceptions to. Give input that is not
+recognised a meaning of its own, not that of the most common case. And check a
+reader against what happened, not against a second copy of its rules. Where a list of
+known inputs can be wrong, make a mistake in it visible and test that.
+
+## 2026-12-24 — Jobs that share a cache key save the build of whichever ends first
+
+**Evidence.** #1094 added `target/tests` to the cache of the macOS test parts. In the first `main` run
+after it, part 1 ran the trybuild test in 201 seconds, part 3 ended first and saved the cache, and the
+saved size was 1.36 GB, as before. The directory was not in it.
+
+**Mechanism.** The parts share one key, and GitHub keeps the first save. Parts build the same objects
+under `target/debug`, so it does not matter there which one saves. Only the part that runs the trybuild
+test has `target/tests`.
+
+**Rule.** A cache shared by several jobs may hold only what every one of them builds. Give anything
+else to a job that saves alone. After a cache change, check that the saved size changed.
+
+## 2026-12-24 — A future joined beside a loop that calls `try_recv` can sleep through its own wake-up
+
+**Evidence.** `every_server_request_gets_one_answer` in
+`crates/talaria-app/tests/integration/session_flow.rs` hung for 90 seconds in 5 CI runs. With tokio altered
+to pause senders halfway through a message, a longer version hung 56 times in 500; with the change, never.
+
+**Mechanism.** When a sender is halfway through a message, tokio's `try_recv` parks the thread until the
+message is complete. A future under `block_on` is woken through one flag for the whole thread, and that park
+uses it up. The loop polls everything again afterwards. A future that `join!` had already polled in the same
+turn does not, and its wake-up is gone.
+
+**Generalizable rule.** Poll a loop that calls `try_recv` first and whatever runs beside it second:
+`join!(biased; loop, other)`. Better still, spawn the two as tasks, which do not share that flag.
+
+## 2026-12-24 — trybuild compiles its dependencies again outside `target/debug`
+
+**Evidence.** `native_method::legacy_session_compress_is_not_a_native_method` had a median of 250 seconds
+in five macOS CI runs, the longest of all tests. On four Linux cores it takes 149 seconds when
+`target/tests` is empty and 1 to 2 seconds when it is full. With a full directory and a changed
+`hermes-client` it takes 48.
+
+**Mechanism.** trybuild builds its scratch crate, and the crates under it, in `target/tests/trybuild`.
+The CI cache held only `target/debug`, so each run compiled them again while the test held a slot.
+
+**Rule.** When a test runs its own build, check where that build goes before caching a target directory.
+
+## 2026-12-24 — A fixed number of tries for a lock cannot tell a busy lock from a stuck one
+
+**Evidence.** `a_writer_waits_while_others_are_still_saving` in
+`crates/talaria-app/tests/integration/model_saved.rs` failed 10 times out of 10 before the change. In CI
+one of twelve writers gave up with "another Talaria is still writing it".
+
+**Mechanism.** A writer asked for the lock every 20 ms, 100 times. Each holder syncs the file and its
+folder, so on a slow disk a queue of healthy writers outlasts two seconds and the last one loses its
+change. The count now starts again whenever the saved file changes, which only a working holder causes.
+
+**Generalizable rule.** Limit the time without progress, not the time in the queue.
+
+## 2026-12-24 — A number given under a lock must leave under the same lock
+
+**Evidence.** `the_mock_sends_events_in_the_order_it_numbers_them` in
+`crates/talaria-app/tests/integration/prompts_replay.rs` failed 10 times out of 10 before the change. The
+20-turn soak test failed because of it with "Reconnected. The transcript was refreshed."
+
+**Mechanism.** The mock gateway numbered an event while it held its state, released the state and then
+queued the event. An event from another thread could take the next number and be queued first. The client
+correctly read that as a gap and rebuilt the session, and the test looked like a product failure.
+
+**Generalizable rule.** Take a sequence number and queue what carries it in one critical section.
+
+## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
+
+**Evidence.** Under CPU load `graph_review_opens_an_assignment_and_returns_to_its_card` failed 12 times
+in 300 on a card whose title was drawn and whose highlight was not. With the change: 0 in 1,000.
+
+**Mechanism.** One redraw can reach the reader in several pieces. The harness gave each piece to its
+screen model at once, so a test that waited for a text and then looked at the rest of the screen could
+look between two pieces. Talaria marks each redraw with synchronized-output marks when the terminal
+answers that it supports them, as the harness does, and a real terminal shows nothing until the end mark.
+
+**Generalizable rule.** When a test double claims a capability, it must behave as that capability
+promises.
 
 ## 2026-12-24 — A command sent before a frame can still be handled after it
 
@@ -548,7 +678,7 @@ Latte, the workspace and card backgrounds both rounded to colour 255. In Rosé P
 Dawn, normal text and running borders both rounded to colour 60.
 
 **Mechanism.** The selection background and the running border share the accent
-colour. The [card renderer](../../crates/talaria-tui/src/workflow_view/map.rs)
+colour. The [card renderer](../../crates/talaria-tui/src/work_map.rs)
 uses the plan focus colour on the heavy border and reverses the title independently
 of the status line. When the surfaces coincide, the
 [theme code](../../crates/talaria-tui/src/theme/surfaces.rs) tries a tint and checks

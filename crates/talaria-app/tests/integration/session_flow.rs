@@ -492,6 +492,42 @@ impl Rig {
         }
     }
 
+    /// Where a loop that did not end in time had got to.
+    fn stuck(&self, log: &Log, scripted: bool) -> String {
+        let log = locked(log);
+        let seen = self.gateway.seen();
+        let last: Vec<String> = seen
+            .iter()
+            .rev()
+            .take(8)
+            .rev()
+            .map(|frame| {
+                let what = frame.method.as_deref().unwrap_or("answer");
+                format!("{what} {} on socket {}", frame.id, frame.connection)
+            })
+            .collect();
+        let written = self.gateway.written();
+        let last_written: Vec<&str> = written
+            .iter()
+            .rev()
+            .take(8)
+            .rev()
+            .map(|frame| frame.method.as_str())
+            .collect();
+        format!(
+            "the loop did not end within 90 s; script finished: {scripted}, session: {:?}, \
+             terminal restored: {}, draws: {}, masked cards: {}, last lines: {:?}; \
+             {} frames read, last {last:?}; {} written, last {last_written:?}",
+            log.session,
+            log.restored,
+            log.draws,
+            log.masked.len(),
+            &log.lines[log.lines.len().saturating_sub(4)..],
+            seen.len(),
+            written.len(),
+        )
+    }
+
     /// Run the loop for this launch while the script drives it.
     async fn drive<F, Fut>(&self, mode: StartMode, script: F) -> (Outcome, Log)
     where
@@ -526,8 +562,23 @@ impl Rig {
             inputs,
             log: log.clone(),
         };
-        let running = within(90, "the loop", run(launch, setup, &mut screen, receiver));
-        let (outcome, ()) = tokio::join!(running, script(driver));
+        let limit = Duration::from_secs(90);
+        let running = tokio::time::timeout(limit, run(launch, setup, &mut screen, receiver));
+        let scripted = std::cell::Cell::new(false);
+        let script = async {
+            script(driver).await;
+            scripted.set(true);
+        };
+        let running = async {
+            running
+                .await
+                .unwrap_or_else(|_| panic!("{}", self.stuck(&log, scripted.get())))
+        };
+        // The order matters. The loop's `try_recv` parks this thread for a moment when a sender
+        // is halfway through, and that park uses up the thread's one wake-up, whoever it was
+        // for. The loop polls everything again afterwards, but a script polled before the loop
+        // would never hear of its own. Polled second, it always looks after the last park.
+        let (outcome, ()) = tokio::join!(biased; running, script);
         (outcome, log)
     }
 }

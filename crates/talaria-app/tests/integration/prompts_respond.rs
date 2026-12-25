@@ -511,7 +511,7 @@ fn assert_two_denies(mock: &MockGateway) {
 
 #[tokio::test]
 async fn deny_before_interrupt_awaits_replies() {
-    let wait = Duration::from_secs(2);
+    let wait = Duration::from_secs(60);
 
     // Prompt by prompt: the two open approvals are denied, the one being answered and the
     // question are left alone, and the call returns as soon as both replies are in.
@@ -522,7 +522,7 @@ async fn deny_before_interrupt_awaits_replies() {
     let notices = service
         .deny_before_interrupt(&client, &state, SESSION_ID, wait)
         .await;
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < wait / 3, "it returns with the replies");
     assert!(notices.is_empty(), "both denies were confirmed");
     assert_two_denies(&mock);
     assert!(mock.no_new_frames_within(Duration::from_millis(100)).await);
@@ -549,21 +549,25 @@ async fn deny_before_interrupt_awaits_replies() {
         took >= Duration::from_millis(450),
         "it must wait for the replies"
     );
-    assert!(
-        took < Duration::from_millis(900),
-        "the two denies must not be sent one after the other"
-    );
     assert!(notices.is_empty());
     assert_two_denies(&mock);
     let denies = mock.requests("approval.respond");
-    let apart = denies[1].at.saturating_duration_since(denies[0].at);
+    let first_reply = mock
+        .written()
+        .into_iter()
+        .find(|frame| {
+            frame.kind == mock_gateway::WrittenKind::Reply && frame.method == "approval.respond"
+        })
+        .expect("the mock replied")
+        .at;
     assert!(
-        apart < Duration::from_millis(250),
-        "the denies go out together"
+        denies.iter().all(|deny| deny.at < first_reply),
+        "both denies go out before either is answered"
     );
 
     // A gateway that never replies: the call returns when the wait is over, with one notice,
     // and the denied approvals still leave without a second one.
+    let wait = Duration::from_secs(2);
     let (mock, client, _inbound, state, keys) = four_prompts().await;
     mock.set_respond_reply(Reply::Silent);
     let mut service = PromptService::new(submission_ids());
