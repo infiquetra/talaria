@@ -883,7 +883,7 @@ fn approval_without_deny_offered_closes_with_a_notice_and_sends_nothing() {
 }
 
 #[test]
-fn approval_answering_shows_the_sent_choice_and_ignores_keys() {
+fn approval_answering_shows_the_sent_choice_and_takes_no_keys() {
     let mut cell = standard_approval();
     cell.state = PromptState::Answering("once".to_owned());
     let mut rig = Rig::approval(&cell);
@@ -896,8 +896,27 @@ fn approval_answering_shows_the_sent_choice_and_ignores_keys() {
     rig.press(ch('4')).nothing();
     rig.press(named(KeyCode::Enter)).nothing();
     rig.press(named(KeyCode::Esc)).nothing();
+    // The card itself takes no letter either. It says so, and the screen then gives the letter to
+    // the message box.
+    assert!(rig.stack.approval_on_its_way());
+    rig.press(ch('v')).nothing();
     // Ctrl+C asks for the interrupt and sends no deny: the answer in flight stands.
     assert!(rig.press(ctrl_c()).interrupting().is_none());
+    assert!(
+        !rig.stack.approval_on_its_way(),
+        "a turn being stopped takes no text"
+    );
+
+    // Text goes on to the message box only for an approval that is being sent.
+    let open = Rig::approval(&standard_approval());
+    assert!(!open.stack.approval_on_its_way());
+    let mut question = clarify("Which environment?", &["staging", "prod"], false);
+    question.state = PromptState::Answering("prod".to_owned());
+    assert!(!Rig::with(&[&question], &[]).stack.approval_on_its_way());
+    let mut secret = Rig::with(&[], &[sudo_view()]);
+    secret.press(ch('x')).nothing();
+    let _ = secret.press(named(KeyCode::Enter)).masked();
+    assert!(!secret.stack.approval_on_its_way());
 }
 
 // ---------------------------------------------------------------------------------------------
