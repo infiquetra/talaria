@@ -44,6 +44,7 @@ fn embedded_review_stays_in_one_private_folder_and_cannot_be_resumed() {
     let req = RunRequest {
         script: edited.clone(),
         approved_plan: None,
+        approved_charter: None,
         args: json!({"base": "a".repeat(40), "head": "b".repeat(40)}),
         profile: "fixture".into(),
         session_model: None,

@@ -62,7 +62,7 @@ pub fn read(path: &Path) -> Result<(HivecodePlan, String), String> {
     Ok((document.plan, revision(text.as_bytes())))
 }
 
-fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && !s.starts_with('.')
         && s.bytes()

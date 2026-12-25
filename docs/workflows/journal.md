@@ -18,7 +18,7 @@ append has passed `sync_data`. Concurrent requests share syncs. Any write failur
 | Record | Fields after the envelope | Meaning |
 | --- | --- | --- |
 | `run_started` | run_id, script_sha256 | First line only. |
-| `run_resumed` | script_sha256, resume_count | Start another execution. |
+| `run_resumed` | script_sha256, resume_count, and budget_tokens when a run from a [charter](swarms.md#start-one-from-a-charter) goes on with another token budget than approved | Start another execution. |
 | `engine` | event or event_ref | The complete engine event. |
 | `call_intent` | key, attempt, call_id, label, phase, workflow_path, launch, request_id | Synced before session creation. |
 | `session_bound` | key, attempt, session_id, stored_session_id | The created session. |

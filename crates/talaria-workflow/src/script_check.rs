@@ -93,6 +93,9 @@ pub struct CheckReport {
     /// Hash of the exact draft that passed the plan check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_revision: Option<String>,
+    /// Hash of the exact swarm charter that passed the check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charter_revision: Option<String>,
     pub ok: bool,
     pub name: Option<String>,
     pub description: Option<String>,
@@ -110,6 +113,7 @@ impl CheckReport {
         Self {
             version: 1,
             plan_revision: None,
+            charter_revision: None,
             ok: false,
             name: None,
             description: None,
@@ -201,7 +205,7 @@ impl AgentBackend for StandInBackend {
 /// What a trial run shows of the swarms a script opens.
 #[derive(Default)]
 pub(crate) struct SwarmTrial {
-    /// One call for each role whose tier the script itself names.
+    /// One call for each role whose route the script itself names.
     pub roles: Vec<AgentRequest>,
     /// Why the options of a swarm were refused. Only said when no agent answered before it,
     /// because a real answer could have given other options than a stand-in does.
@@ -243,10 +247,10 @@ pub(crate) async fn try_swarms(
         .map(|roles| roles.clone())
         .unwrap_or_default();
     roles.retain(|role| {
-        !role
-            .tier
-            .as_ref()
-            .is_some_and(|tier| tier.contains(STAND_IN))
+        ![&role.tier, &role.model, &role.provider]
+            .into_iter()
+            .flatten()
+            .any(|name| name.contains(STAND_IN))
     });
     SwarmTrial { roles, refused }
 }
@@ -296,8 +300,16 @@ fn route_problems(call: &AgentRequest, table: &StaffingTable) -> Option<String> 
 /// A report for input the check could not even start on: an unreadable file, bad arguments
 /// JSON, or a staffing table that does not load.
 pub fn input_problem(message: impl Into<String>) -> CheckReport {
+    input_problems(vec![message.into()])
+}
+
+/// [`input_problem`] for several of them.
+pub fn input_problems(messages: Vec<String>) -> CheckReport {
     let mut report = CheckReport::new();
-    report.errors.push(finding("input", message, (None, None)));
+    let findings = messages
+        .into_iter()
+        .map(|message| finding("input", message, (None, None)));
+    report.errors.extend(findings);
     report.finish()
 }
 

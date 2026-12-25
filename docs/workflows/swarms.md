@@ -36,7 +36,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | --- | --- |
 | `charter.goal` | What to find out. At most 20,000 characters |
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
-| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step with one tier from [`staffing.toml`](staffing.md) |
+| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step with one route: a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 
 Any other setting is refused by name. So are a second step and a fallback in a ladder.
@@ -51,6 +51,59 @@ opens either once the budget has refused or stopped any agent in that execution.
 the goal may need its answer.
 
 A run works on one swarm at a time. Ordinary agents can work beside it.
+
+## Start one from a charter
+
+A `.charter.json` file is one swarm that you approve before it starts, as you approve a [Hyper plan](hyper.md):
+
+```json
+{
+  "name": "footer",
+  "description": "Find out why the footer is drawn twice.",
+  "goal": "Find out why the footer is drawn twice.",
+  "criteria": ["The cause is named.", "The code that causes it is quoted."],
+  "roles": {
+    "coordinator": {
+      "tools": ["file"],
+      "ladder": [[{ "model": "<model>", "provider": "<provider>", "effort": "high" }]]
+    },
+    "worker": {
+      "tools": ["file", "terminal"],
+      "ladder": [[{ "model": "<model>", "provider": "<provider>", "effort": "low" }]]
+    }
+  },
+  "budget": { "tokens": 2000000, "at_once": 4 }
+}
+```
+
+```sh
+talaria workflow check footer.charter.json
+talaria workflow run footer.charter.json --charter-revision <revision>
+```
+
+The check names every problem at once. Without one it prints the goal, the criteria, the route and tools of both roles,
+the limits and the revision, which is the SHA-256 of the file. Of a long text it shows the first 200 characters and how
+many are left. It does not ask the gateway, so a model that nobody offers is found when the run starts, before
+any session. With `--json` the revision is in `charter_revision`. If the file changes, the run is refused until you
+check it and approve its new revision.
+
+The settings and their limits are those of `swarm()`, with these differences:
+
+- **Routes are written out.** A tier is refused, because someone could edit it after the approval. The check says what to
+  write instead. A route may have a `tier` for the reader; Talaria never looks it up.
+- **`budget.tokens` is required.** It is the run's token budget, so `--budget-tokens` is refused beside a charter.
+- **A toolset is one word**, without a comma or a space, so that the list you approve cannot mislead.
+- `name` and `description` are required, and `session_id` is allowed and ignored.
+
+A setting that Talaria cannot keep to yet, such as `budget.usd` or `files`, is refused by name.
+
+The run keeps its own copy. You can edit or delete the file and edit every tier; the run and its resumes use the approved
+routes. The other settings of `staffing.toml` still apply: its limits on how many agents work at once, and its money
+budget. So the file must be valid TOML and those parts must make sense; what a tier says does not matter.
+
+`talaria workflow resume` takes no `--script` for such a run. It does take `--budget-tokens`: the number you type is your
+approval of it. The resume shows it beside the approved one, and the journal records it. A later resume starts from the
+approved number again, unless you give it another.
 
 ## What happens
 

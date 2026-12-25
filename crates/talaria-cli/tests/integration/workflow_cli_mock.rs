@@ -31,6 +31,9 @@ fn command(home: &Path, wire: &str) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(profile) = support::coverage_profile() {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
     cmd
 }
 fn output(cmd: &mut Command) -> Output {
@@ -368,6 +371,7 @@ impl HeldLaunch {
     fn kill_runner(&self) {
         if let Some(runner) = self.runner.take() {
             let _ = rustix::process::kill_process(runner, rustix::process::Signal::KILL);
+            support::discard_killed_profile(runner.as_raw_nonzero().get().cast_unsigned());
         }
     }
     /// The runner ended by itself. Nothing is left to kill, and its process number may by now

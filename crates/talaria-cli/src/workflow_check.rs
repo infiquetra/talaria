@@ -9,13 +9,15 @@ use talaria_workflow::{
     runner,
     script_check::{self, CheckOptions, CheckReport, Finding},
     staffing::{self, StaffingTable},
+    swarm::charter::file::is_charter_path,
 };
 
 use crate::{args::required_path, workflow::safe};
 
 #[derive(Clone, Debug, Args)]
 pub struct CheckArgs {
-    /// The script to check: a file path, or the name of an installed or built-in workflow.
+    /// The script to check: a file path, or the name of an installed or built-in workflow. Also a
+    /// .plan.json or a .charter.json file.
     #[arg(value_name = "SCRIPT", value_parser = required_path)]
     pub script: PathBuf,
     /// Print one JSON object (`version`, `ok`, `errors`, `warnings`, `probe`) instead of text.
@@ -192,6 +194,9 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, PlanFacts), String
 }
 
 pub async fn execute(args: CheckArgs) -> u8 {
+    if is_charter_path(&args.script) {
+        return crate::workflow_charter::check(&args).await;
+    }
     let report = match prepare(&args) {
         Ok((source, options, facts)) => {
             let mut report = script_check::check_script(&source, &options).await;
