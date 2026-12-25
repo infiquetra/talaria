@@ -301,16 +301,17 @@ jobs:
           mkdir -p target/llvm-cov-target
           test -f target/llvm-cov-target/CACHEDIR.TAG ||
             printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/llvm-cov-target/CACHEDIR.TAG
-      # What `cargo llvm-cov nextest` does, in steps: its environment, its clean, a build and a
-      # run. The parts are compared between the build and the run, because some tests start
-      # builds that would make Cargo compile much of the workspace again.
+      # What `cargo llvm-cov nextest` does, in steps, except that it would first clean away the
+      # objects the cache restored. The report reads every program in the directory, so once
+      # the build has listed the current ones, the others are removed instead.
       - name: Test
         if: steps.scope.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
-          cargo llvm-cov clean --workspace
           export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
           eval "$(cargo llvm-cov show-env --sh)"
+          cargo test --workspace --no-run --message-format=json-render-diagnostics |
+            python3 -I tools/ci/drop_stale_binaries.py "$CARGO_TARGET_DIR/debug"
           sh tools/ci/check-parts.sh 3
           cargo nextest run --workspace -E 'not test(=native_method::legacy_session_compress_is_not_a_native_method)' --partition slice:${{ matrix.part }}/3
       # A failed test still leaves a report, so the merged one shows what the rest covered.

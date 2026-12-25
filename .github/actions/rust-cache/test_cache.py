@@ -105,6 +105,9 @@ class CachePolicyTests(CacheFixture):
         self.assertEqual(second["build-key"], prefix + "20261225")
         self.assertTrue(first["build-key"].startswith(prefix))
         self.assertTrue(prefix.endswith("-native-debug-"))
+        self.assertTrue(
+            self.plan("coverage-debug")["build-restore-key"].endswith("-coverage-debug-")
+        )
         for change in ({"RUNNER_ARCH": "ARM64"}, {"RUSTFLAGS": "-C opt-level=1"}):
             other = on("20261224", **change)
             self.assertFalse(other["build-key"].startswith(prefix))
