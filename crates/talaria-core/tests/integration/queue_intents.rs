@@ -1134,7 +1134,7 @@ fn notices_of_table_6_12() {
         "Still moving prompts…",
         "The queue changed while moving prompts. This is the order Hermes holds.",
         "Hermes did not confirm the change. Check the queue.",
-        "⤷ steer: \"The code word is PELICAN.\" · sent; the agent reads it after its next tool call",
+        "⤷ steer: \"The code word is PELICAN.\" · sent; the agent reads it after its next tool call or sooner",
         "The steer did not reach the turn. The prompt is back in the queue in its place.",
         "The running turn could not take the steer. It is queued as the next prompt: \"The code word is PELICAN.\"",
         "The running turn did not confirm the steer. Your text is back in the composer.",
