@@ -13,6 +13,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 ### Added
 
 - Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. It prints a plan and changes nothing. When Git cannot tell of all the work, the plan says that it is incomplete and why, and the command exits with 1.
+- Hyper warns when two assignments that can run at the same time may both change the same file. The warning names the file and the assignments, on the approval screen, in the chat review and in `talaria workflow check`. It never stops a plan. Run `/hyper reinstall` so that the lead also learns to name the files of each assignment, which makes the warning much more reliable.
 
 ### Fixed
 

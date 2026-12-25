@@ -11,13 +11,23 @@ Give file readers explicit read-only instructions. Workers that change files mus
 commit and branch. A dependent worker needs the predecessor's commit in its own worktree.
 Put that instruction in its prompt. Keep all work within the operator's request.
 
+Every assignment works in a worktree of its own, so two that change the same file clash only when
+their branches are joined. Never let two assignments change one file unless one depends on the
+other, directly or through others. This includes files that every part seems to need: a module
+list, a route table, a package manifest, a changelog. Give such a file to one assignment, or to a
+last one that joins the parts. End the prompt of every assignment with file or terminal tools with
+one line that names what it changes, by path from the repository root, a folder with a final slash:
+`Files to change: src/parser.rs, tests/parser/`. Write `Files to change: none` for a reader.
+`workflow check` compares these lines and warns with kind `files`. Fix the plan before you present
+it, or tell the operator why the overlap is intended.
+
 Write a complete JSON draft to the file named by Talaria. Each id stays stable across revisions.
 Use a unique phase title per node. The name is a short filename-safe workflow name.
 For example:
 
 ```json
 {"name":"review-parser","description":"Check parser compatibility","nodes":[
-  {"id":"survey","title":"Survey the parser","prompt":"Read the parser and existing tests without editing files. Identify the accepted input forms.","expected_result":"List each input form and its source location.","model":"<roster model>","provider":"<roster provider>","effort":"low","toolsets":["file"],"depends_on":[]},
+  {"id":"survey","title":"Survey the parser","prompt":"Read the parser and existing tests without editing files. Identify the accepted input forms. Files to change: none","expected_result":"List each input form and its source location.","model":"<roster model>","provider":"<roster provider>","effort":"low","toolsets":["file"],"depends_on":[]},
   {"id":"assess","title":"Assess compatibility","prompt":"Use the survey to identify compatibility risks.","expected_result":"A finding and supporting evidence for each risk.","model":"<roster model>","provider":"<roster provider>","effort":"high","toolsets":["todo"],"depends_on":["survey"]}
 ]}
 ```

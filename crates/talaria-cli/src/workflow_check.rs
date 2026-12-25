@@ -5,6 +5,7 @@ use clap::Args;
 use serde_json::Value;
 use talaria_workflow::{
     builtins::{ScriptArg, get, resolve_script_arg},
+    hivecode_plan::HivecodePlan,
     runner,
     script_check::{self, CheckOptions, CheckReport, Finding},
     staffing::{self, StaffingTable},
@@ -107,7 +108,32 @@ fn read_input(
     }
 }
 
-fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, Option<String>), String> {
+/// What only a Hyper plan has: the revision to approve, and files its assignments may both change.
+#[derive(Default)]
+struct PlanFacts {
+    revision: Option<String>,
+    warnings: Vec<Finding>,
+}
+
+fn plan_facts(plan: &HivecodePlan, revision: &str) -> PlanFacts {
+    PlanFacts {
+        revision: Some(revision.to_owned()),
+        warnings: plan
+            .shared_files()
+            .iter()
+            .map(|shared| Finding {
+                kind: "files",
+                message: format!(
+                    "{shared}. Let one depend on the other, or give the file to one of them"
+                ),
+                line: None,
+                column: None,
+            })
+            .collect(),
+    }
+}
+
+fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, PlanFacts), String> {
     let workflows_dir = runner::workflows_dir(args.workflows_dir.as_deref());
     let plan = if talaria_workflow::hivecode_plan::is_plan_path(&args.script) {
         Some(talaria_workflow::hivecode_plan::read(&args.script)?)
@@ -133,7 +159,10 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, Option<String>), S
     if plan.is_some() && input.is_some() {
         return Err("a Hyper plan includes its own inputs".into());
     }
-    let revision = plan.as_ref().map(|(_, revision)| revision.clone());
+    let facts = plan
+        .as_ref()
+        .map(|(plan, revision)| plan_facts(plan, revision))
+        .unwrap_or_default();
     let input = plan.map(|(p, _)| p.arguments()).or(input);
     let table_path = args.staffing.clone().unwrap_or_else(|| {
         StaffingTable::default_path(
@@ -158,17 +187,18 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, Option<String>), S
             cwd,
             staffing: table,
         },
-        revision,
+        facts,
     ))
 }
 
 pub async fn execute(args: CheckArgs) -> u8 {
     let report = match prepare(&args) {
-        Ok((source, options, revision)) => {
+        Ok((source, options, facts)) => {
             let mut report = script_check::check_script(&source, &options).await;
             if report.ok {
-                report.plan_revision = revision;
+                report.plan_revision = facts.revision;
             }
+            report.warnings.extend(facts.warnings);
             report
         }
         Err(message) => script_check::input_problem(message),

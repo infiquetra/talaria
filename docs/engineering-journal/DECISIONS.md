@@ -35,6 +35,23 @@ required field arrives, where a builder failed at run time.
 
 **Revisit when.** Hermes parameters gain so many optional fields that literals become hard to read.
 
+### Hyper reads the files of an assignment from its text
+
+**Decision.** The warning about a file that two parallel assignments may both change takes the files from the
+prompts. The workflow skill asks the lead for one line, `Files to change: <paths>`. Without that line, the words
+around a path decide, and a path in an unclear sentence counts only beside an assignment that surely changes it.
+It is a hint: it refuses nothing and changes no exit code.
+
+**Rationale.** A new field in the plan would reject older Talaria versions, which refuse unknown fields. Measured on
+invented plans with clashes marked by their writer, which the code had not seen: with the line it found 13 of 15
+clashes with 1 false alarm in 30 plans; without it, 6 of 17 with 1 false alarm in 40 plans. The word lists were
+tuned on these plans afterwards, so the numbers in the test are higher and say less.
+
+**Rejected.** Warning about every path that two assignments name: most are only read. A judgement by a model: it
+costs money for a hint.
+
+**Revisit when.** The plan format changes for another reason. Then files get a field.
+
 ### The macOS suite runs in five parts
 
 **Decision.** macOS runs the suite in five parts instead of three. Linux keeps three. The parts are still

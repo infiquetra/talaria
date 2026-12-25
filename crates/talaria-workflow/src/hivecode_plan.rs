@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::Effort;
 
+mod shared_files;
+pub use shared_files::SharedFile;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HivecodePlan {

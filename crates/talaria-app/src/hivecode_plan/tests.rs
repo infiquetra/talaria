@@ -707,6 +707,38 @@ fn chat_approves_the_displayed_bytes_with_a_separate_snapshot() {
 }
 
 #[test]
+fn chat_review_names_files_that_parallel_assignments_share_and_still_takes_a_yes() {
+    let (_dir, mut planner, owner) = fixture();
+    let (path, _) = route(&mut planner, &owner);
+    let mut draft = document(&owner.session_id);
+    for node in draft["nodes"].as_array_mut().unwrap() {
+        node["depends_on"] = json!([]);
+        node["toolsets"] = json!(["file"]);
+        node["prompt"] = json!(
+            "Files to change: src/1.rs, src/2.rs, src/3.rs, src/4.rs, src/5.rs, src/6.rs, src/7.rs"
+        );
+    }
+    std::fs::write(path, serde_json::to_vec(&draft).unwrap()).unwrap();
+    let load = job(planner.load(&owner, false));
+    finish(&mut planner, &owner, load);
+    let Reply::Chat(lines) = key(&mut planner, &owner, InputCode::Char('c')) else {
+        panic!("expected chat review")
+    };
+    let warnings: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("Warning"))
+        .collect();
+    assert_eq!(warnings.len(), 6, "{lines:?}");
+    assert!(warnings[0].starts_with("Warning: src/1.rs: "), "{lines:?}");
+    assert!(warnings[5].contains("not shown here: 2."), "{lines:?}");
+    let approve = job(planner.chat_approval(&owner, "yes", true).unwrap());
+    assert!(matches!(
+        finish(&mut planner, &owner, approve),
+        Reply::Approve { .. }
+    ));
+}
+
+#[test]
 fn a_revision_requested_from_chat_review_opens_the_revised_graph() {
     let (_dir, mut planner, owner) = fixture();
     publish(&mut planner, &owner);
