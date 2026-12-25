@@ -197,9 +197,9 @@ fn opens_without_waiting_and_idles() {
     draw_mcp(&current, &|_| 0, area, &mut buffer);
     let mut elapsed = Vec::new();
     for _ in 0..20 {
-        let started = Instant::now();
+        let started = crate::stopwatch::Stopwatch::start();
         draw_mcp(&current, &|_| 0, area, &mut buffer);
-        elapsed.push(started.elapsed());
+        elapsed.push(started.work());
     }
     elapsed.sort();
     assert!(elapsed[10] < Duration::from_millis(50));

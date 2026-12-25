@@ -309,9 +309,9 @@ fn opens_without_waiting_and_idles() {
     let mut buf = Buffer::empty(area);
     let mut worst = Duration::ZERO;
     for _ in 0..20 {
-        let start = Instant::now();
+        let start = crate::stopwatch::Stopwatch::start();
         talaria_tui::providers::draw_providers(&shown, 0, area, &mut buf);
-        worst = worst.max(start.elapsed());
+        worst = worst.max(start.work());
     }
     assert!(worst < Duration::from_millis(50), "a draw took {worst:?}");
     assert_eq!(

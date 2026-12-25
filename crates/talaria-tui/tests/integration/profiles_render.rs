@@ -831,12 +831,12 @@ fn keystroke_budget_holds_for_two_hundred_rows() {
         for _ in 0..3 {
             let mut samples = Vec::with_capacity(200);
             for _ in 0..200 {
-                let start = Instant::now();
+                let start = crate::stopwatch::Stopwatch::start();
                 let _ = machine.update(ProfilesInput::Key(KeyAction::Down), 0);
                 let view = machine.view();
                 let mut buf = ratatui::buffer::Buffer::empty(area);
                 let _ = draw(&view, area, &mut buf);
-                samples.push(start.elapsed());
+                samples.push(start.work());
             }
             samples.sort();
             let p95 = samples[189];

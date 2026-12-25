@@ -956,12 +956,12 @@ async fn first_frame_within_50ms_without_network() {
     let home = tempfile::tempdir().expect("home");
     let gateway = StandaloneGateway::start(home.path());
     let mut app = AppState::new("launch");
-    let started = Instant::now();
+    let started = crate::stopwatch::Stopwatch::start();
     let _effects = app::update(
         &mut app,
         AppMessage::User(UserAction::Submit("/fleet".to_owned())),
     );
-    let elapsed = started.elapsed();
+    let elapsed = started.work();
     assert!(overlay_frame(&app), "no overlay frame");
     assert!(
         elapsed <= Duration::from_millis(50),

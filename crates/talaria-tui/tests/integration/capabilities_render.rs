@@ -1,6 +1,6 @@
 use crate::support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ratatui::{buffer::Buffer, layout::Rect};
 use serde_json::json;
@@ -772,10 +772,10 @@ fn five_hundred_rows_inside_budget() {
     let mut buf = Buffer::empty(area);
     let mut samples = Vec::new();
     for i in 0..200 {
-        let started = Instant::now();
+        let started = crate::stopwatch::Stopwatch::start();
         state.update(CapInput::Key(KeyAction::Down), i + 2);
         draw_capabilities(&state.view(), area, &mut buf);
-        samples.push(started.elapsed());
+        samples.push(started.work());
     }
     samples.sort_unstable();
     assert!(

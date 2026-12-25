@@ -1,7 +1,7 @@
 use crate::support;
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use support::{ByteSink, Vt, probe};
 use talaria_core::configure::{ConfigureKey, ConfigureView, Phase, ViewLine};
@@ -379,7 +379,7 @@ fn keys_layout_first_frame_and_idle() {
     );
 
     let (mut terminal, sink, mut vt) = rig(120, 40);
-    let start = Instant::now();
+    let start = crate::stopwatch::Stopwatch::start();
     let gathering = view(
         Phase::Gathering,
         &["Starting the configuration agent…"],
@@ -387,7 +387,7 @@ fn keys_layout_first_frame_and_idle() {
     );
     let screen = paint(&mut terminal, &sink, &mut vt, &gathering);
     assert!(screen.contains("Starting the configuration agent…"));
-    assert!(start.elapsed() <= Duration::from_millis(50));
+    assert!(start.work() <= Duration::from_millis(50));
     let stats = terminal
         .draw_overlay(|area, buf| draw_configure(&gathering, area, buf))
         .unwrap();

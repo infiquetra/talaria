@@ -334,7 +334,7 @@ fn card_and_form_snapshots() {
 
 #[test]
 fn opens_without_waiting_and_idles() {
-    let started = Instant::now();
+    let started = crate::stopwatch::Stopwatch::start();
     let mut state = CronState::new("fixture".into(), Ok(()));
     let now = Instant::now();
     update(
@@ -347,7 +347,7 @@ fn opens_without_waiting_and_idles() {
     let mut gate = CronFrameGate::new();
     assert!(gate.needs_draw(&shown));
     let _ = paint(&shown, 80, 24);
-    assert!(started.elapsed() < Duration::from_millis(50));
+    assert!(started.work() < Duration::from_millis(50));
     let idle = view(&state, 1_792_746_032);
     assert!(!gate.needs_draw(&idle));
     update(
@@ -451,13 +451,18 @@ fn fifty_jobs_within_budget() {
     );
     let mut samples = Vec::new();
     for _ in 0..200 {
-        let sample = Instant::now();
-        update(&mut state, CronInput::Key(CronKey::Down), sample, wall);
+        let sample = crate::stopwatch::Stopwatch::start();
+        update(
+            &mut state,
+            CronInput::Key(CronKey::Down),
+            Instant::now(),
+            wall,
+        );
         let shown = view(&state, wall);
         let area = Rect::new(0, 0, 160, 48);
         let mut buf = Buffer::empty(area);
         draw_cron(&shown, area, &mut buf);
-        samples.push(sample.elapsed());
+        samples.push(sample.work());
     }
     samples.sort();
     let median = samples[samples.len() / 2];

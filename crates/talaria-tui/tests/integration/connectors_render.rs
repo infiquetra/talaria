@@ -3,7 +3,7 @@
 #![allow(clippy::too_many_lines)]
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -276,9 +276,9 @@ fn cards_snapshots() {
 
 #[test]
 fn opens_without_waiting_and_idles() {
-    let started = Instant::now();
+    let started = crate::stopwatch::Stopwatch::start();
     let painted = paint(Screen::Loading, 80, 24);
-    assert!(started.elapsed() < Duration::from_millis(50));
+    assert!(started.work() < Duration::from_millis(50));
     let _ = painted;
     let deadline = next_deadline(&ConnectorsState::new());
     assert!(deadline.is_none());
