@@ -769,6 +769,15 @@ static SPECS: &[ChoiceSpec] = &[
         ],
     ),
     one(
+        "compression.codex_responses_native",
+        &[
+            v("auto", "Only with an official Codex subscription."),
+            v("true", "Also on other routes that support it."),
+            v("false", "Hermes writes the summaries itself."),
+        ],
+    )
+    .json(),
+    one(
         "compression.tail_mode",
         &[
             v("lean", "Small token-bounded tail plus digests."),
@@ -1249,7 +1258,10 @@ static SPECS: &[ChoiceSpec] = &[
         "lsp.install_strategy",
         &[
             v("auto", "Install missing servers on first use."),
-            v("manual", "Only servers already on PATH."),
+            v(
+                "manual",
+                "Only servers already installed; download nothing.",
+            ),
             v("off", "Same as manual."),
         ],
     ),
@@ -1631,6 +1643,11 @@ static SPECS: &[ChoiceSpec] = &[
     one(
         "tts.openai.voice",
         &[
+            v(
+                "",
+                "Hermes 1.1 picks the voice. An older Hermes needs one named here.",
+            )
+            .label("Automatic"),
             v("alloy", "OpenAI voice."),
             v("ash", "OpenAI voice."),
             v("ballad", "OpenAI voice."),

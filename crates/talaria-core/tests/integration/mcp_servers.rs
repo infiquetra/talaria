@@ -531,6 +531,11 @@ mod additional {
                 None,
                 "alpha comes from plugin demo; change it in the plugin's settings.",
             ),
+            (
+                409,
+                Some("'mcp_servers.alpha' is pinned by your administrator"),
+                "Hermes refused: 'mcp_servers.alpha' is pinned by your administrator",
+            ),
             (400, None, "Hermes says alpha's configuration is malformed."),
             (
                 401,
@@ -546,7 +551,7 @@ mod additional {
         ] {
             let mut state = loaded(vec![server("alpha", json!({}))], now);
             action(&mut state, McpAction::Toggle, now);
-            if status == 409 {
+            if status == 409 && detail.is_none() {
                 update(
                     &mut state,
                     McpInput::ListLoaded(Ok(vec![server(
