@@ -34,7 +34,8 @@ smoke checks also need [Herdr](https://herdr.dev) on `PATH`, and `smoke-phase2a`
 Each release has a folder under `~/.cache/talaria-lab` (or `--dir`, or `TALARIA_LAB_DIR`) with the
 Hermes source at the tag, its Python environment, a home folder and the logs: about 1 GB. The second
 start of a release takes seconds. Releases run side by side. To start afresh, stop the lab and delete
-that release's folder. The path must be short, because Hermes and Herdr put sockets in it.
+that release's folder. Do that after a gateway was killed in the middle of a turn: Hermes goes on listing the
+session as working, and the checks that wait for a quiet screen then fail. The path must be short, because Hermes and Herdr put sockets in it.
 
 ## What keeps it apart
 
