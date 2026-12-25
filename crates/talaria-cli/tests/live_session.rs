@@ -262,8 +262,10 @@ fn new_ask_quit_resume_roundtrip() {
         "{}",
         resumed.screen_text()
     );
+    // The heading can be drawn a frame before the history below it.
     assert!(
-        resumed.screen_text().contains(ASK),
+        resumed.wait_for_text(ASK, Duration::from_secs(10))
+            && wait_for_line(&mut resumed, "5555", Duration::from_secs(10)),
         "{}",
         resumed.screen_text()
     );

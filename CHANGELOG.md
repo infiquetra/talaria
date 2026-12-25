@@ -17,6 +17,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- `talaria update` no longer stops on systems whose GitHub CLI is too old to check where a build comes from, such as Ubuntu 24.04. It checks the SHA-256 checksum, says that provenance was not checked and which GitHub CLI you need, and goes on. With `--require-attestation` it still stops.
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
 - A card that asks for a sudo password, a secret or a vault code no longer disappears while Hermes still waits for the answer, and an answered card no longer comes back. This could happen when two requests were handled at the same moment.
 - Over a remote connection, a message sent right after another no longer waits for the first to be acknowledged. It arrives one network round trip sooner, for example 80 ms.
