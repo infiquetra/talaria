@@ -15,8 +15,8 @@ use super::{
 };
 use crate::{
     engine::{
-        AgentOutcome, BudgetReadings, CallId, EngineEvent, OutcomeKind, RecordedSwarm, ReplayEntry,
-        RunOutcomeKind, SwarmReplay,
+        AgentOutcome, BudgetReadings, BudgetSnapshot, CallId, EngineEvent, OutcomeKind,
+        RecordedSwarm, ReplayEntry, RunOutcomeKind, SwarmReplay, Told,
     },
     swarm::{
         SwarmTurn, board,
@@ -77,10 +77,16 @@ enum Item {
         workflow_path: Vec<String>,
         charter: Charter,
         budget: BudgetReadings,
+        left: Option<BudgetSnapshot>,
     },
     Ended {
         call: CallId,
         kind: OutcomeKind,
+        left: Option<BudgetSnapshot>,
+    },
+    Told {
+        swarm: u32,
+        told: Told,
     },
 }
 impl Item {
@@ -88,6 +94,7 @@ impl Item {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Ended { call: a, .. }, Self::Ended { call: b, .. }) => a == b,
+            (Self::Told { .. }, Self::Told { .. }) => self == other,
             (
                 Self::Opened {
                     swarm: a,
@@ -187,20 +194,36 @@ impl SwarmLog {
                 workflow_path,
                 charter,
                 budget,
+                left,
                 ..
             } => Some(Item::Opened {
                 swarm: *swarm,
                 workflow_path: workflow_path.clone(),
                 charter: charter.clone(),
                 budget: budget.clone(),
+                left: *left,
+            }),
+            EngineEvent::SwarmBudget { swarm, left } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Budget(*left),
+            }),
+            EngineEvent::SwarmAnswered {
+                swarm,
+                answer,
+                source,
+            } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Answer(*answer, *source),
             }),
             EngineEvent::AgentFinished {
                 call_id,
                 completion_seq: Some(_),
                 outcome: kind,
+                budget,
             } if self.is_turn(call_id) && had_outcome(kind) => Some(Item::Ended {
                 call: call_id.clone(),
                 kind: kind.clone(),
+                left: *budget,
             }),
             _ => None,
         }
@@ -232,6 +255,7 @@ impl SwarmLog {
                 call_id,
                 completion_seq: Some(_),
                 outcome: kind,
+                ..
             } if !self.is_turn(call_id) && had_outcome(kind) => {
                 self.handed.insert(call_id.clone(), kind.clone());
             }
@@ -414,16 +438,25 @@ impl Index {
                     workflow_path,
                     charter,
                     budget,
+                    left,
                     ..
                 } => replay.opened.push(RecordedSwarm {
                     workflow_path: workflow_path.clone(),
                     charter: charter.clone(),
                     budget: budget.clone(),
+                    left: *left,
                 }),
-                Item::Ended { call, kind } => replay.delivered.push(ReplayEntry {
-                    call_id: call.clone(),
-                    outcome: self.swarm_outcome(dir, call, kind)?,
-                }),
+                Item::Ended { call, kind, left } => {
+                    replay.delivered.push(ReplayEntry {
+                        call_id: call.clone(),
+                        outcome: self.swarm_outcome(dir, call, kind)?,
+                    });
+                    replay.budgets.push(*left);
+                }
+                Item::Told { swarm, told } => {
+                    let place = replay.delivered.len();
+                    replay.told.push((*swarm, place, *told));
+                }
             }
         }
         Ok(replay)
@@ -496,16 +529,21 @@ impl Board {
                 swarm,
                 workflow_path,
                 charter,
+                left,
                 ..
             } => self
                 .ledger
-                .opened(*swarm, workflow_path.clone(), charter.clone()),
-            Item::Ended { call, kind } => {
+                .opened(*swarm, workflow_path.clone(), charter.clone(), *left),
+            Item::Told { told, .. } => match told {
+                Told::Budget(left) => self.ledger.budget(*left),
+                Told::Answer(answer, source) => self.ledger.answered(*answer, *source),
+            },
+            Item::Ended { call, kind, left } => {
                 let turn = index.swarms.turns.get(call).ok_or_else(|| {
                     JournalError::Swarm(format!("swarm turn {call} never started"))
                 })?;
                 self.ledger
-                    .ended(turn, call, &index.swarm_outcome(dir, call, kind)?)
+                    .ended(turn, call, &index.swarm_outcome(dir, call, kind)?, *left)
             }
         }
     }
@@ -689,6 +727,7 @@ mod tests {
                 charter: Charter::parse(&charter).unwrap(),
                 budget: BudgetReadings::default(),
                 answers: Vec::new(),
+                left: None,
             }),
             event_ref: None,
         };

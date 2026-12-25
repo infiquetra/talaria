@@ -80,10 +80,12 @@ A late abort from abandoned work does not replace that outcome.
 ## Swarms
 
 `swarm(options)` lets a coordinator hand work to workers that it names, for as long as it takes to find something out.
-It returns a promise for `{status, reason, answer, plan, questions, pieces}`. [Swarms](swarms.md) describes the options
-and the result. The route of a role is a tier, or `{model, provider, effort}` with all three given. Wrong options, a run without a token budget and a second swarm at the same time are a
-`WorkflowOptionError`. A failed worker gives no `null` here and does not make the run `completed_with_failures`; a swarm
-whose `status` is `stuck` does. If the gateway never took the prompt of one of its turns, `swarm()` throws an
+It returns a promise for `{status, reason, answer, plan, questions, pieces}`. If the budget ends it, the promise is
+rejected with a `BudgetExhaustedError`, and what the swarm had so far is the result of a run that does not catch it.
+[Swarms](swarms.md) describes the options and the result. The route of a role is a tier, or
+`{model, provider, effort}` with all three given. Wrong options, a run without a token budget and a second swarm at the same time are a
+`WorkflowOptionError`. A failed worker gives no `null` here and does not make the run `completed_with_failures`; a
+swarm whose `status` is `stuck` does. If the gateway never took the prompt of one of its turns, `swarm()` throws an
 `AgentNotStartedError`. The run then ends as failed even if the script catches it, so that a resume can go on with the
 swarm.
 

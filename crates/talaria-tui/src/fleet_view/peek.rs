@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use talaria_core::directory::rows::format_age;
-use talaria_core::fleet::{FleetRow, Outcome, ParkedCall, RowState};
+use talaria_core::fleet::{FleetRow, Outcome, ParkedAnswer, ParkedCall, RowState};
 use talaria_core::fleet_view::{FleetViewState, glyph, row_detail, title_or_untitled};
 use talaria_core::session::{Cell, NoticeKind, PromptState, SessionState, TurnOutcome, TurnState};
 
@@ -267,7 +267,14 @@ fn parked_card(
     } else if let Some(answer) = state.parked_confirmation() {
         let mut line = hint(&format!("y confirm {}", answer.label()));
         line.push_span(Span::styled(" · any other key cancels", theme.dim));
-        vec![line]
+        if call.swarm && answer == ParkedAnswer::Fail {
+            let warning = "Ends the swarm with what it has; a resume cannot undo it.";
+            let warning = word_wrapped(warning, width).into_iter();
+            let warning = warning.map(|row| Line::styled(row, theme.needs_you));
+            warning.chain([line]).collect()
+        } else {
+            vec![line]
+        }
     } else {
         let immediate = if call.stopped {
             "f fail · u use-reply"
@@ -288,7 +295,11 @@ fn parked_card(
         &call.label
     };
     let title = cut(
-        &format!("Parked agent · {label}"),
+        &if call.swarm {
+            format!("Parked · {label}")
+        } else {
+            format!("Parked agent · {label}")
+        },
         usize::from(width),
         false,
     );

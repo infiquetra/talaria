@@ -4,26 +4,21 @@ mod graph;
 #[cfg(test)]
 mod tests;
 
-pub use editor::{
-    BatchScope, Checklist, ChecklistRow, Confirmation, Decision, Editor, EditorHandoff,
-    EffortSelector, Field, TOOLSETS,
+pub use crate::drafts::{
+    MAX_BYTES,
+    checklist::{Checklist, ChecklistRow, TOOLSETS},
+    effort::EffortSelector,
 };
+pub use editor::{BatchScope, Confirmation, Decision, Editor, EditorHandoff, Field};
 pub use graph::PlanGraph;
 
-use hermes_client::{CallOptions, Client};
-use hermes_contract::{
-    methods::legacy::model_options,
-    schemas::{ModelOptionsParams, ModelOptionsResult},
-};
-use rustix::fs::{Mode as FileMode, OFlags, open, openat};
+use hermes_client::Client;
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
+    io,
+    path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 use talaria_core::{
     directory::rows::RowKey,
@@ -35,12 +30,21 @@ use talaria_workflow::staffing::{PriceBook, StaffingTable};
 
 use crate::{
     app::{InputCode, InputKey},
+    drafts::{
+        folder::{Folder, Kind, Snapshot},
+        routes::LoadedRoutes,
+    },
     hivecode::{Action, HivecodeService},
     profiles_editor::RawEdit,
 };
 
-/// The largest plan file, and the largest text the external editor may return.
-pub const MAX_BYTES: u64 = 1024 * 1024;
+/// Hyper's drafts, and how messages speak of them.
+static PLAN: Kind = Kind {
+    ending: ".plan.json",
+    of: "Hyper",
+    noun: "plan",
+    formats: "Markdown or JSON",
+};
 
 /// The fixed name of the file the external editor opens. It never carries an assignment's
 /// ID or title, so nothing from the plan reaches a file name.
@@ -146,12 +150,6 @@ struct Review {
     chat_presented: bool,
 }
 
-#[derive(Clone)]
-struct Snapshot {
-    path: PathBuf,
-    revision: String,
-}
-
 pub struct Job {
     binding: Binding,
     operation: Operation,
@@ -181,17 +179,7 @@ enum Operation {
 pub struct Finished {
     binding: Binding,
     result: Result<Outcome, String>,
-    routes: Option<Routes>,
-}
-
-/// What a loaded draft learns about its profile's routes. It stays with that draft: profiles
-/// list different providers, so a catalogue is never shared between drafts.
-struct Routes {
-    prices: PriceBook,
-    /// `None` when the gateway did not answer in time.
-    catalog: Option<Catalog>,
-    staffing: Option<StaffingTable>,
-    zone: DisplayZone,
+    routes: Option<LoadedRoutes>,
 }
 
 enum Outcome {
@@ -245,7 +233,7 @@ impl Planner {
         if dir.to_str().is_none() {
             return Err(io::Error::other("the Hyper draft directory is not UTF-8"));
         }
-        open_dir(&dir)?;
+        Folder::open(&dir, &PLAN)?;
         self.dir = Some(dir);
         self.staffing = Some(StaffingTable::default_path(home));
         Ok(())
@@ -295,10 +283,7 @@ impl Planner {
             Draft::new(
                 Binding {
                     owner: owner.clone(),
-                    path: dir.join(format!(
-                        "{}.plan.json",
-                        crate::commands::fresh_submission_id()
-                    )),
+                    path: PLAN.new_path(dir),
                 },
                 None,
             )
@@ -351,10 +336,7 @@ impl Planner {
         }) else {
             return;
         };
-        let path = dir.join(format!(
-            "{}.plan.json",
-            crate::commands::fresh_submission_id()
-        ));
+        let path = PLAN.new_path(dir);
         let revision_request = self.is_revision(owner);
         let mut previous = self
             .drafts
@@ -884,50 +866,6 @@ pub(crate) fn approval_text(path: &Path, digest: &str) -> String {
     )
 }
 
-/// Ask the gateway for the draft's profile catalogue. The request stays bound to the profile
-/// and the session, so estimates are priced where the plan will run. `explicit_only` and
-/// `include_unconfigured` match the model picker, which lets the Route picker show the same
-/// providers; the larger reply still has to arrive inside the two seconds a load waits.
-async fn load_catalog(client: Option<&Client>, owner: &RowKey) -> Option<ModelOptionsResult> {
-    let params = ModelOptionsParams {
-        explicit_only: true,
-        include_unconfigured: true,
-        profile: Some(owner.profile.clone()),
-        session_id: Some(owner.session_id.clone()),
-        ..Default::default()
-    };
-    let options = CallOptions {
-        timeout: Some(Duration::from_secs(2)),
-    };
-    client?
-        .call_with::<model_options::Marker>(params, options)
-        .await
-        .ok()
-}
-
-fn catalog_prices(profile: &str, catalog: Option<ModelOptionsResult>) -> PriceBook {
-    let mut prices = serde_json::Map::new();
-    for provider in catalog.into_iter().flat_map(|result| result.providers) {
-        let Some(rates) = provider.pricing else {
-            continue;
-        };
-        let mut models = serde_json::Map::new();
-        for (model, rate) in rates {
-            let (input, output) = if rate.free {
-                ("free", "free")
-            } else {
-                (rate.input.as_str(), rate.output.as_str())
-            };
-            models.insert(
-                model,
-                serde_json::json!({ "input": input, "output": output }),
-            );
-        }
-        prices.insert(provider.slug, Value::Object(models));
-    }
-    PriceBook::from_snapshot(&serde_json::json!({"profile": profile, "prices": prices}))
-}
-
 impl Job {
     #[cfg(test)]
     pub(crate) async fn run(self) -> Finished {
@@ -941,23 +879,7 @@ impl Job {
             .await
             .unwrap_or_else(|_| Err("Hyper could not finish reading or writing the plan.".into()));
         let routes = if matches!(result, Ok(Outcome::Loaded { .. })) {
-            let catalog = load_catalog(client.as_ref(), &binding.owner).await;
-            // Both reads block, so they run off the event loop. A missing or unreadable
-            // staffing table means no tier presets, never a failed load.
-            let (staffing, zone) = tokio::task::spawn_blocking(move || {
-                let table = staffing
-                    .and_then(|path| StaffingTable::load(&path).ok())
-                    .filter(|table| !table.tiers.is_empty());
-                (table, crate::config::model_display_zone())
-            })
-            .await
-            .unwrap_or((None, DisplayZone { minutes_east: 0 }));
-            Some(Routes {
-                catalog: catalog.as_ref().map(Catalog::from_result),
-                prices: catalog_prices(&binding.owner.profile, catalog),
-                staffing,
-                zone,
-            })
+            Some(LoadedRoutes::load(client.as_ref(), &binding.owner, staffing).await)
         } else {
             None
         };
@@ -971,21 +893,18 @@ impl Job {
     fn execute(self) -> Result<Outcome, String> {
         let path = &self.binding.path;
         let parent = path.parent().ok_or("Hyper draft folder is missing.")?;
-        let dir = open_dir(parent)
+        let folder = Folder::open(parent, &PLAN)
             .map_err(|error| format!("Cannot open the Hyper draft folder: {error}"))?;
-        let read = |path: &Path| read_bytes(&dir, path);
         let session = self.binding.owner.session_id.as_str();
         match self.operation {
             Operation::Import {
                 workspace,
                 source,
                 model,
-            } => Ok(
-                import_plan(&workspace, &source, &dir, parent, session, model)
-                    .unwrap_or_else(Outcome::ImportRefused),
-            ),
+            } => Ok(import_plan(&workspace, &source, &folder, session, model)
+                .unwrap_or_else(Outcome::ImportRefused)),
             Operation::Load { reopen, previous } => {
-                let bytes = match read(path) {
+                let bytes = match folder.read(path) {
                     Ok(bytes) => bytes,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && !reopen => {
                         return Ok(Outcome::Absent);
@@ -1020,17 +939,18 @@ impl Job {
                 })
             }
             Operation::Save { source, plan } => {
-                verify_source(&dir, &source)?;
+                verify_source(&folder, &source)?;
                 plan.validate()?;
                 let bytes = encode(&plan, session)?;
-                snapshot(&dir, &source.path, &bytes).map(Outcome::Saved)
+                folder.keep(&source.path, &bytes).map(Outcome::Saved)
             }
             Operation::Approve { source, saved } => {
-                let current = verify_source(&dir, &source)?;
+                let current = verify_source(&folder, &source)?;
                 let bytes = if saved.path == source.path {
                     current
                 } else {
-                    read(&saved.path)
+                    folder
+                        .read(&saved.path)
                         .map_err(|error| format!("Cannot read the saved draft: {error}"))?
                 };
                 if revision(&bytes) != saved.revision {
@@ -1040,14 +960,15 @@ impl Job {
                     );
                 }
                 decode(&bytes, session)?;
-                snapshot(&dir, &source.path, &bytes).map(Outcome::Approved)
+                folder.keep(&source.path, &bytes).map(Outcome::Approved)
             }
         }
     }
 }
 
-fn verify_source(dir: &File, source: &Snapshot) -> Result<Vec<u8>, String> {
-    let bytes = read_bytes(dir, &source.path)
+fn verify_source(folder: &Folder, source: &Snapshot) -> Result<Vec<u8>, String> {
+    let bytes = folder
+        .read(&source.path)
         .map_err(|error| format!("Cannot read the published plan: {error}"))?;
     if revision(&bytes) != source.revision {
         return Err("The lead published a different revision. Return to chat and use /hyper plan to review it.".into());
@@ -1055,45 +976,16 @@ fn verify_source(dir: &File, source: &Snapshot) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Walk the untrusted suffix using held directory descriptors. A rename or a symlink
-/// at any level cannot redirect the next open outside the selected root.
 fn import_plan(
     workspace: &Path,
     source: &Path,
-    drafts: &File,
-    drafts_path: &Path,
+    folder: &Folder,
     session: &str,
     model: Option<(String, String)>,
 ) -> Result<Outcome, String> {
-    let absolute = workspace.join(source);
-    let (root, relative) = if let Ok(relative) = absolute.strip_prefix(drafts_path) {
-        (drafts.try_clone(), relative)
-    } else if workspace.is_absolute()
-        && let Ok(relative) = absolute.strip_prefix(workspace)
-    {
-        (open_dir(workspace), relative)
-    } else {
-        return Err("Choose a plan inside the workspace or the Hyper drafts folder.".into());
-    };
-    let mut directory = root.map_err(|error| format!("Cannot open the plan folder: {error}"))?;
-    let mut components = relative.components();
-    let Some(Component::Normal(name)) = components.next_back() else {
-        return Err("Choose a regular Markdown or JSON plan file.".into());
-    };
-    for component in components {
-        let Component::Normal(name) = component else {
-            return Err("The plan path must stay inside its workspace or drafts folder.".into());
-        };
-        directory = File::from(
-            openat(&directory, name, DIRECTORY_FLAGS, FileMode::empty())
-                .map_err(|error| format!("Cannot open a folder in the plan path: {error}"))?,
-        );
-    }
-    let name = Path::new(name);
-    let bytes = read_bytes(&directory, name)
-        .map_err(|error| format!("Cannot read the Hyper plan: {error}"))?;
+    let bytes = folder.read_import(workspace, source)?;
     let text = String::from_utf8(bytes).map_err(|_| "The imported plan must be UTF-8.")?;
-    let extension = name
+    let extension = source
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
@@ -1149,11 +1041,7 @@ fn import_plan(
                 .into(),
         );
     }
-    let target = drafts_path.join(format!(
-        "{}.plan.json",
-        crate::commands::fresh_submission_id()
-    ));
-    let source = snapshot(drafts, &target, &bytes)?;
+    let source = folder.keep(&folder.new_path(), &bytes)?;
     Ok(Outcome::Loaded {
         plan,
         source,
@@ -1180,73 +1068,4 @@ fn decode(bytes: &[u8], session: &str) -> Result<HivecodePlan, String> {
     }
     document.plan.validate()?;
     Ok(document.plan)
-}
-
-const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-fn open_dir(path: &Path) -> io::Result<File> {
-    Ok(open(path, DIRECTORY_FLAGS, FileMode::empty()).map(File::from)?)
-}
-
-fn read_bytes(dir: &File, path: &Path) -> io::Result<Vec<u8>> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("missing draft file name"))?;
-    let file = File::from(openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        FileMode::empty(),
-    )?);
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
-        return Err(io::Error::other(
-            "expected a regular plan file of at most 1 MiB",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(io::Error::other("the plan exceeds 1 MiB"));
-    }
-    Ok(bytes)
-}
-
-fn snapshot(dir: &File, source: &Path, bytes: &[u8]) -> Result<Snapshot, String> {
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("The plan exceeds 1 MiB.".into());
-    }
-    let revision = revision(bytes);
-    let name = source
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|name| name.strip_suffix(".plan.json"))
-        .ok_or("Invalid Hyper draft file name.")?;
-    let path = source.with_file_name(format!("{name}.{revision}.plan.json"));
-    let write = || -> io::Result<()> {
-        let parent = source
-            .parent()
-            .ok_or_else(|| io::Error::other("missing draft folder"))?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        file.write_all(bytes)?;
-        file.as_file().sync_all()?;
-        match file.persist_noclobber(&path) {
-            Ok(_) => Ok(()),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error.error),
-        }
-    };
-    write().map_err(|error| format!("Cannot save the Hyper plan: {error}"))?;
-    if read_bytes(dir, &path).map_err(|error| format!("Cannot verify the saved plan: {error}"))?
-        != bytes
-    {
-        return Err(
-            "The revision file already contains different bytes. Ask for a new draft in chat."
-                .into(),
-        );
-    }
-    Ok(Snapshot { path, revision })
 }

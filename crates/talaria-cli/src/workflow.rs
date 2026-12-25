@@ -852,6 +852,12 @@ impl Renderer {
                     safe(key)
                 );
                 let use_reply = choices.iter().any(|c| c == "use-reply");
+                // A swarm that makes no progress asks for itself, and is no agent.
+                let who = if cause == "stalled" {
+                    safe(label)
+                } else {
+                    format!("agent {}", safe(label))
+                };
                 if self.json {
                     #[derive(Serialize)]
                     struct Parked<'a> {
@@ -888,15 +894,13 @@ impl Renderer {
                     });
                 } else {
                     self.text(&format!(
-                        "needs operator: run {} agent {} key {} attempt {attempt} episode {episode} - answer: {answer} {}\n",
+                        "needs operator: run {} {who} key {} attempt {attempt} episode {episode} - answer: {answer} {}\n",
                         safe(run_id),
-                        safe(label),
                         safe(key),
                         choices.join("|")
                     ));
                     self.text(&format!(
-                        "  agent {} is parked ({}): {}\n  the run waits for this answer and nothing ends the wait for you\n",
-                        safe(label),
+                        "  {who} is parked ({}): {}\n  the run waits for this answer and nothing ends the wait for you\n",
                         safe(cause),
                         safe(reason)
                     ));
@@ -1100,8 +1104,9 @@ impl Renderer {
                     });
                 } else {
                     self.text(&format!(
-                        "Completed with failures: {}.\n{attention}Result:\n{}\n",
+                        "Completed with failures: {}.\n{attention}{}Result:\n{}\n",
                         safe(reason),
+                        answer_so_far(result).unwrap_or_default(),
                         safe_multiline(
                             &serde_json::to_string_pretty(result).unwrap_or_else(|_| "null".into()),
                         )
@@ -1148,8 +1153,10 @@ impl Renderer {
                         spend,
                     });
                 } else {
-                    let result = match serde_json::to_string_pretty(result) {
-                        Ok(text) if !result.is_null() => {
+                    let so_far = answer_so_far(result).filter(|_| result["status"] == "paused");
+                    let result = match (so_far, serde_json::to_string_pretty(result)) {
+                        (Some(text), _) => text.trim_end().to_owned(),
+                        (None, Ok(text)) if !result.is_null() => {
                             format!("Result:\n{}", safe_multiline(&text))
                         }
                         _ => "There is no result yet.".into(),
@@ -1389,6 +1396,38 @@ fn how_to_go_on(
         ));
     }
     text
+}
+/// What a swarm that did not get done found, for a person: its answer so far and what is open.
+fn answer_so_far(result: &Value) -> Option<String> {
+    let (status, questions) = (result["status"].as_str()?, result["questions"].as_array()?);
+    if !matches!(status, "paused" | "stuck") {
+        return None;
+    }
+    let mut text = match result["answer"].as_str()?.trim() {
+        "" => "The swarm has no answer yet.\n".to_owned(),
+        answer => format!("The answer so far:\n{}\n", safe_multiline(answer)),
+    };
+    let mut list = |title: &str, items: Vec<&str>| {
+        if !items.is_empty() {
+            text.push_str(title);
+            for item in items {
+                text.push_str(&format!("\n- {}", safe(item)));
+            }
+            text.push('\n');
+        }
+    };
+    let open = questions.iter().filter(|q| q["open"] == true);
+    list(
+        "Questions still open:",
+        open.filter_map(|q| q["text"].as_str()).collect(),
+    );
+    let pieces = result["pieces"].as_array().into_iter().flatten();
+    let never = pieces.filter(|p| p["outcome"].is_null());
+    list(
+        "Pieces without a result:",
+        never.filter_map(|p| p["title"].as_str()).collect(),
+    );
+    Some(text)
 }
 /// The script's own `status` word, made safe and short for one line.
 fn script_status(status: &str) -> String {

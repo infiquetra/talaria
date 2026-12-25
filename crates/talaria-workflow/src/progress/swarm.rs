@@ -6,7 +6,7 @@
 
 use super::{AgentNode, AgentState, RunProgress, RunState};
 use crate::swarm::{
-    SwarmOutcome,
+    Asked, SwarmOutcome,
     board::{Line, Post},
     charter::Charter,
     state::{PieceOutcome, Question},
@@ -30,6 +30,8 @@ pub struct Board {
     /// In the order the coordinator handed them out.
     pub pieces: Vec<Piece>,
     pub ended: Option<Ended>,
+    /// What the swarm waits for the person to decide.
+    pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
     pub after: Option<String>,
     index: HashMap<String, usize>,
@@ -44,6 +46,12 @@ pub struct Round {
     pub questions: Vec<Question>,
     /// Why the turn could not be used.
     pub refused: Option<String>,
+    /// How far the swarm got, from a final turn that could not say that the work is done.
+    pub answer: Option<String>,
+    /// The criteria that the coordinator takes for met, by number from 1.
+    pub met: Vec<usize>,
+    /// It was told to try something else, because nothing had moved for a while.
+    pub replan: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +219,7 @@ impl Board {
             rounds: Vec::new(),
             pieces: Vec::new(),
             ended: None,
+            asked: None,
             after: None,
             index: HashMap::new(),
         }
@@ -225,11 +234,17 @@ impl Board {
                 plan,
                 questions,
                 refused,
+                answer,
+                met,
+                replan,
             } => self.rounds.push(Round {
                 call: line.after.clone(),
                 plan: plan.clone(),
                 questions: questions.clone(),
                 refused: refused.clone(),
+                answer: answer.clone(),
+                met: met.clone(),
+                replan: *replan,
             }),
             Post::Piece {
                 piece,
@@ -282,6 +297,8 @@ impl Board {
                     });
                 }
             }
+            Post::Asked(ask) => self.asked = Some(ask.clone()),
+            Post::Answered { .. } => self.asked = None,
             Post::Closed {
                 outcome,
                 reason,
@@ -369,6 +386,9 @@ impl Board {
             Some(ended) if ended.outcome == SwarmOutcome::Done => return Standing::Done,
             Some(_) => return Standing::Failed,
             None if self.is_held_up(None, agents) => return Standing::Stopped,
+            None if self.question(agents).is_some() && !self.over(agents) => {
+                return Standing::NeedsYou;
+            }
             None => {}
         }
         let latest = agents.and_then(|agents| {
@@ -389,6 +409,14 @@ impl Board {
         } else {
             Standing::Waiting
         }
+    }
+
+    /// What the swarm waits for the person to decide, with the episode to answer. The board has the
+    /// question also when the swarm could not go on for another reason and nobody was asked.
+    pub fn question(&self, agents: Option<&RunProgress>) -> Option<(&Asked, u32)> {
+        let asked = self.asked.as_ref()?;
+        let (key, episode) = agents?.question()?;
+        (key == asked.key).then_some((asked, episode))
     }
 
     /// The agent of the coordinator's latest turn.

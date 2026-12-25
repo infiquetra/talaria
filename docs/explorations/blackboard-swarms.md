@@ -34,7 +34,7 @@ const fix = await swarm({
     verifier: { tools: ['file', 'terminal'], ladder: [['strong-b', 'strong']] },
   },
   verifier: { checks: { quick: 'cargo test -p talaria-tui', all: 'cargo test --workspace' } },
-  budget: { tokens: 3000000, usd: 10, held_back: 0.15, at_once: 4, agents: 60, stall: 2, wait_minutes: 10 },
+  budget: { held_back: 0.15, at_once: 4, turns: 60, stall: 4, wait_minutes: 10 },
 });
 ```
 
@@ -47,12 +47,13 @@ const fix = await swarm({
 - **A ladder** is a list of steps, weakest first. A step is a list of tiers from `staffing.toml` that you consider
   equally strong; the first is preferred and the others are fallbacks. The ladder belongs in the charter because a
   tier in `staffing.toml` has no order, no strength and no fallback.
-- **Limits.** `at_once` counts agents working at the same time and `agents` counts sessions in total. `held_back` is
-  the share of the budget that only the verifier and the coordinator's last turn may use. Joining and running checks
-  cost no tokens.
+- **Limits.** `at_once` counts agents working at the same time and `turns` counts turns in total, because a named worker
+  has several. `held_back` is the share of the budget that only the verifier and the coordinator's last turn may use.
+  Joining and running checks cost no tokens.
 - **Money.** `usd` counts settled turns with a known price only
   ([Spend and budgets](../workflows/staffing.md#spend-and-budgets)). The approval says which routes have none.
-  `tokens` and `usd` are the swarm's part of the run's budget. `talaria workflow run` refuses a swarm without a run
+  A swarm has no token or money budget of its own beside the run's: two numbers that mean almost the same would only
+  confuse who approves them. `talaria workflow run` refuses a swarm without a run
   token budget, as `attempts` does; a charter file sets it.
 
 `/swarm` and `talaria workflow run` take the same thing as a `.charter.json` file, with the model, provider and effort
@@ -167,18 +168,21 @@ Raising only the effort inside a session may be worth adding later.
 
 ### When it gets stuck
 
-A coordinator turn made progress if one of its pieces landed, turned a failing check into a passing one, or closed a
-question for the first time. When all its pieces have ended without that, the stall count goes up by one. Progress
-sets it back to zero. Above the limit (`stall`, 2 unless you change it) there is one replanning turn, which must
-choose something else. If the count runs out again, the swarm asks you.
+A round made progress if a piece landed, a failing check turned into a passing one, a question was closed for the first
+time, or a criterion was named as met for the first time. The criteria count because the coordinator of a real audit
+opened no question in three good rounds; by the questions alone it could never have made progress. A round is over when
+the coordinator has read the results of all its pieces. Progress sets the count back to zero. After half of the `stall`
+rounds (4 unless you change it) the coordinator is told to choose another way, in the turn that it takes anyway. After
+all of them the swarm asks you. So the number in the file is the one in the sentence that you approve.
 
 You answer a question from a swarm like a parked call, with Alt+A or `talaria workflow resolve`: `rerun` allows
 another try, `fail` ends the swarm with what it has (exit 5), `abort` stops the run (exit 3). Waiting costs nothing
-and has no time limit. A question about one piece holds up that piece and those that need its result; the others go on. Reaching `agents` asks too, but going on needs a higher number, which you approve. With
+and has no time limit. A question about one piece holds up that piece and those that need its result; the others go on. Reaching `turns` ends the swarm with its answer so far (exit 5), until step 8 can raise that number. With
 `--on-unknown fail` the swarm ends instead of asking.
 
-When the swarm has used its own `tokens` or `usd`, no new turn starts and `swarm()` returns what it has, so that a
-later phase can still run. The run's token budget stops everything with exit 4, as today.
+When only the held-back share of the budget is left, no new piece starts, and the coordinator gives its best answer in a
+final turn. The run then ends with exit 4 and shows that answer. A larger budget goes on from there. The coordinator is
+told in every turn what is left; the first real run planned past its budget because it did not know.
 
 ### What you can do while it runs
 
@@ -187,7 +191,7 @@ later phase can still run. The run's token budget stops everything with exit 4, 
 | Leave a note for the coordinator, a worker or everyone | Read at the start of the next turn. It never interrupts one |
 | Stop a piece | Its turn is stopped, its work is kept, and the coordinator is told that you stopped it |
 | Move a piece to another step of its ladder | Counts from its next turn. Asks first, because Talaria has no key that spends money |
-| Raise the tokens, the money or `agents`, or add a route | A new charter revision, approved like the first |
+| Raise the tokens, the money or `turns`, or add a route | A new charter revision, approved like the first |
 
 ## The board
 
@@ -198,7 +202,7 @@ writes it. Each line has `v`, `n` (line number), `swarm`, `after` (the journal d
 | `type` | Other fields | Name in #1064 |
 | --- | --- | --- |
 | `opened` | `charter`, `revision`, `base` commit | |
-| `planned` | `turn`, `plan`, `questions` (id, text, open or closed), `replan` | `ProgressTick` |
+| `planned` | `turn`, `plan`, `questions` (id, text, open or closed), `met`, `replan` | `ProgressTick` |
 | `piece` | `piece`, `title`, `why`, `from` (piece, question or goal), `needs` (pieces whose results it gets), `brief`, `done_when`, `checks`, `writes`, `step` | `TaskAnnounced`, `LeaseAwarded` |
 | `started` | `piece`, `worker`, `try`, `call` (the journal key), `base` commit | |
 | `route` | `piece` or `role`, `from`, `to` (step, model, provider, effort), `kind` (start, up, sideways, you), `reason` | |
@@ -210,7 +214,7 @@ writes it. Each line has `v`, `n` (line number), `swarm`, `after` (the journal d
 | `interface` | `piece`, `commit`, `items` (file, was, now), `left_out` | `InterfaceBulletin` |
 | `mention` | `to`, `piece`, `text` | `MentionPosted` |
 | `you` | `action` (note, stop, step, charter), `to`, `text` | `SteerNoteQueued` |
-| `asked`, `answered` | `key`, `cause` (stalled, top step, no route, `agents`), `answer` | `ProgressTick` |
+| `asked`, `answered` | `key`, `cause` (stalled, top step, no route), `answer` | `ProgressTick` |
 | `closed` | `outcome`, `reason`, `commit`, `branch`, `not_done` | |
 
 `BidSubmitted` has no record, because nobody bids.
@@ -427,10 +431,11 @@ out.
   `editing_staffing_after_approval_changes_no_route`.
 - You can run: `talaria workflow check fix.charter.json`, then `talaria workflow run` with the revision it prints.
 
-**3. Stop and ask.** Stall count, replanning, questions to you. First use of `host_started` and `host_finished`.
-- Settings: `stall`, `agents`, `tokens`, `usd`, `held_back`.
+**3. Stop and ask.** Two pull requests. The first tells the coordinator what is left and gives it a final turn
+(`turns`, `held_back`). The second has the stall count, replanning and questions to you, with the first use of
+`host_started` and `host_finished` (`stall`).
 - Files: `swarm/state.rs`; `engine/{types,runtime}.rs`; `journal/{record,replay}.rs`; `runner/{execute,runs}.rs`;
-  `docs/workflows/runner.md`.
+  `docs/workflows/runner.md`; new `swarm/{funds,progress}.rs`.
 - Tests: `progress_ledger_stall_counter_triggers_replan_at_two_and_parks_on_repeat`,
   `budget_ceiling_stops_active_swarm_seats_and_exits_code_4`, `the_held_back_share_is_left_for_the_verifier`,
   `an_open_question_is_asked_once_across_a_resume`.

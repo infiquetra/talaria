@@ -28,6 +28,8 @@ append has passed `sync_data`. Concurrent requests share syncs. Any write failur
 | `call_attention` | key, attempt, episode, cause, turn, admission_id, execution_generation, detail | One unresolved operator question. |
 | `call_resolved` | key, attempt, episode, resolution, source | Durable answer before any resolution RPC. |
 | `call_finished` | key, attempt, outcome, turns | Durable result before returning to the engine. |
+| `host_started` | key, episode, swarm, cause, reason | A [swarm](swarms.md#when-it-goes-in-circles) asks the person. Nothing follows for the key but its answer. |
+| `host_finished` | key, episode, resolution, source | The answer: `rerun`, `fail` or `abort`. After `abort`, which only ended an execution, the next one asks again with the next episode. |
 | `run_finished` | outcome, summary | Final counts for encountered keys; closes this execution. |
 
 Call outcomes are tagged objects: `{"kind":"completed","value":...}` (or `value_ref`),
@@ -58,7 +60,11 @@ The end of an approved Hyper plan adds the engine event `work_join`, whose `step
 assignments or `checking`. It is for whoever watches the run: the join keeps its own record under `joins/`, and a
 resume reads that and not this event. Older versions of Talaria cannot read a journal that has it.
 
-A [swarm](swarms.md) adds two engine events, `swarm_opened` with the charter and `swarm_closed` with how it ended. If
+A [swarm](swarms.md) adds five engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
+`swarm_paused` with what it had when the budget ended it, `swarm_budget` when a resume gave the run
+another budget, and `swarm_answered` when the swarm was told what the person decided.
+`left` in `swarm_opened` and `swarm_budget`, and `budget` in the `agent_finished` of a swarm's turn, hold what the
+budget read at that moment. The swarm goes on by these numbers, so a replay hands out the recorded ones. If
 the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and
 `changes` holds the first reading and each that differs from the one before it, with how many readings came before.
 `answers` lists the journal lines of the answers that the script had by then, because an agent can have one on each

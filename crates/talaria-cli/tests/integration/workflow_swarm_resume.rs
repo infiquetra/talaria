@@ -210,6 +210,9 @@ impl Place {
         command.arg("--runs-dir").arg(self.path("runs"));
         command
     }
+    pub(crate) fn wait_for(&self, what: &str, condition: impl FnMut() -> bool) {
+        wait_for(what, condition);
+    }
     pub(crate) fn wait_for_outcome(&self, folder: &Path) {
         wait_for("the outcome", || folder.join("outcome.json").exists());
     }
@@ -407,8 +410,11 @@ return await swarm({
 
 /// A run of [`SWARM`] whose worker is at work, and the worker's folder.
 fn with_a_worker(place: &Place) -> (Runner, PathBuf) {
+    with_a_worker_of(place, SWARM)
+}
+fn with_a_worker_of(place: &Place, text: &str) -> (Runner, PathBuf) {
     let script = place.path("swarm.js");
-    fs::write(&script, SWARM).unwrap();
+    fs::write(&script, text).unwrap();
     let runner = Runner(place.start_script(&script));
     let first = plan(&[piece("layout")], false, "");
     place.gateway.end_turn("Coordinator turn 1", Ok(&first));
@@ -544,6 +550,63 @@ fn what_a_swarm_keeps_is_said_at_the_end_with_the_reason() {
     assert_eq!(shown.matches(&line).count(), 1, "{shown}");
     let (branches, said) = place.copies(&folder);
     assert_eq!((branches, said.last()), (1, Some(&line)));
+}
+
+/// A swarm that goes in circles asks the person. While it waits it has not ended, so no command
+/// takes its worktrees, also when the runner was killed in the meantime.
+#[test]
+fn a_swarm_that_waits_for_the_person_keeps_its_worktrees() {
+    let place = Place::new();
+    let script = SWARM.replace("  },\n});", "  },\n  budget: {stall: 1},\n});");
+    let (runner, worker) = with_a_worker_of(&place, &script);
+    let folder = runner.0.clone();
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
+    place.git(&worker, &commit);
+    let mut other = piece("other");
+    other["worker"] = "@other".into();
+    let circles = plan(&[other], false, "");
+    place.gateway.end_turn("Coordinator turn 2", Ok(&circles));
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the question", || place.status() == "parked");
+    let left = place.copies(&folder);
+    assert_eq!(left, (1, vec![]));
+    let refused = |args: &[&str], why: &str| {
+        let said = transcript(&place.workflow(args).output().unwrap());
+        assert_eq!(place.copies(&folder), left, "{said}");
+        said.contains(why)
+    };
+    let remove = ["worktrees", "remove", id];
+    let force = ["worktrees", "remove", id, "--force"];
+    let prune = ["worktrees", "prune", "--apply", "--older-than", "1m"];
+    assert!(refused(&remove, "is still running"));
+    assert!(refused(&force, "is still running"));
+    assert!(refused(&prune, "did not complete (status parked)"));
+    kill_process(pid(&folder).unwrap(), Signal::KILL).unwrap();
+    wait_for("the end of the runner", || refused(&remove, "is parked"));
+    assert!(refused(&prune, "did not complete (status parked)"));
+
+    let asked = records(&folder);
+    let asked = asked.iter().find(|r| r["t"] == "host_started").unwrap();
+    let key = asked["key"].as_str().unwrap();
+    let answer = [
+        "resolve",
+        id,
+        "--key",
+        key,
+        "--attempt",
+        "0",
+        "--episode",
+        "0",
+    ];
+    let answer = [&answer[..], &["--resolution", "fail"]].concat();
+    let answered = place.workflow(&answer).output().unwrap();
+    assert!(answered.status.success(), "{}", transcript(&answered));
+    let resumed = transcript(&place.resume(&folder));
+    let kept = "@layout layout (1 commit not contained in the source checkout's HEAD)";
+    assert!(resumed.contains(kept), "{resumed}");
+    assert_eq!(place.copies(&folder).0, 1);
 }
 
 /// Nobody edits anything. The agent whose answer is in the goal failed before the swarm, and

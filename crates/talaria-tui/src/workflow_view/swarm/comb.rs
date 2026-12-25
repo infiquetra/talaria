@@ -23,7 +23,7 @@ use talaria_workflow::{
         swarm::{Piece, Standing},
         swarm_view::{Focus, Move, Said},
     },
-    swarm::{SESSIONS, SwarmOutcome},
+    swarm::SwarmOutcome,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -94,7 +94,7 @@ impl<'a> Hive<'a> {
 
         // Every agent that starts takes one of the swarm's turns, a new member's first one too.
         let is_open = facts.board.ended.is_none() && !facts.is_idle();
-        let left = (SESSIONS as usize).saturating_sub(facts.turns());
+        let left = facts.most_turns().saturating_sub(facts.turns());
         let may_join = if is_open { left } else { 0 };
         let inner = Block::bordered().inner(panel);
         let size = |height| Size::fitting(members.len(), inner.width.into(), height);
@@ -606,7 +606,7 @@ fn middle_state(facts: &Facts<'_>, coordinator: Standing) -> Option<Row> {
                 return Some(Row::new(glyph, "answered", tone));
             }
             RunState::Completed | RunState::CompletedWithFailures => {
-                return Some(Row::new('!', "no answer", Tone::Warning));
+                return Some(Row::new('!', facts.no_answer(), Tone::Warning));
             }
             over => return Some(Row::new(glyph, super::over_words(over), tone)),
         }
