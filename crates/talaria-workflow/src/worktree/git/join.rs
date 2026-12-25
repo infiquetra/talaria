@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many entries of new and ignored folders to look at, for each agent, to find repositories.
 const SEARCH_LIMIT: usize = 250_000;
@@ -141,6 +141,21 @@ pub(crate) fn rev_list(repo: &Path, tips: &[&str], not: &[&str]) -> Result<Vec<C
         }
     }
     Ok(commits)
+}
+
+/// Those of the commits [`rev_list`] gives that are from before `time`, in seconds since 1970.
+pub(crate) fn older_than(
+    repo: &Path,
+    time: i64,
+    tips: &[&str],
+    not: &[&str],
+) -> Result<BTreeSet<String>, String> {
+    if tips.is_empty() || time < 1 {
+        return Ok(BTreeSet::new());
+    }
+    let until = format!("--min-age={}", time - 1);
+    let args = [&["rev-list", &until], tips, &["--not"], not, &["--"]].concat();
+    Ok(told(repo, &args)?.lines().map(str::to_owned).collect())
 }
 
 /// The ref to name for `commit`: one of `known` when it holds the commit, else a branch that

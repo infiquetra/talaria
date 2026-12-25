@@ -519,7 +519,7 @@ fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool, St
 
 /// The merge programs the repository's own configuration names (`merge.<name>.driver`).
 /// Those of the user's own configuration are not listed: they are the user's programs.
-fn repository_merge_programs(repo: &Path) -> Result<Vec<String>, String> {
+pub(super) fn repository_merge_programs(repo: &Path) -> Result<Vec<String>, String> {
     let output = run_with(
         repo,
         &[
@@ -555,7 +555,7 @@ fn repository_merge_programs(repo: &Path) -> Result<Vec<String>, String> {
 }
 
 /// What Git said went wrong: its first `error:` or `fatal:` line, or its first line.
-fn complaint(output: &Output) -> String {
+pub(super) fn complaint(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines = || {
         stderr
@@ -577,7 +577,7 @@ fn complaint(output: &Output) -> String {
 
 /// What every command that changes the checkout runs with: no editor, no question on the
 /// terminal, and messages in the wording the checks here read.
-const APPLY_ENV: [(&str, &str); 3] = [
+pub(super) const APPLY_ENV: [(&str, &str); 3] = [
     ("GIT_EDITOR", ":"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("LC_ALL", "C"),
@@ -1065,7 +1065,7 @@ impl GitWorktrees {
 
     /// Whether the data git keeps for `folder`, its index and `HEAD`, was made for this folder: the
     /// data of a linked worktree names its folder.
-    fn has_own_data(folder: &Path) -> bool {
+    pub(super) fn has_own_data(folder: &Path) -> bool {
         let args = ["rev-parse", "--absolute-git-dir"].map(OsStr::new);
         let Ok(data) = checked(folder, &args).and_then(|data| path_output(&data)) else {
             return false;

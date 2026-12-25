@@ -122,8 +122,12 @@ mod workflow_cli;
 mod workflow_compile_cli;
 #[path = "integration/workflow_compile_empty.rs"]
 mod workflow_compile_empty;
+#[path = "integration/workflow_join_check.rs"]
+mod workflow_join_check;
 #[path = "integration/workflow_join_cli.rs"]
 mod workflow_join_cli;
+#[path = "integration/workflow_join_safety.rs"]
+mod workflow_join_safety;
 #[path = "integration/workflow_lessons_cli.rs"]
 mod workflow_lessons_cli;
 #[path = "integration/workflow_live.rs"]

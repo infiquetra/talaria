@@ -4,7 +4,7 @@ pub mod agents;
 pub mod control;
 pub mod evidence;
 pub mod execute;
-mod files;
+pub(crate) mod files;
 pub(crate) mod leftover;
 #[cfg(feature = "mock")]
 pub mod mock_support;

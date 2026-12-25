@@ -212,8 +212,8 @@ pub enum WorkflowCommand {
     /// Check a script for problems before a run: meta block, syntax, agent options and tier
     /// names. Starts no agent and does not contact the gateway.
     Check(crate::workflow_check::CheckArgs),
-    /// Show how to join a finished run's work: the commits its agents left, in order, and what
-    /// each agent's folder still holds. Changes nothing.
+    /// Show how to join a finished run's work, or join it into one new branch: the commits its
+    /// agents left, in order, and what each agent's folder still holds.
     Join(crate::workflow_join::JoinArgs),
     /// List or remove the git worktrees and branches that runs keep for review.
     Worktrees(crate::workflow_worktrees::WorktreesArgs),
@@ -1637,6 +1637,11 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             }
         }
         WorkflowCommand::Resume(args) => {
+            let runs = runner::runs_dir(args.runs_dir.as_deref());
+            let join = runner::find_run(&runs, &args.target).ok();
+            if let Some(why) = join.and_then(|dir| crate::workflow_join::at_work(&dir)) {
+                return fail(why, 1);
+            }
             let mut renderer = Renderer::new(args.json);
             let req = ResumeRequest {
                 target: args.target,
@@ -1648,7 +1653,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
                 record: args.record,
                 settle_bound: Duration::from_secs(30),
                 receipt_poll: Duration::from_millis(250),
-                runs_dir: runner::runs_dir(args.runs_dir.as_deref()),
+                runs_dir: runs,
                 workflows_dir: runner::workflows_dir(args.workflows_dir.as_deref()),
                 json: args.json,
             };
@@ -1660,7 +1665,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
         WorkflowCommand::Compile(args) => compile_command::execute(args).await,
         WorkflowCommand::Check(args) => crate::workflow_check::execute(args).await,
         WorkflowCommand::Worktrees(args) => crate::workflow_worktrees::execute(args),
-        WorkflowCommand::Join(args) => crate::workflow_join::execute(args),
+        WorkflowCommand::Join(args) => crate::workflow_join::execute(args).await,
         WorkflowCommand::Lessons(args) => crate::workflow_lessons::execute(args),
     }
 }

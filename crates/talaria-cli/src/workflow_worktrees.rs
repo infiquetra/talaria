@@ -320,6 +320,9 @@ fn remove(args: RemoveArgs) -> u8 {
     let outcome = match runner::worktrees::clean_up(&dir, args.force, args.dry_run) {
         Ok(outcome) => outcome,
         Err(CleanupError::Running) => {
+            if let Some(why) = crate::workflow_join::at_work(&dir) {
+                return fail(format!("{why}. Nothing was changed."), 1);
+            }
             return fail(
                 format!(
                     "run {run_id} is still running; stop it first (talaria workflow stop {run_id}). Nothing was changed."

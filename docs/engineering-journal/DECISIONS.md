@@ -92,6 +92,43 @@ costs money for a hint.
 
 **Revisit when.** The plan format changes for another reason. Then files get a field.
 
+### A join makes one branch, once, after the check
+
+**Decision.** `talaria_workflow::join::join_pieces` joins ordered pieces and knows nothing of runs; the
+command makes pieces out of a run's plan. Each piece is one or more real merge commits in a worktree that
+belongs to the join. A piece that conflicts is set aside whole. The check runs once, on the result, and the
+branch is created last and never moved. Each finished step is a line in the join's record, and the time in
+its first line dates the merges, so a step that a kill cut off gives the same commit when it is done again.
+A join of an incomplete plan needs `--accept-incomplete`, and its exit code is never 0.
+
+**What it takes for its own.** Below the run's folder nothing may be a link, and the join removes its
+checkout only when Git's own records say that it is a worktree of the repository in that place, or when it
+holds nothing but the `.git` file that Git writes first. It looks before every step and again after the
+check. Anything else is named and left alone.
+
+**Files that are always changed.** Some files count as changed as soon as Git has checked them out. When a
+merge fails without a conflict, the join puts its worktree back, takes those files out and tries once more.
+Nothing is removed while the worktree still holds what the failed merge left, and no link is followed on the
+way to a file. If the second try fails too, the first reason is reported, with the second one behind it.
+
+**What counts as the agents' work.** What the plan lists, and what an agent added to the commit it started
+from. Everything else that the branch has and its start has not is the person's: the report gives the number
+and no names. When the plan is incomplete, commits from after the start of the run count as work too, because
+a lost agent can have made them.
+
+**Rationale.** Agents' commits keep their ids, so Git itself can prove what landed. In replays of this
+project's history with 32 branches, 35% of the plain merges met a conflict, so that is a result and not an
+error. `--yes` answers "may this run?", and scripts always give it. "Work may be missing" is another
+question, so it has a flag of its own.
+
+**Rejected.** `git merge-tree`: the oldest supported Git, 2.31, cannot merge with it. The branch under
+`talaria/wf/<run>/`: a later plan would miss its worktree record and call itself incomplete. Trying a piece
+that was set aside again at the end: nothing has changed for it. A terminal session of its own for the
+check, so that a question on the terminal fails at once: the standard library cannot start one without
+unsafe code. The join notices that the system stopped the check, and ends it.
+
+**Revisit when.** A failed check should find the piece that broke it.
+
 ### The macOS suite runs in five parts
 
 **Decision.** macOS runs the suite in five parts instead of three. Linux keeps three. The parts are still

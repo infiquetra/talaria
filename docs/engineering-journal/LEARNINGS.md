@@ -2,6 +2,50 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — Look at a folder again right before deleting it when other code ran in between
+
+**Evidence.** A join removed `joins/<number>/checkout` by its path. When a link stood in the place of
+`joins/<number>`, that path led to a folder of the same name somewhere else, and the join deleted that one.
+The check could put the link there while it ran.
+`a_link_the_check_puts_in_place_of_the_records_folder_costs_nobody_a_folder` in the
+[command's tests](../../crates/talaria-cli/tests/integration/workflow_join_safety.rs) failed on that code.
+
+**Mechanism.** Opening without following links, and looking at a path without following it, only concern
+its last part. The system follows every link before that. And a look at the start says nothing about the
+end when a program somebody else wrote ran in between.
+
+**Generalizable rule.** Resolve once the part of a path that may lie anywhere, then look at every part below
+it. Do it again right before each deletion, and ask for proof that the folder is yours. A small gap between
+the look and the deletion stays, so end the other program first.
+
+## 2026-12-25 — After a failed merge, the index does not describe the folder
+
+**Evidence.** A join asked Git which files were changed after a merge had failed, and removed them. When an
+agent had put a link in the place of the folder `docs` and the merge broke off half way, Git named
+`docs/guide.md`, and the join deleted that file at the other end of the link.
+`no_link_an_agent_commits_leads_a_join_outside` in the
+[command's tests](../../crates/talaria-cli/tests/integration/workflow_join_safety.rs) failed on that code.
+
+**Mechanism.** Git writes the files first and the index last. A merge that ends in between, at a name too
+long for the disk or a filter that fails, leaves the new files with the old index. A name from that index can
+then lead through a link that is part of somebody's commit.
+
+**Generalizable rule.** Put a worktree back before asking what is wrong in it. Remove a file by opening each
+folder on its way from the one above it, without following links.
+
+## 2026-12-25 — A lock that only the parent holds says nothing about what the parent started
+
+**Evidence.** `a_killed_join_lands_the_same_commits_once` kills `talaria` with SIGKILL while its `git merge`,
+`git worktree add` or `git update-ref` is still at work. Git goes on. A join that started again at once found
+the run's lock free and would have merged into the same folder beside it.
+
+**Mechanism.** The system releases a `flock` when the last copy of the open file is closed. Rust opens files
+so that programs it starts do not get a copy. The lock then ends with the parent. A copy handed over as
+standard input keeps the lock until the child, and everything it started with that input, has ended.
+
+**Generalizable rule.** When a child can outlive its parent and change what a lock protects, give the child
+a copy of the locked file, and unlock it explicitly when the work is done.
+
 ## 2026-12-25 — A story made up for a test agrees with the view that it tests
 
 **Evidence.** The first swarm with a real model was shown as `○ queued` in every cell while the header counted three

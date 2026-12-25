@@ -11,12 +11,17 @@ use std::{
 mod expiry;
 mod join;
 mod manage;
+mod merge;
 mod save;
-pub(crate) use join::{ALL_REFS, AgentTree, Step, Survey, holder, rev_list};
+pub(crate) use join::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
 pub use join::{Commit, FolderContents};
 pub use manage::{
     Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,
+};
+pub(crate) use merge::{
+    Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
+    different, different_since, independent, merge_program,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
@@ -203,7 +208,7 @@ fn program_overrides(
     Ok(overrides)
 }
 
-/// A command that only looks, for a caller that runs it itself. It fetches nothing.
+/// A command for a caller that runs it itself. It fetches nothing and takes no optional lock.
 pub(crate) fn safe_command(repo: &Path, args: &[&OsStr]) -> Result<Command, String> {
     let overrides = program_overrides(repo, &[])?;
     let mut command = base_command(repo, &hardened(args), &[]);

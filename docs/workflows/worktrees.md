@@ -374,8 +374,8 @@ status` reports as changed, and how many commits on the branch (or checked out i
 the source checkout's current `HEAD` does not contain. It only reads, so it works on a running
 run.
 
-`remove` refuses a run whose runner holds `run.lock`, even with `--force`, and it holds that
-lock itself while it works. It also looks at the run's status, derived the way `workflow
+`remove` refuses a run whose runner or [join](joining.md#join-the-work) holds `run.lock`, even with
+`--force`, and it holds that lock itself while it works. It also looks at the run's status, derived the way `workflow
 list` derives it. Without `--force` it proceeds only when the run reached a recorded end
 (completed, completed_with_failures, budget_exhausted, failed or aborted). A running, parked,
 interrupted or unreadable run is refused with nothing changed, because its agents may still
