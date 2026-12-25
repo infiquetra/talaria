@@ -33,7 +33,7 @@ Each commit goes to the first claim that reaches it.
 repository, under `worktrees/<name>/`, until the worktree is removed or pruned.
 Both can be read there without the folder. The
 [reader](../../crates/talaria-workflow/src/worktree/git/join.rs) relies on three
-facts about that log, which hold in Git 2.31 and 2.43:
+facts about that log, which hold in Git 2.31, 2.43 and 2.52:
 
 - Its first line goes from an id of zeros to the starting commit. Any other first
   line means that older entries are gone.
@@ -42,20 +42,24 @@ facts about that log, which hold in Git 2.31 and 2.43:
   branch, it can also mean that another folder moved the branch.
 - The action tells a commit made there from one that was only checked out. A reset
   is either: `reset: moving to HEAD` goes nowhere, and one to an older commit of
-  the same line goes back.
+  the same line goes back. Some actions tell neither, such as the empty one of
+  `git update-ref`.
 
-`git gc` removes old entries of unheld commits and joins up their neighbours, so
-the log that is left looks whole. The oldest entry left does not show it either,
-since the first ones can be gone too. What can be known is whether Git was
-allowed to: the plan compares the
-[limits in the settings](../../crates/talaria-workflow/src/worktree/git/expiry.rs)
-with the start of the run. Git 2.50 to 2.52 swap the two default limits, so an
-unheld commit's entry goes after 30 days by the setting that should allow 90.
+The reader first took every action it did not know for a commit made there. It
+misread `commit: Fast-forward`, which is a commit, and later `branch: Reset to …`
+and `rebase (reset): …`, which only move the folder. The list beside its unit
+test now has every message Git writes to that log, from its source and from
+running its commands in the three versions. What is not in the list counts as
+unknown: a claim that gives way to a clear one and never names a maker. The
+random check had missed the last two messages because it read them by the same
+rules. It now notes after each command whether the commit had been there before.
 
 **Generalizable rule.** Do not decide for a person that work is obsolete: name it,
 say what it usually is, and let them look. When a check sorts things, make it ask
 where each one went, not only that none is missing. When its rules need a third
-exception, look for the one rule they are exceptions to.
+exception, look for the one rule they are exceptions to. Give input that is not
+recognised a meaning of its own, not that of the most common case. And check a
+reader against what happened, not against a second copy of its rules.
 
 ## 2026-12-24 — A terminal test must see the screen a terminal shows, not the bytes that arrived
 

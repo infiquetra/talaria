@@ -72,7 +72,7 @@ In an agent's entry:
 | `starting_commit` | The commit its worktree was made from. |
 | `sources` | The branches and checkouts that hold its commits. Empty when it added none. |
 | `on_no_branch` | Its other commits: no branch, tag or remote branch holds them, and no agent's folder has them checked out, other than as the commit it started from. Usually older versions of commits in `sources`, but nothing checks that. |
-| `maker_unknown` | The ids of its commits, in `sources` or `on_no_branch`, that no agent's log shows being made or taken over. The agent had them checked out or on its branch. |
+| `maker_unknown` | The ids of its commits, in `sources` or `on_no_branch`, whose maker no agent's log shows. The agent had them checked out or on its branch, or took them over from an agent whose log does not say where they came from. |
 | `from_incomplete_agents` | The commits of a completed agent, in `sources` or `on_no_branch`, that an agent made which did not complete. One object each: the `commit`, and the label (`agent`), `call` and `ending` of the agent that made it. Its own work is built on them, or it took them over and still has them. `notes` names those to join. |
 | `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. `not_examined` names the submodules and other repositories inside it that hold files. All lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
 | `problem` | What could not be read, or `null`. |
