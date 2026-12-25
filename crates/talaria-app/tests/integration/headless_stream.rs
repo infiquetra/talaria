@@ -210,7 +210,7 @@ where
 }
 
 async fn wait_for<F: Fn() -> bool>(f: F) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         while !f() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }

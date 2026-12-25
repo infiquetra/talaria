@@ -255,7 +255,11 @@ fn follows_interval(name: &str, polls: &[mock_gateway::Seen], interval: Duration
 #[tokio::test]
 async fn hot_and_cold_polls_follow_their_intervals() {
     let home = home();
-    let cfg = FleetConfig::scaled_for_tests();
+    let cfg = FleetConfig {
+        // This test is about when a call is made, not about giving up on one.
+        call_timeout: Duration::from_secs(20),
+        ..FleetConfig::scaled_for_tests()
+    };
     let gateway = StandaloneGateway::start(home.path());
     let (sender, mut notices) = tokio::sync::mpsc::unbounded_channel();
     let handle = FleetService::start(

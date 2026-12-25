@@ -520,22 +520,22 @@ async fn slow_split_never_blocks_the_loop() {
     .expect("the split starts on its task");
 
     // Fifty cursor keys, timed from key to frame: the 48th smallest (the 95th
-    // percentile of 50) fits the 16 ms keystroke budget, in time on a CPU.
-    let mut times: Vec<Duration> = Vec::new();
+    // percentile of 50) fits the 16 ms keystroke budget.
+    let budget = Duration::from_millis(16);
+    let mut keys = crate::stopwatch::Samples::default();
     for _ in 0..50 {
-        let started = crate::stopwatch::Stopwatch::start();
-        app::update(
-            &mut app,
-            AppMessage::FleetView(FleetViewInput::Action(FleetAction::Down)),
-        );
-        let _ = draw_rows(app.fleet.as_ref().expect("overlay"), 80, 24);
-        times.push(started.work());
+        keys.time(|| {
+            app::update(
+                &mut app,
+                AppMessage::FleetView(FleetViewInput::Action(FleetAction::Down)),
+            );
+            let _ = draw_rows(app.fleet.as_ref().expect("overlay"), 80, 24);
+        });
     }
-    times.sort();
+    let (p95, fastest) = (keys.work_at(47), keys.fastest());
     assert!(
-        times[47] <= Duration::from_millis(16),
-        "the loop stalled behind the open: {:?}",
-        times[47]
+        p95 <= budget && fastest <= budget,
+        "the loop stalled behind the open: {p95:?} of work, {fastest:?} at best"
     );
     assert_eq!(runner.calls().len(), 1, "the slow split is still in flight");
     assert_eq!(
