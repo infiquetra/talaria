@@ -127,12 +127,12 @@ fn saga_profile_declares_the_project_check() {
     assert_eq!(value, expected_profile());
 }
 
-/// The two test commands as ci.yml writes them: each job runs one part of the whole suite,
+/// The two test commands as ci.yml writes them: each macOS job runs one part of the whole suite,
 /// and `coverage` holds the merged parts to the same floor.
 fn in_parts(command: &str) -> String {
     match command {
         "cargo nextest run --workspace" => {
-            format!("{command} {PARTS_LEAVE_OUT} --partition slice:${{{{ matrix.part }}}}/3")
+            format!("{command} {PARTS_LEAVE_OUT} --partition slice:${{{{ matrix.part }}}}/5")
         }
         COVERAGE_COMMAND => in_parts("cargo nextest run --workspace"),
         other => other.to_owned(),
@@ -178,7 +178,7 @@ fn every_part_of_the_suite_runs_and_counts_toward_the_floor() {
     };
     // A part missing from the list is a part of the suite that nothing runs.
     for (name, parts, of) in [
-        ("tests-macos", "[1, 2, 3]", 3),
+        ("tests-macos", "[1, 2, 3, 4, 5]", 5),
         ("tests-linux", "[1, 2, 3]", 3),
     ] {
         let text = job(name);
