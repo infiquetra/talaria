@@ -376,3 +376,5 @@ backends" left a dedicated backend screen unowned; accepted as later work under 
 
 **Worth it when.** Hermes adds a backend health/provisioning API or `/config` proves
 insufficient for switching terminal backends.
+
+A trial of the short CI run. This line is never merged.
