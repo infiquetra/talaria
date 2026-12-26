@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
-    charter::Charter,
+    charter::{Charter, Route},
+    route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
 };
 use crate::{
@@ -86,6 +87,31 @@ pub enum Post {
         not_done: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_branch: Option<String>,
+    },
+    /// Work goes on with another route: the next try of a piece, or from now on all new work of
+    /// a role.
+    Route {
+        kind: Move,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        piece: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        from: Route,
+        to: Route,
+        /// Hermes' code for the failure, `not_usable`, or `open_again`.
+        reason: String,
+        /// When the limit of the route ends that was left, in milliseconds since 1970.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_ms: Option<i64>,
+    },
+    /// Hermes used a model that the role does not list.
+    Outside {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        piece: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(flatten)]
+        used: Used,
     },
     /// The swarm waits for the person.
     Asked(Asked),
@@ -184,16 +210,25 @@ impl Ledger {
         self.write(number, actions)
     }
 
+    /// The run was resumed, and routes that only a person can open are tried again.
+    pub fn resumed(&mut self) {
+        if let Some((_, swarm)) = &mut self.swarm {
+            swarm.resumed();
+        }
+    }
+
     pub fn ended(
         &mut self,
         turn: &SwarmTurn,
         call: &CallId,
         outcome: &AgentOutcome,
         left: Option<BudgetSnapshot>,
+        end: Option<TurnEnd>,
     ) -> Result<Written, JournalError> {
         let actions = match &mut self.swarm {
             Some((number, swarm)) if *number == turn.swarm => {
                 swarm.read_budget(left);
+                swarm.read_end(end);
                 swarm.update(turn.session, outcome)
             }
             _ => {

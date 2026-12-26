@@ -8,8 +8,10 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use super::{
-    head, shorten,
-    state::{ANSWER_LIMIT, Final, LINE_LIMIT, Piece, PieceOutcome, Remark, Swarm, TEXT_LIMIT},
+    head,
+    route::because,
+    shorten,
+    state::{ANSWER_LIMIT, Final, LINE_LIMIT, Piece, PieceOutcome, Remark, Swarm, TEXT_LIMIT, Try},
 };
 
 /// How many characters of results fit into one brief. A turn remembers nothing, so a result it
@@ -227,13 +229,13 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
     let mut now = format!(
         "Coordinator turn {}. Turns left, yours included: {} of {}.\n",
         swarm.rounds,
-        swarm.charter.most_turns() + 1 - swarm.sessions,
+        swarm.charter.most_turns() + 1 - swarm.used(),
         swarm.charter.most_turns(),
     );
     // How many turns the charter allows before the final one, unless this is it.
-    let before_final = (swarm.last.is_none()).then(|| swarm.charter.most_turns() - swarm.sessions);
+    let before_final = (swarm.last.is_none()).then(|| swarm.charter.most_turns() - swarm.used());
     if let Some(funds) = &swarm.funds {
-        now.push_str(&funds.told(swarm.ended, before_final));
+        now.push_str(&funds.told(swarm.done(), before_final));
     }
     if swarm.refilled {
         now.push_str("The person changed the budget to these numbers.");
@@ -271,6 +273,7 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
             ),
         );
     }
+    begun(&mut out, &swarm.tries, "turn");
     let why = match swarm.last {
         None => None,
         Some(Final::Turns) => Some("no turns are left after it"),
@@ -341,6 +344,7 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
         format!("{}{from}", quoted(&piece.why, TEXT_LIMIT))
     };
     section(&mut out, "Why it exists", &why);
+    begun(&mut out, &piece.tries, "piece");
     section(
         &mut out,
         "Your reply",
@@ -349,6 +353,40 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
         ),
     );
     out
+}
+
+/// What the tries before this one left behind. One that no model worked on left nothing.
+fn begun(out: &mut String, tries: &[Try], what: &str) {
+    let mut left = String::new();
+    for (number, earlier) in (1..).zip(tries) {
+        if earlier.branch.is_none() && earlier.saved_branch.is_none() {
+            continue;
+        }
+        let _ = write!(
+            left,
+            "- Try {number} ran on another model and was cut off, because {}.",
+            because(&earlier.reason)
+        );
+        if let Some(branch) = &earlier.branch {
+            let _ = write!(
+                left,
+                " What it committed is on branch {branch}; `git log HEAD..{branch}` lists it."
+            );
+        }
+        if let Some(branch) = &earlier.saved_branch {
+            let _ = write!(
+                left,
+                " What it had not committed is on branch {branch}; `git diff HEAD...{branch}` shows it."
+            );
+        }
+        left.push('\n');
+    }
+    if !left.is_empty() {
+        let first = format!(
+            "You go on with a {what} that was begun before. Your folder is a new copy and does not have that work, so look at it first and take over what is of use.\n"
+        );
+        section(out, "What was begun before", &(first + &left));
+    }
 }
 
 /// The pieces that have ended and are asked for, in the order in which they did.
@@ -430,6 +468,15 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
         let Some(result) = &piece.result else {
             continue;
         };
+        let mut failed = piece.tries.iter().filter(|earlier| earlier.failed);
+        if let Some(last) = failed.next_back() {
+            let _ = writeln!(
+                cards,
+                "Tries on other models that failed before this one: {}. The last ended because {}.",
+                failed.count() + 1,
+                because(&last.reason)
+            );
+        }
         let _ = match result.outcome {
             PieceOutcome::Completed | PieceOutcome::CutShort => {
                 writeln!(cards, "Reported by {}:", piece.worker)
@@ -468,6 +515,14 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 };
                 cards.push_str(&quoted(item, LINE_LIMIT));
                 left = rest;
+            }
+        }
+        if result.outcome == PieceOutcome::Failed {
+            for branch in piece.tries.iter().filter_map(|t| t.branch.as_ref()) {
+                let _ = writeln!(
+                    cards,
+                    "What an earlier try committed is on branch {branch}."
+                );
             }
         }
         if let Some(branch) = &result.saved_branch {

@@ -99,7 +99,9 @@ never uses does not change finished calls' keys.
 A lane is `(profile, provider)`. Provider caps apply independently to each
 profile; the global cap bounds the whole execution. Fresh calls enter a FIFO
 queue per lane; among lanes that can proceed, the earliest arrival wins. A
-limited lane does not block other lanes. Reattached work always proceeds and
+limited lane does not block other lanes. A turn of a [swarm](swarms.md#when-a-model-cannot-go-on)
+that has another route open does not wait for a limit or for credit: it is given back, and it is not
+retried on the same route. Reattached work always proceeds and
 counts toward widths, even when the existing work exceeds those widths.
 Cancelled queued calls release their place.
 

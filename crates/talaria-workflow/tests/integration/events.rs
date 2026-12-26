@@ -84,6 +84,7 @@ fn event_json_goldens() {
             completion_seq: Some(3),
             outcome: OutcomeKind::Completed,
             budget: None,
+            end: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(1),
@@ -92,24 +93,28 @@ fn event_json_goldens() {
                 reason: "provider error".into(),
             },
             budget: None,
+            end: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(2),
             completion_seq: Some(5),
             outcome: OutcomeKind::Skipped,
             budget: None,
+            end: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(3),
             completion_seq: None,
             outcome: OutcomeKind::Aborted,
             budget: None,
+            end: None,
         },
         EngineEvent::AgentFinished {
             call_id: id(4),
             completion_seq: None,
             outcome: OutcomeKind::Abandoned,
             budget: None,
+            end: None,
         },
         EngineEvent::ChildFinished {
             workflow_path: vec!["name:child@0123456789ab".into()],

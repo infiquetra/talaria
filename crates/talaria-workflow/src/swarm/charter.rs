@@ -9,7 +9,7 @@ pub mod rows;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::TURNS;
+use super::{TURNS, route::same_model};
 use crate::{
     engine::{AgentRequest, CallId, Effort},
     staffing::{StaffingTable, TierSpec},
@@ -23,6 +23,7 @@ const MOST_STALL: u64 = 50;
 const HELD_BACK: f64 = 0.15;
 const MOST_HELD_BACK: f64 = 0.5;
 const GOAL_LIMIT: usize = 20_000;
+const MOST_ROUTES: usize = 8;
 const CRITERIA: usize = 50;
 const CRITERION_LIMIT: usize = 1_000;
 
@@ -54,7 +55,8 @@ pub struct Roles {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Role {
     pub tools: Vec<String>,
-    /// Steps, weakest first. Each is a list of equally strong routes. For now one step, one route.
+    /// Steps, weakest first. Each is a list of equally strong routes: a turn takes the first
+    /// that is open. For now there is one step.
     pub ladder: Vec<Vec<Route>>,
 }
 
@@ -71,10 +73,34 @@ pub enum Route {
     },
 }
 
+impl Route {
+    /// The route in one line for a person.
+    pub fn named(&self) -> String {
+        match self {
+            Self::Tier(tier) => format!("tier {tier}"),
+            Self::Full {
+                model,
+                provider,
+                effort,
+            } => {
+                let effort = json!(effort);
+                format!(
+                    "{model} on {provider}, effort {}",
+                    effort.as_str().unwrap_or_default()
+                )
+            }
+        }
+    }
+}
+
 impl Role {
-    /// An agent call on this role's route. The caller fills in who asks what.
-    pub(crate) fn request(&self, label: String, prompt: String) -> AgentRequest {
-        let (tier, model, provider, effort) = match self.ladder.first().and_then(|s| s.first()) {
+    pub(crate) fn routes(&self) -> &[Route] {
+        self.ladder.first().map_or(&[], Vec::as_slice)
+    }
+
+    /// An agent call on one of this role's routes. The caller fills in who asks what.
+    pub(crate) fn request(&self, route: usize, label: String, prompt: String) -> AgentRequest {
+        let (tier, model, provider, effort) = match self.routes().get(route) {
             None => (None, None, None, None),
             Some(Route::Tier(tier)) => (Some(tier.clone()), None, None, None),
             Some(Route::Full {
@@ -153,15 +179,53 @@ impl Charter {
         })
     }
 
-    /// One call for each role, to ask whether its route can be used. Neither is ever started.
+    /// One call for each route of each role, to ask whether it can be used. None is ever started.
     pub(crate) fn routes(&self) -> Vec<AgentRequest> {
-        [
+        let roles = [
             ("coordinator", &self.roles.coordinator),
             ("worker", &self.roles.worker),
-        ]
-        .map(|(name, role)| role.request(name.into(), String::new()))
-        .into()
+        ];
+        let calls = roles.into_iter().flat_map(|(name, role)| {
+            (0..role.routes().len()).map(move |at| {
+                let label = match at {
+                    0 => name.into(),
+                    at => format!("{name}{FALLBACK}{at}"),
+                };
+                role.request(at, label, String::new())
+            })
+        });
+        calls.collect()
     }
+}
+
+const FALLBACK: &str = ", fallback ";
+
+/// The calls of [`Charter::routes`], those of one role together with its name.
+pub(crate) fn by_role(calls: &[AgentRequest]) -> impl Iterator<Item = (&str, &[AgentRequest])> {
+    let roles = calls.chunk_by(|_, next| next.label.contains(FALLBACK));
+    roles.map(|calls| (calls[0].label.as_str(), calls))
+}
+
+/// The label of a route, and what is wrong with it.
+type Unusable = (String, String);
+
+/// What `check` says is wrong with the routes: first those of a role that has none left, and then
+/// those that the role can do without.
+pub(crate) fn usable(
+    calls: &[AgentRequest],
+    check: impl Fn(&AgentRequest) -> Result<(), String>,
+) -> (Vec<Unusable>, Vec<Unusable>) {
+    let (mut problems, mut warnings) = (Vec::new(), Vec::new());
+    for (_, calls) in by_role(calls) {
+        let failed = |call: &AgentRequest| Some((call.label.clone(), check(call).err()?));
+        let failed: Vec<_> = calls.iter().filter_map(failed).collect();
+        if failed.len() == calls.len() {
+            problems.extend(failed);
+        } else {
+            warnings.extend(failed);
+        }
+    }
+    (problems, warnings)
 }
 
 /// `table` with the written-out routes of these roles as its tiers, to say what they cost.
@@ -274,7 +338,7 @@ impl Reader<'_> {
             Some(_) => &["tokens", "at_once", "turns", "held_back", "stall"],
             None => &["at_once", "turns", "held_back", "stall"],
         };
-        self.known(budget, "budget", now, &["usd", "wait_minutes"]);
+        self.known(budget, "budget", now, &["usd"]);
         let at_once = self.count(budget, "at_once", AT_ONCE, 1, MOST_AT_ONCE);
         let turns = self.count(budget, "turns", TURNS, 2, MOST_TURNS);
         let held_back = match budget.get("held_back") {
@@ -334,15 +398,15 @@ impl Reader<'_> {
                 json!(tool)
             ));
         }
-        let route = self.ladder(role.get("ladder"), &format!("{path}.ladder"));
+        let routes = self.ladder(role.get("ladder"), &format!("{path}.ladder"));
         Some(Role {
             tools: tools?,
-            ladder: vec![vec![route?]],
+            ladder: vec![routes?],
         })
     }
 
-    /// The one route of the one step that a ladder can have for now.
-    fn ladder(&mut self, ladder: Option<&Value>, path: &str) -> Option<Route> {
+    /// The routes of the one step that a ladder can have for now, best first.
+    fn ladder(&mut self, ladder: Option<&Value>, path: &str) -> Option<Vec<Route>> {
         let steps: Option<Vec<&Vec<Value>>> = ladder
             .and_then(Value::as_array)
             .and_then(|steps| steps.iter().map(Value::as_array).collect());
@@ -371,22 +435,50 @@ impl Reader<'_> {
                 "more than one step in `{path}` is not supported yet"
             ));
         };
-        let [route] = step.as_slice() else {
+        if step.len() > MOST_ROUTES {
             return self.say(format!(
-                "a fallback in `{path}` is not supported yet; name one route"
+                "a step of `{path}` has at most {MOST_ROUTES} routes"
             ));
+        }
+        let read: Vec<Option<Route>> = step
+            .iter()
+            .map(|route| match route {
+                Value::Object(route) => self.route(route, path),
+                tier => self.tier(tier.as_str().unwrap_or_default(), path),
+            })
+            .collect();
+        let routes: Vec<Route> = read.into_iter().collect::<Option<_>>()?;
+        // A second effort of the same model is closed together with the first.
+        let same = |a: &Route, b: &Route| match (a, b) {
+            (
+                Route::Full {
+                    model, provider, ..
+                },
+                Route::Full {
+                    model: other,
+                    provider: its,
+                    ..
+                },
+            ) => same_model((model, provider), (other, its)),
+            (a, b) => a == b,
         };
-        match route {
-            Value::Object(route) => self.route(route, path),
-            tier => {
-                let tier = tier.as_str().unwrap_or_default();
-                match &self.file {
-                    None => Some(Route::Tier(tier.into())),
-                    Some(rules) => {
-                        let problem = rules.write_out(tier, path);
-                        self.say(problem)
-                    }
-                }
+        let twice =
+            (1..routes.len()).find(|at| routes[..*at].iter().any(|r| same(r, &routes[*at])));
+        if let Some(at) = twice {
+            return self.say(format!(
+                "`{path}` names {} after the same model; a fallback has to be another one",
+                routes[at].named()
+            ));
+        }
+        Some(routes)
+    }
+
+    fn tier(&mut self, tier: &str, path: &str) -> Option<Route> {
+        match &self.file {
+            None => Some(Route::Tier(tier.into())),
+            Some(rules) => {
+                let problem = rules.write_out(tier, path);
+                self.say(problem)
             }
         }
     }
