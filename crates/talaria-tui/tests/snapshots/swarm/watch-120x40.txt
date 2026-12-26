@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ no-lost-wakeups                 │ Pieces  1/4 done                        │ Tokens  191.0k of 2.0M                   │
+│ ◐ Round 1                       │ ━━━━━━━─────────────────────            │ ━━━───────────────────────────────────   │
+│ Elapsed 20m12s                  │ 3 working                               │ $0.04 of $5.00 · 5 unpriced              │
+│[Swarm] Map  Team  Board                                                                           Round ◂ Start [1] ▸│
+│Coordinator  Three places can lose a wake-up. Each gets a fix of its own.                                             │
+│Check        ◐ running for 2m06s, usually 1m05s · cargo test -p queue                                                 │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                            ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                            │ │ Check and sleep in one step         ││
+││                           ╱                    ╲                           │ │ ✓ joined · round 1                  ││
+││                          ╱                      ╲                          │ │ piece drain                         ││
+││                         ╱                        ╲                         │ │                                     ││
+││    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    │ │ Agent     @heron                    ││
+││   ╱      > @heron      ╲                          ╱      @dunlin       ╲   │ │ Model     minimax-m3.1-flash        ││
+││  ╱         low          ╲                        ╱         low          ╲  │ │ Provider  ollama-cloud              ││
+││ ╱ Check and sleep in one ╲                      ╱  Stop the retry timer  ╲ │ │ Effort    low                       ││
+││╱           step           ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱    from waking early     ╲│ │ Spend     40.0k tokens              ││
+││╲         ✓ joined         ╱    Coordinator     ╲  ◐ working ↺ sent back   ╱│ │           cost unknown              ││
+││ ╲                        ╱  The queue must not  ╲                        ╱ │ │                                     ││
+││  ╲    just reported     ╱   lose a wake-up at    ╲       new work       ╱  │ │ Result                              ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱        shutdown.         ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ The check and the sleep hold one    ││
+││   ╱      @plover       ╲                          ╱       @wren        ╲   │ │ lock now.                           ││
+││  ╱   gpt-6-sol · high   ╲    ━━━━────────────    ╱         low          ╲  │ │                                     ││
+││ ╱  Flush the log writer  ╲     1 of 4 done      ╱   Count the wake-ups   ╲ │ │ Why it was added                    ││
+││╱     before it sleeps     ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │ The trace names it.                 ││
+││╲    ◐ working ↑ step 2    ╱                    ╲        ◐ joining         ╱│ │                                     ││
+││ ╲                        ╱                      ╲                        ╱ │ │                                     ││
+││  ╲       new work       ╱                        ╲       new work       ╱  │ │                                     ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │                                     ││
+││                        ╲                          ╱                        │ │                                     ││
+││                         ╲                        ╱                         │ │                                     ││
+││                          ╲                      ╱                          │ │                                     ││
+││                           ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                           │ │                                     ││
+││                                                                            │ │                                     ││
+││@heron  The check and the sleep hold one lock now.                          │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

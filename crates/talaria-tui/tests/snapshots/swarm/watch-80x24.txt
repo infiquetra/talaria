@@ -1,0 +1,24 @@
+┌ Swarm run · no-lost-wakeups ─────────────────────────────────────────────────┐
+│◐ Round 1 · 20m12s  1/4 done · 3 working                           191.0k/2.0M│
+│[Swarm] Map  Team  Board                                       Round ◂ 0 [1] ▸│
+│Three places can lose a wake-up. Each gets a fix of its own.                  │
+│Check  ◐ running for 2m06s, usually 1m05s · cargo test -p queue               │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││                 ▁▁▁▁▁▁▁▁▁▁▁▁▁                 │ │ Check and sleep in one   ││
+││                ╱             ╲                │ │ step                     ││
+││  ▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁  │ │ ✓ joined · round 1       ││
+││ ╱  > @heron   ╲               ╱   @dunlin   ╲ │ │ piece drain              ││
+││╱Check and slee…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Stop the retry…╲│ │                          ││
+││╲   ✓ joined    ╱ Coordinator ╲ ◐ ↺ sent back ╱│ │ Agent     @heron         ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱The queue must…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Model     minimax-m3.1-f ││
+││ ╱   @plover   ╲  1 of 4 done  ╱    @wren    ╲ │ │           lash           ││
+││╱Flush the log… ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Count the wake…╲│ │ Provider  ollama-cloud   ││
+││╲  ◐ ↑ step 2   ╱             ╲   ◐ joining   ╱│ │ Effort    low            ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Spend     40.0k tokens   ││
+││               ╲               ╱               │ │           cost unknown   ││
+││                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱                │ │ … Enter shows all        ││
+│└───────────────────────────────────────────────┘ └──────────────────────────┘│
+│                                                                              │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close          │
+└──────────────────────────────────────────────────────────────────────────────┘

@@ -175,7 +175,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) -> bool {
     };
     let pieces = &facts.board.pieces;
     text.say(member.name, text.paint.heading());
-    let row = State::of(team.standings[*piece]);
+    let row = State::of_piece(&facts.board.pieces[*piece], team.standings[*piece]);
     text.rows.push(Line::from(vec![
         Span::styled(row.line(), text.paint.tone(row.tone)),
         Span::styled(
@@ -198,7 +198,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) -> bool {
 
     text.section("Its pieces");
     for &at in &member.pieces {
-        let row = State::of(team.standings[at]);
+        let row = State::of_piece(&pieces[at], team.standings[at]);
         let first = text.rows.len();
         text.hang(
             &format!("{} ", row.glyph),
@@ -259,7 +259,10 @@ impl Cells {
         let progress = &facts.state.progress;
         let of_piece = |at: usize| {
             let piece = &facts.board.pieces[at];
-            (State::of(team.standings[at]), piece.title.clone())
+            (
+                State::of_piece(piece, team.standings[at]),
+                piece.title.clone(),
+            )
         };
         match row {
             Row::Coordinator => {

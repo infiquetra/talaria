@@ -423,6 +423,13 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - It shows the steps of a ladder, but a new model always goes to the last step. A person adds a step in the file.
 - **Worth it when:** a swarm that changes files is started from the app.
 
+### The board of a swarm has no times of its own
+
+**Evidence.** A line of the board happened when the call in its `after` ended. A view knows when a check ran only from the
+journal, so a page made of the board alone cannot say it.
+
+**Worth it when.** Somebody reads boards without their journals.
+
 ### Folders of a swarm with uncommitted files that have landed
 
 - `worktrees prune` keeps such a folder and says that `--force` loses nothing. It could remove the folder by itself.
