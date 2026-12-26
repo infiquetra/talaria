@@ -179,14 +179,15 @@ fn done_means(criteria: &[String]) -> Row {
 fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole) -> Row {
     let mut is_missing = tools.is_empty() || ladder.iter().all(Vec::is_empty);
     let mut text = Vec::new();
-    // More than one route is refused, and shown like this until it is put right.
+    // A turn takes the first route of a step that is open. More than one step is refused, and shown
+    // like this until it is put right.
     for (step, routes) in ladder.iter().enumerate() {
         for (at, route) in routes.iter().enumerate() {
             is_missing |= !is_whole(route);
             let before = match (step, at) {
                 (0, 0) => "",
                 (_, 0) => "then ",
-                _ => "or ",
+                _ => "or, if that cannot go on, ",
             };
             text.push(format!("{before}{}", route_text(route)));
         }

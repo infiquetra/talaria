@@ -1,7 +1,7 @@
 //! The team and the board of a swarm, as a person sees them and goes through them.
 use crate::{
     swarm_comb::{crowd, poll},
-    swarm_story::{Story, approvals, shutdown},
+    swarm_story::{self as story, Story, approvals, shutdown},
     swarm_view::{
         Seat, ascii, keys_shown, many, notice, one_piece, pretty_eq, resolved, seat_with, show,
         stuck, text,
@@ -18,11 +18,12 @@ use talaria_tui::{
     workflow_view::WorkflowView,
 };
 use talaria_workflow::{
+    engine::Effort,
     progress::{
         ProgressEffect,
         swarm_view::{Focus, Tab},
     },
-    swarm::board::Post,
+    swarm::{board::Post, charter::Route},
 };
 
 const SIZES: [(u16, u16); 3] = [(120, 40), (80, 24), (60, 20)];
@@ -444,6 +445,68 @@ fn the_board_says_which_lines_it_shows() {
     );
     seat.press(Enter);
     assert_eq!(notice(&seat), "There is no line to open.");
+}
+
+/// A piece whose provider stopped, and one that Hermes gave to a model of its own.
+#[test]
+fn a_change_of_model_is_told_in_plain_words() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    let other = Route::Full {
+        model: "spare-1".into(),
+        provider: "elsewhere".into(),
+        effort: Effort::High,
+    };
+    charter.roles.worker.ladder[0].push(other);
+    let mut told = story::Teller::open("beside", charter);
+    let piece = json!([{"piece": "p1", "worker": "@heron", "title": "Look", "from": "goal",
+        "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}]);
+    told.end(
+        1.0,
+        "coordinator #1",
+        1_000,
+        story::plans("Look.", json!([]), piece),
+    );
+    let until = story::START_MS + 2 * 3_600_000;
+    told.cut_off(2.0, "@heron p1", "rate_limit", Some(until));
+    told.outside("made-up", "nowhere");
+    told.end(3.0, "@heron p1 (try 2)", 1_000, story::found("Seen."));
+    let told = told.stop();
+    let last = &told.moments.last().unwrap().what;
+    let mut seat = on(Tab::Board, &told, last, (160, 40));
+    seat.press(Home);
+    let mut seen = Vec::new();
+    for _ in &told.board {
+        seen.push((chosen(&seat), inspector(&seat).join(" ")));
+        seat.press(Down);
+    }
+    let line = |word: &str| seen.iter().find(|(row, _)| row.contains(word)).unwrap();
+    let (row, beside) = line("goes on");
+    assert!(row.trim_start().starts_with("2m00s  Talaria"), "{row}");
+    assert!(row.contains("Look: now spare-1 on elsewhere"), "{row}");
+    for part in [
+        "tier cheap",
+        "its usage limit is reached",
+        "2h00m after the start",
+    ] {
+        assert!(beside.contains(part), "{part}: {beside}");
+    }
+    let (row, beside) = line("unlisted");
+    assert!(row.contains("Hermes") && row.contains("made-up"), "{row}");
+    assert!(beside.contains("nowhere"), "{beside}");
+    assert!(beside.contains("does not list it"), "{beside}");
+    // The filter has words for both.
+    seat.press(Home);
+    while !chosen(&seat).contains("goes on") {
+        seat.press(Down);
+    }
+    for _ in 0..3 {
+        seat.press(Char('f'));
+    }
+    assert!(
+        seat.text().contains("only changes of model"),
+        "{}",
+        seat.text()
+    );
 }
 
 #[test]

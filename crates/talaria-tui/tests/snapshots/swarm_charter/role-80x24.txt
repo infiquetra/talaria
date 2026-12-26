@@ -4,6 +4,7 @@
 ││  Model        small-model-1.1                                              ││
 ││               on provider-two                                              ││
 ││> Effort        low [medium] high                                           ││
+││               + Add a model                                                ││
 ││  Tools        file, terminal                                               ││
 ││                                                                            ││
 ││  Price        not listed                                                   ││
@@ -12,7 +13,6 @@
 ││                                                                            ││
 ││  Gets its piece, the results it needs and its own earlier reports, not     ││
 ││  this chat.                                                                ││
-││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││

@@ -26,6 +26,24 @@ could say which charter they approve.
 
 **Revisit when.** Talaria starts the swarm itself. Then the two commands leave the screen.
 
+### A swarm takes the first open route of its role, and Hermes' own fallbacks must be on the list
+
+**Decision.** A role lists equally good models. A turn takes the first one that is open, and a turn that its provider
+stops goes on as another try of the same piece. Which codes close what stands in
+[`swarm/route.rs`](../../crates/talaria-workflow/src/swarm/route.rs). A charter is refused while Hermes'
+`fallback_providers` has a model that a role does not list; a script gets a warning.
+
+**Rationale.** A person approves which models may see the work and cost money. Hermes changes the model by its own list,
+and a session cannot switch that off without losing its tools. So the two lists must agree before anything is paid for.
+The rules see only what is recorded with the end of a turn, the time included, so a resume chooses the same routes.
+A failure without tokens is a failure all the same: counted as a turn that only waited, it was tried on the same model
+without end.
+
+**Rejected.** Waiting some minutes for the preferred model: one more setting, and the queue already waits when nothing
+else is open. Reading the words of an error: they change. Comparing the effort: Hermes does not report it.
+
+**Revisit when.** Hermes lets a session name its fallbacks, or reports every model that a turn used.
+
 ### A swarm opens on a honeycomb of its members
 
 **Decision.** The first tab of a run with a swarm is a honeycomb with the coordinator and the goal in the middle and a
