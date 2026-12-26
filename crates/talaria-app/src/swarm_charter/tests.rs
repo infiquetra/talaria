@@ -21,6 +21,9 @@ struct Desk {
     state: AppState,
     /// Of the external editor, when it was opened last.
     request: Option<EditorRequest>,
+    launches: Vec<Launch>,
+    /// What the next start is refused for.
+    refusals: Vec<Refusal>,
 }
 
 impl Desk {
@@ -62,6 +65,8 @@ impl Desk {
             root,
             state,
             request: None,
+            launches: Vec::new(),
+            refusals: Vec::new(),
         }
     }
 
@@ -97,12 +102,30 @@ impl Desk {
         while let Some(effect) = effects.pop_front() {
             match effect {
                 AppEffect::SwarmCharter(job) => {
-                    let done = AppMessage::SwarmCharter(job.run(None, PathBuf::new()).await);
-                    effects.extend(update(&mut self.state, done));
+                    let nth = self.launches.len() + 1;
+                    let refused = std::mem::take(&mut self.refusals);
+                    let mut launched = None;
+                    let launch = |launch| {
+                        launched = Some(launch);
+                        let run = PathBuf::from(format!("runs/run-{nth}"));
+                        std::future::ready(if refused.is_empty() {
+                            Ok(run)
+                        } else {
+                            Err(refused.clone())
+                        })
+                    };
+                    let done = job.run(None, PathBuf::new(), launch).await;
+                    match launched {
+                        None => self.refusals = refused,
+                        Some(launch) if refused.is_empty() => self.launches.push(launch),
+                        Some(_) => {}
+                    }
+                    effects.extend(update(&mut self.state, AppMessage::SwarmCharter(done)));
                 }
                 AppEffect::SwarmCharterOpenEditor(request) => self.request = Some(request),
                 AppEffect::CommitLines(lines) => seen.extend(lines),
                 AppEffect::CopyText(text) => seen.push(format!("copied: {text}")),
+                AppEffect::WorkflowOpen(run) => seen.push(format!("opened: {}", run.display())),
                 AppEffect::Redraw => {}
                 AppEffect::Send(_) => panic!("a charter sends nothing"),
                 _ => {}
@@ -194,6 +217,16 @@ impl Desk {
             .clone()
     }
 
+    fn command(&self, label: &str) -> String {
+        let rows = rows(&self.editor().commands(Spot::Check));
+        let of = |row: &String| {
+            row.strip_prefix(label)?
+                .strip_prefix('|')
+                .map(str::to_owned)
+        };
+        rows.iter().find_map(of).unwrap()
+    }
+
     /// The gateway says what the configuration of the profile is.
     fn hermes(&mut self, config: &serde_json::Value) {
         self.hear(Outcome::Fallbacks(hermes_fallbacks(config)));
@@ -219,6 +252,7 @@ impl Desk {
             zone: DisplayZone { minutes_east: 0 },
         };
         let works_on = WorksOn {
+            commit: Some("12345678".into()),
             text: "commit 12345678".into(),
             is_warning: false,
         };
@@ -281,11 +315,11 @@ async fn one_sentence_is_a_saved_draft_and_the_commands_for_it() {
         "talaria workflow run ~/talaria/drafts/{name} --charter-revision {} --cwd ~/'the project' --profile work",
         charter.revision
     );
-    assert_eq!(desk.row("Check it"), format!("Check it|{check}"));
-    assert_eq!(desk.row("Start it"), format!("Start it|{start}"));
-    assert_eq!(desk.keys("s enter").await, [format!("copied: {start}")]);
-    assert_eq!(desk.keys("up enter").await, [format!("copied: {check}")]);
-    desk.keys("esc").await;
+    // They are there for whoever wants a shell, and take no room from the charter.
+    assert!(!desk.rows().iter().any(|row| row.contains("talaria")));
+    assert_eq!(desk.keys("t enter").await, [format!("copied: {check}")]);
+    assert_eq!(desk.keys("down enter").await, [format!("copied: {start}")]);
+    desk.keys("esc esc").await;
     assert!(desk.is_closed());
 }
 
@@ -404,10 +438,7 @@ async fn what_is_missing_is_said_where_it_is_missing() {
     let shown = desk.rows();
     let problem = "!Choose a model. Choose an effort.";
     assert_eq!(shown.iter().filter(|row| *row == problem).count(), 2);
-    assert_eq!(
-        desk.row("Start it"),
-        "Start it|when the 2 rows above that need you are done"
-    );
+    assert_eq!(desk.command("Start it"), "when no row needs you any more");
     assert!(shown.iter().all(|row| !row.contains('`')), "{shown:#?}");
     assert!(desk.keys("s enter").await.is_empty());
 
@@ -588,10 +619,7 @@ async fn a_role_is_told_which_model_hermes_goes_on_with() {
             .count()
     };
     assert_eq!(told(&desk), 2);
-    assert_eq!(
-        desk.row("Start it"),
-        "Start it|when the 2 rows above that need you are done"
-    );
+    assert_eq!(desk.command("Start it"), "when no row needs you any more");
     // The page says it where the model can be added.
     desk.keys("down down down down enter").await;
     let page = rows(&desk.editor().page().unwrap());
@@ -604,7 +632,7 @@ async fn a_role_is_told_which_model_hermes_goes_on_with() {
     // It is no problem any more once Hermes has it no more either.
     desk.hermes(&json!({}));
     assert_eq!(desk.editor().problems(), 0);
-    assert!(desk.row("Start it").contains("--charter-revision"));
+    assert!(desk.command("Start it").contains("--charter-revision"));
 }
 
 #[tokio::test]
@@ -706,7 +734,7 @@ async fn a_change_that_was_made_elsewhere_is_never_lost() {
     );
     let notice = "The file changed on disk. Yours goes on in one-2.charter.json";
     assert_eq!(desk.editor().message(), (notice.to_owned(), true));
-    assert!(desk.row("Check it").ends_with("/one-2.charter.json"));
+    assert!(desk.command("Check it").ends_with("/one-2.charter.json"));
     desk.keys("enter ? tab").await;
     assert_eq!(desk.files(), ["one-2.charter.json", "one.charter.json"]);
 }
@@ -726,7 +754,7 @@ async fn a_draft_that_cannot_be_saved_stays_until_it_is() {
             .0
             .starts_with("Cannot open the drafts folder")
     );
-    assert_eq!(desk.row("Start it"), "Start it|when it is saved");
+    assert_eq!(desk.command("Start it"), "when it is saved");
     let seen = desk.keys("esc").await;
     assert!(
         seen.iter()
@@ -801,4 +829,283 @@ async fn a_change_during_a_save_is_saved_after_it() {
     let saved = Draft::parse(&desk.file("one.charter.json")).unwrap();
     assert_eq!(saved.budget.at_once, 6);
     assert_eq!(desk.files(), ["one.charter.json"]);
+}
+
+/// A saved draft in a folder with one commit, and what the gateway knows.
+async fn ready() -> Desk {
+    let mut desk = Desk::new();
+    desk.git(&["init", "-q"]);
+    desk.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    desk.submit(&format!("/swarm {GOAL}")).await;
+    desk.learn();
+    desk
+}
+
+fn approval(desk: &Desk) -> Vec<String> {
+    let (list, _) = desk.editor().approval().expect("no approval is open");
+    rows(&list)
+}
+
+fn refused(row: Option<Setting>, text: &str) -> Refusal {
+    let text = text.into();
+    Refusal { row, text }
+}
+
+const NAME: &str = "find-out-why-two-approval";
+
+#[tokio::test]
+async fn a_start_takes_two_keys_and_exactly_the_approved_file() {
+    let mut desk = ready().await;
+    assert!(desk.keys("^a").await.is_empty());
+    let revision = revision(desk.file(&format!("{NAME}.charter.json")).as_bytes());
+    let (one, other) = revision.split_at(32);
+    let shown = approval(&desk);
+    let commit = shown[2].strip_prefix("Works on|commit ").unwrap();
+    assert_eq!(commit.len(), 8, "{commit}");
+    let rest: Vec<_> = shown.iter().filter(|row| !row.contains(commit)).collect();
+    assert_eq!(
+        rest,
+        [
+            &format!("Goal|{GOAL}"),
+            "Done means|3 criteria",
+            "Coordinator|big on one, effort high",
+            "|tools file",
+            "Workers|small on two, effort low",
+            "|tools file, terminal",
+            "At once|4 agents at the same time",
+            "Tokens|500,000 tokens",
+            "Turns|60 turns",
+            "Kept back|the last 75,000 tokens for the final answer (15%)",
+            "Cost|not known, because no price is listed for small on two",
+            &format!("Revision|{one}"),
+            &format!("|{other}"),
+        ]
+    );
+    // Back, and no other key starts it.
+    desk.keys("esc").await;
+    assert!(desk.editor().approval().is_none());
+    desk.keys("^a ^a y left ^enter").await;
+    assert!(desk.launches.is_empty());
+
+    // A second Enter comes before the first has done anything.
+    let mut effects = desk.press("enter");
+    assert!(desk.editor().is_starting());
+    effects.extend(desk.press("enter"));
+    assert_eq!(desk.finish(effects).await, ["opened: runs/run-1"]);
+    let [launch] = &desk.launches[..] else {
+        panic!("{} starts", desk.launches.len());
+    };
+    assert_eq!(launch.charter.revision, revision);
+    assert_eq!(launch.charter.charter.goal, GOAL);
+    assert_eq!(launch.folder, desk.root.path().join("the project"));
+    assert_eq!(launch.profile, "work");
+    assert!(desk.is_closed());
+}
+
+/// What the tokens can cost at most is counted from the ceiling and the dearest price.
+#[tokio::test]
+async fn the_cost_is_a_ceiling_or_not_known() {
+    let mut desk = ready().await;
+    let text = desk.file(&format!("{NAME}.charter.json"));
+    let text = text
+        .replace("\"small\"", "\"big\"")
+        .replace("\"two\"", "\"one\"");
+    std::fs::write(desk.root.path().join("the project/big.charter.json"), text).unwrap();
+    desk.submit("/swarm big.charter.json").await;
+    desk.learn();
+    desk.keys("^a").await;
+    let cost = "Cost|at most about $4.50: every token at $9.00 per million, the dearest of these \
+        prices. Cache reads cost extra.";
+    assert!(
+        approval(&desk).contains(&cost.into()),
+        "{:#?}",
+        approval(&desk)
+    );
+}
+
+#[tokio::test]
+async fn nothing_starts_that_is_not_whole_or_has_no_commit() {
+    let mut desk = Desk::new();
+    desk.submit(&format!("/swarm {GOAL}")).await;
+    desk.keys("^a").await;
+    assert!(approval(&desk).iter().any(|row| row.contains("no commit")));
+    desk.keys("enter").await;
+    assert!(desk.launches.is_empty() && !desk.editor().is_starting());
+
+    desk.keys("esc down down ^d enter ^d enter ^d enter ^a")
+        .await;
+    assert!(desk.editor().approval().is_none());
+    assert_eq!(desk.editor().selected(), Spot::Row(Setting::DoneMeans));
+    let said = "This row needs you before the swarm can start.";
+    assert_eq!(desk.editor().message(), (said.into(), true));
+}
+
+#[tokio::test]
+async fn a_file_that_changed_after_the_approval_is_not_started() {
+    let mut desk = ready().await;
+    desk.keys("^a").await;
+    let path = desk.drafts().join(format!("{NAME}.charter.json"));
+    let theirs = desk
+        .file(&format!("{NAME}.charter.json"))
+        .replace("500000", "900000");
+    std::fs::write(&path, &theirs).unwrap();
+    desk.keys("enter").await;
+    assert!(desk.launches.is_empty());
+    let told = "|It was not started: the file was changed on disk after you approved it.";
+    assert_eq!(desk.rows()[0], told);
+    assert!(desk.editor().is_refused());
+    // Neither text is lost, and what is on the screen can be approved again.
+    assert_eq!(desk.file(&format!("{NAME}.charter.json")), theirs);
+    let notice = format!("The file changed on disk. Yours goes on in {NAME}-2.charter.json");
+    assert_eq!(desk.editor().message(), (notice, true));
+    assert_eq!(desk.keys("^a enter").await, ["opened: runs/run-1"]);
+    assert_eq!(desk.launches[0].charter.tokens, 500_000);
+}
+
+#[tokio::test]
+async fn another_commit_than_the_approved_one_is_not_started() {
+    let mut desk = ready().await;
+    desk.keys("^a").await;
+    let before = desk.row("Works on");
+    desk.git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+    desk.keys("enter").await;
+    assert!(desk.launches.is_empty());
+    assert!(desk.rows()[0].contains("the folder is not on the commit any more"));
+    assert_ne!(desk.row("Works on"), before);
+    desk.keys("^a enter").await;
+    assert_eq!(desk.launches.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refusal_stands_at_the_row_that_it_is_about() {
+    let mut desk = ready().await;
+    desk.refusals = vec![refused(
+        Some(Setting::Workers),
+        "model 'small' is not offered",
+    )];
+    assert!(desk.keys("^a enter").await.is_empty());
+    let rows = desk.rows();
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("Workers|"))
+        .unwrap();
+    assert_eq!(rows[at + 2], "!model 'small' is not offered");
+    assert_eq!(desk.editor().selected(), Spot::Row(Setting::Workers));
+    // It keeps nobody from another try, and goes with the next change.
+    assert!(desk.editor().is_ready());
+    desk.keys("down right").await;
+    assert!(!desk.rows().iter().any(|row| row.contains("not offered")));
+
+    desk.refusals = vec![refused(None, "gateway not found: nobody serves it")];
+    desk.keys("^a enter").await;
+    assert_eq!(
+        desk.rows()[0],
+        "|It was not started: gateway not found: nobody serves it"
+    );
+
+    // Whoever went back to the chat hears of it there.
+    desk.refusals = vec![refused(None, "gateway not found: nobody serves it")];
+    desk.keys("^a").await;
+    let effects = desk.press("enter");
+    desk.keys("esc").await;
+    assert!(desk.is_closed());
+    let said = desk.finish(effects).await.join("\n");
+    assert!(
+        said.contains("The swarm was not started: gateway not found"),
+        "{said}"
+    );
+    assert!(desk.is_closed());
+}
+
+/// The way of Hyper: the chat watches the runs of its profile from the start on.
+#[tokio::test]
+async fn a_running_swarm_is_found_from_the_chat_and_its_draft_starts_again() {
+    use talaria_workflow::runner::RunStatus;
+    let mut desk = ready().await;
+    assert_eq!(desk.state.hivecode.next_scan_ms(), None);
+    desk.keys("^a enter").await;
+    assert!(desk.state.hivecode.next_scan_ms().is_some());
+    let run = RunSummary {
+        run_id: "run-1".into(),
+        name: NAME.into(),
+        profile: "work".into(),
+        started_at_ms: i64::MAX,
+        status: RunStatus::Running,
+        gate: None,
+        agents_finished: 0,
+        agents_total_known: 1,
+        parked: 0,
+        tokens_spent: None,
+        cache_read_tokens: None,
+        cache_unknown_turns: 0,
+        money_spent_usd: None,
+        run_dir: "/elsewhere/runs/run-1".into(),
+        warning: None,
+        work_join: None,
+        attention: Default::default(),
+    };
+    desk.state
+        .hivecode
+        .on_runs(std::slice::from_ref(&run), 0, None);
+    desk.submit("/swarm").await;
+    let Page::Drafts(list) = desk.page() else {
+        panic!("no list");
+    };
+    let running = list.running.as_ref().unwrap();
+    assert_eq!(
+        (running.name.as_str(), running.at.as_str()),
+        (NAME, "running")
+    );
+    assert_eq!(list.selected, 0);
+    assert_eq!(desk.keys("enter").await, ["opened: runs/run-1"]);
+    assert!(desk.is_closed());
+
+    // The draft is below it, and another start is another run.
+    desk.submit("/swarm").await;
+    desk.keys("down enter ^a").await;
+    let question = "Approve this and start it again, as a new run?";
+    assert_eq!(desk.editor().question()[0], question);
+    assert_eq!(desk.keys("enter").await, ["opened: runs/run-2"]);
+
+    // A run that this chat did not start last is no swarm of it.
+    desk.state
+        .hivecode
+        .on_runs(std::slice::from_ref(&run), 0, None);
+    desk.submit("/swarm").await;
+    let Page::Drafts(list) = desk.page() else {
+        panic!("no list");
+    };
+    assert!(list.running.is_none());
+}
+
+/// While it starts, the chat is free, and nothing else takes the place of the draft.
+#[tokio::test]
+async fn a_start_goes_on_while_the_person_is_elsewhere() {
+    let mut desk = ready().await;
+    desk.keys("^a").await;
+    let effects = desk.press("enter");
+    desk.keys("esc").await;
+    desk.submit("/swarm Another goal.").await;
+    assert!(desk.editor().is_starting());
+    assert_eq!(desk.files().len(), 1);
+    desk.keys("esc").await;
+    // The board does not come over what the person does now.
+    assert!(desk.finish(effects).await.is_empty());
+    assert_eq!(desk.launches.len(), 1);
+    assert!(desk.is_closed());
+}
+
+/// What was read is what starts, so a text that comes back from an editor closes the approval.
+#[tokio::test]
+async fn a_change_closes_the_approval() {
+    let mut desk = ready().await;
+    desk.keys("^e ^a").await;
+    let request = desk.request.take().unwrap();
+    desk.act(UserAction::SwarmCharter(Input::EditorReturned {
+        target: request.target,
+        result: RawEdit::Changed("Another goal.".into()),
+    }))
+    .await;
+    assert!(desk.editor().approval().is_none());
+    assert_eq!(desk.row("Goal"), "Goal|Another goal.");
 }

@@ -31,10 +31,10 @@
 ││  Name         approvals-twice                                      │ │                                             ││
 ││  Description  the beginning of the goal                            │ │                                             ││
 ││                                                                    │ │                                             ││
-││  Check it     talaria workflow check                               │ │                                             ││
-││               ~/.config/talaria/drafts/approvals-twice.charter.json│ │                                             ││
-│└─────────────────────────────────────────────────────────── ↓ 1 row ┘ └─────────────────────────────────────────────┘│
+││                                                                    │ │                                             ││
+││                                                                    │ │                                             ││
+│└────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────────────┘│
 │                                                                                                                      │
 │ ↑↓ Move · Enter Change · Ctrl+N Add · Ctrl+D Remove · Ctrl+E Your editor                                             │
-│ S How to start · ? All keys · Esc Chat                                                                               │
+│ T In a terminal · ? All keys · Esc Chat                                                                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

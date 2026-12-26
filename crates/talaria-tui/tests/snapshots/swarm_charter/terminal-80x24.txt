@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                     ready to start │
+│┌ In a terminal ─────────────────────────────────────────────────────────────┐│
+││  Check it     talaria workflow check                                       ││
+││               ~/.config/talaria/drafts/approvals-twice.charter.json        ││
+││> Start it     talaria workflow run                                         ││
+││               ~/.config/talaria/drafts/approvals-twice.charter.json        ││
+││               --charter-revision                                           ││
+││               3f9a2c417be0d85596e1f2a90c4478d3b1650e7fa28c9d34e05b7716ac82f││
+││               4d9 --cwd ~/code/talaria --profile work                      ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│ Starts the same swarm without this screen. It costs tokens.                  │
+│ ↑↓ Move · Enter Copy the command                                             │
+│ ? All keys · Esc Charter                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘

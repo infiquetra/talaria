@@ -1,6 +1,14 @@
 ┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
-│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│ ○ Draft · saved, 3f9a2c41                                     ready to start │
 │┌ Charter ───────────────────────────────────────────────────────────────────┐│
+││                 lost.                                                      ││
+││  Works on     commit c33f5142. 3 changed files here are not in it.         ││
+││                                                                            ││
+││  Coordinator  strong-model-2 on provider-one, effort high                  ││
+││               tools file                                                   ││
+││  Workers      small-model-1.1 on provider-two, effort medium               ││
+││               tools file, terminal                                         ││
+││                                                                            ││
 ││  At once      4 agents at the same time                                    ││
 ││  Tokens       500,000 tokens                                               ││
 ││  Turns        60 turns                                                     ││
@@ -8,17 +16,9 @@
 ││  No progress  asks you after 4 rounds without progress                     ││
 ││                                                                            ││
 ││  Name         approvals-twice                                              ││
-││  Description  the beginning of the goal                                    ││
-││                                                                            ││
-││  Check it     talaria workflow check                                       ││
-││               ~/.config/talaria/drafts/approvals-twice.charter.json        ││
-││> Start it     talaria workflow run                                         ││
-││               ~/.config/talaria/drafts/approvals-twice.charter.json        ││
-││               --charter-revision                                           ││
-││               3f9a2c417be0d85596e1f2a90c4478d3b1650e7fa28c9d34e05b7716ac82f││
-││               4d9 --cwd ~/code/talaria --profile work                      ││
-│└───────────────────────────────────────────────────────────────── ↑ 17 rows ┘│
-│ Run it in a shell. It starts the swarm, which costs tokens.                  │
-│ ↑↓ Move · Enter Copy the command                                             │
-│ S How to start · ? All keys · Esc Chat                                       │
+││> Description  the beginning of the goal                                    ││
+│└────────────────────────────────────────────────────────────────── ↑ 9 rows ┘│
+│ What it is for, in one line.                                                 │
+│ ↑↓ Move · Enter Change · Ctrl+E Your editor                                  │
+│ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat           │
 └──────────────────────────────────────────────────────────────────────────────┘

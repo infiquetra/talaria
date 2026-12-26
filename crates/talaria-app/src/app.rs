@@ -675,6 +675,20 @@ pub trait Screen: ComposerDeadline + StatusHost {
     {
         async { Err("This screen cannot launch a branch review.".into()) }
     }
+    /// Start a run of an approved charter that goes on by itself, and give its folder.
+    fn launch_swarm(
+        _launch: crate::swarm_charter::Launch,
+    ) -> impl Future<Output = Result<PathBuf, Vec<talaria_workflow::runner::Refusal>>> + Send + 'static
+    where
+        Self: Sized,
+    {
+        async {
+            Err(vec![talaria_workflow::runner::Refusal {
+                row: None,
+                text: "this screen cannot start one.".into(),
+            }])
+        }
+    }
     fn can_offer_review(&self) -> bool {
         self.draft_snapshot()
             .is_some_and(|(text, _)| text.is_empty())
@@ -6319,6 +6333,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             planner_reply(state, reply)
         }
         AppMessage::SwarmCharter(finished) => {
+            if let Some((owner, since_ms)) = finished.started() {
+                let session = SessionId::new(owner.session_id.clone());
+                let profile = &owner.profile;
+                state
+                    .hivecode
+                    .arm(&session, profile, since_ms, state.now_ms);
+            }
             let owner = plan_owner(state);
             state.charters.finish(owner.as_ref(), finished)
         }
@@ -10961,6 +10982,7 @@ fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     };
     let (model, provider) = session_model(state).unwrap_or_default();
     let effort = state.effort.as_deref();
+    let chat = SessionId::new(owner.session_id.clone());
     let session = crate::swarm_charter::Session {
         owner,
         folder,
@@ -10972,7 +10994,8 @@ fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
             tier: None,
         },
     };
-    state.charters.command(session, argument)
+    let active = state.hivecode.active_run(&chat);
+    state.charters.command(session, active, argument)
 }
 
 fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
@@ -22414,8 +22437,10 @@ fn apply<S: Screen>(
                 let service = state.service.as_ref();
                 let client = service.and_then(SessionService::client).cloned();
                 let home = state.hermes_home.clone();
+                // As for a second opinion, the task needs only the function.
+                let launch: fn(crate::swarm_charter::Launch) -> _ = S::launch_swarm;
                 executor.send_later(async move {
-                    AppMessage::SwarmCharter(job.run(client, home).await)
+                    AppMessage::SwarmCharter(job.run(client, home, launch).await)
                 });
             }
             AppEffect::SwarmCharterOpenEditor(request) => {

@@ -1,5 +1,5 @@
 ┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
-│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│ ○ Draft · saved, 3f9a2c41                                     ready to start │
 │┌ Workers ───────────────────────────────────────────────────────────────────┐│
 ││  Model        small-model-1.1                                              ││
 ││               on provider-two                                              ││
@@ -7,7 +7,7 @@
 ││               + Add a model                                                ││
 ││  Tools        file, terminal                                               ││
 ││                                                                            ││
-││  Price        not listed                                                   ││
+││  Price        $0.20/$0.80 per million tokens, in/out                       ││
 ││  Taken from   tier cheap                                                   ││
 ││  At a limit   waits for the provider                                       ││
 ││                                                                            ││

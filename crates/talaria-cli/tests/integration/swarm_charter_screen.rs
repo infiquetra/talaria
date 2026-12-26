@@ -1,15 +1,15 @@
-//! `/swarm` through the binary: one sentence becomes a charter on disk, and the two commands that
-//! the screen gives work in a shell.
+//! `/swarm` through the binary: one sentence becomes a charter on disk, and then a swarm at work.
 #![cfg(unix)]
 
 use crate::{
     mock_gateway::{StandaloneGateway, recorded_resume_snapshot},
     support::{Launch, Terminal},
+    workflow_swarm_resume::{Place, Runner, plan},
 };
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
     time::{Duration, Instant},
 };
@@ -70,24 +70,40 @@ fn open(home: &Path, config_reply: Value) -> (StandaloneGateway, Terminal) {
 
     let gateway = StandaloneGateway::start(home);
     gateway.set_config_reply(config_reply);
-    let id = format!("local-5ee5a151{}", "0".repeat(56));
+    let launch = Launch::new(home);
+    let terminal = resume(&gateway, launch, &work, ("big", "one"));
+    (gateway, terminal)
+}
+
+fn chat_id() -> String {
+    format!("local-5ee5a151{}", "0".repeat(56))
+}
+
+/// The program in a chat with this model, in this folder.
+fn resume(
+    gateway: &StandaloneGateway,
+    launch: Launch,
+    work: &Path,
+    (model, provider): (&str, &str),
+) -> Terminal {
+    let id = chat_id();
     let mut snapshot = recorded_resume_snapshot();
     snapshot["session_id"] = json!(id);
     snapshot["stored_session_id"] = json!(id);
     snapshot["prompts"] = json!([]);
     snapshot["running"] = json!(false);
     snapshot["info"]["cwd"] = json!(work);
-    snapshot["info"]["model"] = json!("big");
-    snapshot["info"]["provider"] = json!("one");
+    snapshot["info"]["model"] = json!(model);
+    snapshot["info"]["provider"] = json!(provider);
     gateway.set_resume_snapshot(snapshot);
-    let mut terminal = Launch::new(home)
+    let mut terminal = launch
         .args(&["--resume", &id, "--profile", "fixture"])
-        .cwd(&work)
+        .cwd(work)
         .size(40, 120)
         .answer_queries()
         .spawn();
     assert!(terminal.wait_for_text("── Resumed:", WAIT));
-    (gateway, terminal)
+    terminal
 }
 
 /// Press a key and wait for what it shows.
@@ -111,15 +127,14 @@ fn one_sentence_becomes_a_charter_that_a_shell_can_check_and_start() {
     // The session has no effort, so the coordinator gets one on its page.
     press(&mut terminal, "\r", "Taken from   this session's model");
     press(&mut terminal, "\x1b[B", "> Effort");
-    press(&mut terminal, "\x1b[C", "not started yet");
+    press(&mut terminal, "\x1b[C", "ready to start");
     press(&mut terminal, "\x1b", "Enter Model, effort, tools");
-    // The command is there once the effort is in the file.
-    press(&mut terminal, "s", "--charter-revision");
+    press(&mut terminal, "t", "> Check it");
     terminal.type_keys("\r");
-    let start = copied(&terminal, 1);
-    press(&mut terminal, "\x1b[A", "> Check it");
+    let check = copied(&terminal, 1);
+    press(&mut terminal, "\x1b[B", "> Start it");
     terminal.type_keys("\r");
-    let check = copied(&terminal, 2);
+    let start = copied(&terminal, 2);
     let (_, revision) = start.split_once("--charter-revision ").unwrap();
     let (revision, folder) = revision.split_once(' ').unwrap();
 
@@ -152,4 +167,123 @@ fn the_fallbacks_of_hermes_are_asked_for_when_a_charter_is_opened() {
     let screen = terminal.screen_text();
     assert_eq!(screen.matches("by itself with").count(), 1, "{screen}");
     assert!(screen.contains("● 1 row needs you"), "{screen}");
+}
+
+/// A chat in a repository, with a gateway whose turns end when the test says so.
+fn chat(place: &Place) -> Terminal {
+    let tier = "[defaults]\ntier = 'cheap'\n[tiers.cheap]\nmodel = 'scripted-model'\n\
+        provider = 'scripted'\neffort = 'low'\n";
+    fs::write(place.path("config/staffing.toml"), tier).unwrap();
+    let config = "[fleet]\nenabled = false\n";
+    fs::write(place.path("config/config.toml"), config).unwrap();
+    let home = place.path("");
+    let launch = Launch::new(&home)
+        .hermes_home(&place.path("gateway"))
+        .env(
+            "TALARIA_CONFIG_DIR",
+            &place.path("config").to_string_lossy(),
+        )
+        .env("TALARIA_RUNS_DIR", &place.path("runs").to_string_lossy());
+    let model = ("scripted-model", "scripted");
+    let mut terminal = resume(&place.gateway, launch, &place.path("repo"), model);
+    press(&mut terminal, COMMAND, COMMAND);
+    std::thread::sleep(Duration::from_millis(250));
+    press(&mut terminal, "\r", "● 1 row needs you");
+    press(&mut terminal, "\r", "Taken from   this session's model");
+    press(&mut terminal, "\x1b[B", "> Effort");
+    press(&mut terminal, "\x1b[C", "ready to start");
+    press(&mut terminal, "\x1b", "Ctrl+A Approve and start");
+    // The first key only shows what would start.
+    press(&mut terminal, "\x01", "Enter Approve and start");
+    assert!(!place.path("runs").exists());
+    terminal
+}
+
+fn runs(place: &Place) -> Vec<PathBuf> {
+    let runs = fs::read_dir(place.path("runs")).into_iter().flatten();
+    runs.map(|run| run.unwrap().path()).collect()
+}
+
+fn shows(terminal: &mut Terminal, words: &str) {
+    let is_shown = terminal.wait_for_text(words, Duration::from_secs(30));
+    assert!(is_shown, "{words}:\n{}", terminal.screen_text());
+}
+
+/// No second terminal: a goal, two keys, and the board of the swarm fills.
+#[test]
+fn a_swarm_is_started_left_and_found_again() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    let answer = |id: &str| {
+        json!({"piece": id, "worker": format!("@{id}"), "title": format!("Read the {id} code"),
+            "why": "It may send it.", "from": "goal", "needs": [],
+            "brief": "Read it.", "done_when": "It is read."})
+    };
+    terminal.type_keys("\r");
+    place.wait_for("the run", || !runs(&place).is_empty());
+    let folders = runs(&place);
+    let [run] = &folders[..] else {
+        panic!("{folders:?}");
+    };
+    let _runner = Runner(run.clone());
+    let gateway = &place.gateway;
+    let first = plan(&[answer("layout"), answer("frames")], false, "");
+    gateway.end_turn("Coordinator turn 1", Ok(&first));
+    shows(&mut terminal, "0/2 done");
+    shows(&mut terminal, "@layout");
+
+    // Back in the chat, which says how to get there again.
+    press(&mut terminal, "\x1b", "Type a message");
+    shows(
+        &mut terminal,
+        "Workflow run started: find-out-why-two-requests",
+    );
+    press(&mut terminal, "/swarm", "/swarm");
+    std::thread::sleep(Duration::from_millis(250));
+    press(&mut terminal, "\r", "The swarm that this chat started.");
+    press(&mut terminal, "\r", "0/2 done");
+
+    let found = json!({"summary": "It does not.", "not_done": []}).to_string();
+    gateway.end_turn("You are @layout", Ok(&found));
+    gateway.end_turn("You are @frames", Ok(&found));
+    gateway.end_turn(
+        "Coordinator turn",
+        Ok(&plan(&[], true, "A timer sends both.")),
+    );
+    shows(&mut terminal, "✓ Finished");
+    let read = |file: &str| -> Value {
+        serde_json::from_slice(&fs::read(run.join(file)).unwrap()).unwrap()
+    };
+    assert_eq!(
+        read("outcome.json")["result"]["answer"],
+        "A timer sends both."
+    );
+    // What ran is what was approved, and the draft is still there.
+    let approved = &read("manifest.json")["approval_policy"]["charter"];
+    let drafts = fs::read_dir(place.path("config/drafts")).unwrap();
+    let draft = drafts.map(|draft| draft.unwrap().path()).next().unwrap();
+    let revision = talaria_workflow::hivecode_plan::revision(&fs::read(draft).unwrap());
+    assert_eq!(approved["revision"], json!(revision));
+    assert_eq!(runs(&place).len(), 1);
+    // The chat itself said nothing to its model.
+    let sent = gateway.requests("prompt.submit");
+    assert!(sent.len() >= 4);
+    let chat = json!(chat_id());
+    assert!(sent.iter().all(|sent| sent.params["session_id"] != chat));
+}
+
+/// The configuration of Hermes changed while the charter was open.
+#[test]
+fn a_start_that_is_refused_says_why_at_the_row() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    let other = json!([{"provider": "two", "model": "small"}]);
+    let config = json!({"fallback_providers": other});
+    place.gateway.set_config_reply(config);
+    press(&mut terminal, "\r", "● 2 rows need you");
+    let screen = terminal.screen_text();
+    assert_eq!(screen.matches("by itself with").count(), 2, "{screen}");
+    assert!(screen.contains("It was not started."), "{screen}");
+    assert!(runs(&place).is_empty());
+    assert!(place.gateway.requests("session.create").is_empty());
 }

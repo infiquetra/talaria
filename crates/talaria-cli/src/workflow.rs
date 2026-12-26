@@ -14,7 +14,7 @@ use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
     runner::{
-        self, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
+        self, Refusal, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
         control::{GateChange, GateError, request_pause, request_unpause},
         execute,
         runs::GateState,
@@ -1905,46 +1905,102 @@ pub async fn launch_second_opinion(
     table: talaria_workflow::staffing::StaffingTable,
     budget_tokens: u64,
 ) -> Result<PathBuf, String> {
+    let prepare = async move || {
+        let req = RunRequest {
+            args: json!({"base": base, "head": head}),
+            budget_tokens: Some(budget_tokens),
+            on_unknown: OnUnknown::Fail,
+            ..confirmed_request("review-branch.js".into(), cwd, profile)?
+        };
+        execute::prepare_second_opinion(&req, table, None, &mut |_| {})
+            .await
+            .map_err(|exit| exit.problems.join(" · "))
+    };
+    let started = launch_detached(prepare, Vec::new()).await;
+    started.map_err(|error| match error {
+        NotLaunched::Refused(error) => error,
+        NotLaunched::Failed(error) => format!("could not start /second-opinion: {error}"),
+    })
+}
+
+/// Start the detached run of a charter that was approved on the screen.
+pub async fn launch_swarm(
+    launch: talaria_app::swarm_charter::Launch,
+) -> Result<PathBuf, Vec<Refusal>> {
+    let tokens = launch.charter.tokens;
+    let because = |text| vec![Refusal { row: None, text }];
+    let prepare = async move || {
+        let req = RunRequest {
+            budget_tokens: Some(tokens),
+            approved_charter: Some(Box::new(launch.charter)),
+            ..confirmed_request(launch.file, launch.folder, launch.profile).map_err(because)?
+        };
+        let prepared = execute::prepare_new_from(&req, None, None, &mut |_| {}).await;
+        prepared.map_err(|mut exit| match exit.refused.is_empty() {
+            // Before the last one there are only warnings.
+            true => because(exit.problems.pop().unwrap_or_default()),
+            false => exit.refused,
+        })
+    };
+    let child = ["--local", "--budget-tokens", &tokens.to_string()].map(str::to_owned);
+    let started = launch_detached(prepare, child.into()).await;
+    started.map_err(|error| match error {
+        NotLaunched::Refused(refused) => refused,
+        NotLaunched::Failed(error) => because(error),
+    })
+}
+
+/// A run in the usual folders, of something that a person confirmed on the screen.
+fn confirmed_request(script: PathBuf, cwd: PathBuf, profile: String) -> Result<RunRequest, String> {
+    Ok(RunRequest {
+        script,
+        approved_plan: None,
+        approved_charter: None,
+        args: Value::Null,
+        profile,
+        session_model: None,
+        staffing: None,
+        cwd,
+        budget_tokens: None,
+        budget_usd: None,
+        on_unknown: OnUnknown::Wait,
+        runs_dir: absolute(runner::runs_dir(None)).map_err(|e| e.to_string())?,
+        workflows_dir: runner::workflows_dir(None),
+        talaria_version: env!("CARGO_PKG_VERSION").into(),
+        build: build_stamp(),
+        json: false,
+        record: None,
+        settle_bound: Duration::from_secs(30),
+        receipt_poll: Duration::from_millis(250),
+    })
+}
+
+enum NotLaunched<E> {
+    /// The run was not prepared.
+    Refused(E),
+    Failed(String),
+}
+
+/// Start what `prepare` gives as a process of its own, and give the folder of the run.
+async fn launch_detached<E: Send + 'static>(
+    prepare: impl AsyncFnOnce() -> Result<execute::PreparedRun, E> + Send + 'static,
+    child: Vec<String>,
+) -> Result<PathBuf, NotLaunched<E>> {
+    let failed = |error: String| NotLaunched::Failed(error);
     // Preparation uses a thread-local event callback and synchronous run-directory I/O.
     // Keep both off the terminal's event loop.
     tokio::task::spawn_blocking(move || {
-        let req = RunRequest {
-            script: "review-branch.js".into(),
-            approved_plan: None,
-            approved_charter: None,
-            args: json!({"base": base, "head": head}),
-            profile,
-            session_model: None,
-            staffing: None,
-            cwd,
-            budget_tokens: Some(budget_tokens),
-            budget_usd: None,
-            on_unknown: OnUnknown::Fail,
-            runs_dir: absolute(runner::runs_dir(None)).map_err(|e| e.to_string())?,
-            workflows_dir: runner::workflows_dir(None),
-            talaria_version: env!("CARGO_PKG_VERSION").into(),
-            build: build_stamp(),
-            json: false,
-            record: None,
-            settle_bound: Duration::from_secs(30),
-            receipt_poll: Duration::from_millis(250),
-        };
-        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let executable = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
         let prepared = tokio::runtime::Handle::current()
-            .block_on(execute::prepare_second_opinion(
-                &req,
-                table,
-                None,
-                &mut |_| {},
-            ))
-            .map_err(|exit| exit.problems.join(" · "))?;
+            .block_on(prepare())
+            .map_err(NotLaunched::Refused)?;
         let run = prepared.dir.path().to_owned();
-        execute::spawn_detached(prepared, &executable, &[])
-            .map_err(|e| format!("could not start /second-opinion: {e}"))?;
+        execute::spawn_detached(prepared, &executable, &child)
+            .map_err(|e| failed(e.to_string()))?;
         Ok(run)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| failed(e.to_string()))?
 }
 
 async fn run_command(args: RunArgs, local: bool) -> u8 {

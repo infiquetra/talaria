@@ -32,7 +32,7 @@ impl Kind {
 }
 
 /// A draft file, and the revision its bytes had.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub path: PathBuf,
     pub revision: String,

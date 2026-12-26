@@ -8,16 +8,20 @@ use std::path::PathBuf;
 use talaria_app::{
     app::{InputCode, InputKey},
     swarm_charter::{
-        Drafts, Editor, Entry, LoadedRoutes, Page, Session, Snapshot, Spot, Step, WorksOn,
+        Drafts, Editor, Entry, LoadedRoutes, Page, Running, Session, Snapshot, Spot, Step, WorksOn,
     },
 };
 use talaria_core::{
     directory::rows::RowKey,
     models::{Catalog, DisplayZone},
 };
-use talaria_tui::{swarm_charter::draw, theme::ColorDepth};
+use talaria_tui::{
+    swarm_charter::{draw, rows_below},
+    theme::ColorDepth,
+};
 use talaria_workflow::{
     engine::Effort,
+    runner::Refusal,
     staffing::{PriceBook, StaffingTable},
     swarm::{
         charter::{
@@ -53,6 +57,8 @@ const SIZES: [(u16, u16); 7] = [
     (32, 8),
 ];
 
+const CHANGED: &str = "commit c33f5142. 3 changed files here are not in it.";
+
 struct Seat(Page);
 
 impl Seat {
@@ -79,7 +85,7 @@ impl Seat {
         };
         let editor = Editor::new(draft, Some(file("approvals-twice")), session);
         let mut seat = Self(Page::Draft(Box::new(editor)));
-        seat.learns(true, "commit c33f5142. 3 changed files here are not in it.");
+        seat.learns(true, CHANGED);
         seat
     }
 
@@ -109,18 +115,23 @@ impl Seat {
         ]});
         let result: ModelOptionsResult = serde_json::from_value(result).unwrap();
         let prices = json!({"profile": "work", "prices": {"provider-one": {
-            "strong-model-2": {"input": "$1.50", "output": "$9.00"}}}});
+            "strong-model-2": {"input": "$1.50", "output": "$9.00"}},
+            "provider-two": {"small-model-1.1": {"input": "$0.20", "output": "$0.80"}},
+            "provider-three": {"model-3": {"input": "$0.20", "output": "$0.80"}}}});
         let routes = LoadedRoutes {
             catalog: is_online.then(|| Catalog::from_result(&result)),
             prices: PriceBook::from_snapshot(&prices),
             staffing: StaffingTable::parse(STAFFING).ok(),
             zone: DisplayZone { minutes_east: 0 },
         };
-        let works_on = WorksOn {
-            text: works_on.into(),
-            is_warning: works_on.contains("changed"),
-        };
-        self.editor().learn(routes, works_on);
+        self.editor().learn(routes, commit(works_on));
+    }
+
+    /// The first of the two steps, and what Git says then.
+    fn approves(mut self) -> Self {
+        assert_eq!(self.key("^a"), Step::Look);
+        self.editor().look(commit(CHANGED));
+        self
     }
 
     fn key(&mut self, key: &str) -> Step {
@@ -176,6 +187,14 @@ impl Seat {
     }
 }
 
+fn commit(text: &str) -> WorksOn {
+    WorksOn {
+        commit: Some("c33f5142".repeat(5)),
+        text: text.into(),
+        is_warning: text.contains("changed"),
+    }
+}
+
 fn file(name: &str) -> Snapshot {
     Snapshot {
         path: PathBuf::from(format!(
@@ -209,13 +228,21 @@ fn several(draft: &mut Draft, models: usize) {
     draft.roles.coordinator.ladder = vec![routes.take(models).collect()];
 }
 
+/// Both roles have three models, each with a price.
+fn three() -> Seat {
+    Seat::new(|draft| {
+        several(draft, 3);
+        draft.roles.worker.ladder = draft.roles.coordinator.ladder.clone();
+    })
+}
+
 fn wrong(draft: &mut Draft) {
     draft.criteria[2] = CRITERIA[0].into();
     draft.budget.at_once = 40;
     draft.budget.tokens = None;
 }
 
-fn drafts() -> Page {
+fn drafts(running: Option<Running>) -> Page {
     let entry = |name: &str, goal: &str, is_ready, age: &str| Entry {
         path: PathBuf::new(),
         name: name.into(),
@@ -225,6 +252,7 @@ fn drafts() -> Page {
     };
     Page::Drafts(Drafts {
         folder: "~/.config/talaria/drafts".into(),
+        running,
         entries: vec![
             entry("approvals-twice", GOAL, true, "2 min ago"),
             entry(
@@ -273,11 +301,45 @@ fn screens() -> Vec<(&'static str, Page)> {
             route: DraftRoute::default(),
         },
     );
+    let running = Running {
+        name: "approvals-twice".into(),
+        at: "running".into(),
+        run: PathBuf::new(),
+    };
+    let mut again = whole();
+    again.editor().started();
+    let refused = |row, text: &str| {
+        let text = text.into();
+        let mut seat = whole().approves().keys("enter");
+        seat.editor().not_started(vec![Refusal { row, text }]);
+        seat.0
+    };
     vec![
         ("complete", whole().0),
         ("complete-role", whole().go(coordinator).0),
-        ("complete-end", whole().go(Spot::Start).0),
-        ("copied", whole().go(Spot::Start).keys("enter").0),
+        ("complete-end", whole().row(Setting::Description).0),
+        ("terminal", whole().keys("t down").0),
+        ("copied", whole().keys("t enter").0),
+        ("approval", whole().approves().0),
+        ("approval-waits", whole().keys("^a").0),
+        ("approval-three-models", three().approves().0),
+        ("approval-eight-models", several(8).approves().0),
+        ("approval-again", again.approves().0),
+        ("starting", whole().approves().keys("enter").0),
+        (
+            "refused-row",
+            refused(
+                Some(Setting::Workers),
+                "model 'small-model-1.1' is not offered by provider 'provider-two'",
+            ),
+        ),
+        (
+            "refused",
+            refused(
+                None,
+                "gateway not found: no gateway serves the profile work",
+            ),
+        ),
         ("empty", Page::Draft(Box::new(empty))),
         ("goal-open", whole().keys("enter").0),
         (
@@ -329,7 +391,8 @@ fn screens() -> Vec<(&'static str, Page)> {
             "role-fallback",
             hermes(whole().go(coordinator).keys("enter down down")).0,
         ),
-        ("drafts", drafts()),
+        ("drafts", drafts(None)),
+        ("drafts-running", drafts(Some(running))),
     ]
 }
 
@@ -375,6 +438,51 @@ fn the_screens_look_like_this() {
         "complete-end",
         small,
         include_str!("../snapshots/swarm_charter/end-80x24.txt"),
+    );
+    pretty(
+        "terminal",
+        small,
+        include_str!("../snapshots/swarm_charter/terminal-80x24.txt"),
+    );
+    pretty(
+        "approval",
+        wide,
+        include_str!("../snapshots/swarm_charter/approval-120x40.txt"),
+    );
+    pretty(
+        "approval",
+        small,
+        include_str!("../snapshots/swarm_charter/approval-80x24.txt"),
+    );
+    pretty(
+        "approval",
+        (40, 12),
+        include_str!("../snapshots/swarm_charter/approval-40x12.txt"),
+    );
+    pretty(
+        "approval-three-models",
+        small,
+        include_str!("../snapshots/swarm_charter/approval-three-80x24.txt"),
+    );
+    pretty(
+        "starting",
+        small,
+        include_str!("../snapshots/swarm_charter/starting-80x24.txt"),
+    );
+    pretty(
+        "refused-row",
+        small,
+        include_str!("../snapshots/swarm_charter/refused-row-80x24.txt"),
+    );
+    pretty(
+        "refused",
+        wide,
+        include_str!("../snapshots/swarm_charter/refused-120x40.txt"),
+    );
+    pretty(
+        "drafts-running",
+        small,
+        include_str!("../snapshots/swarm_charter/drafts-running-80x24.txt"),
     );
     pretty(
         "complete",
@@ -439,10 +547,11 @@ fn every_state_fits_every_size() {
             }
             assert!(screen.contains("Esc"), "{name} {size:?}\n{screen}");
             assert!(!screen.contains("`"), "{name} {size:?}\n{screen}");
-            let keys = ["Enter", "←→", "Space"];
+            let keys = ["Enter", "←→", "Space", "↓ Read on", "^A Approve"];
             let has_key = keys.iter().any(|key| screen.contains(key));
+            let has_none = ["goal-open", "empty", "approval-waits", "starting"];
             assert!(
-                has_key || *name == "goal-open" || *name == "empty",
+                has_key || has_none.contains(name),
                 "{name} {size:?}\n{screen}"
             );
         }
@@ -574,18 +683,82 @@ fn a_goal_that_is_too_long_is_counted() {
 /// Without a command to start with there is none to copy, so no key is offered for it.
 #[test]
 fn enter_is_offered_only_where_it_does_something() {
-    let mut whole = Seat::new(|_| {}).keys("s");
+    let mut whole = Seat::new(|_| {}).keys("t down");
     assert!(shown(&whole.0, (80, 24)).contains("Enter Copy the command"));
     assert!(matches!(whole.key("enter"), Step::Copy(_)));
 
-    let mut missing = Seat::new(|draft| draft.roles.worker.tools.clear()).keys("s");
+    let mut missing = Seat::new(|draft| draft.roles.worker.tools.clear()).keys("t down");
     let screen = shown(&missing.0, (80, 24));
     assert!(
-        screen.contains("> Start it     when the row above that"),
+        screen.contains("> Start it     when no row needs you"),
         "{screen}"
     );
     assert!(!screen.contains("Enter"), "{screen}");
     assert_eq!(missing.key("enter"), Step::None);
     missing.key("up");
     assert!(shown(&missing.0, (80, 24)).contains("Enter Copy the command"));
+    // The same for the key that starts it.
+    missing.key("esc");
+    let start = "Ctrl+A Approve and start";
+    assert!(!shown(&missing.0, (80, 24)).contains(start));
+    whole.key("esc");
+    assert!(shown(&whole.0, (80, 24)).contains(start));
+    assert!(shown(&whole.0, (40, 12)).contains("^A Approve"));
+}
+
+/// Three models for each role are the most that a small window has room for with all the rest.
+#[test]
+fn a_person_sees_on_one_screen_what_they_approve() {
+    for seat in [Seat::new(|_| ()), three()] {
+        let page = seat.approves().0;
+        for size in [(120, 40), (110, 30), (80, 24)] {
+            let area = Rect::new(0, 0, size.0, size.1);
+            let screen = shown(&page, size);
+            assert_eq!(rows_below(&page, area), Some(0), "{size:?}\n{screen}");
+            assert!(screen.contains("Enter Approve and start"), "{screen}");
+            assert!(screen.contains(&REVISION[32..]), "{screen}");
+        }
+    }
+}
+
+/// Where there is less room, all of it goes by before Enter is offered.
+#[test]
+fn nothing_below_the_screen_is_approved() {
+    let size = |(width, height)| Rect::new(0, 0, width, height);
+    for (at, count) in [((40, 12), 1), ((32, 8), 1), ((80, 24), 8), ((50, 16), 8)] {
+        let mut seat = Seat::new(|draft| {
+            several(draft, count);
+            draft.goal = "Short.".into();
+        });
+        seat = seat.approves();
+        let rows = |seat: &mut Seat| {
+            let (list, _) = seat.editor().approval().unwrap();
+            let lines = list.items.into_iter().flat_map(|item| item.lines);
+            lines.map(|line| line.text).collect::<Vec<_>>()
+        };
+        let mut seen = String::new();
+        let mut steps = 0;
+        while rows_below(&seat.0, size(at)) != Some(0) {
+            let screen = shown(&seat.0, at);
+            assert!(!screen.contains("Enter Approve"), "{screen}");
+            assert!(screen.contains("↓ Read on"), "{screen}");
+            // The first row in view is the one that goes with the next key.
+            seen += screen.lines().nth(2).unwrap();
+            seat.key("down");
+            steps += 1;
+        }
+        assert!(steps > 0, "{at:?}");
+        let screen = shown(&seat.0, at);
+        assert!(screen.contains("Enter Approve and start"), "{screen}");
+        seen.extend(screen.lines().skip(2));
+        for text in rows(&mut seat) {
+            assert!(says(&seen, &text), "{at:?} {text}\n{seen}");
+        }
+        // Up is as far as down was.
+        for _ in 0..steps {
+            seat.key("up");
+        }
+        assert!(says(&shown(&seat.0, at), "Goal"), "{at:?}");
+        assert_eq!(rows_below(&seat.0, size(at)), Some(steps));
+    }
 }

@@ -4413,6 +4413,19 @@ impl<W: io::Write> TuiScreen<W> {
                 {
                     None
                 }
+                // Nor what is still below it. Then there is nothing to scroll to either.
+                Event::Key(raw)
+                    if let Some(PlanSurface::Charter(page)) = plan
+                        && let Some(below) = talaria_tui::swarm_charter::rows_below(page, area)
+                        && raw.code
+                            == if below > 0 {
+                                crossterm::event::KeyCode::Enter
+                            } else {
+                                crossterm::event::KeyCode::Down
+                            } =>
+                {
+                    None
+                }
                 Event::Key(raw) if fits || raw.code == crossterm::event::KeyCode::Esc => {
                     input_key(&raw).map(Input::Key)
                 }
@@ -6615,6 +6628,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             table,
             plan.budget_tokens,
         )
+    }
+
+    fn launch_swarm(
+        launch: swarm_charter::Launch,
+    ) -> impl std::future::Future<Output = Result<PathBuf, Vec<talaria_workflow::runner::Refusal>>>
+    + Send
+    + 'static {
+        crate::workflow::launch_swarm(launch)
     }
 
     fn can_offer_review(&self) -> bool {
@@ -17850,6 +17871,85 @@ mod tests {
             pasted.as_slice(),
             [UserAction::SwarmCharter(Input::Paste(text))] if text == "Why?"
         ));
+    }
+
+    /// What is approved has to be on the screen before Enter reaches the approval.
+    #[test]
+    fn a_swarm_is_not_approved_while_a_part_of_it_is_below_the_screen() {
+        use talaria_app::{
+            app::{InputCode, Screen},
+            swarm_charter::{Editor, Input, LoadedRoutes, Page, Session, Snapshot, WorksOn},
+        };
+        use talaria_workflow::swarm::charter::draft::{Draft, DraftRoute};
+
+        let route = |at| DraftRoute {
+            model: format!("model-{at}"),
+            provider: "one".into(),
+            effort: Some(talaria_workflow::engine::Effort::Low),
+            tier: None,
+        };
+        let mut draft = Draft::new("Find out why", &route(1), None);
+        draft.roles.coordinator.ladder = vec![(1..=8).map(route).collect()];
+        draft.roles.worker.ladder = draft.roles.coordinator.ladder.clone();
+        let file = Snapshot {
+            path: "/drafts/why.charter.json".into(),
+            revision: "0".repeat(64),
+        };
+        let session = Session {
+            owner: charter_target().owner,
+            folder: "/work".into(),
+            home: None,
+            route: route(1),
+        };
+        let mut editor = Editor::new(draft, Some(file), session);
+        let commit = || WorksOn {
+            commit: Some("c0ffee".into()),
+            text: "commit c0ffee".into(),
+            is_warning: false,
+        };
+        let routes = LoadedRoutes {
+            prices: talaria_workflow::staffing::PriceBook::from_snapshot(&serde_json::Value::Null),
+            catalog: None,
+            staffing: None,
+            zone: talaria_core::models::DisplayZone { minutes_east: 0 },
+        };
+        editor.learn(routes, commit());
+        let to_input = |code, ctrl| talaria_app::app::InputKey {
+            code,
+            ctrl,
+            alt: false,
+            shift: false,
+            super_key: false,
+            other: false,
+        };
+        editor.key(to_input(InputCode::Char('a'), true));
+        editor.look(commit());
+
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut page = Page::Draft(Box::new(editor));
+        let mut reaches = |page: &Page, code| {
+            let mut view = state.view();
+            view.hivecode_plan = Some(super::PlanSurface::Charter(page));
+            screen.draw(&view);
+            let event = crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+            let actions = screen.input(super::ScreenInput::Terminal(event), &view, Instant::now());
+            matches!(actions[..], [UserAction::SwarmCharter(Input::Key(_))])
+        };
+        let mut steps = 0;
+        while reaches(&page, KeyCode::Down) {
+            assert!(!reaches(&page, KeyCode::Enter), "after {steps} rows");
+            let Page::Draft(editor) = &mut page else {
+                unreachable!()
+            };
+            editor.key(to_input(InputCode::Down, false));
+            steps += 1;
+        }
+        assert!(steps > 0);
+        assert!(reaches(&page, KeyCode::Enter));
+        assert!(reaches(&page, KeyCode::Up));
+        assert!(reaches(&page, KeyCode::Esc));
     }
 
     #[tokio::test]

@@ -8,5 +8,5 @@
 │                  to two requests     │
 │                  right after each    │
 │ All that the swarm knows of what yo… │
-│ ↑↓ Move · Enter Change · Esc Chat    │
+│ Enter Change · ^A Approve · Esc Chat │
 └──────────────────────────────────────┘

@@ -13,6 +13,7 @@ pub use editor::{Control, Editor, Item, List, Spot, State, Step};
 
 use std::{
     collections::HashMap,
+    future::Future,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -21,10 +22,11 @@ use hermes_client::Client;
 use talaria_core::{directory::rows::RowKey, review::parse_status_v2, rewind::text::relative_age};
 use talaria_workflow::{
     hivecode_plan::revision,
+    runner::{Refusal, RunSummary},
     staffing::StaffingTable,
     swarm::charter::{
         draft::{Draft, DraftRoute},
-        file,
+        file::{self, CharterFile},
         rows::Setting,
     },
     swarm::route::{Used, hermes_fallbacks},
@@ -80,6 +82,8 @@ pub enum Page {
 
 pub struct Drafts {
     pub folder: String,
+    /// The swarm that this chat started last, while it runs. It comes before the drafts.
+    pub running: Option<Running>,
     pub entries: Vec<Entry>,
     pub selected: usize,
     pub notice: Option<String>,
@@ -92,6 +96,13 @@ pub struct Entry {
     pub goal: String,
     pub is_ready: bool,
     pub age: String,
+}
+
+pub struct Running {
+    pub name: String,
+    /// What it is at, in a word or two.
+    pub at: String,
+    pub run: PathBuf,
 }
 
 /// Who writes a charter, and what it starts with.
@@ -126,6 +137,17 @@ struct Sheet {
     is_open: bool,
     /// The draft that this session had open last.
     last: Option<PathBuf>,
+    /// The draft that it started last, and the folder of the run.
+    started: Option<(PathBuf, PathBuf)>,
+    running: Option<Running>,
+}
+
+/// A charter that a person approved, as it was read from its file.
+pub struct Launch {
+    pub charter: CharterFile,
+    pub file: PathBuf,
+    pub folder: PathBuf,
+    pub profile: String,
 }
 
 pub struct Job {
@@ -141,6 +163,10 @@ enum Work {
     Look,
     /// Ask the gateway what Hermes goes on with when a model fails.
     Fallbacks,
+    /// Ask only Git.
+    Commit,
+    /// Start a swarm from this file, on this commit.
+    Start(Snapshot, String),
 }
 
 enum FileWork {
@@ -163,10 +189,45 @@ enum Outcome {
     Saved(Result<Snapshot, String>),
     Seen(Box<LoadedRoutes>, WorksOn),
     Fallbacks(Vec<Used>),
+    Commit(WorksOn),
+    /// The folder of the run, and when its start began.
+    Started(PathBuf, i64),
+    NotStarted(NotStarted),
+}
+
+#[derive(Default)]
+struct NotStarted {
+    refused: Vec<Refusal>,
+    /// The file is not the one that was approved.
+    is_changed: bool,
+    /// The folder is at another commit.
+    works_on: Option<WorksOn>,
+}
+
+impl NotStarted {
+    fn because(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            refused: vec![Refusal { row: None, text }],
+            ..Self::default()
+        }
+    }
+}
+
+impl Finished {
+    /// Who has to hear of the run that was started, and when its start began.
+    pub(crate) fn started(&self) -> Option<(&RowKey, i64)> {
+        match self.result {
+            Ok(Outcome::Started(_, since_ms)) => Some((&self.owner, since_ms)),
+            _ => None,
+        }
+    }
 }
 
 /// The commit that a swarm would work on.
 pub struct WorksOn {
+    /// The whole name of it, if there is one.
+    pub commit: Option<String>,
     pub text: String,
     pub is_warning: bool,
 }
@@ -208,7 +269,13 @@ impl Charters {
     }
 
     /// `/swarm`: a goal starts a draft, a path copies a charter, and nothing lists the drafts.
-    pub(crate) fn command(&mut self, session: Session, argument: &str) -> Vec<AppEffect> {
+    /// `active` is the run of this chat that is not over.
+    pub(crate) fn command(
+        &mut self,
+        session: Session,
+        active: Option<&RunSummary>,
+        argument: &str,
+    ) -> Vec<AppEffect> {
         let Some(places) = &self.places else {
             return vec![notice_lines("The drafts folder is unavailable.")];
         };
@@ -221,16 +288,30 @@ impl Charters {
                 page: None,
                 is_open: false,
                 last: None,
+                started: None,
+                running: None,
             });
         if let Some(Page::Draft(editor)) = &mut sheet.page
-            && editor.is_unsaved()
+            && (editor.is_unsaved() || editor.is_starting())
         {
-            editor.notice = Some("This draft is not saved yet.".into());
+            if !editor.is_starting() {
+                editor.notice = Some("This draft is not saved yet.".into());
+            }
             sheet.is_open = true;
             let save = sheet.save(places);
             return save.into_iter().chain([AppEffect::Redraw]).collect();
         }
         sheet.session = session;
+        sheet.running = active
+            .zip(sheet.started.as_ref())
+            .and_then(|(run, started)| {
+                let is_it = started.1.file_name() == Path::new(&run.run_dir).file_name();
+                is_it.then(|| Running {
+                    name: run.name.clone(),
+                    at: run.at(),
+                    run: started.1.clone(),
+                })
+            });
         let argument = argument.trim();
         let path = Path::new(argument);
         let work = if argument.is_empty() {
@@ -299,6 +380,14 @@ impl Charters {
                 sheet.id = self.count;
                 effects.push(sheet.job(places, Work::File(work)));
             }
+            Step::Look => effects.push(sheet.job(places, Work::Commit)),
+            Step::Start(file, commit) => {
+                effects.push(sheet.job(places, Work::Start(file, commit)));
+            }
+            Step::Watch(run) => {
+                sheet.is_open = false;
+                effects.push(AppEffect::WorkflowOpen(run));
+            }
         }
         effects.extend(sheet.save(places));
         effects
@@ -320,10 +409,11 @@ impl Charters {
         let mut effects = vec![AppEffect::Redraw];
         match (finished.result, &mut sheet.page) {
             (Ok(Outcome::Drafts(entries)), page) => {
-                let last = sheet.last.as_ref();
+                let last = sheet.last.as_ref().filter(|_| sheet.running.is_none());
                 let selected = entries.iter().position(|entry| Some(&entry.path) == last);
                 *page = Some(Page::Drafts(Drafts {
                     folder: shell_path(&places.drafts, sheet.session.home.as_deref()),
+                    running: sheet.running.take(),
                     entries,
                     selected: selected.unwrap_or(0),
                     notice: None,
@@ -332,7 +422,9 @@ impl Charters {
             }
             (Ok(Outcome::Draft(draft, file)), page) => {
                 sheet.last = file.as_ref().map(|file| file.path.clone());
-                let editor = Editor::new(*draft, file, sheet.session.clone());
+                let mut editor = Editor::new(*draft, file, sheet.session.clone());
+                let started = sheet.started.as_ref().map(|(draft, _)| draft);
+                editor.has_run = started.is_some() && started == sheet.last.as_ref();
                 *page = Some(Page::Draft(Box::new(editor)));
                 sheet.is_open = is_here;
                 effects.push(sheet.job(places, Work::Look));
@@ -342,6 +434,36 @@ impl Charters {
                 editor.learn(*routes, works_on);
             }
             (Ok(Outcome::Fallbacks(used)), Some(Page::Draft(editor))) => editor.fall_back_on(used),
+            (Ok(Outcome::Commit(works_on)), Some(Page::Draft(editor))) => editor.look(works_on),
+            (Ok(Outcome::Started(run, _)), Some(Page::Draft(editor))) => {
+                editor.started();
+                sheet.started = sheet.last.clone().map(|draft| (draft, run.clone()));
+                // Whoever went on with something else hears of it in the chat.
+                if sheet.is_open && is_here {
+                    sheet.is_open = false;
+                    effects.push(AppEffect::WorkflowOpen(run));
+                }
+            }
+            (Ok(Outcome::NotStarted(not)), Some(Page::Draft(editor))) => {
+                if !sheet.is_open && is_here {
+                    let why: Vec<_> = not.refused.iter().map(|why| why.text.as_str()).collect();
+                    let text = format!(
+                        "The swarm was not started: {}\n/swarm opens its charter.",
+                        why.join("\n")
+                    );
+                    effects.push(notice_lines(&text));
+                }
+                editor.not_started(not.refused);
+                if let Some(works_on) = not.works_on {
+                    editor.look(works_on);
+                }
+                if not.is_changed {
+                    let (file, draft) = editor.save_again();
+                    let save = FileWork::Save(file, Box::new(draft));
+                    effects.push(sheet.job(places, Work::File(save)));
+                }
+                effects.push(sheet.job(places, Work::Fallbacks));
+            }
             (Ok(Outcome::Saved(result)), Some(Page::Draft(editor))) => {
                 if let Ok(file) = &result {
                     sheet.last = Some(file.path.clone());
@@ -391,13 +513,17 @@ impl Sheet {
 impl Drafts {
     fn key(&mut self, key: InputKey) -> Step {
         self.notice = None;
-        let last = self.entries.len().saturating_sub(1);
+        let before = usize::from(self.running.is_some());
+        let last = (self.entries.len() + before).saturating_sub(1);
         match (key.ctrl, key.code) {
             (false, InputCode::Up) => self.selected = self.selected.saturating_sub(1),
             (false, InputCode::Down) => self.selected = (self.selected + 1).min(last),
             (false, InputCode::Esc) => return Step::Close,
             (false, InputCode::Enter) => {
-                if let Some(entry) = self.entries.get(self.selected) {
+                if let Some(running) = self.running.as_ref().filter(|_| self.selected == 0) {
+                    return Step::Watch(running.run.clone());
+                }
+                if let Some(entry) = self.entries.get(self.selected - before) {
                     return Step::Open(Some(entry.path.clone()));
                 }
             }
@@ -409,7 +535,16 @@ impl Drafts {
 }
 
 impl Job {
-    pub(crate) async fn run(self, client: Option<Client>, hermes_home: PathBuf) -> Finished {
+    /// `launch` starts a run that goes on by itself, and gives its folder.
+    pub(crate) async fn run<L>(
+        self,
+        client: Option<Client>,
+        hermes_home: PathBuf,
+        launch: impl FnOnce(Launch) -> L,
+    ) -> Finished
+    where
+        L: Future<Output = Result<PathBuf, Vec<Refusal>>>,
+    {
         let Self {
             session,
             id,
@@ -422,6 +557,16 @@ impl Job {
                 let routes = LoadedRoutes::load(client.as_ref(), &owner, Some(places.staffing));
                 let (routes, works_on) = tokio::join!(routes, works_on(&session.folder));
                 Ok(Outcome::Seen(Box::new(routes), works_on))
+            }
+            Work::Commit => Ok(Outcome::Commit(works_on(&session.folder).await)),
+            Work::Start(file, commit) => {
+                let began = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                let since_ms = began.unwrap_or_default().as_millis() as i64;
+                let started = start(&session, places, file, &commit, launch).await;
+                Ok(match started {
+                    Ok(run) => Outcome::Started(run, since_ms),
+                    Err(not) => Outcome::NotStarted(not),
+                })
             }
             // A configuration that cannot be read is no reason to refuse a run either.
             Work::Fallbacks => {
@@ -451,6 +596,63 @@ impl Job {
         };
         Finished { owner, id, result }
     }
+}
+
+/// Start exactly what was approved: these bytes, on this commit.
+async fn start<L>(
+    session: &Session,
+    places: Places,
+    file: Snapshot,
+    commit: &str,
+    launch: impl FnOnce(Launch) -> L,
+) -> Result<PathBuf, NotStarted>
+where
+    L: Future<Output = Result<PathBuf, Vec<Refusal>>>,
+{
+    let now = works_on(&session.folder).await;
+    if now.commit.as_deref() != Some(commit) {
+        let text = "the folder is not on the commit any more that you approved.";
+        return Err(NotStarted {
+            works_on: Some(now),
+            ..NotStarted::because(text)
+        });
+    }
+    let path = file.path.clone();
+    let read = move || {
+        let folder = Folder::open(&places.drafts, &CHARTER)?;
+        folder.read(&file.path).map(|bytes| {
+            let is_same = revision(&bytes) == file.revision;
+            is_same.then(|| String::from_utf8_lossy(&bytes).into_owned())
+        })
+    };
+    let read = tokio::task::spawn_blocking(read).await;
+    let text = match read {
+        Ok(Ok(Some(text))) => text,
+        Ok(Ok(None)) => {
+            let text = "the file was changed on disk after you approved it.";
+            return Err(NotStarted {
+                is_changed: true,
+                ..NotStarted::because(text)
+            });
+        }
+        Ok(Err(error)) => {
+            let text = format!("the charter cannot be read: {error}");
+            return Err(NotStarted::because(text));
+        }
+        Err(_) => return Err(NotStarted::because("Talaria could not read the charter.")),
+    };
+    let charter = file::parse(&text, None);
+    let charter = charter.map_err(|problems| NotStarted::because(problems.join("; ")))?;
+    let launch = launch(Launch {
+        charter,
+        file: path,
+        folder: session.folder.clone(),
+        profile: session.owner.profile.clone(),
+    });
+    launch.await.map_err(|refused| NotStarted {
+        refused,
+        ..NotStarted::default()
+    })
 }
 
 impl FileWork {
@@ -553,6 +755,7 @@ async fn works_on(folder: &Path) -> WorksOn {
         "--untracked-files=all",
     ];
     let warning = |text| WorksOn {
+        commit: None,
         text,
         is_warning: true,
     };
@@ -571,18 +774,16 @@ async fn works_on(folder: &Path) -> WorksOn {
     let Some((Some(commit), changed)) = out.map(|(head, files)| (head.oid, files.len())) else {
         return warning("no commit yet, and a swarm needs one".into());
     };
-    let commit = commit.get(..8).unwrap_or(&commit);
-    match changed {
-        0 => WorksOn {
-            text: format!("commit {commit}"),
-            is_warning: false,
-        },
-        1 => warning(format!(
-            "commit {commit}. 1 changed file here is not in it."
-        )),
-        many => warning(format!(
-            "commit {commit}. {many} changed files here are not in it."
-        )),
+    let short = commit.get(..8).unwrap_or(&commit);
+    let text = match changed {
+        0 => format!("commit {short}"),
+        1 => format!("commit {short}. 1 changed file here is not in it."),
+        many => format!("commit {short}. {many} changed files here are not in it."),
+    };
+    WorksOn {
+        text,
+        is_warning: changed > 0,
+        commit: Some(commit),
     }
 }
 
