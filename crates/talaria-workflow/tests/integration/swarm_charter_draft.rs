@@ -67,7 +67,7 @@ fn one_sentence_is_a_whole_draft() {
             "|tools file",
             "Workers|small on two, effort low",
             "|tools file, terminal",
-            "At once|4 agents at the same time",
+            "At once|4 agents: 4 workers, or the coordinator and 3",
             "Tokens|500,000 tokens",
             "Turns|60 turns",
             "Kept back|the last 75,000 tokens for the final answer (15%)",
@@ -222,7 +222,7 @@ fn a_charter_is_shown_as_it_runs() {
         "Workers|m on p, effort high",
         "|or, if that cannot go on, n on q, effort low",
         "|tools web",
-        "At once|4 agents at the same time",
+        "At once|4 agents: 4 workers, or the coordinator and 3",
         "Tokens|1,000 tokens",
         "Turns|60 turns",
         "Kept back|the last 150 tokens for the final answer (15%)",
@@ -247,7 +247,7 @@ fn a_charter_is_shown_as_it_runs() {
     for line in [
         "Done means| 1 c1",
         "|10 c10",
-        "At once|1 agent at a time",
+        "At once|1 agent at a time: the coordinator or a worker",
         "Kept back|nothing",
         "No progress|asks you after 1 round without progress",
     ] {

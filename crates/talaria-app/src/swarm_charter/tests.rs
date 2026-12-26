@@ -453,15 +453,24 @@ async fn a_number_outside_its_limits_is_not_taken() {
     );
     assert_eq!(desk.row("At once"), "At once|40   1 to 16");
     desk.keys("back enter").await;
-    assert_eq!(desk.row("At once"), "At once|4 agents at the same time");
+    assert_eq!(
+        desk.row("At once"),
+        "At once|4 agents: 4 workers, or the coordinator and 3"
+    );
     for _ in 0..20 {
         desk.keys("right").await;
     }
-    assert_eq!(desk.row("At once"), "At once|16 agents at the same time");
+    assert_eq!(
+        desk.row("At once"),
+        "At once|16 agents: 16 workers, or the coordinator and 15"
+    );
     for _ in 0..20 {
         desk.keys("left").await;
     }
-    assert_eq!(desk.row("At once"), "At once|1 agent at a time");
+    assert_eq!(
+        desk.row("At once"),
+        "At once|1 agent at a time: the coordinator or a worker"
+    );
     // Less never means more, also of a number that is smaller than a step.
     desk.keys("down 3 0 0 0 0 enter left").await;
     assert_eq!(desk.row("Tokens"), "Tokens|30,000 tokens");
@@ -1249,7 +1258,7 @@ async fn a_start_takes_two_keys_and_exactly_the_approved_file() {
             "|tools file",
             "Workers|small on two, effort low",
             "|tools file, terminal",
-            "At once|4 agents at the same time",
+            "At once|4 agents: 4 workers, or the coordinator and 3",
             "Tokens|500,000 tokens",
             "Turns|60 turns",
             "Kept back|the last 75,000 tokens for the final answer (15%)",

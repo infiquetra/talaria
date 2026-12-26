@@ -172,7 +172,7 @@ Coordinator  <model> on <provider>, effort high
              tools file
 Workers      <model> on <provider>, effort low
              tools file, terminal
-At once      4 agents at the same time
+At once      4 agents: 4 workers, or the coordinator and 3
 Tokens       2,000,000 tokens
 Turns        60 turns
 Kept back    the last 300,000 tokens for the final answer (15%)
