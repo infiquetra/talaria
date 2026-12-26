@@ -28,6 +28,7 @@ use talaria_workflow::{
             draft::{Draft, DraftRoute},
             rows::Setting,
         },
+        files::Files,
         route::hermes_fallbacks,
     },
 };
@@ -237,6 +238,19 @@ fn three() -> Seat {
     })
 }
 
+/// It may change so many paths, and not two others.
+fn changes(draft: &mut Draft, paths: usize) {
+    let more = (2..).map(|at| format!("crates/part-{at}/"));
+    let first = ["crates/talaria-tui/".to_owned(), "CHANGELOG.md".into()];
+    draft.files = Some(Files {
+        allowed: first.into_iter().chain(more).take(paths).collect(),
+        off_limits: vec![
+            "crates/talaria-tui/tests/golden/".into(),
+            "crates/talaria-tui/Cargo.toml".into(),
+        ],
+    });
+}
+
 fn wrong(draft: &mut Draft) {
     draft.criteria[2] = CRITERIA[0].into();
     draft.budget.at_once = 40;
@@ -327,6 +341,11 @@ fn screens() -> Vec<(&'static str, Page)> {
         ("approval-waits", whole().keys("^a").0),
         ("approval-three-models", three().approves().0),
         ("approval-eight-models", several(8).approves().0),
+        (
+            "approval-files",
+            Seat::new(|draft| changes(draft, 2)).approves().0,
+        ),
+        ("files", Seat::new(|draft| changes(draft, 2)).0),
         ("approval-again", again.approves().0),
         ("starting", whole().approves().keys("enter").0),
         (
@@ -471,6 +490,16 @@ fn the_screens_look_like_this() {
         "approval-three-models",
         small,
         include_str!("../snapshots/swarm_charter/approval-three-80x24.txt"),
+    );
+    pretty(
+        "approval-files",
+        wide,
+        include_str!("../snapshots/swarm_charter/approval-files-120x40.txt"),
+    );
+    pretty(
+        "approval-files",
+        small,
+        include_str!("../snapshots/swarm_charter/approval-files-80x24.txt"),
     );
     pretty(
         "starting",
@@ -765,6 +794,7 @@ fn nothing_below_the_screen_is_approved() {
     for (at, count) in [((40, 12), 1), ((32, 8), 1), ((80, 24), 8), ((50, 16), 8)] {
         let mut seat = Seat::new(|draft| {
             several(draft, count);
+            changes(draft, 12);
             draft.goal = "Short.".into();
         });
         seat = seat.approves();

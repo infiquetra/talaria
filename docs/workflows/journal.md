@@ -76,11 +76,17 @@ If a role lists more than one route, the `agent_finished` of a swarm's turn has 
 that could not go on `failure` (Hermes' `failure_reason`, or `not_usable`), `until_ms`, `unpaid` when no model worked on
 it, `given_back` when it only waited for its route, and the `branch` with its commits if that is still there. The swarm
 chooses its next route by these and reads no clock. `outside` names a model that Hermes used and the role does not list;
-that is there with one route as well.
+that is there with one route as well. So is `changed` for a turn that may change files: the `files` that differ from the
+start of its folder (if they are too many, the folder that the piece may change instead), `since` with those that differ
+from what the piece found there, `end` with what is there now (`head`, `all` for the commit that also has what was not
+committed, and the `tips` that a join would take), `unknown` with the reason if there can be more, and `gone` if the
+folder is not there any more. `saved_branch` there has what a
+worker that was done had not committed.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
 `piece`, and, if the role lists several routes, `others`: it is given back when its route is limited, and does not wait
-in the queue). The CallId of such a turn is a hash of
+in the queue; and, if it may change files, `home` with its `files`, and for a folder of others the `call` that it was made for and what it finds there, `from`). The
+CallId of such a turn is a hash of
 that object, the workflow path, how many of the swarm's turns had ended before it, and its tier, toolsets and isolation.
 The prompt and the schema are not in it, so a brief can be worded anew. `agent_finished` has one more outcome for a
 turn, `not_started` with its reason: the gateway never took the prompt. The call's own `call_finished` is `failed` then.

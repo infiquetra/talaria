@@ -65,6 +65,8 @@ pub struct Piece {
     pub needs: Vec<String>,
     pub brief: String,
     pub done_when: String,
+    /// What it may change. One without files investigates.
+    pub files: Vec<String>,
     /// The round it was added in, from 1.
     pub round: usize,
     /// The calls it was started as, oldest first.
@@ -79,6 +81,9 @@ pub struct Report {
     pub summary: String,
     pub not_done: Vec<String>,
     pub saved_branch: Option<String>,
+    /// What it changed and was not allowed to, and why there can be more.
+    pub outside: Vec<String>,
+    pub unknown: Option<String>,
     /// The latest round when it came.
     pub round: usize,
 }
@@ -255,6 +260,7 @@ impl Board {
                 needs,
                 brief,
                 done_when,
+                files,
             } => {
                 if self.index.contains_key(piece) {
                     return;
@@ -269,6 +275,7 @@ impl Board {
                     needs: needs.clone(),
                     brief: brief.clone(),
                     done_when: done_when.clone(),
+                    files: files.clone(),
                     round: self.rounds.len(),
                     calls: Vec::new(),
                     report: None,
@@ -285,6 +292,9 @@ impl Board {
                 summary,
                 not_done,
                 saved_branch,
+                outside,
+                unknown,
+                spoils: _,
             } => {
                 let round = self.rounds.len();
                 if let Some(piece) = self.piece_mut(piece) {
@@ -293,6 +303,8 @@ impl Board {
                         summary: summary.clone(),
                         not_done: not_done.clone(),
                         saved_branch: saved_branch.clone(),
+                        outside: outside.clone(),
+                        unknown: unknown.clone(),
                         round,
                     });
                 }

@@ -6,6 +6,7 @@ use crate::{
     },
     swarm::{
         Asked, SwarmTurn,
+        files::Changed,
         route::{NOT_USABLE, TurnEnd, Used, same_model},
     },
 };
@@ -63,6 +64,39 @@ fn waited(wait: Duration) -> String {
     }
 }
 
+fn unknown(why: String) -> Changed {
+    Changed {
+        unknown: Some(super::cut(&why, 300)),
+        ..Changed::default()
+    }
+}
+/// What differs in the folder of a turn from where it started, and from what its piece found there.
+fn changed(
+    run_dir: &std::path::Path,
+    turn: &AgentRequest,
+    saved: Result<Option<String>, String>,
+    off_limits: &[String],
+) -> Changed {
+    let home = turn.swarm.as_ref().and_then(|turn| turn.home.as_ref());
+    let run = crate::worktree::GitWorktrees::of_run(run_dir);
+    let (home, run) = match (home, run) {
+        (Some(home), Ok(run)) => (home, run),
+        (_, run) => return unknown(run.err().unwrap_or_default()),
+    };
+    let call = crate::worktree::folder_call(turn);
+    let folder = run_dir.join("worktrees");
+    let folder = folder.join(format!("{}-{}", call.digest, call.occurrence));
+    let look = || crate::join::changed(run_dir, &folder, home, saved.clone(), off_limits);
+    let looked = look().or_else(|why| match run.make_again(&folder) {
+        true => look(),
+        false => Err(why),
+    });
+    looked.unwrap_or_else(|why| Changed {
+        gone: run.begun_folder(&call, false).is_none(),
+        ..unknown(why)
+    })
+}
+
 pub struct JournaledBackend<P, T, L, G> {
     inner: Arc<Inner<P, T, L, G>>,
 }
@@ -77,9 +111,13 @@ struct Inner<P, T, L, G> {
     queued: std::sync::Mutex<std::collections::BTreeSet<(String, u32)>>,
     /// The turns of a swarm that ended without a start, because another route is open.
     given_back: std::sync::Mutex<std::collections::BTreeMap<CallId, TurnEnd>>,
+    /// What was found in the folders of turns that may change files, and the branch that their
+    /// uncommitted work was saved to.
+    looked: std::sync::Mutex<std::collections::BTreeMap<CallId, Looked>>,
     /// Closes once the newest call has joined the admission queue, or needs no place in it.
     newest: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
 }
+type Looked = (Changed, Option<String>);
 /// A call's place before it joins the admission queue. The next call waits until it is dropped.
 type Place = oneshot::Sender<()>;
 impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate>
@@ -105,6 +143,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate>
                 retried: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 queued: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 given_back: std::sync::Mutex::default(),
+                looked: std::sync::Mutex::default(),
                 newest: std::sync::Mutex::new(None),
             }),
         }
@@ -145,6 +184,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome> {
         let inner = self.inner.clone();
         let turn = request.swarm.is_some().then(|| request.call_id.clone());
+        let is_writer = |turn: &SwarmTurn| turn.home.is_some();
+        let writer = (request.swarm.as_deref().is_some_and(is_writer)).then(|| request.clone());
         let (place, joined) = oneshot::channel();
         let earlier = match inner.newest.lock() {
             Ok(mut newest) => newest.replace(joined),
@@ -200,6 +241,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
         let inner = self.inner.clone();
         Box::pin(async move {
             let outcome = ran.await;
+            if let Some(writer) = writer {
+                inner.look(writer).await;
+            }
             // Nobody answered a prompt that no agent got, so a swarm must not take it for an
             // answer: its coordinator would act on it, and no resume could take that back. Only
             // an operator may decide that it is one.
@@ -281,6 +325,15 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             calls.any(|call| self.resolver.resolve(&call).is_ok())
         })
     }
+    /// Whether the call could not be made on any folder. Another route would not help one whose
+    /// folder cannot be used, and the route would count as closed for nothing.
+    fn is_the_routes_fault(&self, request: &AgentRequest) -> bool {
+        let anywhere = AgentRequest {
+            isolation: None,
+            ..request.clone()
+        };
+        self.resolver.resolve(&anywhere).is_err()
+    }
     /// How this turn of a swarm ended without a start, for another route to go on with.
     fn gave_back(&self, call: &CallId) -> Option<TurnEnd> {
         let given_back = self.given_back.lock().ok()?;
@@ -320,6 +373,19 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             return Some(end);
         };
         let (_, launch, _, _) = history.intent()?;
+        if let Some(place) = turn.swarm.as_ref().filter(|turn| turn.home.is_some()) {
+            let looked = self.looked.lock().ok()?.remove(&turn.call_id);
+            // Nobody has worked in the folder since it ended, also when that was before a kill.
+            let look = || {
+                let off_limits = self.off_limits(place);
+                (
+                    changed(self.journal.dir().path(), turn, Ok(None), &off_limits),
+                    None,
+                )
+            };
+            let (changed, saved_branch) = looked.unwrap_or_else(look);
+            (end.changed, end.saved_branch) = (Some(changed), saved_branch);
+        }
         let settled = history.turns(self.journal.dir().path()).ok()?;
         let text =
             |last: &SettledTurn, field: &str| last.result_meta[field].as_str().map(str::to_owned);
@@ -348,7 +414,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         // Only what was cut off is gone on with. If there is nothing, its branch is gone by now.
         let is_there = || {
             let worktrees = self.resolver.worktrees();
-            worktrees.is_none_or(|worktrees| worktrees.has_branch(&turn.call_id))
+            worktrees
+                .is_none_or(|worktrees| worktrees.has_branch(&crate::worktree::folder_call(turn)))
         };
         if end.failure.is_some()
             && launch.isolation.is_some()
@@ -356,7 +423,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             && is_there()
         {
             let run_id = self.journal.dir().run_id().as_str();
-            end.branch = Some(crate::worktree::call_branch_name(run_id, &turn.call_id));
+            end.branch = Some(crate::worktree::call_branch_name(
+                run_id,
+                &crate::worktree::folder_call(turn),
+            ));
         }
         end.outside = settled.iter().find_map(|last| {
             let used = Used {
@@ -491,7 +561,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             AgentOutcome::Stopped { .. } => "was stopped",
             _ => return outcome,
         };
-        let Some(branch) = self.save_folder(key, state).await else {
+        let Ok(Some(branch)) = self.save_folder(key, state).await else {
             return outcome;
         };
         // Leave room for the branch, so the length cap on recorded reasons never cuts it off.
@@ -535,17 +605,20 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     /// to save. `state` says what happened to the agent, for the saved commit's message. The
     /// worktree itself is not changed, and a save of exactly the same work names the branch
     /// that already holds it. A save that cannot be made is noted in the journal and shown live.
-    async fn save_folder(&self, key: &str, state: &str) -> Option<String> {
-        let history = self.journal.history(key).ok()?;
-        let (call_id, launch, _, label) = history.intent()?;
+    async fn save_folder(&self, key: &str, state: &str) -> Result<Option<String>, String> {
+        let history = self.journal.history(key).map_err(|e| e.to_string())?;
+        let Some((_, launch, _, label)) = history.intent() else {
+            return Ok(None);
+        };
         if launch.isolation != Some(crate::engine::Isolation::Worktree) {
-            return None;
+            return Ok(None);
         }
-        let folder = launch.cwd.clone()?;
+        let Some(folder) = launch.cwd.clone() else {
+            return Ok(None);
+        };
         let label = label.to_owned();
         let run_id = self.journal.dir().run_id().as_str().to_owned();
-        let branch =
-            crate::worktree::saved_branch_name(&run_id, &call_id.digest, call_id.occurrence);
+        let branch = crate::worktree::saved_branch_for(&run_id, std::path::Path::new(&folder));
         let message = format!(
             "Save uncommitted work of workflow agent '{label}'\n\nTalaria saved this when the agent {state} in run {run_id}. The agent's worktree was left as it was."
         );
@@ -567,7 +640,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     "runner: could not save the uncommitted work of agent {label} to a branch: {error}"
                 ))
                 .await;
-                return None;
+                return Err(error);
             }
         };
         let skipped = saved
@@ -581,13 +654,35 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 ))
                 .await;
             }
-            return None;
+            return Ok(None);
         };
         self.note_route(format!(
             "runner: saved the uncommitted work of agent {label} to branch {branch}{skipped}"
         ))
         .await;
-        Some(branch)
+        Ok(Some(branch))
+    }
+    fn off_limits(&self, turn: &SwarmTurn) -> Vec<String> {
+        let charter = self.journal.swarm_charter(turn.swarm);
+        let files = charter.and_then(|charter| charter.files);
+        files.map_or_else(Vec::new, |files| files.off_limits)
+    }
+    /// See what a turn changed in its folder, and save what it has not committed.
+    async fn look(&self, turn: AgentRequest) {
+        let call = turn.call_id.clone();
+        let Some((key, _)) = self.journal.turn_history(&call) else {
+            return;
+        };
+        let saved = self.save_folder(&key, "left it uncommitted").await;
+        let run_dir = self.journal.dir().path().to_owned();
+        let off_limits = turn.swarm.as_ref().map(|turn| self.off_limits(turn));
+        let branch = saved.clone().ok().flatten();
+        let look = move || changed(&run_dir, &turn, saved, &off_limits.unwrap_or_default());
+        let changed = tokio::task::spawn_blocking(look).await;
+        let changed = changed.unwrap_or_else(|e| unknown(format!("the look broke off: {e}")));
+        if let Ok(mut looked) = self.looked.lock() {
+            looked.insert(call, (changed, branch));
+        }
     }
     /// Look at the call's route and say why it is not quiet, or `None` when nothing the run
     /// does not follow is still running there. A check that could not be made counts as not
@@ -765,6 +860,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     .swarm
                     .as_ref()
                     .is_some_and(|turn| turn.others && self.has_usable_route(turn))
+                    && self.is_the_routes_fault(&request)
                 {
                     let why = (NOT_USABLE, None);
                     return self.give_back(&request, (&key, attempt), why, reason).await;
@@ -1094,7 +1190,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     Resolution::Rerun | Resolution::Abort => {
                         // The next attempt reuses the call's worktree: keep what the parked
                         // attempt left there first.
-                        self.save_folder(&key, "was parked and then run again")
+                        let _ = self
+                            .save_folder(&key, "was parked and then run again")
                             .await;
                         next_attempt = Some(
                             attempt
@@ -1883,8 +1980,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         // An answer of rerun starts the next attempt in the same worktree, so the parked
         // attempt's uncommitted work is saved now and the parked reason names the branch.
         let detail = match self.save_folder(key, "was parked for the operator").await {
-            Some(branch) => crate::worktree::with_saved_branch(&cut(detail, 3800), &branch),
-            None => detail.to_owned(),
+            Ok(Some(branch)) => crate::worktree::with_saved_branch(&cut(detail, 3800), &branch),
+            _ => detail.to_owned(),
         };
         self.journal
             .append(Record::CallAttention {

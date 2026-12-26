@@ -678,7 +678,8 @@ impl<'a> State<'a> {
         let calls = rules.routes();
         let (_, calls) = by_role(&calls).find(|(name, _)| *name == role)?;
         let end = self.backend.turn_end(request, calls)?;
-        (rules.has_fallbacks() || end.outside.is_some()).then(|| Box::new(end))
+        (rules.has_fallbacks() || end.outside.is_some() || end.changed.is_some())
+            .then(|| Box::new(end))
     }
     fn answer(&mut self, answer: Decision, source: ResolutionSource) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {

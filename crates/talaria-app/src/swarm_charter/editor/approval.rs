@@ -175,12 +175,19 @@ impl Editor {
 
     /// What stands beside the approval when there is room.
     pub fn afterwards(&self) -> List {
+        let files = "It changes files, in copies of the project. Each copy ends up as a branch, and talaria workflow join puts them together.";
+        let files = self.draft.files.is_some().then_some(files);
         let texts = [
             "From Enter on it costs tokens.",
             "It runs by itself, also when you leave this chat or close Talaria.",
             "Its screen opens. There you see every agent, and can pause and stop it.",
             "The charter stays here, and you can start it again.",
         ];
+        let texts = texts[..1]
+            .iter()
+            .copied()
+            .chain(files)
+            .chain(texts[1..].iter().copied());
         let item = |text: &str| Item {
             lines: vec![line(text)],
             is_apart: true,
@@ -188,7 +195,7 @@ impl Editor {
         };
         List {
             title: "What happens then".into(),
-            items: texts.map(item).into(),
+            items: texts.map(item).collect(),
             selected: Spot::Start,
         }
     }

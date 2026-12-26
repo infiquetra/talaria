@@ -71,6 +71,10 @@ name = "staffed_run"
 required-features = ["hermes-live"]
 
 [[example]]
+name = "swarm_files"
+required-features = ["fake-gateway"]
+
+[[example]]
 name = "progress_dump"
 
 [[example]]

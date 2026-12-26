@@ -10,6 +10,8 @@ use std::{
 };
 
 mod aside;
+mod changed;
+pub(crate) use changed::{names_between, names_since, new_names};
 mod expiry;
 mod join;
 mod manage;
@@ -736,6 +738,7 @@ impl GitWorktrees {
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
                     making: false,
+                    again: false,
                     start: from.map(|(_, start)| start),
                 })?,
             }
@@ -774,6 +777,7 @@ impl GitWorktrees {
                     base_dirty: dirty(&repo),
                     making: !branch_exists || start.is_some(),
                     start,
+                    again: false,
                 }
             };
             if side.making {

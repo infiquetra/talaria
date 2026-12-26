@@ -31,11 +31,22 @@ pub(super) struct Claimant<'a> {
     pub tree: &'a AgentTree,
     pub label: Option<&'a str>,
     pub ending: Option<CallEnding>,
+    /// What is known of its work, for an agent of a swarm.
+    pub looked: Option<&'a Looked>,
 }
 impl Claimant<'_> {
     fn completed(&self) -> bool {
         self.ending == Some(CallEnding::Completed)
     }
+}
+
+/// What a swarm says of the work in one of its folders.
+#[derive(Default)]
+pub(crate) struct Looked {
+    /// Why it is only kept.
+    pub kept: Option<SavedBecause>,
+    /// The commits that were looked at when the last piece was done there.
+    pub tips: BTreeSet<String>,
 }
 
 /// What one agent gets.
@@ -181,12 +192,18 @@ impl<'a> Claims<'a> {
         order.sort_by_key(|&agent| !self.agents[agent].completed());
         for kind in [OWN, SAVED, SEEN] {
             for &agent in &order {
-                let because = match kind {
-                    SAVED => Some(SavedBecause::UncommittedWork),
-                    _ if self.agents[agent].completed() => None,
-                    _ => Some(SavedBecause::AgentDidNotComplete),
-                };
                 for line in &works[agent][kind] {
+                    let not_looked_at = |looked: &&Looked| !looked.tips.contains(&line.tip);
+                    let because = match (kind, self.agents[agent].looked) {
+                        (SAVED, _) => Some(SavedBecause::UncommittedWork),
+                        _ if !self.agents[agent].completed() => {
+                            Some(SavedBecause::AgentDidNotComplete)
+                        }
+                        (_, Some(looked)) if looked.kept.is_some() => looked.kept,
+                        (_, looked) => {
+                            (looked.filter(not_looked_at)).map(|_| SavedBecause::LaterChanges)
+                        }
+                    };
                     self.list(agent, line, because, &mut shares[agent]);
                 }
             }

@@ -19,6 +19,7 @@ use talaria_workflow::{
     },
     swarm::{
         Asked, Decision, SwarmOutcome,
+        files::names,
         state::{PieceOutcome, Question},
     },
 };
@@ -277,6 +278,15 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     if let Some(branch) = branch {
         text.section("Saved branch");
         text.plain(branch);
+    }
+}
+
+/// What a piece changed and may not change, which keeps its work from being joined.
+pub(super) fn not_allowed(outside: &[String], unknown: Option<&str>, text: &mut Text<'_>) {
+    if !outside.is_empty() || unknown.is_some() {
+        text.section("Changed more than its own files, so not joined");
+        text.plain(&names(outside));
+        text.quiet(&unknown.map_or(String::new(), |why| format!("There can be more: {why}")));
     }
 }
 

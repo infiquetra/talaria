@@ -4,6 +4,21 @@
 
 ## 2026-12-26
 
+### A file of a swarm has one writer, and the next one goes on in the same folder
+
+**Decision.** A charter lists what may be changed, as files and folders without patterns. A piece gets some of them, and
+its worktree belongs to the piece: a second try and a later piece on the same files go on in it. What differs from the
+folder's start is recorded with the end of each turn. Work with other changes is kept and not joined.
+
+**Rationale.** Without a join inside the swarm, a second writer that starts from the old code can only make a conflict.
+Whether two patterns overlap can depend on files that do not exist yet. The record lets a resume decide the same without
+asking Git again.
+
+**Rejected.** Starting each piece from the first commit. Letting a piece have the files of two finished ones: no folder
+has the work of both.
+
+**Revisit when.** A swarm joins finished pieces while it runs.
+
 ### A swarm starts on the second key, and only as it was shown
 
 **Decision.** Ctrl+A shows what a person approves and Enter there starts it

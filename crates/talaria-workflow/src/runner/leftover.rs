@@ -83,6 +83,18 @@ pub(crate) struct Call<'a> {
     pub finished: Option<u64>,
 }
 
+impl Call<'_> {
+    /// The name of its folder, or of itself if it had none of its own.
+    pub fn folder(&self) -> String {
+        let folder = self.cwd.filter(|_| self.isolated);
+        let name = folder.and_then(|folder| Path::new(folder).file_name());
+        name.map_or_else(
+            || format!("{}-{}", self.call_id.digest, self.call_id.occurrence),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+}
+
 pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
     let mut calls: BTreeMap<&str, Call<'_>> = BTreeMap::new();
     for record in records {
@@ -195,11 +207,7 @@ pub(crate) fn leftover_folders(
             }
             continue;
         }
-        let branch = crate::worktree::saved_branch_name(
-            run_id,
-            &call.call_id.digest,
-            call.call_id.occurrence,
-        );
+        let branch = crate::worktree::saved_branch_for(run_id, place);
         let ended = if call.ending == CallEnding::Completed {
             "ended. The agent had finished and left it uncommitted."
         } else {
@@ -540,7 +548,7 @@ mod tests {
             vec![LeftoverFolder {
                 path: own.to_string_lossy().into_owned(),
                 changed_files: 1,
-                saved_branch: Some(format!("talaria/wf/run1/{}-0-saved", "a".repeat(64))),
+                saved_branch: Some(format!("talaria/wf/run1/{}-0-saved", "e".repeat(64))),
                 agents: Vec::new(),
                 in_place: false,
             }]

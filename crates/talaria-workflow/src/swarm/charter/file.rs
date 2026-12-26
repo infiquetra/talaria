@@ -59,10 +59,11 @@ pub fn parse(text: &str, staffing: Option<&StaffingTable>) -> Result<CharterFile
             "session_id",
             "goal",
             "criteria",
+            "files",
             "roles",
             "budget",
         ],
-        &["files", "verifier"],
+        &["verifier"],
     );
     let text_of = |key: &str| top.get(key).and_then(Value::as_str);
     let name = text_of("name").filter(|name| hivecode_plan::identifier(name));
@@ -79,7 +80,7 @@ pub fn parse(text: &str, staffing: Option<&StaffingTable>) -> Result<CharterFile
         reader.say::<()>("`session_id` must be a string");
     }
     let mut options = Map::new();
-    let goal = ["goal", "criteria"].map(|key| (key.to_owned(), top.get(key).cloned()));
+    let goal = ["goal", "criteria", "files"].map(|key| (key.to_owned(), top.get(key).cloned()));
     let goal: Map<String, Value> = goal
         .into_iter()
         .filter_map(|(key, value)| Some((key, value?)))

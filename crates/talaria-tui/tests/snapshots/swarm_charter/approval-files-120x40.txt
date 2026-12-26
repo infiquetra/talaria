@@ -1,0 +1,40 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────────────────────────────────────────────┐
+│ Approve this and start the swarm?                                                                                    │
+│┌ What you approve ──────────────────────────────────────────────────┐ ┌ What happens then ──────────────────────────┐│
+││  Goal         This folder is the source of Talaria, a Rust         │ │  From Enter on it costs tokens.             ││
+││               terminal client. Its fleet view lists all sessions   │ │                                             ││
+││               of a gateway. For a session that waits for approvals…│ │  It changes files, in copies of the         ││
+││  Done means   1 The exact order of events that leads to two        │ │  project. Each copy ends up as a branch,    ││
+││                 requests right after each other is described step  │ │  and talaria workflow join puts them        ││
+││                 by step.                                           │ │  together.                                  ││
+││               2 The function and the lines that cause it are named │ │                                             ││
+││                 with file and line number, and quoted.             │ │  It runs by itself, also when you leave     ││
+││               3 The smallest change that would prevent it is       │ │  this chat or close Talaria.                ││
+││                 described in words, with the reason why no request │ │                                             ││
+││                 that is needed gets lost.                          │ │  Its screen opens. There you see every      ││
+││  Works on     ~/code/talaria                                       │ │  agent, and can pause and stop it.          ││
+││               commit c33f5142. 3 changed files here are not in it. │ │                                             ││
+││  Profile      work                                                 │ │  The charter stays here, and you can start  ││
+││  May change   crates/talaria-tui/                                  │ │  it again.                                  ││
+││               CHANGELOG.md                                         │ │                                             ││
+││  Off limits   crates/talaria-tui/tests/golden/                     │ │                                             ││
+││               crates/talaria-tui/Cargo.toml                        │ │                                             ││
+││  Coordinator  strong-model-2 on provider-one, effort high          │ │                                             ││
+││               tools file                                           │ │                                             ││
+││  Workers      small-model-1.1 on provider-two, effort medium       │ │                                             ││
+││               tools file, terminal                                 │ │                                             ││
+││  At once      4 agents at the same time                            │ │                                             ││
+││  Tokens       500,000 tokens                                       │ │                                             ││
+││  Turns        60 turns                                             │ │                                             ││
+││  Kept back    the last 75,000 tokens for the final answer (15%)    │ │                                             ││
+││  Cost         about $4.50 plus cache reads: 500,000 tokens at      │ │                                             ││
+││               $9.00 per million, the highest price here. It can    │ │                                             ││
+││               end a little higher.                                 │ │                                             ││
+││  No progress  asks you after 4 rounds without progress             │ │                                             ││
+││  Revision     3f9a2c417be0d85596e1f2a90c4478d3                     │ │                                             ││
+││               b1650e7fa28c9d34e05b7716ac82f4d9                     │ │                                             ││
+││                                                                    │ │                                             ││
+│└────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────────────┘│
+│                                                                                                                      │
+│ Enter Approve and start · Esc Back                                                                                   │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

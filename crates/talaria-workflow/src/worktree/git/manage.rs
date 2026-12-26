@@ -1072,6 +1072,55 @@ impl GitWorktrees {
         breaks.any(|at| is(&told[..at], folder) && is(&told[at + 1..], common))
     }
 
+    /// The folder of a call in which an agent has worked, whatever is checked out there. `is_next`
+    /// says that another agent begins in it.
+    pub(crate) fn begun_folder(
+        &self,
+        call: &crate::engine::CallId,
+        is_next: bool,
+    ) -> Option<PathBuf> {
+        let name = format!("{}-{}", call.digest, call.occurrence);
+        let folder = self.agent_folder(&self.directory().join(name)).ok()?;
+        let mut state = self.lock();
+        let repo = self.repo(&mut state).ok()?;
+        let (file, side, folder) = self.find_owned(&repo, &folder).ok()?;
+        if side.again && is_next {
+            let seen = Sidecar {
+                again: false,
+                ..side.clone()
+            };
+            seen.publish(&file).ok()?;
+        }
+        (!side.making).then_some(folder)
+    }
+
+    /// Make a folder that an agent deleted again, if its own branch has work. Whether it is there now.
+    pub(crate) fn make_again(&self, folder: &Path) -> bool {
+        let name = folder.file_name().and_then(OsStr::to_str);
+        let Some((digest, occurrence)) = name.and_then(|name| name.split_once('-')) else {
+            return false;
+        };
+        let has_work = || {
+            let mut state = self.lock();
+            let repo = self.repo(&mut state)?;
+            let file = self.sidecar(&format!("{digest}-{occurrence}"));
+            let side = Sidecar::read(&file)?;
+            let tip = super::merge::branch_tip(&repo, &side.branch)?;
+            let has_work = tip.is_some_and(|tip| tip != side.base_commit);
+            if has_work {
+                // First, so that a kill cannot hide it.
+                Sidecar {
+                    again: true,
+                    ..side
+                }
+                .publish(&file)?;
+            }
+            Ok::<_, String>(has_work)
+        };
+        let make = |occurrence| self.for_call(digest, occurrence).is_ok();
+        !present(folder) && has_work().unwrap_or(false) && occurrence.parse().is_ok_and(make)
+    }
+
     /// The real path of `folder` when it is one of this run's worktrees and still a worktree of
     /// the source repository. An agent can change both, and git would then read another folder
     /// or write to another repository.

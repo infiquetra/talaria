@@ -19,6 +19,8 @@ pub const OTHERWISE: &str = "or, if that cannot go on, ";
 pub enum Setting {
     Goal,
     DoneMeans,
+    MayChange,
+    OffLimits,
     Coordinator,
     Workers,
     AtOnce,
@@ -35,6 +37,8 @@ impl Setting {
         match self {
             Self::Goal => "Goal",
             Self::DoneMeans => "Done means",
+            Self::MayChange => "May change",
+            Self::OffLimits => "Off limits",
             Self::Coordinator => "Coordinator",
             Self::Workers => "Workers",
             Self::AtOnce => "At once",
@@ -95,6 +99,7 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
         session_id: _,
         goal,
         criteria,
+        files,
         roles: DraftRoles {
             coordinator,
             worker,
@@ -121,9 +126,15 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
         whole if draft::description(whole) == *description => "the beginning of the goal",
         _ => description,
     };
-    vec![
-        written(Setting::Goal, goal),
-        done_means(criteria),
+    let mut rows = vec![written(Setting::Goal, goal), done_means(criteria)];
+    // A swarm without files changes nothing, and has no rows for them.
+    if let Some(files) = files {
+        rows.push(written(Setting::MayChange, &files.allowed.join("\n")));
+        if !files.off_limits.is_empty() {
+            rows.push(written(Setting::OffLimits, &files.off_limits.join("\n")));
+        }
+    }
+    rows.extend([
         role(Setting::Coordinator, coordinator),
         role(Setting::Workers, worker),
         written(Setting::AtOnce, &agents),
@@ -133,7 +144,8 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
         written(Setting::NoProgress, &asks),
         written(Setting::Name, name),
         written(Setting::Description, about),
-    ]
+    ]);
+    rows
 }
 
 /// The lines of a text, or that there is none.

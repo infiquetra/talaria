@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::charter::Route;
+use super::{charter::Route, files::Changed};
 
 /// The code for a route that cannot even be started, such as one that nobody is signed in to.
 pub(crate) const NOT_USABLE: &str = "not_usable";
@@ -42,6 +42,12 @@ pub struct TurnEnd {
     /// The model Hermes used, when the role does not list it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside: Option<Used>,
+    /// What differs in its folder from the start, for a turn that may change files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+    /// Where the work is that a worker had not committed when it was done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -76,7 +76,7 @@ enum Item {
     Opened {
         swarm: u32,
         workflow_path: Vec<String>,
-        charter: Charter,
+        charter: Box<Charter>,
         budget: BudgetReadings,
         left: Option<BudgetSnapshot>,
     },
@@ -190,7 +190,7 @@ impl SwarmLog {
     }
     pub fn charter(&self, number: u32) -> Option<&Charter> {
         self.items.iter().find_map(|item| match item {
-            Item::Opened { swarm, charter, .. } if *swarm == number => Some(charter),
+            Item::Opened { swarm, charter, .. } if *swarm == number => Some(&**charter),
             _ => None,
         })
     }
@@ -207,7 +207,7 @@ impl SwarmLog {
             } => Some(Item::Opened {
                 swarm: *swarm,
                 workflow_path: workflow_path.clone(),
-                charter: charter.clone(),
+                charter: Box::new(charter.clone()),
                 budget: budget.clone(),
                 left: *left,
             }),
@@ -460,7 +460,7 @@ impl Index {
                     ..
                 } => replay.opened.push(RecordedSwarm {
                     workflow_path: workflow_path.clone(),
-                    charter: charter.clone(),
+                    charter: (**charter).clone(),
                     budget: budget.clone(),
                     left: *left,
                 }),
@@ -496,7 +496,7 @@ impl Index {
         }
         history.intent().map(|(_, launch, _, _)| launch.clone())
     }
-    /// Every swarm turn that was started, and whether it is over. One that was stopped or that
+    /// Every swarm turn that was started in a folder of its own, and whether it is over. One that was stopped or that
     /// has no answer can run again when the run is resumed, unless the swarm has gone on without
     /// it.
     pub(super) fn swarm_turns(&self) -> BTreeMap<CallId, bool> {
@@ -511,8 +511,13 @@ impl Index {
                 if !matches!(outcome, CallOutcome::Stopped { .. }))
                 && history.answered()
         };
+        let is_shared = |call: &CallId| {
+            let turn = self.swarms.turns.get(call);
+            turn.is_some_and(|turn| turn.home.is_some())
+        };
         let turns = self.swarms.keys.iter();
         turns
+            .filter(|(call, _)| !is_shared(call))
             .map(|(call, key)| {
                 let is_over = heard.contains(call) || self.calls.get(key).is_some_and(over);
                 (call.clone(), is_over)
@@ -566,7 +571,7 @@ impl Board {
                 ..
             } => self
                 .ledger
-                .opened(*swarm, workflow_path.clone(), charter.clone(), *left),
+                .opened(*swarm, workflow_path.clone(), (**charter).clone(), *left),
             Item::Told { told, .. } => match told {
                 Told::Budget(left) => self.ledger.budget(*left),
                 Told::Answer(answer, source) => self.ledger.answered(*answer, *source),

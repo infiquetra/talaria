@@ -773,6 +773,31 @@ async fn a_charter_from_elsewhere_is_copied_byte_for_byte() {
     assert!(desk.is_closed());
 }
 
+#[tokio::test]
+async fn the_files_of_a_charter_are_shown_and_stay_as_they_are() {
+    let mut desk = Desk::new();
+    let mut draft = Draft::new(GOAL, &DraftRoute::default(), None);
+    let files = json!({ "allowed": ["src/", "README.md"], "off_limits": ["src/gen/"] });
+    draft.files = Some(serde_json::from_value(files).unwrap());
+    let source = desk.root.path().join("the project/mine.charter.json");
+    std::fs::write(&source, draft.text()).unwrap();
+    desk.submit("/swarm mine.charter.json").await;
+    assert_eq!(desk.row("May change"), "May change|src/");
+    assert_eq!(desk.row("Off limits"), "Off limits|src/gen/");
+    // It opens on the coordinator, which has no model.
+    desk.keys("up").await;
+    assert_eq!(desk.editor().selected(), Spot::Row(Setting::OffLimits));
+    let (about, _) = desk.editor().message();
+    assert!(about.contains("in the file of the charter"), "{about}");
+    desk.keys("enter up enter ^e right ^d").await;
+    assert_eq!(desk.editor().selected(), Spot::Row(Setting::MayChange));
+    assert!(desk.editor().control().is_none() && desk.request.is_none());
+    desk.keys("down down down down right").await;
+    let read = |text: &str| serde_json::from_str::<Draft>(text).unwrap();
+    let kept = read(&desk.file("find-out-why-two-approval.charter.json"));
+    assert_eq!((kept.files, kept.budget.at_once), (draft.files, 5));
+}
+
 /// What has a space in it is a path only if the file is there.
 #[tokio::test]
 async fn a_goal_can_end_like_a_file() {
