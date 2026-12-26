@@ -491,6 +491,9 @@ and no agent waits for a place because of them.
   already broken.
 - **Pieces that need each other belong together.** One that passes only with a later piece is blamed for that, so the
   coordinator is told to make one piece of a change and what it breaks elsewhere.
+- **If a piece needs work that was not joined,** it waits until the coordinator has read about that. The coordinator can
+  give it up and hand out both together. If it does not, the piece begins, and its worker is told which commit has the
+  missing work. It can merge that and finish both.
 - **Give every copy of the project a build folder of its own.** The check and each worker have a copy, and by default
   each copy builds in itself. If you have told your build tool to use one folder for all of them, for example with
   `CARGO_TARGET_DIR`, it can take the build of one copy for that of another: tests then pass or fail for work that is not

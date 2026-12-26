@@ -477,6 +477,64 @@ fn a_piece_takes_a_file_that_its_work_needs_and_nobody_has() {
     assert_eq!(start(&play, "@after after"), "tip-1");
 }
 
+/// The coordinator may hand out that work together with what needs it, so it decides before
+/// anybody begins without it.
+#[test]
+fn whoever_needs_work_that_is_not_joined_waits_for_the_coordinator() {
+    let needs = |mut piece: Value, need: &str| {
+        piece["needs"] = json!([need]);
+        piece
+    };
+    let both = writes("both", &["src/a", "src/b"]);
+    for gives_up in [true, false] {
+        let mut play = play();
+        hands_out(
+            &mut play,
+            "coordinator #1",
+            &[
+                writes("p", &["src/a"]),
+                needs(writes("q", &["src/b"]), "p"),
+                needs(writes("r", &["src/ui/c"]), "q"),
+                needs(piece("look", "@look", &[]), "p"),
+                writes("s", &["src/ui/d"]),
+            ],
+        );
+        // The coordinator reads another result while the work turns out not to land.
+        changes(&mut play, "@s s", &["src/ui/d"]);
+        changes(&mut play, "@p p", &["src/a", "docs/x"]);
+        assert!(workers(&play).is_empty(), "{:?}", play.on());
+        assert!(!told(&play).contains("`drop`"), "{}", told(&play));
+        hands_out(&mut play, "coordinator #2", &[]);
+        assert!(workers(&play).is_empty(), "{:?}", play.on());
+        let told = told(&play);
+        assert!(
+            told.contains("q needs p; r needs q; look needs p."),
+            "{told}"
+        );
+        let mut says = json!({"plan": "Both in one.", "pieces": [both]});
+        if gives_up {
+            says["drop"] = json!(["q", "r"]);
+        }
+        play.says("coordinator #3", says, 4);
+        if gives_up {
+            assert_eq!(workers(&play), ["@look look", "@both both"]);
+            for id in ["q", "r"] {
+                let result = posted(&play, id).unwrap();
+                assert_eq!(result["outcome"], "skipped");
+                let why = result["summary"].as_str().unwrap();
+                assert!(why.contains("was not joined"), "{why}");
+            }
+        } else {
+            assert_eq!(workers(&play), ["@q q", "@look look"]);
+            let brief = &play.running("@q q").prompt;
+            assert!(brief.contains("run `git merge work`"), "{brief}");
+            assert!(!brief.contains("hand out"), "{brief}");
+        }
+        let brief = &play.running("@look look").prompt;
+        assert!(brief.contains("`git diff HEAD...work` shows it"), "{brief}");
+    }
+}
+
 #[test]
 fn a_piece_takes_nothing_that_somebody_has_and_nothing_that_no_piece_may_have() {
     let many: Vec<String> = (0..11).map(|n| format!("src/{n}")).collect();

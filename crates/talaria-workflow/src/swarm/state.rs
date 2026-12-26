@@ -55,6 +55,8 @@ const MOST_TRIES: usize = 24;
 /// there for a clock that jumps and a queue that disagrees with it, which must not go on for ever.
 const MOST_GIVEN_BACK: usize = 500;
 const GIVEN_UP: &str = "The coordinator has given up this piece, because no model was open for it.";
+const GIVEN_UP_TOO: &str =
+    "The coordinator has given up this piece, because work that it needs was not joined.";
 /// Why the work of a piece that came back did not land after all.
 pub(super) const NOT_MENDED: &str =
     "the check passes without it and fails with it, and nobody mended that";
@@ -120,6 +122,12 @@ pub(super) struct PieceResult {
     pub branch: Option<String>,
 }
 impl PieceResult {
+    /// Whether work of a piece that changes files is not in the joined project, or never began.
+    fn is_missing(&self) -> bool {
+        let is_done = self.outcome == PieceOutcome::Completed;
+        self.landed.is_none() && (self.not_landed.is_some() || !is_done)
+    }
+
     fn new(nth: u32, outcome: PieceOutcome, summary: String) -> Self {
         Self {
             nth,
@@ -341,7 +349,7 @@ pub struct Swarm {
     pub(super) since: Vec<String>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
     heard: bool,
-    /// Its current turn may give up the pieces that wait for one.
+    /// Its current turn may give up pieces that wait.
     offered: bool,
     /// The pieces that its last reply gave up.
     dropped: Vec<usize>,
@@ -1290,7 +1298,8 @@ impl Swarm {
             let piece = self.piece(order, &questions, &pieces)?;
             pieces.push(piece);
         }
-        // It may give up pieces only when it was told that they have no model.
+        // It may give up pieces only when it was told that they have no model, or that work is
+        // missing which they need.
         let offered = std::mem::take(&mut self.offered);
         let given_up = |piece: &Piece| {
             offered && piece.is_waiting() && reply.drop.iter().any(|id| id.trim() == piece.id)
@@ -1331,7 +1340,9 @@ impl Swarm {
             if given_up(&self.pieces[index]) {
                 self.dropped.push(index);
                 let skipped = PieceOutcome::Skipped;
-                let given_up = PieceResult::new(self.ended, skipped, GIVEN_UP.into());
+                let is_without = self.missing(index).next().is_some();
+                let why = if is_without { GIVEN_UP_TOO } else { GIVEN_UP };
+                let given_up = PieceResult::new(self.ended, skipped, why.into());
                 self.pieces[index].ends(given_up);
             }
         }
@@ -1760,7 +1771,7 @@ impl Swarm {
             self.ask_for_a_model(COORDINATOR, actions);
         } else if its_turn && next != Next::Soon && self.running.len() < seats {
             self.heard |= no_model;
-            self.offered = no_model;
+            self.offered = no_model || !self.left_without().is_empty();
             self.wake = false;
             self.rounds += 1;
             self.sessions += 1;
@@ -1835,10 +1846,15 @@ impl Swarm {
     }
 
     /// Whether a piece can start: its worker is free and every piece it needs has ended. A piece
-    /// that failed has ended too; whoever needs it is told.
+    /// that failed has ended too; whoever needs it is told. If its work was to be joined and is
+    /// not, the coordinator decides first, because it may hand out both together.
     fn ready(&self, index: usize) -> bool {
         let piece = &self.pieces[index];
+        let is_heard = |at: usize| {
+            !self.pieces[at].unread && !(self.coordinates() && self.reading.contains(&at))
+        };
         piece.is_waiting()
+            && self.missing(index).all(is_heard)
             && !self.running.values().any(|(seat, _)| {
                 matches!(seat, Seat::Worker(other) if self.pieces[*other].worker == piece.worker)
             })
@@ -1847,6 +1863,34 @@ impl Swarm {
                 .iter()
                 .all(|other| other.result.is_some() || !piece.needs.contains(&other.id))
             && files::are_free(&self.pieces, index)
+    }
+
+    /// The pieces that this one needs and whose work is not in the joined project.
+    fn missing(&self, index: usize) -> impl Iterator<Item = usize> {
+        let needs = &self.pieces[index].needs;
+        let is_missing = |piece: &Piece| {
+            let result = piece.result.as_ref();
+            !piece.files.is_empty() && result.is_some_and(PieceResult::is_missing)
+        };
+        let all = self.pieces.iter().enumerate();
+        all.filter(move |(_, piece)| needs.contains(&piece.id) && is_missing(piece))
+            .map(|(at, _)| at)
+    }
+
+    /// The waiting pieces that need work which is not joined, or need another one of these, when
+    /// the coordinator has not heard of it yet. Each comes with what it needs.
+    pub(super) fn left_without(&self) -> Vec<(&Piece, Vec<&str>)> {
+        let mut found: Vec<(&Piece, Vec<&str>)> = Vec::new();
+        for (index, piece) in self.pieces.iter().enumerate() {
+            let missing = self.missing(index).filter(|&at| self.pieces[at].unread);
+            let mut needs: Vec<&str> = missing.map(|at| self.pieces[at].id.as_str()).collect();
+            let others = found.iter().map(|(other, _)| other.id.as_str());
+            needs.extend(others.filter(|id| piece.needs.iter().any(|need| need == id)));
+            if piece.is_waiting() && !needs.is_empty() {
+                found.push((piece, needs));
+            }
+        }
+        found
     }
 
     pub(super) fn quick(&self) -> Option<&String> {

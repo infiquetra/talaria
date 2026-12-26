@@ -176,7 +176,7 @@ pub(super) fn reply_schema(drop: bool, files: bool, steps: bool) -> Value {
         );
     }
     if drop {
-        schema["properties"]["drop"] = json!({"type": "array", "items": {"type": "string"}, "description": "Waiting pieces that you give up, by name. The others wait for a model."});
+        schema["properties"]["drop"] = json!({"type": "array", "items": {"type": "string"}, "description": "Waiting pieces that you give up, by name. The others stay."});
     }
     schema
 }
@@ -244,7 +244,7 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
     let (unread, read): (Vec<&Piece>, Vec<&Piece>) =
         ended(swarm, |_| true).into_iter().partition(|p| p.unread);
     let (unread, read) = shares(unread, read);
-    results(&mut out, "Results you have read", swarm, &read, true);
+    results(&mut out, "Results you have read", swarm, &read, None);
     for (title, open) in [("Closed questions", false), ("Open questions", true)] {
         let list: String = swarm
             .questions
@@ -293,7 +293,7 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
         let _ = writeln!(now, "Criteria you took for met: {}.", met.join(", "));
     }
     section(&mut out, "Where the swarm stands", &now);
-    results(&mut out, "New results", swarm, &unread, true);
+    results(&mut out, "New results", swarm, &unread, None);
     if let Some(remark) = &swarm.remark {
         let remark = match remark {
             Remark::Unusable(why) => format!(
@@ -318,6 +318,20 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
             "No model is open for your workers",
             &format!(
                 "The pieces above that wait cannot start, and new ones could not either. The models of the workers: {why}. Say in `plan` what you want done. You can answer a piece yourself, by reading the code in this turn. You can give up a piece that is not worth the wait: name it in `drop`. What you leave waits, and starts when a model opens. If nothing else is running after this turn, the person is told."
+            ),
+        );
+    }
+    let without = swarm.left_without();
+    if !without.is_empty() && swarm.last.is_none() {
+        let needs = |(piece, needs): &(&Piece, Vec<&str>)| {
+            format!("{} needs {}", piece.id, needs.join(" and "))
+        };
+        section(
+            &mut out,
+            "Pieces that need work which is not joined",
+            &format!(
+                "{}. They waited for this turn of yours. After it they start all the same, and that work is not in their folders. Give up those that are no use without it, and those that a new piece of yours takes the place of: name them in `drop`.",
+                without.iter().map(needs).collect::<Vec<_>>().join("; ")
             ),
         );
     }
@@ -386,8 +400,20 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
     });
     let needed = ended(swarm, |p| piece.needs.contains(&p.id));
     let (needed, own) = shares(needed, own);
-    results(&mut out, "What you reported before", swarm, &own, false);
-    results(&mut out, "What other pieces found", swarm, &needed, false);
+    results(
+        &mut out,
+        "What you reported before",
+        swarm,
+        &own,
+        Some(piece),
+    );
+    results(
+        &mut out,
+        "What other pieces found",
+        swarm,
+        &needed,
+        Some(piece),
+    );
     section(&mut out, "Your piece", &quoted(&piece.title, LINE_LIMIT));
     section(&mut out, "What to do", &quoted(&piece.brief, TEXT_LIMIT));
     section(&mut out, "Done when", &quoted(&piece.done_when, TEXT_LIMIT));
@@ -601,9 +627,9 @@ fn card(out: &mut String, swarm: &Swarm, piece: &Piece) {
     }
 }
 
-/// A section with an entry for each piece that ended, and what came of it. `ask` says whether the
-/// reader can hand out a piece to learn more.
-fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: bool) {
+/// A section with an entry for each piece that ended, and what came of it. The reader is the worker
+/// that begins `next`, or else the coordinator, who can hand out a piece to learn more.
+fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, next: Option<&Piece>) {
     let mut cards = String::new();
     for (piece, limit) in pieces {
         card(&mut cards, swarm, piece);
@@ -634,7 +660,7 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 cards,
                 "To make room, Talaria shows only {limit} of the {length} characters it kept of this text."
             );
-            if ask {
+            if next.is_none() {
                 let _ = write!(
                     cards,
                     " If you need the others, hand {} a new piece with {} in `needs`: it then gets all of them.",
@@ -659,7 +685,7 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 left = rest;
             }
         }
-        landed(&mut cards, piece, result, swarm.quick());
+        landed(&mut cards, piece, result, swarm.quick(), next);
         if result.outcome == PieceOutcome::Failed {
             for branch in piece.tries.iter().filter_map(|t| t.branch.as_ref()) {
                 let _ = writeln!(
@@ -776,7 +802,13 @@ fn failed(command: &str, failure: &Failure) -> String {
 }
 
 /// What became of the work of a piece that may change files.
-fn landed(out: &mut String, piece: &Piece, result: &PieceResult, quick: Option<&String>) {
+fn landed(
+    out: &mut String,
+    piece: &Piece,
+    result: &PieceResult,
+    quick: Option<&String>,
+    next: Option<&Piece>,
+) {
     if piece.files.is_empty() {
         return;
     }
@@ -814,18 +846,28 @@ fn landed(out: &mut String, piece: &Piece, result: &PieceResult, quick: Option<&
         }
     }
     if let (None, Some(failure), Some(command)) = (&result.landed, piece.broke.last(), quick) {
-        let _ = writeln!(
-            out,
-            "{}Cut the work in another way, or give it out with what was missing.",
-            failed(command, failure)
-        );
+        out.push_str(&failed(command, failure));
+        if next.is_none() {
+            out.push_str("Cut the work in another way, or give it out with what was missing.\n");
+        }
     }
-    if let Some(work) = &result.work {
-        let _ = writeln!(
+    let Some(work) = &result.work else {
+        return;
+    };
+    let _ = match next {
+        None => writeln!(
             out,
             "What it did is commit {work}. Its files are free. To go on with that work, hand out a piece that has every file it needs, and tell its worker in the brief to run `git merge {work}` first and to put back what it may not change."
-        );
-    }
+        ),
+        Some(next) if next.files.is_empty() => writeln!(
+            out,
+            "What it did is commit {work}. It is not in your folder. `git diff HEAD...{work}` shows it."
+        ),
+        Some(_) => writeln!(
+            out,
+            "What it did is commit {work}. It is not in your folder, whatever your piece says. If your piece builds on it, run `git merge {work}`, mend what is wrong with it and keep it: it is then joined as a part of your work. You take its files in that way, so all of them have to be free for you, as said above. If they are not, name in `not_done` what is missing."
+        ),
+    };
 }
 
 /// Whatever some reader takes for the end of a line.
