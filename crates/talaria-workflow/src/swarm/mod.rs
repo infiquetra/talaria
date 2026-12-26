@@ -7,6 +7,7 @@
 pub mod board;
 mod brief;
 pub mod charter;
+pub mod files;
 mod funds;
 mod progress;
 pub mod route;
@@ -36,6 +37,10 @@ pub struct SwarmTurn {
     /// Its role lists other routes too. So a turn that cannot start on this one is given back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub others: bool,
+    /// It may change files, in this folder. Any other turn has a folder of its own, and nothing in
+    /// it counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<files::Home>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

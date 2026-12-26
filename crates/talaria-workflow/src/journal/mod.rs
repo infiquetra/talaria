@@ -1,5 +1,5 @@
 //! Private, write-ahead workflow journals. Production code depends only on ports.
-mod blobs;
+pub(crate) mod blobs;
 mod durable;
 #[cfg(feature = "fake-gateway")]
 pub mod fake_gateway;

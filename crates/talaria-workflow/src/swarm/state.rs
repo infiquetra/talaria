@@ -16,6 +16,7 @@ use super::{
     brief::{self, Order, Reply},
     charter::{Charter, Role},
     clip,
+    files::{self, Changed, Home, Place, Stand},
     funds::Funds,
     progress::Progress,
     route::{Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
@@ -97,6 +98,32 @@ pub(super) struct PieceResult {
     pub summary: String,
     pub not_done: Vec<String>,
     pub saved_branch: Option<String>,
+    /// There is work in its folder that another piece can go on with.
+    pub keeps: bool,
+    /// What is changed there that it may not change, and why there can be more.
+    pub outside: Vec<String>,
+    /// What others left in doubt there, and nobody who has it is done with.
+    pub in_doubt: Vec<String>,
+    pub unknown: Option<String>,
+    /// The branches with commits that are not joined, because they were not checked out at the end,
+    /// and where they are.
+    pub elsewhere: BTreeMap<String, String>,
+}
+impl PieceResult {
+    fn new(nth: u32, outcome: PieceOutcome, summary: String) -> Self {
+        Self {
+            nth,
+            outcome,
+            summary,
+            not_done: Vec::new(),
+            saved_branch: None,
+            keeps: false,
+            outside: Vec::new(),
+            in_doubt: Vec::new(),
+            unknown: None,
+            elsewhere: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +143,16 @@ pub(super) struct Piece {
     pub unread: bool,
     /// Its earlier tries, which another route went on from.
     pub tries: Vec<Try>,
+    /// What it may change. One without files investigates.
+    pub files: Vec<String>,
+    /// The call whose folder it works in, once it has begun to change files.
+    pub home: Option<String>,
+    /// What it found there, if others had worked there.
+    pub found: Option<Stand>,
+    /// The files that are in doubt only because of this piece.
+    pub doubted: Vec<String>,
+    /// The place of the first piece in whose work this one stands, which can be itself.
+    pub line: usize,
 }
 
 /// A turn that could not go on and whose work the next one takes over.
@@ -134,6 +171,15 @@ pub(super) struct Try {
 }
 
 impl Piece {
+    /// The call that its folder was made for.
+    fn folder(&self) -> Option<CallId> {
+        let mut call = self.call.clone()?;
+        if let Some(home) = &self.home {
+            call.digest.clone_from(home);
+        }
+        Some(call)
+    }
+
     fn is_waiting(&self) -> bool {
         self.call.is_none() && self.result.is_none()
     }
@@ -182,6 +228,12 @@ pub struct Swarm {
     end: Option<TurnEnd>,
     /// The route on which new work of the coordinator and of the workers starts.
     current: [usize; 2],
+    /// What was in each folder with files when its last turn ended, by the call it was made for.
+    ends: BTreeMap<String, Stand>,
+    /// The files in each folder that are as somebody left them who may not change them, who did not
+    /// finish, or of whom nobody can tell what they did. A piece that has them and is done there
+    /// takes them out.
+    in_doubt: BTreeMap<String, BTreeSet<String>>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
     heard: bool,
     /// Its current turn may give up the pieces that wait for one.
@@ -252,6 +304,8 @@ impl Swarm {
             closures: Closures::default(),
             end: None,
             current: [0; 2],
+            ends: BTreeMap::new(),
+            in_doubt: BTreeMap::new(),
             heard: false,
             offered: false,
             dropped: Vec::new(),
@@ -481,10 +535,61 @@ impl Swarm {
             let used = used.clone();
             actions.push(post(RUNNER, Post::Outside { piece, role, used }));
         }
+        let mut gone = None;
+        let is_done = matches!(outcome, AgentOutcome::Completed(_));
+        let not_looked = || is_done.then(|| Changed::unknown("nobody looked".into()));
+        if let Seat::Worker(index) = seat
+            && let Some(home) = self.pieces[index].home.clone()
+            // One that did not even start has done nothing there.
+            && let Some(changed) = end.changed.clone().or_else(not_looked)
+        {
+            let doubted = files::doubted(&self.pieces, index, &changed, is_done);
+            let in_doubt = self.in_doubt.entry(home.clone()).or_default();
+            // Each try is compared with what the piece found, so this says what earlier ones left too.
+            if doubted.is_some() {
+                let mut own = BTreeSet::from_iter(std::mem::take(&mut self.pieces[index].doubted));
+                in_doubt.retain(|file| !own.contains(file));
+                // An earlier try may have committed something else than what is there now.
+                if is_done {
+                    let left = |file: &String| {
+                        files::shared(std::slice::from_ref(file), &changed.left).is_some()
+                    };
+                    in_doubt.extend(own.extract_if(.., |file| left(file)));
+                }
+                let there = files::all_there(&self.pieces, index);
+                files::narrow(in_doubt, &there, &changed.files);
+                in_doubt.retain(|file| files::is_still_work(&self.pieces, index, &changed, file));
+            }
+            let doubted = doubted.unwrap_or_else(|| {
+                let mut all = files::all_there(&self.pieces, index);
+                all.extend(changed.files.iter().cloned());
+                all
+            });
+            let new = doubted
+                .into_iter()
+                .filter(|file| in_doubt.insert(file.clone()));
+            self.pieces[index].doubted.extend(new);
+            // What is unknown is in doubt, so the next one can be compared with what is there now. If
+            // nobody knows that either, all that differs from an older state is in doubt already.
+            if let Some(end) = changed.end {
+                self.ends.insert(home.clone(), end);
+            }
+            gone = changed.gone.then_some(home);
+        }
         if !self.falls_back(seat, route, outcome, &end) {
             match seat {
                 Seat::Coordinator => self.coordinator_ended(outcome, &mut actions),
-                Seat::Worker(index) => self.worker_ended(index, outcome, &mut actions),
+                Seat::Worker(index) => self.worker_ended(index, outcome, end, &mut actions),
+            }
+        }
+        // Nobody goes on in a folder that is gone.
+        for piece in self.pieces.iter_mut().filter(|_| gone.is_some()) {
+            if piece.home != gone {
+                continue;
+            }
+            match &mut piece.result {
+                Some(result) => result.keeps = false,
+                None => (piece.home, piece.found) = (None, None),
             }
         }
         self.go_on(&mut actions);
@@ -555,7 +660,11 @@ impl Swarm {
         }
         let call = match seat {
             Seat::Coordinator => None,
-            Seat::Worker(index) => self.pieces[index].call.take(),
+            Seat::Worker(index) => {
+                let folder = self.pieces[index].folder();
+                self.pieces[index].call = None;
+                folder
+            }
         };
         let try_ = Try {
             route,
@@ -751,11 +860,19 @@ impl Swarm {
         for index in std::mem::take(&mut self.dropped) {
             let piece = &self.pieces[index];
             let given_up = Post::Result {
+                elsewhere: Vec::new(),
                 piece: piece.id.clone(),
                 outcome: PieceOutcome::Skipped,
                 summary: GIVEN_UP.into(),
                 not_done: Vec::new(),
                 saved_branch: None,
+                outside: Vec::new(),
+                in_doubt: piece
+                    .result
+                    .as_ref()
+                    .map(|result| result.in_doubt.clone())
+                    .unwrap_or_default(),
+                unknown: None,
             };
             actions.push(post(COORDINATOR, given_up));
         }
@@ -772,6 +889,7 @@ impl Swarm {
                     needs: piece.needs.clone(),
                     brief: piece.brief.clone(),
                     done_when: piece.done_when.clone(),
+                    files: piece.files.clone(),
                 },
             )
         }));
@@ -869,13 +987,14 @@ impl Swarm {
         for index in 0..self.pieces.len() {
             if given_up(&self.pieces[index]) {
                 self.dropped.push(index);
-                self.pieces[index].result = Some(PieceResult {
-                    nth: self.ended,
-                    outcome: PieceOutcome::Skipped,
-                    summary: GIVEN_UP.into(),
-                    not_done: Vec::new(),
-                    saved_branch: None,
-                });
+                let skipped = PieceOutcome::Skipped;
+                let home = self.pieces[index].home.as_ref();
+                let in_doubt = home.and_then(|home| self.in_doubt.get(home));
+                let given_up = PieceResult {
+                    in_doubt: in_doubt.into_iter().flatten().cloned().collect(),
+                    ..PieceResult::new(self.ended, skipped, GIVEN_UP.into())
+                };
+                self.pieces[index].result = Some(given_up);
             }
         }
         self.met = self.met(&reply);
@@ -1011,7 +1130,18 @@ impl Swarm {
                 shorten(from, NAME_LIMIT)
             ));
         }
+        // Nobody asked a swarm without files for any, so they are no reason to lose a turn.
+        let files = match &self.charter.files {
+            Some(rules) => rules.wanted(&id, &order.files)?,
+            None => Vec::new(),
+        };
+        let line = files::line(&id, &files, self.pieces.iter().chain(new))?;
         Ok(Piece {
+            files,
+            home: None,
+            found: None,
+            doubted: Vec::new(),
+            line: line.unwrap_or(self.pieces.len() + new.len()),
             worker: format!("@{worker}"),
             title: clip(order.title.trim(), LINE_LIMIT),
             why: clip(order.why.trim(), TEXT_LIMIT),
@@ -1027,15 +1157,18 @@ impl Swarm {
         })
     }
 
-    fn worker_ended(&mut self, index: usize, outcome: &AgentOutcome, actions: &mut Vec<Action>) {
+    fn worker_ended(
+        &mut self,
+        index: usize,
+        outcome: &AgentOutcome,
+        end: TurnEnd,
+        actions: &mut Vec<Action>,
+    ) {
         self.heard = false;
         let nth = self.ended;
         let ended = |outcome, summary: &str, saved_branch| PieceResult {
-            nth,
-            outcome,
-            summary: clip(summary, TEXT_LIMIT),
-            not_done: Vec::new(),
             saved_branch,
+            ..PieceResult::new(nth, outcome, clip(summary, TEXT_LIMIT))
         };
         let reported = |value: &Value, outcome, saved_branch| {
             let report = brief::report(value);
@@ -1051,7 +1184,9 @@ impl Swarm {
             }
         };
         let mut result = match outcome {
-            AgentOutcome::Completed(value) => reported(value, PieceOutcome::Completed, None),
+            AgentOutcome::Completed(value) => {
+                reported(value, PieceOutcome::Completed, end.saved_branch)
+            }
             AgentOutcome::CutShort { value, cut_short } => reported(
                 value,
                 PieceOutcome::CutShort,
@@ -1065,22 +1200,69 @@ impl Swarm {
             | AgentOutcome::Abort { reason } => ended(
                 PieceOutcome::Failed,
                 &format!("The worker failed: {reason}"),
-                saved_branch(reason, self.pieces[index].call.as_ref()),
+                saved_branch(reason, self.pieces[index].folder().as_ref()),
             ),
         };
+        if let Some(files) = &self.charter.files {
+            let (left, elsewhere) = match &end.changed {
+                Some(changed) => (changed.left.clone(), changed.elsewhere.clone()),
+                None => Default::default(),
+            };
+            files.judge(&self.pieces, index, end.changed, &mut result);
+            let piece = &self.pieces[index];
+            let home = piece.home.as_ref();
+            // Each is named by the piece that left it.
+            let there = self.pieces.iter().filter(|other| other.home == piece.home);
+            let named = there.filter_map(|other| other.result.as_ref());
+            let named: BTreeSet<_> = named.flat_map(|result| &result.elsewhere).collect();
+            let new = elsewhere.into_iter();
+            let new = new.filter(|(name, tip)| !named.contains(&(name, tip)));
+            result.elsewhere = new.collect();
+            // What it did to a file in doubt can be on one of these.
+            let is_settled = result.outcome == PieceOutcome::Completed
+                && result.unknown.is_none()
+                && result.elsewhere.is_empty();
+            if let Some(in_doubt) = home.and_then(|home| self.in_doubt.get_mut(home)) {
+                if is_settled {
+                    files::settle(in_doubt, &piece.files, &left);
+                }
+                // What it left like that itself is said in other words.
+                let is_said = |file: &&String| {
+                    let is_unknown = result.unknown.is_some() && piece.doubted.contains(file);
+                    result.outside.contains(file) || is_unknown
+                };
+                let others = in_doubt.iter().filter(|file| !is_said(file));
+                result.in_doubt = others.cloned().collect();
+            }
+        }
+        self.settle(index, result, None, actions);
+    }
+
+    /// The piece has this result, said by its worker unless somebody else is named.
+    fn settle(
+        &mut self,
+        index: usize,
+        mut result: PieceResult,
+        by: Option<&str>,
+        actions: &mut Vec<Action>,
+    ) {
         let piece = &mut self.pieces[index];
         if result.outcome == PieceOutcome::Failed && result.saved_branch.is_none() {
             let saved = |earlier: &Try| earlier.saved_branch.clone();
             result.saved_branch = piece.tries.iter().rev().find_map(saved);
         }
         actions.push(post(
-            &piece.worker,
+            by.unwrap_or(&piece.worker),
             Post::Result {
                 piece: piece.id.clone(),
+                elsewhere: result.elsewhere.keys().cloned().collect(),
                 outcome: result.outcome,
                 summary: result.summary.clone(),
                 not_done: result.not_done.clone(),
                 saved_branch: result.saved_branch.clone(),
+                outside: result.outside.clone(),
+                in_doubt: result.in_doubt.clone(),
+                unknown: result.unknown.clone(),
             },
         ));
         piece.result = Some(result);
@@ -1102,6 +1284,7 @@ impl Swarm {
     /// or paused.
     fn go_on(&mut self, actions: &mut Vec<Action>) {
         if self.ending.is_none() {
+            self.end_what_cannot_start(actions);
             self.fill_seats(actions);
             let stands = |swarm: &Self| {
                 swarm.running.is_empty() && swarm.paused.is_none() && swarm.asking.is_none()
@@ -1133,6 +1316,23 @@ impl Swarm {
                 reason: reason.clone(),
                 result: self.result(outcome, reason),
             }));
+        }
+    }
+
+    /// The coordinator was told when it handed them out, unless the files came apart later.
+    fn end_what_cannot_start(&mut self, actions: &mut Vec<Action>) {
+        for index in 0..self.pieces.len() {
+            let piece = &self.pieces[index];
+            if !piece.is_waiting() || piece.files.is_empty() {
+                continue;
+            }
+            let Place::Apart(ids) = files::place(&self.pieces, index) else {
+                continue;
+            };
+            let why = files::apart(&piece.id, &piece.files.join(", "), &ids);
+            let why = format!("It did not start: {why}.");
+            let result = PieceResult::new(self.ended, PieceOutcome::Failed, why);
+            self.settle(index, result, Some(RUNNER), actions);
         }
     }
 
@@ -1189,14 +1389,17 @@ impl Swarm {
             let label = label(format!("coordinator #{}", self.rounds), &self.tries);
             let role = &self.charter.roles.coordinator;
             let mut request = role.request(route, label, brief::coordinator(self));
-            request.schema = Some(brief::reply_schema(self.offered));
+            request.schema = Some(brief::reply_schema(
+                self.offered,
+                self.charter.files.is_some(),
+            ));
             self.reading.clear();
             for (index, piece) in self.pieces.iter_mut().enumerate() {
                 if std::mem::take(&mut piece.unread) {
                     self.reading.push(index);
                 }
             }
-            self.start(request, COORDINATOR.into(), None, actions);
+            self.start(request, COORDINATOR.into(), None, None, actions);
             let turn = (Seat::Coordinator, route);
             self.running.insert(self.sessions, turn);
         }
@@ -1220,7 +1423,12 @@ impl Swarm {
             request.schema = Some(brief::report_schema());
             let (worker, id) = (piece.worker.clone(), piece.id.clone());
             let try_ = self.pieces[index].tries.len() as u32 + 1;
-            let call = self.start(request, worker, Some((id, try_)), actions);
+            let home = self.home(index);
+            let own = home.is_some();
+            self.pieces[index].found = home.as_ref().and_then(|home| home.from.clone());
+            let call = self.start(request, worker, Some((id, try_)), home.clone(), actions);
+            let home = home.and_then(|home| home.call);
+            self.pieces[index].home = home.or_else(|| own.then(|| call.digest.clone()));
             self.pieces[index].call = Some(call);
             let turn = (Seat::Worker(index), route);
             self.running.insert(self.sessions, turn);
@@ -1239,6 +1447,35 @@ impl Swarm {
                 .pieces
                 .iter()
                 .all(|other| other.result.is_some() || !piece.needs.contains(&other.id))
+            && (piece.files.is_empty()
+                || matches!(files::place(&self.pieces, index), Place::In(_)))
+    }
+
+    pub(super) fn home_of(&self, piece: &Piece) -> Option<Home> {
+        let index = self.pieces.iter().position(|other| other.id == piece.id);
+        self.home(index?)
+    }
+
+    /// The folder of a piece that may change files.
+    fn home(&self, index: usize) -> Option<Home> {
+        let has_files = !self.pieces[index].files.is_empty();
+        has_files.then(|| match files::place(&self.pieces, index) {
+            Place::In(call) => {
+                let piece = &self.pieces[index];
+                let found = || self.ends.get(call.as_ref()?).cloned();
+                let from = match piece.home {
+                    Some(_) => piece.found.clone(),
+                    None => found(),
+                };
+                let mut files = piece.files.clone();
+                let before = call
+                    .iter()
+                    .flat_map(|home| files::worked_in(&self.pieces, home));
+                files.extend(before.flat_map(|other| other.files.clone()));
+                Home { call, from, files }
+            }
+            Place::Later | Place::Apart(_) => Home::default(),
+        })
     }
 
     fn start(
@@ -1246,6 +1483,7 @@ impl Swarm {
         mut request: AgentRequest,
         member: String,
         piece: Option<(String, u32)>,
+        home: Option<Home>,
         actions: &mut Vec<Action>,
     ) -> CallId {
         request.isolation = Some(Isolation::Worktree);
@@ -1256,6 +1494,7 @@ impl Swarm {
             member: member.clone(),
             piece: piece.as_ref().map(|(piece, _)| piece.clone()),
             others: self.has_others(piece.is_some()),
+            home,
         }));
         request.call_id = turn_id(&request, self.ended);
         if let Some((piece, attempt)) = piece {
@@ -1300,7 +1539,7 @@ impl Swarm {
             .iter()
             .map(|piece| {
                 let result = piece.result.as_ref();
-                json!({
+                let mut said = json!({
                     "piece": piece.id,
                     "worker": piece.worker,
                     "title": piece.title,
@@ -1308,7 +1547,24 @@ impl Swarm {
                     "summary": result.map(|r| &r.summary),
                     "not_done": result.map(|r| &r.not_done),
                     "saved_branch": result.and_then(|r| r.saved_branch.as_ref()),
-                })
+                });
+                // Only a swarm that changes files has something to say of them.
+                if !piece.files.is_empty() {
+                    said["files"] = json!(piece.files);
+                }
+                if let Some(result) = result.filter(|r| !r.outside.is_empty()) {
+                    said["outside"] = json!(result.outside);
+                }
+                if let Some(result) = result.filter(|r| !r.in_doubt.is_empty()) {
+                    said["in_doubt"] = json!(result.in_doubt);
+                }
+                if let Some(result) = result.filter(|r| !r.elsewhere.is_empty()) {
+                    said["not_checked_out"] = json!(result.elsewhere.keys().collect::<Vec<_>>());
+                }
+                if let Some(why) = result.and_then(|r| r.unknown.as_ref()) {
+                    said["changes_unknown"] = json!(why);
+                }
+                said
             })
             .collect();
         json!({

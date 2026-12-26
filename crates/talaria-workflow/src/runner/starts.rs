@@ -92,8 +92,7 @@ impl WorktreeProvider for Starts {
 
     fn worktree_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
         // `prepare` made that of a call with a start.
-        let call = &request.call_id;
-        self.0.worktrees.for_call(&call.digest, call.occurrence)
+        self.0.worktrees.folder_for(request)
     }
 
     fn told_of_start(&self, request: &AgentRequest) -> Option<String> {

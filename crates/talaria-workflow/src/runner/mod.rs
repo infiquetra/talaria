@@ -14,6 +14,7 @@ pub mod resolver;
 pub mod runs;
 mod services;
 mod starts;
+pub(crate) mod swarm_work;
 pub mod worktrees;
 
 pub use control::{

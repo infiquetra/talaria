@@ -22,6 +22,10 @@ pub(super) struct Sidecar {
     /// Git is still making the folder, so no agent has worked in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub making: bool,
+    /// An agent deleted the folder, and it was made again from its branch. That is so until another
+    /// agent begins there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }
 
 /// What a worktree starts with when its agent goes on from the work of others.

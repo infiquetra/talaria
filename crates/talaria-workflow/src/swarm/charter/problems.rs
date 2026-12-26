@@ -4,7 +4,7 @@
 use talaria_core::text::grouped;
 
 use super::{
-    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_ROUTES,
+    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_PATHS, MOST_ROUTES,
     draft::{Draft, DraftRole, DraftRoute},
     rows::Setting,
 };
@@ -91,7 +91,7 @@ fn each(draft: &Draft, gateway: &Gateway) -> impl Iterator<Item = (Setting, Part
             Some("tools") => Part::Tools,
             _ => Part::Model,
         };
-        let (setting, text) = plain(draft, key).unwrap_or((Setting::Name, problem));
+        let (setting, text) = plain(draft, key, &problem).unwrap_or((Setting::Name, problem));
         (setting, part, text)
     });
     problems.chain(refused.into_iter().chain(lacking).flatten())
@@ -138,7 +138,7 @@ pub(crate) fn goes_on_with(lacking: &[Used]) -> String {
     )
 }
 
-fn plain(draft: &Draft, key: &str) -> Option<(Setting, String)> {
+fn plain(draft: &Draft, key: &str, problem: &str) -> Option<(Setting, String)> {
     let (group, rest) = key.split_once('.').unwrap_or((key, ""));
     let (setting, text) = match (group, rest) {
         ("goal", _) if draft.goal.trim().is_empty() => {
@@ -159,6 +159,18 @@ fn plain(draft: &Draft, key: &str) -> Option<(Setting, String)> {
             Setting::Description,
             "Say in one line what it is for.".into(),
         ),
+        ("files", list) => {
+            let setting = match list {
+                "off_limits" => Setting::OffLimits,
+                _ => Setting::MayChange,
+            };
+            // The reader says of a path what is wrong with it.
+            let text = match problem.split_once("`: ") {
+                Some((_, path)) => format!("{path}."),
+                None => format!("Name 1 to {MOST_PATHS} different files or folders."),
+            };
+            (setting, text)
+        }
         ("roles", rest) => {
             let (name, rest) = rest.split_once('.')?;
             let roles = &draft.roles;

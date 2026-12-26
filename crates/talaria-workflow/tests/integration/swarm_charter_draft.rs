@@ -12,6 +12,7 @@ use talaria_workflow::{
             problems::{Fallback, Gateway, Part},
             rows::{Row, Setting},
         },
+        files::Files,
         route::hermes_fallbacks,
     },
 };
@@ -259,7 +260,7 @@ fn a_charter_is_shown_as_it_runs() {
 fn a_draft_is_not_made_of_a_file_that_holds_more() {
     let whole: Value = serde_json::from_str(&draft_with(STAFFING).text()).unwrap();
     let changes: [(&str, Value); 6] = [
-        ("/files", json!({"allowed": []})),
+        ("/verifier", json!({"checks": {}})),
         ("/goal", json!(7)),
         ("/criteria", json!("one")),
         ("/budget/at_once", json!("four")),
@@ -339,7 +340,27 @@ fn a_problem_is_said_at_its_row_in_plain_words() {
 
     // Each change breaks one row.
     type Change = fn(&mut Draft);
-    let cases: [(Change, Setting, &str); 17] = [
+    let cases: [(Change, Setting, &str); 19] = [
+        (
+            |draft| {
+                draft.files = Some(Files {
+                    allowed: vec!["src/".into(), "../b".into()],
+                    off_limits: vec![],
+                });
+            },
+            Setting::MayChange,
+            "\"../b\" is no path inside the project.",
+        ),
+        (
+            |draft| {
+                draft.files = Some(Files {
+                    allowed: vec!["src/".into()],
+                    off_limits: vec!["a".into(), "a".into()],
+                });
+            },
+            Setting::OffLimits,
+            "Name 1 to 200 different files or folders.",
+        ),
         (
             |draft| draft.goal = "x".repeat(20_001),
             Setting::Goal,

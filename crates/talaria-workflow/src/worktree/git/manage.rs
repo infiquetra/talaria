@@ -68,6 +68,10 @@ pub struct WorktreeReport {
     /// they join do not have, so they are not counted as work.
     #[serde(skip)]
     start_merges: Vec<String>,
+    /// The commit that a join takes from the folder of a swarm. A piece that failed later can have
+    /// taken it out of every branch.
+    #[serde(skip)]
+    finished: Option<String>,
 }
 
 /// What a branch holds beyond the commit its worktree started from.
@@ -1072,6 +1076,55 @@ impl GitWorktrees {
         breaks.any(|at| is(&told[..at], folder) && is(&told[at + 1..], common))
     }
 
+    /// The folder of a call in which an agent has worked, whatever is checked out there. `is_next`
+    /// says that another agent begins in it.
+    pub(crate) fn begun_folder(
+        &self,
+        call: &crate::engine::CallId,
+        is_next: bool,
+    ) -> Option<PathBuf> {
+        let name = format!("{}-{}", call.digest, call.occurrence);
+        let folder = self.agent_folder(&self.directory().join(name)).ok()?;
+        let mut state = self.lock();
+        let repo = self.repo(&mut state).ok()?;
+        let (file, side, folder) = self.find_owned(&repo, &folder).ok()?;
+        if side.again && is_next {
+            let seen = Sidecar {
+                again: false,
+                ..side.clone()
+            };
+            seen.publish(&file).ok()?;
+        }
+        (!side.making).then_some(folder)
+    }
+
+    /// Make a folder that an agent deleted again, if its own branch has work. Whether it is there now.
+    pub(crate) fn make_again(&self, folder: &Path) -> bool {
+        let name = folder.file_name().and_then(OsStr::to_str);
+        let Some((digest, occurrence)) = name.and_then(|name| name.split_once('-')) else {
+            return false;
+        };
+        let has_work = || {
+            let mut state = self.lock();
+            let repo = self.repo(&mut state)?;
+            let file = self.sidecar(&format!("{digest}-{occurrence}"));
+            let side = Sidecar::read(&file)?;
+            let tip = super::merge::branch_tip(&repo, &side.branch)?;
+            let has_work = tip.is_some_and(|tip| tip != side.base_commit);
+            if has_work {
+                // First, so that a kill cannot hide it.
+                Sidecar {
+                    again: true,
+                    ..side
+                }
+                .publish(&file)?;
+            }
+            Ok::<_, String>(has_work)
+        };
+        let make = |occurrence| self.for_call(digest, occurrence).is_ok();
+        !present(folder) && has_work().unwrap_or(false) && occurrence.parse().is_ok_and(make)
+    }
+
     /// The real path of `folder` when it is one of this run's worktrees and still a worktree of
     /// the source repository. An agent can change both, and git would then read another folder
     /// or write to another repository.
@@ -1118,6 +1171,23 @@ impl GitWorktrees {
         })
     }
 
+    /// The commit that a join takes from this worktree, if it is one of a swarm.
+    fn finished(&self, call: &str) -> Result<Option<String>, String> {
+        if !self.run_dir.join(crate::swarm::board::FILE).exists() {
+            return Ok(None);
+        }
+        let finished = self.finished.get_or_init(|| {
+            let records = crate::runner::control::read_records(&self.run_dir);
+            let records = records.map_err(|e| e.to_string())?;
+            Ok(crate::runner::swarm_work::looked_at(
+                &self.run_dir,
+                &records,
+            ))
+        });
+        let finished = finished.as_ref().map_err(Clone::clone)?;
+        Ok(finished.get(call).and_then(|looked| looked.tip.clone()))
+    }
+
     /// Look at one worktree. The second value is false when its path leaves this run's
     /// worktrees folder; such a path is never examined with git and never touched.
     pub(super) fn examine(
@@ -1153,6 +1223,7 @@ impl GitWorktrees {
             work: None,
             saved: Vec::new(),
             start_merges: side.start.clone().unwrap_or_default().merges,
+            finished: None,
         };
         if !contained {
             report.problem = Some(match resolved {
@@ -1218,6 +1289,14 @@ impl GitWorktrees {
                 }
                 Err(error) => problems.push(format!("cannot read the folder's HEAD: {error}")),
             }
+        }
+        match self.finished(&side.call()) {
+            Ok(Some(tip)) => {
+                report.finished = Some(tip.clone());
+                tips.push(tip);
+            }
+            Ok(None) => {}
+            Err(error) => problems.push(format!("cannot read what was finished here: {error}")),
         }
         if !tips.is_empty() {
             let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
@@ -1771,7 +1850,15 @@ impl GitWorktrees {
             ));
         }
         if switched {
-            match head_of(&report.path).and_then(|head| unmerged(repo, &[&head], &report.start_merges)) {
+            let count = |head: String| {
+                let tips: Vec<&str> = [&head]
+                    .into_iter()
+                    .chain(&report.finished)
+                    .map(String::as_str)
+                    .collect();
+                unmerged(repo, &tips, &report.start_merges)
+            };
+            match head_of(&report.path).and_then(count) {
                 Ok(0) => {}
                 Ok(count) => reasons.push(format!(
                     "the folder's checked-out commit{} has {} not contained in the source checkout's HEAD",
@@ -1848,6 +1935,11 @@ impl GitWorktrees {
                 discarded.push(format!(
                     "branch {} is deleted; it was at {tip} (git branch <name> {tip} restores it)",
                     report.branch
+                ));
+            }
+            if let Some(tip) = &report.finished {
+                discarded.push(format!(
+                    "a piece of the swarm finished {tip} here (git branch <name> {tip} restores it)"
                 ));
             }
             if let Some(head) = &report.folder_head {

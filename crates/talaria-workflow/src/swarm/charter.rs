@@ -10,7 +10,11 @@ pub mod rows;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{TURNS, route::same_model};
+use super::{
+    TURNS,
+    files::{self, Files},
+    route::same_model,
+};
 use crate::{
     engine::{AgentRequest, CallId, Effort},
     staffing::{StaffingTable, TierSpec},
@@ -28,11 +32,15 @@ pub const GOAL_LIMIT: usize = 20_000;
 pub const MOST_ROUTES: usize = 8;
 const CRITERIA: usize = 50;
 pub const CRITERION_LIMIT: usize = 1_000;
+const MOST_PATHS: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Charter {
     pub goal: String,
     pub criteria: Vec<String>,
+    /// What pieces may change. Without it the swarm only investigates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Files>,
     pub roles: Roles,
     /// How many agents may work at the same time, the coordinator included.
     pub at_once: u32,
@@ -184,8 +192,12 @@ impl Charter {
 
     /// The options of `swarm()` that [`Charter::parse`] reads as this charter.
     fn options(&self) -> Value {
+        let mut charter = json!({"goal": self.goal, "criteria": self.criteria});
+        if let Some(files) = &self.files {
+            charter["files"] = json!(files);
+        }
         json!({
-            "charter": {"goal": self.goal, "criteria": self.criteria},
+            "charter": charter,
             "roles": self.roles,
             "budget": {"at_once": self.at_once, "turns": self.turns, "held_back": self.held_back, "stall": self.stall},
         })
@@ -282,10 +294,11 @@ impl Reader<'_> {
         self.known(top, "", &["charter", "roles", "budget"], &["verifier"]);
         let charter = self.object(top.get("charter"), "charter");
         let goal = charter.and_then(|charter| {
-            self.known(charter, "charter", &["goal", "criteria"], &["files"]);
+            self.known(charter, "charter", &["goal", "criteria", "files"], &[]);
             self.goal(charter)
         });
         let criteria = charter.and_then(|charter| self.criteria(charter));
+        let files = charter.and_then(|charter| self.files(charter.get("files")?));
         let roles = self.object(top.get("roles"), "roles");
         if let Some(roles) = roles {
             self.known(roles, "roles", &["coordinator", "worker"], &["verifier"]);
@@ -303,6 +316,7 @@ impl Reader<'_> {
         Some(Charter {
             goal: goal?,
             criteria: criteria?,
+            files,
             roles: Roles {
                 coordinator: coordinator?,
                 worker: worker?,
@@ -342,6 +356,36 @@ impl Reader<'_> {
             ));
         }
         Some(criteria)
+    }
+
+    fn files(&mut self, value: &Value) -> Option<Files> {
+        let name = self.name("charter.files");
+        let object = self.object(Some(value), "charter.files")?;
+        self.known(object, "charter.files", &["allowed", "off_limits"], &[]);
+        let mut paths = |key: &str| {
+            let list = strings(object.get(key)).filter(|list| list.len() <= MOST_PATHS);
+            let Some(list) = list else {
+                return self.say(format!(
+                    "`{name}.{key}` must be a non-empty array of at most {MOST_PATHS} distinct paths"
+                ));
+            };
+            let read = |text: &String| {
+                files::path(text).map_err(|why| format!("`{name}.{key}`: {} {why}", json!(text)))
+            };
+            match list.iter().map(read).collect::<Result<Vec<_>, _>>() {
+                Ok(paths) => Some(paths),
+                Err(problem) => self.say(problem),
+            }
+        };
+        let allowed = paths("allowed");
+        let off_limits = match object.get("off_limits") {
+            None => Some(Vec::new()),
+            Some(_) => paths("off_limits"),
+        };
+        Some(Files {
+            allowed: allowed?,
+            off_limits: off_limits?,
+        })
     }
 
     fn limits(&mut self, budget: &Map<String, Value>) -> Option<(u32, u32, f64, u32)> {
@@ -537,8 +581,8 @@ impl Reader<'_> {
         match value {
             Some(Value::Object(object)) => Some(object),
             _ if path.is_empty() => self.say("expected an options object"),
-            None => self.say(format!("`{path}` is missing")),
-            Some(_) => self.say(format!("`{path}` must be an object")),
+            None => self.say(format!("`{}` is missing", self.name(path))),
+            Some(_) => self.say(format!("`{}` must be an object", self.name(path))),
         }
     }
 

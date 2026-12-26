@@ -134,6 +134,11 @@ pub fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
     match because {
         SavedBecause::UncommittedWork => "saved uncommitted work",
         SavedBecause::AgentDidNotComplete => incomplete_ending(agent.ending),
+        SavedBecause::OnlyInvestigated => "only investigated",
+        SavedBecause::OutsideItsFiles => "changed more than its own files",
+        SavedBecause::ChangesUnknown => "nobody could tell what it changed",
+        SavedBecause::InDoubt => "has files that an earlier piece left in doubt",
+        SavedBecause::NotCheckedOut => "not checked out when its last piece was done",
     }
 }
 

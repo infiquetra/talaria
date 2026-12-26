@@ -19,6 +19,7 @@ use talaria_workflow::{
     },
     swarm::{
         Asked, Decision, SwarmOutcome,
+        files::names,
         state::{PieceOutcome, Question},
     },
 };
@@ -277,6 +278,38 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     if let Some(branch) = branch {
         text.section("Saved branch");
         text.plain(branch);
+    }
+}
+
+/// Files that a piece did not finish or may not change, and that nobody has finished since.
+pub(super) fn in_doubt(files: &[String], text: &mut Text<'_>) {
+    if !files.is_empty() {
+        text.section("In doubt, so not joined");
+        text.plain(&names(files));
+    }
+}
+
+/// Branches with commits that were not checked out at the end.
+pub(super) fn elsewhere(branches: &[String], text: &mut Text<'_>) {
+    if !branches.is_empty() {
+        text.section("Commits that were not checked out, so not joined");
+        text.plain(&names(branches));
+    }
+}
+
+/// Why the work of a piece is not joined: it changed what it may not change, or nobody knows.
+pub(super) fn not_allowed(outside: &[String], unknown: Option<&str>, text: &mut Text<'_>) {
+    if outside.is_empty() {
+        if let Some(why) = unknown {
+            text.section("Nobody could tell what it changed, so not joined");
+            text.quiet(why);
+        }
+        return;
+    }
+    text.section("Changed more than its own files, so not joined");
+    text.plain(&names(outside));
+    if let Some(why) = unknown {
+        text.quiet(&format!("There can be more: {why}"));
     }
 }
 

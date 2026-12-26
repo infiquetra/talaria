@@ -20,7 +20,7 @@ use talaria_workflow::{
         swarm::Piece,
         swarm_view::{Focus, SwarmKey, pages},
     },
-    swarm::{board::Post, route::because, state::PieceOutcome},
+    swarm::{board::Post, files::names, route::because, state::PieceOutcome},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -315,6 +315,9 @@ fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
         return;
     };
     sections::left_over(&report.not_done, report.saved_branch.as_deref(), text);
+    sections::in_doubt(&report.in_doubt, text);
+    sections::elsewhere(&report.elsewhere, text);
+    sections::not_allowed(&report.outside, report.unknown.as_deref(), text);
 }
 
 fn not_written(facts: &Facts<'_>) -> &'static str {
@@ -330,6 +333,10 @@ fn assignment(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     text.plain(&piece.brief);
     text.section("Done when");
     text.plain(&piece.done_when);
+    if !piece.files.is_empty() {
+        text.section("May change");
+        text.plain(&names(&piece.files));
+    }
 
     text.section(&format!("Why it was added in round {}", piece.round));
     text.plain(&piece.why);

@@ -6,8 +6,9 @@ answer.
 
 Use a [Hyper plan](hyper.md) if you can write down the assignments now. Use one agent if one agent can do the job.
 
-**This version only investigates.** Workers may edit files in their own [worktree](worktrees.md), but nothing they
-change is joined or handed on. There is no verifier yet: the answer is what the coordinator says it is.
+A swarm only investigates, unless its charter names [files that it may change](#when-a-swarm-changes-files). Agents may
+edit files in their own [worktree](worktrees.md), but nothing that an investigation changes is joined or handed on.
+There is no verifier yet: the answer is what the coordinator says it is.
 
 ## Start one
 
@@ -36,6 +37,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | --- | --- |
 | `charter.goal` | What to find out. At most 20,000 characters |
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
+| `charter.files` | [What the swarm may change](#when-a-swarm-changes-files): `allowed`, and `off_limits` for exceptions. Without it nothing is changed |
 | `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step: the 1 to 8 models that the role may use, [the best one first](#when-a-model-cannot-go-on). Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
@@ -83,6 +85,8 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
   offers none of them. When Hermes itself would go on with a model that is not in the list, the row says which one. Add
   it there, or take it out of the fallbacks in `/models` and open the draft again. `talaria workflow check` can tell you
   neither, because it asks no gateway.
+- **May change** and **Off limits** are there when the charter names [files](#when-a-swarm-changes-files). You set them in
+  the file of the draft, not on this screen.
 
 Every change is saved at once, in a private file under `~/.talaria/drafts`. If another program changed that file in the
 meantime, Talaria leaves it alone and goes on in a new file, and says so. If a draft cannot be saved, the screen says
@@ -192,7 +196,7 @@ The settings and their limits are those of `swarm()`, with these differences:
 - **A toolset is one word**, without a comma or a space, so that the list you approve cannot mislead.
 - `name` and `description` are required, and `session_id` is allowed and ignored.
 
-A setting that Talaria cannot keep to yet, such as `budget.usd` or `files`, is refused by name. For a limit in money, use
+A setting that Talaria cannot keep to yet, such as `budget.usd` or `verifier`, is refused by name. For a limit in money, use
 `--budget-usd` or `staffing.toml`.
 
 The run keeps its own copy. You can edit or delete the file and edit every tier; the run and its resumes use the approved
@@ -209,6 +213,8 @@ The check names no commit, because the file has none. When you start the run, Ta
 is at, before it asks the gateway. Every agent starts from that commit, however late it starts and also after a resume.
 You can commit, switch branches or amend in the meantime: the copies in which the swarm works stay as they are.
 
+- A piece that [changes files](#when-a-swarm-changes-files) of an earlier piece goes on in the copy of that one, with the
+  work that is there.
 - When a commit was approved together with the charter, and your folder is at another one at the start, nothing starts
   and the reason names both.
 - In a folder without a commit nothing starts either.
@@ -330,6 +336,69 @@ itself then, and the journal says `reopened` and not that you answered. Otherwis
 
 You cannot add a model to a swarm that is open, because its charter is fixed. For that, start a new run. With
 `--on-unknown fail` the swarm waits for a limit with a known end, and otherwise ends as with `fail`.
+
+## When a swarm changes files
+
+```js
+charter: {
+  goal: 'Fix the footer that is drawn twice.',
+  criteria: ['It is drawn once.', 'A test shows it.'],
+  files: { allowed: ['crates/talaria-tui/', 'CHANGELOG.md'], off_limits: ['crates/talaria-tui/tests/golden/'] },
+},
+```
+
+A path is a file inside the project, or a folder with everything in it if it ends in `/`. There are no patterns, nothing
+may lead out of the project, and `.git` is refused. An approval shows the paths as **May change** and **Off limits**.
+
+- **A piece names its files**, and the coordinator can give out only what the charter allows. A piece without files
+  investigates.
+- **A file has one writer.** A piece waits until every piece that was handed out before it for the same file, or for a
+  folder that holds it, has ended; other pieces go on. Paths that differ only in upper and lower case count as the same.
+- **The folder belongs to the piece.** If a limit stops a worker, the next model finds its files as they were left,
+  committed or not, on whatever branch.
+- **The next piece on the same files goes on in the same folder**, with the work of the first. If the first one failed or
+  changed nothing, its files are free and the next piece starts afresh.
+- **No piece can have files that two others changed**, each in its own folder, because this version does not join work
+  while the swarm runs. The coordinator is told so and has to cut the work differently.
+- **Uncommitted work** of a worker that is done is saved to a branch.
+- **If a worker deletes its folder**, it is made again from its branch. Without anything on that branch the files are free,
+  and the work counts as unknown.
+
+**A join takes one commit from each folder:** the one that is checked out when a piece finishes there with nothing in
+doubt, and of these the last. If a later piece fails, or finishes with something in doubt, what it did is left out and
+the work before it is joined all the same. Commits that a worker leaves on another branch are not joined either. The
+board and the coordinator name such a branch, and a piece that goes on in the folder can merge it.
+
+After every turn, Talaria compares the folder and the commit with where the folder started and with what the piece
+found. What is done in a folder is not joined from the moment on when one of its files is **in doubt**, and as long as
+it is:
+
+- a piece changed it that may not change it, also if it is the finished work of a piece before it,
+- a piece that has it did not finish: it failed, was cut short at a limit or was given up, or
+- nobody could tell what a piece changed. Then all files that were worked on there are in doubt.
+
+The board and the coordinator name these files, and the work stays on its branch. A piece that has them and finishes
+there settles it, also if it only has to look at them, but what it corrects has to be committed. A piece that does not
+have them does not settle it. If no piece can have a file, because the charter does not allow it, a piece that goes on
+in that folder can put it back as it was at the start.
+
+A file that came with a merge, a rebase or a pull is not put back like that: a join would take the commit that removes
+it along, and remove it from the work that it came from. So it counts until the folder is back before that, with `git
+reset`. Workers are told not to merge anything from outside their folder.
+
+Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
+through a link.
+
+To watch this without a gateway, a key or tokens, start the example from a checkout of Talaria. Three scripted workers
+change files, one of them leaves its ground, and the run is killed in the middle:
+
+```sh
+cargo run -p talaria-workflow --features fake-gateway --example swarm_files
+```
+
+The swarm ends with one branch for each folder. Join them with
+[`talaria workflow join <run-id>`](joining.md). That leaves out investigations and work with changes that were not
+allowed; `--include <agent>` takes them in all the same.
 
 ## When it goes in circles
 
@@ -521,9 +590,9 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | --- | --- |
 | `opened` | `charter` |
 | `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
-| `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when` |
+| `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when`, and `files` if it may change any |
 | `started` | `piece`, `worker`, `try`, `call` |
-| `result` | `piece`, `outcome`, `summary`, `not_done`, and `saved_branch` if there is one |
+| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `in_doubt` with the files there [that nobody has finished](#when-a-swarm-changes-files), `elsewhere` with the branches whose commits are not joined, and `unknown` with the reason if there can be more |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled` or `no_route`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |

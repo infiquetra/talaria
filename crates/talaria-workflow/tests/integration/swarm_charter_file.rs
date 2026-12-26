@@ -1,11 +1,15 @@
 //! Reading a `.charter.json`, and the script it becomes.
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use talaria_workflow::{
     engine,
     hivecode_plan::revision,
     script_check::{CheckOptions, check_script},
     staffing::StaffingTable,
-    swarm::charter::file::{CharterFile, is_charter_path, read},
+    swarm::charter::{
+        file::{CharterFile, is_charter_path, read},
+        rows::Row,
+    },
 };
 
 fn charter() -> Value {
@@ -72,15 +76,42 @@ fn every_problem_is_named_at_once() {
     assert_eq!(found.len(), 8, "{found:#?}");
 }
 
+/// Whoever approves a charter sees what may be changed, and the run gets the same.
+#[test]
+fn the_files_a_swarm_may_change_are_shown_and_kept() {
+    let mut charter = charter();
+    let rows = |charter: &Value| {
+        let rows = read_text(&charter.to_string()).unwrap().rows();
+        let text = |row: &Row| row.lines.iter().map(|line| line.text.clone()).collect();
+        let labelled = rows.iter().map(|row| (row.setting.label(), text(row)));
+        labelled.collect::<BTreeMap<_, Vec<String>>>()
+    };
+    assert!(!rows(&charter).contains_key("May change"));
+    charter["files"] = json!({"allowed": ["./src/", "Cargo.toml"], "off_limits": ["src/golden/"]});
+    let shown = rows(&charter);
+    assert_eq!(shown["May change"], ["src/", "Cargo.toml"]);
+    assert_eq!(shown["Off limits"], ["src/golden/"]);
+    let script = read_text(&charter.to_string()).unwrap().script();
+    assert!(
+        script
+            .contains(r#""files":{"allowed":["src/","Cargo.toml"],"off_limits":["src/golden/"]}"#),
+        "{script}"
+    );
+    charter["files"] = json!({"allowed": ["../other"]});
+    assert_eq!(
+        problems(&charter),
+        ["`files.allowed`: \"../other\" is no path inside the project"]
+    );
+}
+
 #[test]
 fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     let mut later = charter();
-    later["files"] = json!({"allowed": ["src/"]});
     later["verifier"] = json!({"checks": {}});
     later["roles"]["verifier"] = json!({});
     later["budget"]["usd"] = json!(1);
     let found = problems(&later);
-    for name in ["files", "verifier", "roles.verifier", "budget.usd"] {
+    for name in ["verifier", "roles.verifier", "budget.usd"] {
         let told = format!("`{name}` is not supported yet; this Talaria could not keep to it");
         assert!(found.iter().any(|p| p == &told), "{name}: {found:#?}");
     }

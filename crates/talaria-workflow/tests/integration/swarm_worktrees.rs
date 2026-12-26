@@ -549,3 +549,30 @@ async fn the_folder_of_a_worker_that_is_not_started_again_goes() {
     assert_eq!(run.harness.gateway.stats().sessions, 3);
     assert_eq!(run.left(), Vec::<String>::new());
 }
+
+/// A folder with files belongs to the piece. The next model goes on in it, also when the first had
+/// changed nothing.
+#[tokio::test(start_paused = true)]
+async fn the_folder_of_a_piece_with_files_stays() {
+    let files = "criteria: ['It is named.'], files: {allowed: ['code.txt']}";
+    let script = swarm_fallback::script().replace("criteria: ['It is named.']", files);
+    let mut rules = swarm_fallback::answers();
+    let mut orders: serde_json::Value = serde_json::from_str(&rules[0].final_text).unwrap();
+    orders["pieces"][0]["files"] = serde_json::json!(["code.txt"]);
+    rules[0].final_text = orders.to_string();
+    let run = run_of(script, rules, |_, _| {}, false);
+    let ran = run.harness.run_with(&run.script, Purse).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    let given = run.folders.given.lock().unwrap().clone();
+    let folder = |label: &str| {
+        given
+            .iter()
+            .find(|(one, ..)| one == label)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(folder("@p p"), folder("@p p (try 2)"));
+    assert!(folder("@p p").exists());
+    assert!(!folder("coordinator #1").exists());
+}

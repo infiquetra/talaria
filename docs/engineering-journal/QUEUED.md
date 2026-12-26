@@ -417,6 +417,11 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
 - The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
 
+### Edit the files of a swarm on the charter screen
+
+- The screen shows "May change" and "Off limits" but cannot change them. A person sets them in the file of the draft.
+- **Worth it when:** a swarm that changes files is started from the app.
+
 ### The work an assignment starts from
 
 - A conflict can name an agent that never touched the file, beside those that did. The agent stands on Talaria's merge

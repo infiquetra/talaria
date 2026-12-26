@@ -11,6 +11,7 @@ pub(crate) use git::{
     different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
+pub(crate) use git::{names_between, names_of, names_since, new_names};
 pub use provenance::{Start, Without};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
@@ -32,7 +33,7 @@ impl WorktreeProvider for GitWorktrees {
         if request.start_from.is_some() {
             return Err("this run cannot join work for an agent to start from".into());
         }
-        self.for_call(&request.call_id.digest, request.call_id.occurrence)
+        self.folder_for(request)
     }
     fn remove_untouched(&self, call: &CallId) -> Result<(), String> {
         self.remove_untouched_and(call, &mut |_, _| {})
@@ -42,8 +43,41 @@ impl WorktreeProvider for GitWorktrees {
     }
 }
 
+impl GitWorktrees {
+    /// The folder that `request` works in. A start for it was made before, if it has one.
+    pub(crate) fn folder_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
+        let call = folder_call(request);
+        // A worker may leave another branch checked out, and who comes after it goes on there.
+        let home = request.swarm.as_ref().and_then(|turn| turn.home.as_ref());
+        let begun = home.and_then(|home| self.begun_folder(&call, home.call.is_some()));
+        match begun {
+            Some(folder) => Ok(folder),
+            None => self.for_call(&call.digest, call.occurrence),
+        }
+    }
+}
+
+/// The call that the folder of an isolated call was made for. The turns of a piece that changes
+/// files share one.
+pub(crate) fn folder_call(request: &AgentRequest) -> CallId {
+    let home = request.swarm.as_ref().and_then(|turn| turn.home.as_ref());
+    match home.and_then(|home| home.call.clone()) {
+        Some(digest) => CallId {
+            digest,
+            occurrence: 0,
+        },
+        None => request.call_id.clone(),
+    }
+}
+
+/// The branch for uncommitted work in this folder, which has the name of its call.
+pub(crate) fn saved_branch_for(run_id: &str, folder: &Path) -> String {
+    let call = folder.file_name().unwrap_or_default().to_string_lossy();
+    format!("talaria/wf/{run_id}/{call}{SAVED_SUFFIX}")
+}
+
 /// The branch that an isolated call's worktree is on.
-pub(crate) fn call_branch_name(run_id: &str, call: &crate::engine::CallId) -> String {
+pub(crate) fn call_branch_name(run_id: &str, call: &CallId) -> String {
     format!("talaria/wf/{run_id}/{}-{}", call.digest, call.occurrence)
 }
 

@@ -380,6 +380,12 @@ impl Editor {
                     "All that the swarm knows of what you want. It does not see this chat."
                 }
                 Setting::DoneMeans => "The coordinator goes by these to say when it is done.",
+                Setting::MayChange => {
+                    "The swarm may change nothing else. You set this in the file of the charter."
+                }
+                Setting::OffLimits => {
+                    "The swarm may not change these. You set this in the file of the charter."
+                }
                 Setting::Coordinator => {
                     "Plans, hands out pieces, reads what comes back, says when it is done."
                 }

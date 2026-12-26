@@ -285,6 +285,51 @@ fn the_screens_look_like_this() {
     pretty_eq(&least.text(), page);
 }
 
+/// The page of a piece accuses its worker only of what somebody saw.
+#[test]
+fn a_page_says_why_the_work_is_not_joined() {
+    let told = shutdown();
+    let page = |more: Value| {
+        let (lines, records, now_ms) = told.at("finished");
+        let mut lines = lines.to_vec();
+        let mut line = json!({"v": 1, "n": lines.len() + 1, "swarm": 1, "after": null,
+            "by": "@heron", "type": "result", "piece": "wait", "outcome": "completed",
+            "summary": "Changed.", "not_done": []});
+        line.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        lines.push(serde_json::from_value(line).unwrap());
+        let progress = RunProgress::from_records(&told.manifest, records);
+        let mut seat = Seat::of(progress, lines, now_ms, 120, 60);
+        seat.focus("wait");
+        seat.press(Enter);
+        seat.text()
+    };
+    let more = "Changed more than its own files, so not joined";
+    let nobody = "Nobody could tell what it changed, so not joined";
+    let seen = page(json!({"outside": ["src/b"]}));
+    assert!(seen.contains(more) && seen.contains("src/b"), "{seen}");
+    assert!(!seen.contains("There can be more"), "{seen}");
+    let unknown = page(json!({"unknown": "Git failed"}));
+    assert!(unknown.contains(nobody), "{unknown}");
+    assert!(unknown.contains("Git failed"), "{unknown}");
+    for other in [more, "There can be more"] {
+        assert!(!unknown.contains(other), "{unknown}");
+    }
+    let rest = page(json!({"in_doubt": ["src/c"], "elsewhere": ["side"]}));
+    for part in [
+        "In doubt, so not joined",
+        "src/c",
+        "that were not checked out",
+        "side",
+    ] {
+        assert!(rest.contains(part), "{part}\n{rest}");
+    }
+    let both = page(json!({"outside": ["src/b"], "unknown": "Git failed"}));
+    assert!(both.contains(more) && !both.contains(nobody), "{both}");
+    assert!(both.contains("There can be more: Git failed"), "{both}");
+}
+
 /// Like `assert_eq!`, and prints both screens as they look.
 pub fn pretty_eq(actual: &str, expected: &str) {
     assert!(

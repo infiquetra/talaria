@@ -31,11 +31,21 @@ pub(super) struct Claimant<'a> {
     pub tree: &'a AgentTree,
     pub label: Option<&'a str>,
     pub ending: Option<CallEnding>,
+    /// What is known of its work, for an agent of a swarm.
+    pub looked: Option<&'a Looked>,
 }
 impl Claimant<'_> {
     fn completed(&self) -> bool {
         self.ending == Some(CallEnding::Completed)
     }
+}
+
+/// What a swarm says of the work in one of its folders.
+pub(crate) struct Looked {
+    /// The commit that is joined: the last one that a piece was done with and nothing kept back.
+    pub tip: Option<String>,
+    /// Why anything else there is only saved.
+    pub rest: SavedBecause,
 }
 
 /// What one agent gets.
@@ -164,7 +174,8 @@ impl<'a> Claims<'a> {
         let mut shares: Vec<Share> = Vec::new();
         let mut works: Vec<Work> = Vec::new();
         for agent in &self.agents {
-            let (work, problems) = match self.work(agent.tree) {
+            let work = self.work(agent.tree);
+            let (work, problems) = match work.and_then(|work| self.checked_out(agent, work)) {
                 Ok(work) => (work, Vec::new()),
                 Err(e) => (
                     Work::default(),
@@ -181,18 +192,46 @@ impl<'a> Claims<'a> {
         order.sort_by_key(|&agent| !self.agents[agent].completed());
         for kind in [OWN, SAVED, SEEN] {
             for &agent in &order {
-                let because = match kind {
-                    SAVED => Some(SavedBecause::UncommittedWork),
-                    _ if self.agents[agent].completed() => None,
-                    _ => Some(SavedBecause::AgentDidNotComplete),
-                };
                 for line in &works[agent][kind] {
+                    let is_other = |looked: &&Looked| looked.tip.as_ref() != Some(&line.tip);
+                    let because = match (kind, self.agents[agent].looked) {
+                        (SAVED, _) => Some(SavedBecause::UncommittedWork),
+                        _ if !self.agents[agent].completed() => {
+                            Some(SavedBecause::AgentDidNotComplete)
+                        }
+                        (_, looked) => looked.filter(is_other).map(|looked| looked.rest),
+                    };
                     self.list(agent, line, because, &mut shares[agent]);
                 }
             }
         }
         self.name_makers(&order, &works, &mut shares);
         shares
+    }
+
+    /// `work` with the commit that is joined from a folder of a swarm as a line of its own, whatever
+    /// became of the branches since.
+    fn checked_out(&self, agent: &Claimant, mut work: Work) -> Result<Work, String> {
+        let Some(tip) = agent.looked.and_then(|looked| looked.tip.as_ref()) else {
+            return Ok(work);
+        };
+        let tree = agent.tree;
+        let commits = rev_list(self.repo, &[tip], &[&tree.starting_commit])?;
+        let has: BTreeSet<&str> = ids(&commits).collect();
+        for lines in [OWN, SEEN] {
+            work[lines].retain(|line| !has.contains(line.tip.as_str()));
+        }
+        let known = [tree.branch.as_deref().unwrap_or(""), &tree.run_branch.0];
+        let line = Line {
+            branch: holder(self.repo, tip, &known, &self.saved)?,
+            tip: tip.clone(),
+            commits,
+            gone: false,
+            // Another agent may have made all of it.
+            told: true,
+        };
+        work[OWN].insert(0, line);
+        Ok(work)
     }
 
     fn work(&self, tree: &AgentTree) -> Result<Work, String> {

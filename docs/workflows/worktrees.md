@@ -487,7 +487,9 @@ names the source checkout; labels come from the journal when it gives them. `lis
 run, or every run in the runs directory when no id is given, and shows each agent worktree's
 run id, agent label, folder, branch, whether the folder still exists, how many files `git
 status` reports as changed, and how many commits on the branch (or checked out in the folder)
-the source checkout's current `HEAD` does not contain. It only reads, so it works on a running
+the source checkout's current `HEAD` does not contain. The commit that a join takes from the folder
+of a [swarm](swarms.md#when-a-swarm-changes-files) counts too, also when no branch has it any more.
+It only reads, so it works on a running
 run.
 
 `remove` refuses a run whose runner or [join](joining.md#join-the-work) holds `run.lock`, even with

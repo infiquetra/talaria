@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — A comparison that starts anew after something unknown forgets it
+
+**Evidence.** Pieces of a swarm work one after another in one folder, and each is compared with what it found there. One
+overwrote finished work while nobody could tell what it did. The next was compared with the folder as it was then, had
+changed nothing wrong, and the join took the overwritten file.
+`a_doubt_stays_until_somebody_who_has_the_file_is_done` in the
+[tests](../../crates/talaria-workflow/tests/integration/swarm_files.rs) goes through the ways into this.
+
+**Mechanism.** The new starting point held the damage, so no later comparison could show it. To keep the old starting
+point instead blamed the next piece for what the one before it did, and lost what that one had finished.
+
+**Generalizable rule.** Keep what is not known, or not finished, as a list of its own that only somebody who can answer
+for it takes entries out of. Then the starting point of a comparison can always be the newest one.
+
 ## 2026-12-26 — The models to choose from are not the models that a run may use
 
 **Evidence.** The charter screen has two answers of `model.options`. The one for the list asks with `explicit_only`, and

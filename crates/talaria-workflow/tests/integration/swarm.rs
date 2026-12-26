@@ -76,8 +76,16 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         (format!("{{charter: {{goal: ' ', criteria: ['c']}}, {ROLES}}}"), "`charter.goal` must be a non-blank string"),
         (format!("{{charter: {{goal: 'g', criteria: []}}, {ROLES}}}"), "`charter.criteria` must be a non-empty array"),
         (
-            format!("{{charter: {{goal: 'g', criteria: ['c'], files: {{allowed: ['src/']}}}}, {ROLES}}}"),
-            "`charter.files` is not supported yet",
+            format!("{{charter: {{goal: 'g', criteria: ['c'], files: {{allowed: ['src/*.rs']}}}}, {ROLES}}}"),
+            "`charter.files.allowed`: \"src/*.rs\" is a pattern",
+        ),
+        (
+            format!("{{charter: {{goal: 'g', criteria: ['c'], files: {{off_limits: ['a']}}}}, {ROLES}}}"),
+            "`charter.files.allowed` must be a non-empty array",
+        ),
+        (
+            format!("{{charter: {{goal: 'g', criteria: ['c'], files: ['src/']}}, {ROLES}}}"),
+            "`charter.files` must be an object",
         ),
         ("{charter: {goal: 'g', criteria: ['c']}}".into(), "`roles` is missing"),
         ("{charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: {tools: ['file'], ladder: [['a']]}}}".into(), "`roles.worker` is missing"),

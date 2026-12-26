@@ -409,22 +409,7 @@ impl GitWorktrees {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
-        let common = Self::common(&repo)?;
-        let kept = common.join("worktrees");
-        let format = "--format=%(objectname) %(refname)";
-        let listed = told(&repo, &["for-each-ref", format, "refs/heads", "refs/stash"])?;
-        let refs = || listed.lines().filter_map(|line| line.split_once(" refs/"));
-        let shared = Shared {
-            registered: registered_folders(&kept)?,
-            branches: refs()
-                .filter_map(|(tip, name)| {
-                    Some((name.strip_prefix("heads/")?.to_owned(), tip.to_owned()))
-                })
-                .collect(),
-            repo,
-            common,
-            kept,
-        };
+        let (shared, stash) = Self::shared(repo)?;
         let owned = self.owned(&shared.repo);
         let (unusable_records, unrecorded_folders) = without_a_record(&root, &owned)?;
         let prefix = self.branch("");
@@ -452,11 +437,42 @@ impl GitWorktrees {
             unusable_records,
             unrecorded_folders,
             unrecorded_branches,
-            stash: refs()
-                .find(|(_, name)| *name == "stash")
-                .map(|(entry, _)| entry.to_owned()),
+            stash,
             repo: shared.repo,
         })
+    }
+
+    /// The repository, what the worktree at `folder` holds, and whether that was made again.
+    pub(crate) fn survey_one(&self, folder: &Path) -> Result<(PathBuf, AgentTree, bool), String> {
+        let folder = self.agent_folder(folder)?;
+        let mut state = self.lock();
+        let repo = self.repo(&mut state)?;
+        let (_, side, folder) = self.find_owned(&repo, &folder)?;
+        let (shared, _) = Self::shared(repo)?;
+        let tree = self.agent_tree(&shared, &folder, &side, &mut Read::default());
+        Ok((shared.repo, tree, side.again))
+    }
+
+    /// What the worktrees have in common, and the newest entry of the stash.
+    fn shared(repo: PathBuf) -> Result<(Shared, Option<String>), String> {
+        let common = Self::common(&repo)?;
+        let kept = common.join("worktrees");
+        let format = "--format=%(objectname) %(refname)";
+        let listed = told(&repo, &["for-each-ref", format, "refs/heads", "refs/stash"])?;
+        let refs = || listed.lines().filter_map(|line| line.split_once(" refs/"));
+        let shared = Shared {
+            registered: registered_folders(&kept)?,
+            branches: refs()
+                .filter_map(|(tip, name)| {
+                    Some((name.strip_prefix("heads/")?.to_owned(), tip.to_owned()))
+                })
+                .collect(),
+            repo,
+            common,
+            kept,
+        };
+        let stash = refs().find(|(_, name)| *name == "stash");
+        Ok((shared, stash.map(|(entry, _)| entry.to_owned())))
     }
 
     fn agent_tree(

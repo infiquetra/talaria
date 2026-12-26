@@ -1,15 +1,18 @@
 use super::provenance::{Sidecar, Start, canonical, legacy_paths, valid_commit, valid_digest};
 use crate::join::quoted;
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 mod aside;
+mod changed;
+pub(crate) use changed::{names_between, names_of, names_since, new_names};
 mod expiry;
 mod join;
 mod manage;
@@ -38,6 +41,8 @@ pub struct GitWorktrees {
     run_id: String,
     /// The commit of [`Self::starting_from`].
     starts_from: Option<String>,
+    /// What a join takes from the folders of a swarm, read when somebody lists or removes them.
+    finished: OnceLock<Result<BTreeMap<String, crate::join::Looked>, String>>,
     initial_error: Option<String>,
     state: Mutex<State>,
 }
@@ -379,6 +384,7 @@ impl GitWorktrees {
             source_cwd: source.unwrap_or(source_cwd),
             run_id,
             starts_from: None,
+            finished: OnceLock::new(),
             state: Mutex::new(State::default()),
         }
     }
@@ -736,6 +742,7 @@ impl GitWorktrees {
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
                     making: false,
+                    again: false,
                     start: from.map(|(_, start)| start),
                 })?,
             }
@@ -774,6 +781,7 @@ impl GitWorktrees {
                     base_dirty: dirty(&repo),
                     making: !branch_exists || start.is_some(),
                     start,
+                    again: false,
                 }
             };
             if side.making {

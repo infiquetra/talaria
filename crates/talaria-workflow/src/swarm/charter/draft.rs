@@ -13,7 +13,7 @@ use super::{
 use crate::{
     engine::Effort,
     staffing::StaffingTable,
-    swarm::{TURNS, shorten},
+    swarm::{TURNS, files::Files, shorten},
 };
 
 /// When an investigation is done, for somebody who has only said what to find out.
@@ -37,6 +37,9 @@ pub struct Draft {
     pub session_id: Option<String>,
     pub goal: String,
     pub criteria: Vec<String>,
+    /// Without it nothing is changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Files>,
     pub roles: DraftRoles,
     pub budget: DraftBudget,
 }
@@ -261,6 +264,7 @@ impl From<&CharterFile> for Draft {
         let Charter {
             goal,
             criteria,
+            files,
             roles: Roles {
                 coordinator,
                 worker,
@@ -276,6 +280,7 @@ impl From<&CharterFile> for Draft {
             session_id: None,
             goal: goal.clone(),
             criteria: criteria.clone(),
+            files: files.clone(),
             roles: DraftRoles {
                 coordinator: coordinator.into(),
                 worker: worker.into(),

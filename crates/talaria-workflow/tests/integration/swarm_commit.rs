@@ -197,3 +197,64 @@ fn no_agent_starts_from_another_commit_when_the_recorded_one_is_gone() {
     let outcome = outcome_file(&folder);
     assert!(outcome.to_string().contains(&told), "{outcome:#}");
 }
+
+/// A piece with new files starts from the approved commit, and one on the files of another goes on
+/// from the work of that one. What somebody commits meanwhile counts as the change of neither.
+#[test]
+fn a_swarm_that_changes_files_stays_on_the_commit_of_the_start() {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    let repo = request.cwd.clone();
+    let start = head(&repo);
+    let mut charter = approved_charter(&h);
+    charter.charter.files = Some(talaria_workflow::swarm::files::Files {
+        allowed: vec!["src/".into()],
+        off_limits: Vec::new(),
+    });
+    request.approved_charter = Some(Box::new(charter));
+    request.approved_commit = Some(start.clone());
+    request.budget_tokens = None;
+    let later = json!([
+        writes(swarm_piece("p2", "@two", "elsewhere"), &["src/b.txt"]),
+        writes(swarm_piece("p3", "@three", "go on"), &["src/a.txt"]),
+    ]);
+    let first = json!([writes(swarm_piece("p1", "@one", "begin"), &["src/a.txt"])]);
+    for (turn, plan) in [
+        ("Coordinator turn 1", swarm_plan(first, false, "")),
+        ("Coordinator turn 2", swarm_plan(later, false, "")),
+        ("Coordinator turn", swarm_plan(json!([]), true, "Changed.")),
+    ] {
+        h.wire.answer(turn, &plan);
+    }
+    h.wire
+        .answer("You are @", r#"{"summary":"Changed.","not_done":[]}"#);
+    let begun = Arc::new(Mutex::new(BTreeMap::new()));
+    for (who, file) in [
+        ("You are @one", "src/a.txt"),
+        ("You are @two", "src/b.txt"),
+        ("You are @three", "src/a.txt"),
+    ] {
+        let (begun, repo) = (begun.clone(), repo.clone());
+        h.wire.work(who, move |folder| {
+            let from = head(folder);
+            commit_file(folder, file, who);
+            begun.lock().unwrap().insert(who, (from, head(folder)));
+            if who == "You are @one" {
+                commit(&repo, "meanwhile");
+            }
+        });
+    }
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let begun = begun.lock().unwrap();
+    assert_eq!(begun["You are @one"].0, start);
+    assert_eq!(begun["You are @two"].0, start);
+    assert_eq!(begun["You are @three"].0, begun["You are @one"].1);
+    assert_ne!(head(&repo), start);
+    let pieces = outcome_file(&folder)["result"]["pieces"].clone();
+    for piece in pieces.as_array().unwrap() {
+        assert_eq!(piece.get("outside"), None, "{pieces}");
+    }
+    assert_eq!(pieces.as_array().unwrap().len(), 3);
+}
