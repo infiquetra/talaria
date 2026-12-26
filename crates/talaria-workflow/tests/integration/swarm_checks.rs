@@ -350,35 +350,50 @@ fn a_killed_run_leaves_no_check_and_a_resume_checks_again() {
     assert_eq!(submitted(&h), turns + 1);
 }
 
-/// Killed at every line around the checks, the run comes to the same.
+/// Killed at every line around the checks, the run comes to the same: the first piece breaks the
+/// check with both tries of the weaker model, and the stronger one mends it.
 #[test]
 fn a_run_with_checks_can_be_killed_anywhere() {
     let started = || {
-        checked(
+        let (h, request) = checked(
             json!({"quick": "! test -e src/bad", "all": "test -e src/p"}),
             &[json!([
-                writes(swarm_piece("p", "@p", "x"), &["src/p", "src/bad"]),
+                writes(
+                    swarm_piece("p", "@p", "x"),
+                    &["src/p", "src/bad", "src/again"]
+                ),
                 one("q", "src/q")
             ])],
             vec![
                 (
                     "You are @p,",
                     Box::new(|f| {
-                        // The second time its first work is part of the commit that it begins at. A
-                        // prompt can be sent again after a kill, so what it did does not tell.
-                        let begun = git(f, &["ls-tree", "--name-only", "HEAD", "src/bad"]);
+                        // Its earlier work is part of the commit that a try begins at. A prompt can
+                        // be sent again after a kill, so what it did does not tell.
+                        let begun = git(f, &["ls-tree", "--name-only", "HEAD", "src/"]);
                         put(f, "src/p");
-                        match begun.is_empty() {
-                            true => put(f, "src/bad"),
-                            false => fs::remove_file(f.join("src/bad")).unwrap_or_default(),
+                        if begun.contains("src/again") {
+                            fs::remove_file(f.join("src/bad")).unwrap_or_default();
+                            fs::remove_file(f.join("src/again")).unwrap_or_default();
+                        } else if begun.contains("src/bad") {
+                            put(f, "src/again");
+                        } else {
+                            put(f, "src/bad");
                         }
                     }),
                 ),
                 ("You are @q,", Box::new(|f| put(f, "src/q"))),
             ],
-        )
+        );
+        let script = h.root.join("root.js");
+        let text = fs::read_to_string(&script).unwrap();
+        let steps = text.replace("ladder: [['second']]", "ladder: [['second'], ['first']]");
+        assert_ne!(steps, text);
+        fs::write(&script, steps).unwrap();
+        (h, request)
     };
     let whole = runs(started());
+    assert_eq!(whole.piece(0)["step"], 2, "{}", whole.result);
     let lines = records(&whole.folder).len();
     let mut bad = Vec::new();
     for line in (3..lines).step_by(6) {
@@ -392,6 +407,7 @@ fn a_run_with_checks_can_be_killed_anywhere() {
             Worker::start(Start::Resume(h.resume(&id)), services(&h.wire, true)).finish();
         let result = outcome_file(&folder)["result"].clone();
         let is_good = exit.code == 0 && result["checks"] == "passed" && result["status"] == "done";
+        let is_good = is_good && result["pieces"][0]["step"] == 2;
         if !is_good {
             bad.push(format!(
                 "{line}: {} {result} {:?}",

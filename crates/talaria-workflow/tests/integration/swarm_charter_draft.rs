@@ -497,10 +497,30 @@ fn a_role_may_have_as_many_models_as_the_reader_takes() {
         assert_eq!(problem(&twice), "A model is there twice. Take one out.");
     }
     let mut steps = with(1);
-    steps.roles.worker.ladder.push(vec![session()]);
+    steps
+        .roles
+        .worker
+        .ladder
+        .push(steps.roles.worker.ladder[0].clone());
+    assert_eq!(problem(&steps), "A model is there twice. Take one out.");
+    steps.roles.worker.ladder[0][0].model = "weaker".into();
+    assert!(steps.check().is_ok());
+    let lines = |draft: &Draft| {
+        let mut rows = draft.rows().into_iter();
+        let row = rows.find(|row| row.setting == Setting::Workers).unwrap();
+        let lines: Vec<String> = row.lines.into_iter().map(|line| line.text).collect();
+        lines.join("\n")
+    };
+    let told = lines(&steps);
+    assert!(
+        told.contains("\none step up, ")
+            && told.ends_with("A piece moves up when the coordinator is not satisfied with its result and says why."),
+        "{told}"
+    );
+    steps.roles.coordinator.ladder = steps.roles.worker.ladder.clone();
     assert_eq!(
         problem(&steps),
-        "A model for a second try is not possible yet. Take it out."
+        "Only the workers can have a stronger model for later. Take it out."
     );
 }
 

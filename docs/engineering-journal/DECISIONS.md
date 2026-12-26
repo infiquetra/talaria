@@ -4,6 +4,22 @@
 
 ## 2026-12-26
 
+### Work moves up to a stronger model only after somebody saw it fail
+
+**Decision.** The workers' ladder has up to four steps. A piece starts on the first and moves up one step when the check
+has failed twice with it. The coordinator can hand a piece out again one step higher, with a reason, if the earlier one
+ended with a result of its own ([`state.rs`](../../crates/talaria-workflow/src/swarm/state.rs), `start_step`).
+
+**Rationale.** A stronger model costs more, so a guess must not be enough. The check is proof. For work that no check can
+judge, the coordinator has read the result. A limit says nothing about the work.
+
+**Consequence.** A piece that everybody knows to be hard still starts on the first step.
+
+**Rejected.** Steps for the coordinator: a round without progress says little about its model, and the person is asked
+then. A start on a higher step without an earlier try.
+
+**Revisit when.** Coordinators hand out hard pieces only to have them fail first.
+
 ### A check of a swarm keeps its folder, and only two answers of each kind blame a piece
 
 **Decision.** `quick` runs in a folder that stays, moved to the commit with a checkout and a clean that leave ignored files

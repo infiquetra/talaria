@@ -17,6 +17,12 @@ const LAST_CHECK: &str =
 /// Stands before a model that is only for when the ones above it cannot go on.
 pub const OTHERWISE: &str = "or, if that cannot go on, ";
 
+/// Stands before the tools of a role, which come after its models.
+pub const TOOLS: &str = "tools ";
+/// Stands before the first model of a higher step.
+pub const STRONGER: &str = "one step up, ";
+const NOT_CONTENT: &str = "when the coordinator is not satisfied with its result and says why.";
+
 /// In the order of the rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Setting {
@@ -155,9 +161,11 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
             }
         }
     }
+    let checks = verifier.as_ref().map(|verifier| &verifier.checks);
+    let has_quick = checks.is_some_and(|checks| checks.quick.is_some());
     rows.extend([
-        role(Setting::Coordinator, coordinator),
-        role(Setting::Workers, worker),
+        role(Setting::Coordinator, coordinator, false),
+        role(Setting::Workers, worker, has_quick),
         written(Setting::AtOnce, &agents),
         written(Setting::Tokens, &budget.unwrap_or_default()),
         written(Setting::Turns, &format!("{turns} turns")),
@@ -211,18 +219,17 @@ fn done_means(criteria: &[String]) -> Row {
     }
 }
 
-/// The route, and the tools below it.
-fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole) -> Row {
+/// The routes, the tools below them, and what moves work from one step to the next.
+fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole, has_quick: bool) -> Row {
     let mut is_missing = tools.is_empty() || ladder.iter().all(Vec::is_empty);
     let mut text = Vec::new();
-    // A turn takes the first route of a step that is open. More than one step is refused, and shown
-    // like this until it is put right.
+    // A turn takes the first route of a step that is open.
     for (step, routes) in ladder.iter().enumerate() {
         for (at, route) in routes.iter().enumerate() {
             is_missing |= !is_whole(route);
             let before = match (step, at) {
                 (0, 0) => "",
-                (_, 0) => "then ",
+                (_, 0) => STRONGER,
                 _ => OTHERWISE,
             };
             text.push(format!("{before}{}", route_text(route)));
@@ -232,10 +239,19 @@ fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole) -> Row {
         text.push(route_text(&DraftRoute::default()));
     }
     text.push(if tools.is_empty() {
-        format!("tools {NOT_SET}")
+        format!("{TOOLS}{NOT_SET}")
     } else {
-        format!("tools {}", tools.join(", "))
+        format!("{TOOLS}{}", tools.join(", "))
     });
+    if ladder.len() > 1 {
+        text.push(match has_quick {
+            true => format!(
+                "A piece moves up when the check fails twice with it, or {NOT_CONTENT} The coordinator gets it after at most {} failed checks.",
+                2 * ladder.len()
+            ),
+            false => format!("A piece moves up {NOT_CONTENT}"),
+        });
+    }
     Row {
         setting,
         lines: text.iter().flat_map(|text| lines(text)).collect(),
