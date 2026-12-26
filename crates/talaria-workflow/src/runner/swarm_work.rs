@@ -21,8 +21,13 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
             Post::Started { piece, call, .. } => {
                 piece_of.insert(call, (line.swarm, piece));
             }
-            Post::Result { piece, outside, .. } => {
-                is_inside.insert((line.swarm, piece), outside.is_empty());
+            Post::Result {
+                piece,
+                outside,
+                still,
+                ..
+            } => {
+                is_inside.insert((line.swarm, piece), outside.is_empty() && still.is_empty());
             }
             _ => {}
         }

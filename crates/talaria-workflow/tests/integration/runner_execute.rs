@@ -5906,8 +5906,6 @@ fn a_moved_file_counts_in_both_places() {
     assert!(subjects_to_join(&plan).is_empty());
 }
 
-// ---- second review ----
-
 fn two(own: &[&str], next: &[&str]) -> [Value; 1] {
     [json!([
         writes(swarm_piece("p1", "@one", "x"), own),
@@ -6641,4 +6639,294 @@ fn a_deleted_record_does_not_make_a_forbidden_change_part_of_the_start() {
             "a join brings it: {files}"
         );
     }
+}
+
+/// The files that a join of this plan brings, as they are on each of its tips.
+fn brings(h: &Harness, plan: &talaria_workflow::join::JoinPlan, file: &str) -> Vec<String> {
+    let repo = h.root.join("source-repo");
+    let sources = plan.agents.iter().flat_map(|agent| &agent.sources);
+    let joins = sources.filter(|source| source.saved_because.is_none());
+    joins
+        .map(|source| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["show", &format!("{}:{file}", source.tip)])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        })
+        .collect()
+}
+
+/// The second piece overwrites a finished file that it was not given. The third one has nothing to
+/// do with that file, and does not touch it.
+fn third_piece(fails: bool) {
+    let bad: &[&str] = if fails { &["You are @two"] } else { &[] };
+    let (h, _, _, plan) = swarm_with(
+        "allowed: ['src/']",
+        &line(&[
+            ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/a.txt"]),
+        ]),
+        vec![
+            ("You are @one", Box::new(first)),
+            (
+                "You are @two",
+                Box::new(|folder| commit_file(folder, "src/b.txt", "overwritten\n")),
+            ),
+            (
+                "You are @three",
+                Box::new(|folder| commit_file(folder, "src/a.txt", "three\n")),
+            ),
+        ],
+        bad,
+    );
+    let brings = brings(&h, &plan, "src/b.txt");
+    assert!(!brings.contains(&"overwritten\n".into()), "{brings:?}");
+}
+#[test]
+fn a_third_piece_does_not_clear_an_overwrite() {
+    third_piece(false);
+}
+#[test]
+fn a_third_piece_does_not_clear_the_overwrite_of_one_that_failed() {
+    third_piece(true);
+}
+
+/// `git reset`, and then only its own file is committed again.
+#[test]
+fn finished_work_that_a_reset_takes_out_of_the_commits_is_named() {
+    let (h, _, pieces, plan) = swarm_with(
+        "allowed: ['src/']",
+        &line(&TWO_FILES_THEN_ONE),
+        vec![
+            ("You are @one", Box::new(first)),
+            (
+                "You are @two",
+                Box::new(|folder| {
+                    git(folder, &["reset", "-q", "HEAD~2"]);
+                    commit_file(folder, "src/a.txt", "two\n");
+                }),
+            ),
+        ],
+        &[],
+    );
+    let brings = brings(&h, &plan, "src/b.txt");
+    let is_named = pieces[1].get("outside").is_some();
+    assert!(
+        is_named || brings.iter().any(|b| !b.is_empty()),
+        "{brings:?}"
+    );
+}
+
+/// The runner is killed while the worker works, and the record is gone by then.
+#[test]
+fn a_kill_and_a_deleted_record_do_not_move_the_start() {
+    let (h, request) = swarm_harness(&format!("return await {};", writing_swarm()));
+    let piece = writes(swarm_piece("p1", "@one", "hold it"), &["src/a.txt"]);
+    h.wire
+        .answer("Coordinator turn 1", &swarm_plan(json!([piece]), false, ""));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Done."));
+    h.wire
+        .answer("You are @", r#"{"summary":"Done.","not_done":[]}"#);
+    h.wire.work("You are @one", |folder| {
+        if !folder.join("docs/evil.txt").exists() {
+            commit_file(folder, "docs/evil.txt", "not allowed\n");
+            commit_file(folder, "src/a.txt", "one\n");
+            fs::remove_file(folder.with_extension("json")).unwrap();
+        }
+    });
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let works = || {
+        h.wire.frames().iter().any(|f| {
+            let text = f.params.get("text").and_then(Value::as_str);
+            text.is_some_and(|text| text.contains("You are @one"))
+        })
+    };
+    wait_for(works);
+    thread::sleep(Duration::from_millis(200));
+    worker.kill();
+    let release = || {
+        for frame in h.wire.frames() {
+            if let Some(text) = frame.params.get("text").and_then(Value::as_str) {
+                h.wire.release(text);
+            }
+        }
+    };
+    release();
+    let id = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let worker = Worker::start(Start::Resume(h.resume(&id)), services(&h.wire, true));
+    let began = Instant::now();
+    while !folder.join("outcome.json").exists() && began.elapsed() < Duration::from_secs(9) {
+        release();
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (_, _) = worker.finish();
+    let plan = talaria_workflow::join::plan(&folder).unwrap();
+    let brings = brings(&h, &plan, "docs/evil.txt");
+    assert!(brings.iter().all(String::is_empty), "{brings:?}");
+}
+
+/// What careful workers do with git. None of it is a change of a file that is not theirs.
+#[test]
+fn ordinary_work_is_joined_and_blames_nobody() {
+    type Way = (&'static str, fn(&Path));
+    let ways: [Way; 12] = [
+        ("commit", |f| commit_file(f, "src/a.txt", "two\n")),
+        ("commit all", |f| {
+            fs::write(f.join("src/a.txt"), "two\n").unwrap();
+            git(f, &["add", "-A"]);
+            git(f, &["commit", "-q", "-m", "all"]);
+        }),
+        ("amend", |f| {
+            fs::write(f.join("src/a.txt"), "two\n").unwrap();
+            git(f, &["add", "src/a.txt"]);
+            git(f, &["commit", "-q", "--amend", "-m", "amended"]);
+        }),
+        ("squash", |f| {
+            fs::write(f.join("src/a.txt"), "two\n").unwrap();
+            git(f, &["reset", "-q", "--soft", "HEAD~2"]);
+            git(f, &["add", "src/a.txt"]);
+            git(f, &["commit", "-q", "-m", "squashed"]);
+        }),
+        ("side merged", |f| {
+            git(f, &["stash", "-u", "-q"]);
+            git(f, &["checkout", "-q", "-b", "side"]);
+            commit_file(f, "src/a.txt", "two\n");
+            git(f, &["checkout", "-q", "-"]);
+            git(f, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+            git(f, &["stash", "pop", "-q"]);
+        }),
+        ("side left", |f| {
+            git(f, &["checkout", "-q", "-b", "side"]);
+            commit_file(f, "src/a.txt", "two\n");
+        }),
+        ("detached", |f| {
+            git(f, &["checkout", "-q", "--detach"]);
+            commit_file(f, "src/a.txt", "two\n");
+        }),
+        ("side from the start", |f| {
+            git(f, &["stash", "-u", "-q"]);
+            let own = git(f, &["branch", "--show-current"]);
+            git(f, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+            commit_file(f, "src/a.txt", "two\n");
+            git(f, &["checkout", "-q", own.trim()]);
+            git(f, &["merge", "-q", "-X", "theirs", "-m", "merged", "side"]);
+            git(f, &["stash", "pop", "-q"]);
+        }),
+        ("side from the start, not merged", |f| {
+            git(f, &["stash", "-u", "-q"]);
+            git(f, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+            commit_file(f, "src/a.txt", "two\n");
+            git(f, &["checkout", "-q", "-"]);
+            git(f, &["stash", "pop", "-q"]);
+        }),
+        ("rebased", |f| {
+            git(f, &["stash", "-u", "-q"]);
+            commit_file(f, "src/a.txt", "two\n");
+            git(f, &["rebase", "-q", "--force-rebase", "HEAD~3"]);
+            git(f, &["stash", "pop", "-q"]);
+        }),
+        ("reverted", |f| {
+            commit_file(f, "src/a.txt", "two\n");
+            git(f, &["revert", "--no-edit", "HEAD"]);
+        }),
+        ("nothing", |_| {}),
+    ];
+    let mut bad = Vec::new();
+    // What the first piece left uncommitted takes turns, because each of them takes a second.
+    for (at, (name, way)) in ways.into_iter().enumerate() {
+        let left = ["new", "changed"][at % 2];
+        let (h, _, pieces, plan) = swarm_with(
+            "allowed: ['src/']",
+            &line(&[
+                ("p1", "@one", &["src/a.txt", "src/b.txt", "src/c.txt"]),
+                ("p2", "@two", &["src/a.txt"]),
+            ]),
+            vec![
+                (
+                    "You are @one",
+                    Box::new(move |folder| {
+                        commit_file(folder, "src/b.txt", "finished work\n");
+                        commit_file(folder, "src/a.txt", "one\n");
+                        match left {
+                            "new" => fs::write(folder.join("src/c.txt"), "left\n").unwrap(),
+                            "changed" => fs::write(folder.join("src/b.txt"), "left\n").unwrap(),
+                            _ => {}
+                        }
+                    }),
+                ),
+                (
+                    "You are @two",
+                    Box::new(move |folder| {
+                        way(folder);
+                    }),
+                ),
+            ],
+            &[],
+        );
+        let is_clean =
+            pieces[1].get("outside").is_none() && pieces[1].get("changes_unknown").is_none();
+        let brings = brings(&h, &plan, "src/b.txt");
+        if !is_clean || !brings.iter().any(|text| !text.is_empty()) {
+            bad.push(format!("{left}, {name}: {}", pieces[1]["outside"]));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Worktrees that nobody changed go, but not one of a piece with files.
+#[test]
+fn the_folder_of_a_piece_with_files_stays() {
+    let (h, request) = swarm_harness(&format!(
+        "return await {};",
+        writing_swarm().replace(
+            "[['second']]",
+            "[[{model: 'alternate-model', provider: 'other', effort: 'low'}, 'first']]"
+        )
+    ));
+    let pieces = json!([
+        writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"]),
+        writes(swarm_piece("p2", "@two", "x"), &["src/b.txt"]),
+        swarm_piece("look", "@look", "x"),
+    ]);
+    h.wire
+        .answer("Coordinator turn 1", &swarm_plan(pieces, false, ""));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Done."));
+    h.wire
+        .answer("You are @", r#"{"summary":"Done.","not_done":[]}"#);
+    h.wire.limit("alternate-model");
+    let mut two = roster(true);
+    let mut other = two["providers"][0].clone();
+    other["slug"] = json!("other");
+    two["providers"].as_array_mut().unwrap().push(other);
+    let worker = Worker::start(Start::New(request), services_with(&h.wire, two));
+    let folder = run_folder(&worker);
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let mut homes = BTreeSet::new();
+    for r in records(&folder) {
+        let request = &r["event"]["request"];
+        if let Some(home) = request["swarm"].get("home") {
+            let own = &request["call_id"]["digest"];
+            let call = home.get("call").unwrap_or(own).as_str().unwrap();
+            homes.insert(call.to_owned());
+        }
+    }
+    let there: Vec<_> = fs::read_dir(folder.join("worktrees"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(homes.len(), 2);
+    for home in homes {
+        assert!(folder.join(format!("worktrees/{home}-0")).is_dir());
+    }
+    assert!(there.iter().any(|name| name.ends_with(".untouched")));
+    let plan = talaria_workflow::join::plan(&folder).unwrap();
+    assert!(plan.complete, "{:?}", plan.notes);
 }

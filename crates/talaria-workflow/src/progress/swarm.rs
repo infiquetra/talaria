@@ -83,6 +83,7 @@ pub struct Report {
     pub saved_branch: Option<String>,
     /// What it changed and was not allowed to, and why there can be more.
     pub outside: Vec<String>,
+    pub still: Vec<String>,
     pub unknown: Option<String>,
     /// The latest round when it came.
     pub round: usize,
@@ -294,6 +295,7 @@ impl Board {
                 saved_branch,
                 outside,
                 unknown,
+                still,
                 spoils: _,
             } => {
                 let round = self.rounds.len();
@@ -304,6 +306,7 @@ impl Board {
                         not_done: not_done.clone(),
                         saved_branch: saved_branch.clone(),
                         outside: outside.clone(),
+                        still: still.clone(),
                         unknown: unknown.clone(),
                         round,
                     });

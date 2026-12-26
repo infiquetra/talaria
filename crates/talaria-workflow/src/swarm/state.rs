@@ -102,6 +102,8 @@ pub(super) struct PieceResult {
     pub keeps: bool,
     /// What is changed there that it may not change, and why there can be more.
     pub outside: Vec<String>,
+    /// What others changed there of finished work, and nobody who may has put right yet.
+    pub still: Vec<String>,
     pub unknown: Option<String>,
     /// It did not finish, and left changes on top of the finished work of others.
     pub spoils: bool,
@@ -116,6 +118,7 @@ impl PieceResult {
             saved_branch: None,
             keeps: false,
             outside: Vec::new(),
+            still: Vec::new(),
             unknown: None,
             spoils: false,
         }
@@ -147,6 +150,8 @@ pub(super) struct Piece {
     pub found: Option<Stand>,
     /// Something there is different since.
     pub touched: bool,
+    /// The finished work of others that only this piece has changed.
+    pub overwrote: Vec<String>,
     /// The place of the first piece in whose work this one stands, which can be itself.
     pub line: usize,
 }
@@ -226,6 +231,9 @@ pub struct Swarm {
     current: [usize; 2],
     /// What was in each folder with files when its last turn ended, by the call it was made for.
     ends: BTreeMap<String, Stand>,
+    /// The finished files in each folder that somebody changed who may not, until a piece that may is
+    /// done there.
+    overwritten: BTreeMap<String, BTreeSet<String>>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
     heard: bool,
     /// Its current turn may give up the pieces that wait for one.
@@ -297,6 +305,7 @@ impl Swarm {
             end: None,
             current: [0; 2],
             ends: BTreeMap::new(),
+            overwritten: BTreeMap::new(),
             heard: false,
             offered: false,
             dropped: Vec::new(),
@@ -531,12 +540,26 @@ impl Swarm {
             && let Some(home) = self.pieces[index].home.clone()
         {
             let changed = end.changed.clone().unwrap_or_default();
-            self.pieces[index].touched =
-                changed.unknown.is_some() || changed.since.is_some_and(|since| !since.is_empty());
-            match changed.end {
-                Some(end) => self.ends.insert(home.clone(), end),
-                None => self.ends.remove(&home),
-            };
+            self.pieces[index].touched = changed.unknown.is_some()
+                || changed
+                    .since
+                    .as_ref()
+                    .is_some_and(|since| !since.is_empty());
+            let since = changed.since.unwrap_or_default();
+            let theirs = files::theirs(&self.pieces, index, &since);
+            let open = self.overwritten.entry(home.clone()).or_default();
+            // This piece may have put back what an earlier try of it changed.
+            for file in std::mem::take(&mut self.pieces[index].overwrote) {
+                open.remove(&file);
+            }
+            let new = theirs.into_iter().filter(|file| open.insert(file.clone()));
+            self.pieces[index].overwrote = new.collect();
+            // If not all is known, the next one is compared with what was there before.
+            if let Some(end) = changed.end
+                && (changed.unknown.is_none() || !self.ends.contains_key(&home))
+            {
+                self.ends.insert(home.clone(), end);
+            }
             gone = changed.gone.then_some(home);
         }
         if !self.falls_back(seat, route, outcome, &end) {
@@ -830,6 +853,7 @@ impl Swarm {
                 not_done: Vec::new(),
                 saved_branch: None,
                 outside: Vec::new(),
+                still: Vec::new(),
                 unknown: None,
             };
             actions.push(post(COORDINATOR, given_up));
@@ -1097,6 +1121,7 @@ impl Swarm {
             home: None,
             found: None,
             touched: false,
+            overwrote: Vec::new(),
             line: line.unwrap_or(self.pieces.len() + new.len()),
             worker: format!("@{worker}"),
             title: clip(order.title.trim(), LINE_LIMIT),
@@ -1161,6 +1186,14 @@ impl Swarm {
         };
         if let Some(files) = &self.charter.files {
             files.judge(&self.pieces, index, end.changed, &mut result);
+            let home = self.pieces[index].home.as_ref();
+            if let Some(open) = home.and_then(|home| self.overwritten.get_mut(home)) {
+                if result.keeps {
+                    files::put_right(open, &self.pieces[index].files);
+                }
+                let others = open.iter().filter(|file| !result.outside.contains(file));
+                result.still = others.cloned().collect();
+            }
         }
         self.settle(index, result, None, actions);
     }
@@ -1188,6 +1221,7 @@ impl Swarm {
                 not_done: result.not_done.clone(),
                 saved_branch: result.saved_branch.clone(),
                 outside: result.outside.clone(),
+                still: result.still.clone(),
                 unknown: result.unknown.clone(),
             },
         ));
@@ -1480,6 +1514,9 @@ impl Swarm {
                 }
                 if let Some(result) = result.filter(|r| !r.outside.is_empty()) {
                     said["outside"] = json!(result.outside);
+                }
+                if let Some(result) = result.filter(|r| !r.still.is_empty()) {
+                    said["still_overwritten"] = json!(result.still);
                 }
                 if let Some(why) = result.and_then(|r| r.unknown.as_ref()) {
                     said["changes_unknown"] = json!(why);

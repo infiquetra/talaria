@@ -280,7 +280,7 @@ pub(crate) fn changed(
         problem = Some("it deleted its folder, which was made again from its branch".into());
     }
     let since = match (&home.from, &all) {
-        (Some(from), Some(all)) => Some(names_since(folder, from, all, &commits)?),
+        (Some(from), Some(all)) => Some(names_since(folder, from, all, &head, &commits)?),
         _ => None,
     };
     let (files, are_all) = fitting(files, &home.files, off_limits);

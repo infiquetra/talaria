@@ -614,6 +614,13 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 quoted(&names(&result.outside), usize::MAX)
             );
         }
+        if !result.still.is_empty() {
+            let _ = write!(
+                cards,
+                "An earlier piece had changed finished work there that it may not change, and that is still so. The work in this folder is not joined until a piece that may have these files has put them right:\n{}",
+                quoted(&names(&result.still), usize::MAX)
+            );
+        }
         if result.spoils {
             cards.push_str("It left changes in the folder that has the finished work of others, so that work is not joined as it is. Hand out a piece with the same files to put it right there.\n");
         }

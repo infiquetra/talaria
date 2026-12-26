@@ -204,6 +204,22 @@ pub(super) fn spoils(pieces: &[Piece], index: usize) -> bool {
     home.is_some_and(|home| worked_in(pieces, home).next().is_some())
 }
 
+/// The files among `changed` that are finished work of others in the folder of this piece, and that it
+/// may not change. Anything else that it put back to how it was at the start is no change.
+pub(super) fn theirs(pieces: &[Piece], index: usize, changed: &[String]) -> Vec<String> {
+    let piece = &pieces[index];
+    let has = |files: &[String], file: &String| files.iter().any(|path| covers(path, file));
+    let others = || (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
+    let is_theirs =
+        |file: &&String| !has(&piece.files, file) && others().any(|other| has(&other.files, file));
+    changed.iter().filter(is_theirs).cloned().collect()
+}
+
+/// A piece with these files is done, so what others did to them is put right.
+pub(super) fn put_right(overwritten: &mut BTreeSet<String>, files: &[String]) {
+    overwritten.retain(|file| !files.iter().any(|path| covers(path, file)));
+}
+
 pub(super) fn place(pieces: &[Piece], index: usize) -> Place {
     let piece = &pieces[index];
     if piece.home.is_some() {
@@ -300,17 +316,17 @@ impl Files {
         owned.extend(worked_in(pieces, home).flat_map(|other| other.files.clone()));
         result.keeps = is_done && (changed.unknown.is_some() || !changed.files.is_empty());
         result.outside = self.outside(&owned, &changed.files);
-        // What it changed of the finished work before it that it was not given. Anything else that it
-        // put back to how it was at the start is no change.
-        let is_theirs = |file: &String| {
-            worked_in(pieces, home).any(|other| other.files.iter().any(|path| covers(path, file)))
-        };
-        let since = changed.since.unwrap_or_default();
-        let mut theirs = self.outside(&piece.files, &since);
-        theirs.retain(|file| is_theirs(file) && !result.outside.contains(file));
-        result.outside.extend(theirs);
+        // What it changed of the finished work before it that it was not given.
+        let mut others = theirs(pieces, index, &changed.since.unwrap_or_default());
+        others.retain(|file| !result.outside.contains(file));
+        result.outside.extend(others);
+        let has_others = worked_in(pieces, home).next().is_some();
+        if has_others && piece.found.is_none() {
+            let why = "nobody knows what the ones before it had left there";
+            result.unknown = Some(why.into());
+        }
         result.spoils = result.outcome != PieceOutcome::Completed && spoils(pieces, index);
-        result.unknown = changed.unknown;
+        result.unknown = changed.unknown.or(result.unknown.take());
     }
 
     /// Whether a piece may have all of this path. If not, why.

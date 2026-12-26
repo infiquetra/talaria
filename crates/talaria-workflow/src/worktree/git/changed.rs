@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, ffi::OsStr, path::Path};
 
-use super::checked;
+use super::{checked, rev_list};
 use crate::swarm::files::Stand;
 
 type Names = BTreeSet<String>;
@@ -40,21 +40,26 @@ pub(crate) fn new_names(folder: &Path) -> Result<Names, String> {
 }
 
 /// What somebody changed of what was `found`: in the files, which end as the commit `all`, and in the
-/// commits `tips`.
+/// commits `tips`, of which `head` is checked out.
 pub(crate) fn names_since(
     folder: &Path,
     found: &Stand,
     all: &str,
+    head: &str,
     tips: &[&str],
 ) -> Result<Names, String> {
     // Both have what was not committed, so what somebody else left like that is no difference.
     let mut names = names_between(folder, &[&found.all, all])?;
     let is_new = |tip: &&&str| **tip != found.head && !found.tips.iter().any(|old| old == **tip);
+    let is_kept = rev_list(folder, &[&found.head], tips)?.is_empty();
     for tip in tips.iter().filter(is_new) {
         let mut on_tip = names_between(folder, &[&found.head, tip])?;
         // A commit that is not built on that one changes only what differs from where they parted.
-        // Without a commit in common there is no such place.
-        if let Ok(own) = names_between(folder, &[&format!("{}...{tip}", found.head)]) {
+        // Without a commit in common there is no such place. But if nothing has the commit that was
+        // found any more, the one that is there now stands for it and must have all of it.
+        if (is_kept || **tip != *head)
+            && let Ok(own) = names_between(folder, &[&format!("{}...{tip}", found.head)])
+        {
             on_tip.retain(|name| own.contains(name));
         }
         // To commit what was left there is no change of it.

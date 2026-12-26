@@ -578,3 +578,48 @@ fn a_second_try_in_a_new_folder_is_told_so() {
     let brief = &play.running("@p p (try 2)").prompt;
     assert!(!brief.contains("as the try before left it"), "{brief}");
 }
+
+/// A second try is compared with what its piece found, so it can put back what the first one did.
+#[test]
+fn a_second_try_puts_back_what_the_first_one_overwrote() {
+    let stand = |commit: &str| Stand {
+        head: commit.into(),
+        all: commit.into(),
+        tips: vec![commit.into()],
+    };
+    for (since, still) in [(vec![], None), (vec!["src/b"], Some(json!(["src/b"])))] {
+        let mut play = play();
+        let pieces = [
+            writes("p", &["src/a", "src/b"]),
+            writes("q", &["src/a"]),
+            writes("r", &["src/a"]),
+        ];
+        hands_out(&mut play, "coordinator #1", &pieces);
+        let there = |since: &[&str]| Changed {
+            since: Some(changed(since).files),
+            end: Some(stand("c")),
+            ..changed(&["src/a", "src/b"])
+        };
+        let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+        let ends = |since: &[&str]| TurnEnd {
+            changed: Some(there(since)),
+            ..at(2)
+        };
+        play.end_as("@p p", &done, ends(&[]));
+        let limit = TurnEnd {
+            changed: Some(there(&["src/b"])),
+            ..stopped(3, "rate_limit")
+        };
+        play.fails("@q q", limit);
+        play.end_as("@q q (try 2)", &done, ends(&since));
+        play.end_as("@r r", &done, ends(&[]));
+        let turn = coordinator(&play);
+        play.says(&turn, json!({"done": true, "answer": "Fixed."}), 5);
+        let turn = play.on().first().map(|(label, _)| (*label).to_owned());
+        if let Some(turn) = turn {
+            play.says(&turn, json!({"done": true, "answer": "Fixed."}), 6);
+        }
+        let last = &play.result()["pieces"][2];
+        assert_eq!(last.get("still_overwritten"), still.as_ref(), "{last}");
+    }
+}

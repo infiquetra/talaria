@@ -281,6 +281,14 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     }
 }
 
+/// Finished work that an earlier piece changed, and that is still so.
+pub(super) fn still_changed(still: &[String], text: &mut Text<'_>) {
+    if !still.is_empty() {
+        text.section("Finished work changed by an earlier piece, so not joined");
+        text.plain(&names(still));
+    }
+}
+
 /// What a piece changed and may not change, which keeps its work from being joined.
 pub(super) fn not_allowed(outside: &[String], unknown: Option<&str>, text: &mut Text<'_>) {
     if !outside.is_empty() || unknown.is_some() {

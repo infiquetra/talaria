@@ -93,6 +93,10 @@ pub enum Post {
         /// What it changed and was not allowed to. Its work is then not joined.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outside: Vec<String>,
+        /// Finished work of others that somebody changed there before, and nobody who may has put right.
+        /// The work is not joined as long as there is any.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        still: Vec<String>,
         /// It did not finish, and its changes lie on top of the finished work of others.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         spoils: bool,
