@@ -30,6 +30,24 @@ const BOXED: (u16, u16) = (50, 16);
 const MESSAGE: usize = 3;
 /// The rows of a goal that has no room for all of it.
 const SHORT_GOAL: usize = 3;
+/// What gives way in the approval, one after the other: rows of a long goal, the empty rows, and
+/// the criteria, which are only counted then.
+const APPROVAL: [(usize, bool, bool); 7] = [
+    (usize::MAX, true, true),
+    (SHORT_GOAL, true, true),
+    (SHORT_GOAL, false, true),
+    (SHORT_GOAL, true, false),
+    (2, true, false),
+    (2, false, false),
+    (1, false, false),
+];
+/// Instead of what Enter does, while a part of the approval is below the screen.
+const READ_ON: &str = "Enter starts it once you have read to the end.";
+/// Said of an Enter that came before the approval takes one.
+const TOO_SOON: [&str; 2] = [
+    "That Enter came too soon. Wait a second, then press it once.",
+    "Too soon. Wait a second.",
+];
 /// The mark of the selection, the longest label and a gap.
 const LABEL: usize = 15;
 /// Where a text without a label starts.
@@ -37,6 +55,26 @@ const PROSE: usize = 2;
 
 /// Draw the page and say where the text cursor is.
 pub fn draw(page: &Page, area: Rect, buf: &mut Buffer, styles: &ViewStyles) -> Option<(u16, u16)> {
+    draw_page(page, false, area, buf, styles)
+}
+
+/// [`draw`] for an approval that did not take the last Enter, and says so.
+pub fn draw_too_soon(
+    page: &Page,
+    area: Rect,
+    buf: &mut Buffer,
+    styles: &ViewStyles,
+) -> Option<(u16, u16)> {
+    draw_page(page, true, area, buf, styles)
+}
+
+fn draw_page(
+    page: &Page,
+    is_too_soon: bool,
+    area: Rect,
+    buf: &mut Buffer,
+    styles: &ViewStyles,
+) -> Option<(u16, u16)> {
     let theme = styles.workflow_theme();
     let cursor = match page {
         _ if !fits(area) => {
@@ -64,6 +102,7 @@ pub fn draw(page: &Page, area: Rect, buf: &mut Buffer, styles: &ViewStyles) -> O
                 let screen = Screen {
                     editor,
                     is_boxed,
+                    is_too_soon,
                     theme: &theme,
                     styles,
                 };
@@ -75,9 +114,36 @@ pub fn draw(page: &Page, area: Rect, buf: &mut Buffer, styles: &ViewStyles) -> O
     cursor
 }
 
+/// How many rows of an open approval are below the screen. Nobody approves those. `None` if there
+/// is no approval, or no room for one.
+pub fn rows_below(page: &Page, area: Rect) -> Option<usize> {
+    let Page::Draft(editor) = page else {
+        return None;
+    };
+    let (_, away) = editor.approval(false).filter(|_| fits(area))?;
+    let styles = ViewStyles::default();
+    let screen = Screen {
+        editor,
+        is_boxed: false,
+        is_too_soon: false,
+        theme: &styles.workflow_theme(),
+        styles: &styles,
+    };
+    Some(screen.approval(away, area).below)
+}
+
+struct Approval {
+    room: Rect,
+    /// Whether it is in a box with another one beside it.
+    has_box: bool,
+    lines: Vec<Line<'static>>,
+    below: usize,
+}
+
 struct Screen<'a> {
     editor: &'a Editor,
     is_boxed: bool,
+    is_too_soon: bool,
     theme: &'a WorkflowTheme,
     styles: &'a ViewStyles,
 }
@@ -89,6 +155,7 @@ impl Screen<'_> {
             is_boxed,
             theme,
             styles,
+            ..
         } = *self;
         let title = match (editor.state(), editor.name()) {
             (State::New, _) | (_, "") => "Swarm charter".to_owned(),
@@ -97,6 +164,10 @@ impl Screen<'_> {
         draw_frame(&title, area, buf, styles);
         let whole = Block::bordered().inner(area);
         let inner = body(whole);
+        if let Some((list, away)) = editor.approval(false) {
+            self.draw_approval(&list, away, area, buf);
+            return None;
+        }
         self.draw_state(inner, buf);
 
         let hint_rows = if is_boxed { 2 } else { 1 };
@@ -168,11 +239,130 @@ impl Screen<'_> {
         };
         let needs = match self.editor.problems() {
             _ if self.editor.state() == State::New => (String::new(), theme.muted),
-            0 => ("not started yet".into(), theme.muted),
+            0 if self.editor.is_refused() => ("● not started".into(), theme.warning),
+            0 if self.editor.has_run() => ("started · ready to start again".into(), theme.normal),
+            0 => ("ready to start".into(), theme.normal),
             1 => ("● 1 row needs you".into(), theme.warning),
             many => (format!("● {many} rows need you"), theme.warning),
         };
         put_ends(area, 0, (&left, style), (&needs.0, needs.1), buf);
+    }
+
+    /// The rows of the approval in view. What happens then stands beside them if that leaves room
+    /// for all of them, the criteria too.
+    fn approval(&self, away: usize, area: Rect) -> Approval {
+        let inner = body(Block::bordered().inner(area));
+        // The question is above them. The keys are below, and what Enter does if there is room.
+        let below = if area.height >= BOXED.1 { 2 } else { 1 };
+        let room = Rect {
+            y: inner.y + 1,
+            height: inner.height.saturating_sub(1 + below),
+            ..inner
+        };
+        let beside = Rect {
+            y: room.y + 1,
+            width: room.width.saturating_sub(RIGHT + 1),
+            height: room.height.saturating_sub(2),
+            ..room
+        };
+        let has_box = area.width >= WIDE;
+        let (lines, is_whole) = self.approval_rows(beside);
+        if has_box && is_whole {
+            return Approval {
+                room: beside,
+                has_box,
+                lines,
+                below: 0,
+            };
+        }
+        let (lines, _) = self.approval_rows(room);
+        let height = usize::from(room.height);
+        let above = away.min(lines.len().saturating_sub(height));
+        Approval {
+            room,
+            has_box: false,
+            below: lines.len().saturating_sub(above + height),
+            lines: lines.into_iter().skip(above).take(height).collect(),
+        }
+    }
+
+    /// With whether there is room for the criteria.
+    fn approval_rows(&self, room: Rect) -> (Vec<Line<'static>>, bool) {
+        let mut lines = Vec::new();
+        for (goal, has_gaps, has_criteria) in APPROVAL {
+            let Some((list, _)) = self.editor.approval(has_criteria) else {
+                break;
+            };
+            lines = self.rows(&list, room.width, None, Some(goal)).lines;
+            if !has_gaps {
+                lines.retain(|line| !line.spans.is_empty());
+            }
+            if lines.len() <= usize::from(room.height) {
+                return (lines, has_criteria);
+            }
+        }
+        (lines, false)
+    }
+
+    fn draw_approval(&self, list: &List, away: usize, area: Rect, buf: &mut Buffer) {
+        let Self {
+            editor,
+            theme,
+            styles,
+            ..
+        } = *self;
+        let inner = body(Block::bordered().inner(area));
+        let question = fit(&editor.question(), inner.width);
+        put(inner, 0, question, theme.selected, buf);
+        let shown = self.approval(away, area);
+        let room = shown.room;
+        if shown.has_box {
+            let around = Rect {
+                x: room.x - 1,
+                y: room.y - 1,
+                width: room.width + 2,
+                height: room.height + 2,
+            };
+            self.draw_box(&list.title, (0, 0), around, buf);
+            let right = Rect {
+                x: around.right() + 1,
+                width: RIGHT,
+                ..around
+            };
+            self.draw_list(&editor.afterwards(), right, buf);
+        }
+        for (row, line) in (room.y..).zip(&shown.lines) {
+            buf.set_line(room.x, row, line, room.width);
+        }
+        let last = inner.height - 1;
+        let is_small = area.height < BOXED.1;
+        let is_waiting = editor.can_start().is_none();
+        let is_too_soon = self.is_too_soon && shown.below == 0 && !is_waiting;
+        if is_too_soon {
+            let row = if is_small { last } else { last - 1 };
+            put(inner, row, fit(&TOO_SOON, inner.width), theme.warning, buf);
+            if is_small {
+                return;
+            }
+        }
+        let (about, style) = match shown.below {
+            _ if is_waiting => (editor.message().0, theme.warning),
+            _ if is_too_soon || shown.has_box || is_small => (String::new(), theme.muted),
+            0 => (editor.message().0, theme.muted),
+            _ => (READ_ON.into(), theme.muted),
+        };
+        put(inner, last - 1, &about, style, buf);
+        let rows = if shown.below == 1 { "row" } else { "rows" };
+        let read_on = format!("↓ Read on, {} {rows} · Esc Back", shown.below);
+        let keys = match shown.below {
+            _ if editor.is_starting() => "Esc Chat",
+            1.. => &read_on,
+            _ if is_waiting => "Esc Back",
+            // There is no other row that says it.
+            _ if is_small => "Enter Start, costs tokens · Esc Back",
+            _ => "Enter Approve and start · Esc Back",
+        };
+        put_hints(inner, last, keys, theme, styles, buf);
     }
 
     /// The box that has the keys: `list`, or what is being typed.
@@ -249,9 +439,9 @@ impl Screen<'_> {
             inside = Block::bordered().inner(area);
         }
         let height = usize::from(inside.height);
-        let mut rows = self.rows(list, inside.width, None);
+        let mut rows = self.rows(list, inside.width, None, None);
         if rows.lines.len() > height {
-            rows = self.rows(list, inside.width, Some(height));
+            rows = self.rows(list, inside.width, Some(height), Some(SHORT_GOAL));
         }
         let last = rows.lines.len().saturating_sub(height);
         let first = rows.end.saturating_sub(height).min(rows.start);
@@ -263,8 +453,8 @@ impl Screen<'_> {
     }
 
     /// All rows of `list`, or with a `height` that has no room for them, those that let every
-    /// entry be seen with what is wrong with it.
-    fn rows(&self, list: &List, width: u16, height: Option<usize>) -> Rows {
+    /// entry be seen with what is wrong with it. The goal has at most `goal` rows.
+    fn rows(&self, list: &List, width: u16, height: Option<usize>, goal: Option<usize>) -> Rows {
         let theme = self.theme;
         let has_labels = list.items.iter().any(|item| !item.label.is_empty());
         let mut lines = Vec::new();
@@ -290,8 +480,8 @@ impl Screen<'_> {
             let problem = item.problem.iter();
             let problem: Vec<_> = problem.flat_map(|text| word_wrapped(text, rest)).collect();
             let mut most = height.map_or(usize::MAX, |rows| rows.saturating_sub(problem.len()));
-            if height.is_some() && item.spot == Some(Spot::Row(Setting::Goal)) {
-                most = most.min(SHORT_GOAL);
+            if let (Some(goal), Some(Spot::Row(Setting::Goal))) = (goal, item.spot) {
+                most = most.min(goal);
             }
             if texts.len() > most.max(1) {
                 texts.truncate(most.max(1));
@@ -399,6 +589,8 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
             ],
             "? All keys · Esc Done",
         ),
+        // It has its own.
+        Some(Control::Approve(..)) => (&[], ""),
         Some(Control::Model(_)) => (
             &[
                 "Enter Apply · Tab Scope · Ctrl+U Clear · Esc Cancel",
@@ -441,15 +633,27 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
             },
             match editor.page() {
                 Some(_) => "? All keys · Esc Charter",
-                None => "S How to start · ? All keys · Esc Chat",
+                None if editor.is_ready() => fit(
+                    &[
+                        "Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat",
+                        "^A Approve and start · ? All keys · Esc Chat",
+                        "^A Approve · Esc Chat",
+                    ],
+                    if rows > 1 { width } else { 0 },
+                ),
+                None if editor.state() == State::New => "? All keys · Esc Chat",
+                None => "T In a terminal · ? All keys · Esc Chat",
             },
         ),
     };
     if rows > 1 {
         return vec![fit(keys, width).into(), always.into()];
     }
-    // One row: what Enter or the arrows do here, and how to leave.
-    let leave = always.rsplit(" · ").next().unwrap_or_default();
+    // One row: what Enter or the arrows do here, and how to start or to leave.
+    let leave = match always.starts_with('^') {
+        true => always,
+        false => always.rsplit(" · ").next().unwrap_or_default(),
+    };
     if leave.is_empty() {
         return vec![fit(keys, width).into()];
     }
@@ -492,6 +696,17 @@ fn draw_drafts(
     if let Some(notice) = &drafts.notice {
         put(inner, inner.height - 2, notice, theme.warning, buf);
     }
+    let running = drafts.running.iter().map(|running| {
+        let about = "The swarm that this chat started. Enter shows it.";
+        (&running.name, about, running.at.clone(), theme.normal)
+    });
+    let written = drafts.entries.iter().map(|entry| {
+        let (state, style) = match entry.is_ready {
+            true => (entry.age.clone(), theme.muted),
+            false => (format!("● needs you · {}", entry.age), theme.warning),
+        };
+        (&entry.name, entry.goal.as_str(), state, style)
+    });
     // Two rows for each: the name and the goal.
     let room = Rect {
         y: inner.y + 1,
@@ -500,18 +715,14 @@ fn draw_drafts(
     };
     let fitting = usize::from(room.height / 2).max(1);
     let first = (drafts.selected + 1).saturating_sub(fitting);
-    let shown = drafts.entries.iter().enumerate().skip(first).take(fitting);
-    for (row, (at, entry)) in (0..).step_by(2).zip(shown) {
+    let shown = running.chain(written).enumerate().skip(first).take(fitting);
+    for (row, (at, (name, about, state, state_style))) in (0..).step_by(2).zip(shown) {
         let (mark, style) = match at == drafts.selected {
             true => ("> ", theme.selected),
             false => ("  ", theme.normal),
         };
-        let (state, state_style) = match entry.is_ready {
-            true => (entry.age.clone(), theme.muted),
-            false => (format!("● needs you · {}", entry.age), theme.warning),
-        };
         let taken = display_width(&state) as u16 + 2;
-        let name = cut_to_width(&sanitize(&entry.name), room.width.saturating_sub(taken + 2));
+        let name = cut_to_width(&sanitize(name), room.width.saturating_sub(taken + 2));
         put_ends(
             room,
             row,
@@ -519,12 +730,6 @@ fn draw_drafts(
             (&state, state_style),
             buf,
         );
-        put(
-            room,
-            row + 1,
-            &format!("    {}", entry.goal),
-            theme.muted,
-            buf,
-        );
+        put(room, row + 1, &format!("    {about}"), theme.muted, buf);
     }
 }

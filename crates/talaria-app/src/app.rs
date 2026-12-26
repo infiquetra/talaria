@@ -675,6 +675,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
     {
         async { Err("This screen cannot launch a branch review.".into()) }
     }
+    /// Start a run of an approved charter that goes on by itself, and give its folder.
+    fn launch_swarm(
+        _launch: crate::swarm_charter::Launch,
+    ) -> impl Future<Output = crate::swarm_charter::Launched> + Send + 'static
+    where
+        Self: Sized,
+    {
+        async { crate::swarm_charter::Launched::refused("this screen cannot start one.") }
+    }
     fn can_offer_review(&self) -> bool {
         self.draft_snapshot()
             .is_some_and(|(text, _)| text.is_empty())
@@ -5035,6 +5044,10 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
+    if state.charters.has_news() {
+        let owner = plan_owner(state);
+        effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
+    }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
     if let Some(text) = closed {
         effects.push(notice_lines(text));
@@ -6319,6 +6332,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             planner_reply(state, reply)
         }
         AppMessage::SwarmCharter(finished) => {
+            if let Some((owner, since_ms)) = finished.started() {
+                let session = SessionId::new(owner.session_id.clone());
+                let profile = &owner.profile;
+                state
+                    .hivecode
+                    .arm(&session, profile, since_ms, state.now_ms);
+            }
             let owner = plan_owner(state);
             state.charters.finish(owner.as_ref(), finished)
         }
@@ -22414,8 +22434,10 @@ fn apply<S: Screen>(
                 let service = state.service.as_ref();
                 let client = service.and_then(SessionService::client).cloned();
                 let home = state.hermes_home.clone();
+                // As for a second opinion, the task needs only the function.
+                let launch: fn(crate::swarm_charter::Launch) -> _ = S::launch_swarm;
                 executor.send_later(async move {
-                    AppMessage::SwarmCharter(job.run(client, home).await)
+                    AppMessage::SwarmCharter(job.run(client, home, launch).await)
                 });
             }
             AppEffect::SwarmCharterOpenEditor(request) => {
@@ -25947,10 +25969,19 @@ async fn run_inner<S: Screen>(
             .stderr
             .push_str("Some model choices could not be saved before exit.\n");
     }
+    // The rest can take a while. Without the screen Ctrl+C is a signal again.
+    let interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    drive_status(screen, hermes_client::is_suspicious_key).await;
+    screen.restore();
     let mut others = Vec::new();
-    let settling = state.charters.settle(&mut messages, &mut others);
+    // A terminal that is closed can hang up twice, so a hangup does not say that somebody is
+    // tired of waiting.
+    let signals = interrupt.into_iter().chain(terminate).collect();
     // What was not saved in time is rescued below.
-    let _ = tokio::time::timeout(QUIT_WAIT, settling).await;
+    state
+        .charters
+        .wait(signals, &mut messages, &mut others)
+        .await;
     for message in others {
         let _ = executor.sender.send(message);
     }
@@ -25958,8 +25989,6 @@ async fn run_inner<S: Screen>(
     folders.extend(state.home.clone());
     outcome.stderr.push_str(&state.charters.rescue(&folders));
     flush_theme_file_commands(&mut state, &mut messages, &executor, &mut outcome.stderr).await;
-    drive_status(screen, hermes_client::is_suspicious_key).await;
-    screen.restore();
     if let Some(tree) = tree {
         tree.leave(signalled, &mut outcome).await;
     }

@@ -1,11 +1,14 @@
 //! One draft on the screen: its rows, the page of a role, and what is being typed.
 
+mod approval;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use talaria_core::models;
 use talaria_workflow::{
     engine::Effort,
+    runner::Refusal,
     staffing::{PriceBook, Roster},
     swarm::{
         charter::{
@@ -33,12 +36,15 @@ use crate::{
     profiles_editor::RawEdit,
 };
 
+const MISSING: &str = "A swarm starts from a commit. Make one, then open this draft again.";
+
 /// What can be selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     Row(Setting),
     /// Counted from 0. The one after the last is new.
     Criterion(usize),
+    /// The two commands for a shell.
     Check,
     Start,
     /// On the page of a role: one of its models, or the one after the last.
@@ -62,9 +68,7 @@ impl Spot {
         match self {
             Self::Row(setting) => setting.label().into(),
             Self::Criterion(at) => format!("Criterion {}", at + 1),
-            Self::Check => "Check it".into(),
-            Self::Start => "Start it".into(),
-            Self::Model(_) | Self::Effort(_) | Self::Tools => String::new(),
+            _ => String::new(),
         }
     }
 
@@ -124,6 +128,8 @@ pub enum Control {
     Remove,
     Tools(Checklist),
     Model(Box<RoutePicker>),
+    /// Approve this file and start the swarm? With the number of rows that are scrolled away.
+    Approve(Snapshot, usize),
 }
 
 /// What a key asks for besides a change of the screen.
@@ -136,6 +142,12 @@ pub enum Step {
     Edit(Spot, String),
     /// Open a draft, or a new one.
     Open(Option<PathBuf>),
+    /// Ask Git for the commit again, and whether this revision has run.
+    Look(String),
+    /// Start a swarm from exactly this file, on this commit.
+    Start(Snapshot, String),
+    /// Open the screen of a run.
+    Watch(PathBuf),
 }
 
 pub struct Editor {
@@ -152,8 +164,16 @@ pub struct Editor {
     prices: Option<PriceBook>,
     gateway: Gateway,
     works_on: Option<WorksOn>,
+    is_starting: bool,
+    /// A swarm was started from this file.
+    pub(super) has_run: bool,
+    /// A swarm of this revision is not over.
+    is_running: bool,
+    /// Why the last start came to nothing, until the draft changes.
+    refused: Vec<Refusal>,
     at: Spot,
-    /// What is selected on the page of a role, while it is open. `at` says which role it is.
+    /// What is selected on the page of a role or of the commands, while it is open. `at` says which
+    /// role it is.
     page: Option<Spot>,
     control: Option<Control>,
     /// Esc was pressed once in a goal that is nowhere else yet.
@@ -174,6 +194,10 @@ impl Editor {
             prices: None,
             gateway: Gateway::default(),
             works_on: None,
+            is_starting: false,
+            has_run: false,
+            is_running: false,
+            refused: Vec::new(),
             at: Spot::Row(Setting::Goal),
             page: None,
             control: None,
@@ -219,10 +243,21 @@ impl Editor {
             roster,
         };
         self.review();
+        // What needs the person now cannot wait below an open approval.
+        if matches!(self.control, Some(Control::Approve(..)))
+            && !self.is_starting
+            && !self.problems.is_empty()
+        {
+            self.control = None;
+            self.approve();
+        }
     }
 
     fn review(&mut self) {
         self.problems = self.draft.problems(&self.gateway);
+        if self.draft != self.saved {
+            self.refused.clear();
+        }
     }
 
     /// Also while something else than the draft is on its way to the file.
@@ -252,6 +287,12 @@ impl Editor {
         }
         self.saving = Some(self.draft.clone());
         Some((self.file.clone(), self.draft.clone()))
+    }
+
+    /// Write the draft again although nothing changed here, because the file is not what it was.
+    pub(super) fn save_again(&mut self) -> (Option<Snapshot>, Draft) {
+        self.saving = Some(self.draft.clone());
+        (self.file.clone(), self.draft.clone())
     }
 
     pub fn finish_saving(&mut self, result: Result<Snapshot, String>) {
@@ -324,15 +365,16 @@ impl Editor {
                 (format!("Remove criterion {}?", at + 1), true)
             }
             (_, Some(Control::Remove), _) => ("Remove this model?".into(), true),
+            (_, Some(Control::Approve(..)), _) => (self.about_start().into(), false),
             _ if self.is_asked => ("Esc again throws this goal away.".into(), true),
-            _ if self.page.is_some() => (String::new(), false),
+            (.., Spot::Model(_) | Spot::Effort(_) | Spot::Tools) => (String::new(), false),
             _ => (self.about(), false),
         }
     }
 
     /// What the selected row is for.
     fn about(&self) -> String {
-        let text = match self.at {
+        let text = match self.selected() {
             Spot::Row(setting) => match setting {
                 Setting::Goal => {
                     "All that the swarm knows of what you want. It does not see this chat."
@@ -355,8 +397,8 @@ impl Editor {
                 Setting::Description => "What it is for, in one line.",
             },
             Spot::Criterion(_) => "The coordinator goes by these to say when it is done.",
-            Spot::Check => "Run it in a shell. It shows all of this again and starts nothing.",
-            Spot::Start => "Run it in a shell. It starts the swarm, which costs tokens.",
+            Spot::Check => "Shows all of this again and starts nothing.",
+            Spot::Start => "Starts the same swarm without this screen. It costs tokens.",
             Spot::Model(_) | Spot::Effort(_) | Spot::Tools => "",
         };
         match self.number().and_then(Setting::range) {
@@ -374,7 +416,14 @@ impl Editor {
 
     /// The rows of the whole charter.
     pub fn charter(&self) -> List {
-        let mut items: Vec<Item> = Vec::new();
+        // What no row can put right.
+        let reasons = self.refused.iter().filter(|refusal| refusal.row.is_none());
+        let reason = |refusal: &Refusal| Item {
+            lines: vec![line(format!("It was not started: {}", refusal.text))],
+            is_warning: true,
+            ..Item::default()
+        };
+        let mut items: Vec<Item> = reasons.map(reason).collect();
         for row in self.draft.rows() {
             let setting = row.setting;
             let first = items.len();
@@ -398,7 +447,7 @@ impl Editor {
             items[first].label = setting.label();
             items[first].is_apart = matches!(
                 setting,
-                Setting::Coordinator | Setting::AtOnce | Setting::Name
+                Setting::Goal | Setting::Coordinator | Setting::AtOnce | Setting::Name
             );
             if let (Some(Control::Number(typed)), Spot::Row(at)) = (&self.control, self.at)
                 && at == setting
@@ -407,14 +456,17 @@ impl Editor {
                 items[first].lines = vec![line(format!("{typed}   {range}"))];
             }
             let problem = self.problems.iter().find(|(at, _)| *at == setting);
+            let refused = self.refused.iter().filter(|it| it.row == Some(setting));
+            let refused: Vec<_> = refused.map(|refusal| refusal.text.as_str()).collect();
             if let Some(item) = items.last_mut() {
-                item.problem = problem.map(|(_, text)| text.clone());
+                item.problem = problem
+                    .map(|(_, text)| text.clone())
+                    .or((!refused.is_empty()).then(|| refused.join("; ")));
             }
             if setting == Setting::DoneMeans {
                 items.push(self.commit());
             }
         }
-        items.extend(self.commands());
         List {
             title: "Charter".into(),
             items,
@@ -439,7 +491,6 @@ impl Editor {
     }
 
     fn commit(&self) -> Item {
-        const MISSING: &str = "A swarm starts from a commit. Make one, then open this draft again.";
         let on = self.works_on.as_ref();
         let is_missing = on.is_some_and(|on| on.is_missing);
         Item {
@@ -451,29 +502,28 @@ impl Editor {
         }
     }
 
-    fn commands(&self) -> Vec<Item> {
-        if self.file.is_none() {
-            return Vec::new();
-        }
-        let rows = self.problems();
+    /// For somebody who would rather use a shell.
+    pub(super) fn commands(&self, selected: Spot) -> List {
         let start = match self.command(Spot::Start) {
             Some(command) => command,
-            None if rows == 1 => "when the row above that needs you is done".into(),
-            None if rows > 1 => format!("when the {rows} rows above that need you are done"),
-            None => "when it is saved".into(),
+            None if self.problems() == 0 => "when it is saved".into(),
+            None => "when no row needs you any more".into(),
         };
-        let item = |spot, label, text: String| Item {
+        let item = |spot, label, text| Item {
             spot: Some(spot),
             label,
             lines: vec![line(text)],
-            is_apart: spot == Spot::Check,
             ..Item::default()
         };
         let check = self.command(Spot::Check).unwrap_or_default();
-        vec![
-            item(Spot::Check, "Check it", check),
-            item(Spot::Start, "Start it", start),
-        ]
+        List {
+            title: "In a terminal".into(),
+            items: vec![
+                item(Spot::Check, "Check it", check),
+                item(Spot::Start, "Start it", start),
+            ],
+            selected,
+        }
     }
 
     /// What to type in a shell, from any folder. A swarm starts only from a draft that is whole
@@ -484,7 +534,7 @@ impl Editor {
         let path = shell_path(&file.path, home);
         match spot {
             Spot::Check => Some(format!("talaria workflow check {path}")),
-            Spot::Start if self.problems() == 0 && !self.is_unsaved() => Some(format!(
+            Spot::Start if self.is_ready() => Some(format!(
                 "talaria workflow run {path} --charter-revision {} --cwd {} --profile {}",
                 file.revision,
                 shell_path(&self.session.folder, home),
@@ -519,9 +569,12 @@ impl Editor {
         self.role().ladder.iter().flatten().nth(at)
     }
 
-    /// The page of a role, while it is open.
+    /// The page of a role or of the commands, while it is open.
     pub fn page(&self) -> Option<List> {
         let selected = self.page?;
+        if let Spot::Check | Spot::Start = selected {
+            return Some(self.commands(selected));
+        }
         let role = self.role();
         let mut items = Vec::new();
         let name = self.role_name();
@@ -757,6 +810,10 @@ impl Editor {
         if key.alt || key.super_key || key.other {
             return Step::None;
         }
+        if self.is_starting {
+            let is_esc = !key.ctrl && key.code == InputCode::Esc;
+            return if is_esc { Step::Close } else { Step::None };
+        }
         self.notice = None;
         let step = match self.control.take() {
             Some(control) => self.control_key(control, key),
@@ -791,15 +848,10 @@ impl Editor {
                 self.open(at);
             }
             (false, Char(' ')) if at == Spot::Tools => self.open(at),
-            (false, Char('s' | 'S')) if self.page.is_none() => {
-                if self.file.is_some() {
-                    self.at = Spot::Start;
-                } else if self.draft.goal.is_empty() {
-                    self.at = Spot::Row(Setting::Goal);
-                    let first = "Say first what the swarm should find out. Enter opens the goal.";
-                    self.notice = Some(first.into());
-                }
+            (false, Char('t' | 'T')) if self.page.is_none() && self.file.is_some() => {
+                self.page = Some(Spot::Check);
             }
+            (true, Char('a')) => return self.approve(),
             (false, Char(digit @ '0'..='9')) if self.number().is_some() => {
                 self.control = Some(Control::Number(digit.into()));
             }
@@ -922,9 +974,18 @@ impl Editor {
     }
 
     fn control_key(&mut self, control: Control, key: InputKey) -> Step {
-        use InputCode::{Backspace, Char, Enter, Esc, Tab};
+        use InputCode::{Backspace, Char, Down, Enter, Esc, Tab, Up};
         let plain = |code| !key.ctrl && key.code == code;
         let was_asked = std::mem::take(&mut self.is_asked);
+        if let Control::Approve(file, away) = &control
+            && plain(Enter)
+            && let Some(commit) = self.can_start()
+        {
+            let step = Step::Start(file.clone(), commit.into());
+            self.control = Some(Control::Approve(file.clone(), *away));
+            self.is_starting = true;
+            return step;
+        }
         let stays = match control {
             Control::Text(Spot::Row(Setting::Goal), edit)
                 if plain(Esc)
@@ -968,6 +1029,14 @@ impl Editor {
                 None
             }
             Control::Remove => Some(Control::Remove),
+            Control::Approve(file, away) => {
+                let away = match key.code {
+                    Up => away.saturating_sub(1),
+                    Down => away + 1,
+                    _ => away,
+                };
+                Some(Control::Approve(file, away))
+            }
             Control::Tools(mut list) => match list.key(key) {
                 Answer::Closed => None,
                 Answer::Chosen(row) => {

@@ -75,22 +75,52 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
 - **Works on** names the commit that your folder is at. The whole swarm [works on one
   commit](#the-swarm-stays-on-one-commit). The row also says how many changed files in your folder are not in it: the
   swarm does not see them. Commit first what it should know, and open the draft again to see the new commit. In a folder
-  without a commit no swarm can start.
+  without a commit no swarm can start. In a very large folder Git can take too long to count the changed files. Then the
+  row says that, and you can start all the same.
 - **Coordinator** and **Workers** open a page with the model, the effort and the tools of the role. You choose from the
   models that the gateway offers and from your tiers. Without a gateway, type `<model> on <provider>`. A role can have
   up to eight models: the first one that [can go on](#when-a-model-cannot-go-on) works. The row says when the gateway
   offers none of them. When Hermes itself would go on with a model that is not in the list, the row says which one. Add
   it there, or take it out of the fallbacks in `/models` and open the draft again. `talaria workflow check` can tell you
   neither, because it asks no gateway.
-- **Check it** and **Start it** are the two commands that show the charter once more and start the swarm. Enter copies
-  one, if your terminal lets programs write to the clipboard. This version starts a swarm only from a shell. The start
-  command has the revision of the file in it, so it starts exactly the charter that you see. It does not have the commit
-  in it: the swarm takes the one that your folder is at then. The command appears when nothing is missing.
 
 Every change is saved at once, in a private file under `~/.talaria/drafts`. If another program changed that file in the
 meantime, Talaria leaves it alone and goes on in a new file, and says so. If a draft cannot be saved, the screen says
 why, and the next key tries again. When you quit, Talaria tries once more. If that fails too, it writes the charter to
 your temporary folder or your home folder and names the file. Move it into the drafts folder to go on with it.
+
+When no row needs you any more, press Ctrl+A. The next screen shows what you approve: the goal, the criteria, the folder
+and its commit, the profile, the models of both roles in the order in which they are used, the limits and the revision
+of the file. Where there is no room for all of it, a long goal is cut and the criteria are only counted; Esc goes back
+to where they stand in full.
+**Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first; Enter
+works when you have reached the end.
+
+An Enter there does nothing in the first moment, and for three quarters of a second after any other key or paste, except
+the arrow keys that scroll. The screen says "That Enter came too soon", so wait a second and press it once. An Enter that
+ends a message or answers a question in front of that screen therefore starts nothing. Neither does a key that you hold
+down, unless your system takes longer than that to repeat it.
+
+- **Cost** counts all tokens of the limit at the highest price of the models in the charter. It is no estimate: a swarm
+  usually costs much less. It is no upper limit either. Cache reads are not in the token limit, so they come on top, and
+  calls that already run when the limit is reached still finish. Without a price for each model the row says that the
+  cost is not known.
+- If a swarm of this charter runs already, the question says so, whoever started it. You can still start it a second
+  time.
+- Talaria starts exactly the file that you approved, on the commit that you approved. If one of them has changed since,
+  nothing starts, and the screen says so and shows the new commit. If the gateway cannot use one of the models, the reason is at the row of that role. If you went to
+  another chat meanwhile, you read it when you come back.
+- What `talaria workflow run` would warn of is in the chat, also when the swarm was not started.
+- The swarm's [screen](#watch-it) opens. Esc goes back to the chat, and Alt+W to the swarm. `/swarm` alone has it on top
+  of the list while it runs.
+- The swarm runs by itself, also when you close Talaria. If you close Talaria while the swarm starts, Talaria says that
+  it waits, for up to 30 seconds, and prints what became of it. Ctrl+C stops waiting. Then nobody knows whether it was
+  started, and Talaria says where to look.
+- The charter stays. Start it again and you get a new run.
+
+Do you want to start it from a shell? Press T for the two commands that check the charter and start it. The second has
+the revision in it, so it starts exactly the charter that you see, [on the commit](#the-swarm-stays-on-one-commit) that
+your folder is at then. Enter copies a command, if your terminal lets programs write to the clipboard.
 
 `/swarm` alone lists your drafts, or starts an empty one if there are none. `/swarm path/to/file.charter.json` copies a
 charter from the folder of the session, or from a folder in it, into the drafts folder, unchanged, and opens the copy. A

@@ -81,7 +81,7 @@ selected row are at the bottom of the screen.
 | Key | What it does |
 |---|---|
 | Up, Down | Move between the rows, or between the drafts of the list. |
-| Enter | Change the row, open a role, add a criterion on "Done means", or copy a command. In a list: open the draft. |
+| Enter | Change the row, open a role, add a criterion on "Done means", or copy a command. In a list: open the draft, or the screen of the swarm that runs. |
 | Left, Right | Less or more of a number or of an effort. On a model, when a role has several: move it to an earlier or a later place. |
 | 0 to 9 | Type a number. |
 | Space | On the tools of a role: take or leave a tool. |
@@ -89,9 +89,10 @@ selected row are at the bottom of the screen.
 | Ctrl+D | Ask to remove the selected criterion or model. Enter confirms. |
 | Ctrl+E | Open the text in your editor. |
 | Tab | While you write the goal: apply it. In the list of models: choose for this role or for both. |
-| S | Go to the command that starts the swarm, or to the goal while there is none. |
+| Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes too soon after another key does nothing, and the screen says so. If a row still needs you, go there. |
+| T | Show the two commands that check the charter and start it from a shell. |
 | ? | Show all keys. |
-| Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. A first goal that you did not apply is thrown away only by a second Esc. |
+| Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. A first goal that you did not apply is thrown away only by a second Esc. A start that is under way goes on. |
 
 ## Workflow results screen
 

@@ -528,6 +528,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_history: Vec<WorkspaceCommit>,
     workspace_private_visible: bool,
     opinion_drawn: Option<u64>,
+    start_guard: StartGuard,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -1220,6 +1221,46 @@ fn unix_now() -> f64 {
 }
 
 const CONFIRMATION_GUARD: Duration = Duration::from_millis(250);
+/// The pause between any other key and the Enter that starts a swarm. It is longer than a held key
+/// usually takes to come again: half a second, or two thirds of one on X11. Where a person has set
+/// a longer time than this, a held Enter counts when it comes again.
+const HELD_KEY: Duration = Duration::from_millis(750);
+
+/// An Enter that was meant for something else starts no swarm.
+#[derive(Default)]
+struct StartGuard {
+    /// Since when a whole approval is on the screen, with nothing before it.
+    shown: Option<Instant>,
+    /// The last key or paste, wherever it went.
+    key: Option<Instant>,
+    /// The approval got an Enter that did not count.
+    is_too_soon: bool,
+}
+
+/// The charter whose approval is open, if there is one.
+fn approval_of<'a>(view: &View<'a>) -> Option<&'a swarm_charter::Editor> {
+    match view.hivecode_plan {
+        Some(PlanSurface::Charter(swarm_charter::Page::Draft(editor))) => {
+            matches!(editor.control(), Some(swarm_charter::Control::Approve(..))).then_some(editor)
+        }
+        _ => None,
+    }
+}
+
+/// Whether Enter would start the swarm, and `area` has no row below it.
+fn is_whole_approval(view: &View<'_>, area: ratatui::layout::Rect) -> bool {
+    approval_of(view).is_some_and(|editor| editor.can_start().is_some())
+        && matches!(view.hivecode_plan, Some(PlanSurface::Charter(page))
+            if talaria_tui::swarm_charter::rows_below(page, area) == Some(0))
+}
+
+impl StartGuard {
+    /// From when on an Enter counts, for an approval that is there since `shown`.
+    fn opens(&self, shown: Instant) -> Instant {
+        let shown = shown + CONFIRMATION_GUARD;
+        self.key.map_or(shown, |last| shown.max(last + HELD_KEY))
+    }
+}
 
 fn confirmation_key(key: Key, focused: Option<Instant>, now: Instant) -> Option<ConfirmKey> {
     if key.kind == KeyKind::Release
@@ -4413,6 +4454,19 @@ impl<W: io::Write> TuiScreen<W> {
                 {
                     None
                 }
+                // Nor what is still below it. Then there is nothing to scroll to either.
+                Event::Key(raw)
+                    if let Some(PlanSurface::Charter(page)) = plan
+                        && let Some(below) = talaria_tui::swarm_charter::rows_below(page, area)
+                        && raw.code
+                            == if below > 0 {
+                                crossterm::event::KeyCode::Enter
+                            } else {
+                                crossterm::event::KeyCode::Down
+                            } =>
+                {
+                    None
+                }
                 Event::Key(raw) if fits || raw.code == crossterm::event::KeyCode::Esc => {
                     input_key(&raw).map(Input::Key)
                 }
@@ -6617,6 +6671,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         )
     }
 
+    fn launch_swarm(
+        launch: swarm_charter::Launch,
+    ) -> impl std::future::Future<Output = swarm_charter::Launched> + Send + 'static {
+        crate::workflow::launch_swarm(launch)
+    }
+
     fn can_offer_review(&self) -> bool {
         self.composer.is_empty() && !self.composer.is_collecting_burst() && self.editing.is_none()
     }
@@ -6917,7 +6977,36 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
         // closes as Esc would before the card takes this input.
         let yield_scale = view.effort_scale.is_some() && self.prompts.takes_keys();
+        let has_approval = self.plan_takes_keys(view) && approval_of(view).is_some();
+        let guard = &self.start_guard;
+        let counts = guard.shown.is_some_and(|shown| now >= guard.opens(shown));
+        let is_early = match &input {
+            ScreenInput::Terminal(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                use crossterm::event::{KeyCode, KeyModifiers};
+                let is_its_own = match key.code {
+                    KeyCode::Up | KeyCode::Down => has_approval,
+                    // This one opens it.
+                    KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
+                        !has_approval && self.planner_takes_keys(view)
+                    }
+                    _ => false,
+                };
+                if !is_its_own {
+                    self.start_guard.key = Some(now);
+                }
+                key.code == KeyCode::Enter && !counts
+            }
+            ScreenInput::Terminal(Event::Paste(_)) => {
+                self.start_guard.key = Some(now);
+                false
+            }
+            _ => false,
+        };
         let mut actions = match input {
+            ScreenInput::Terminal(_) if is_early && has_approval => {
+                self.start_guard.is_too_soon = is_whole_approval(view, self.terminal.screen_area());
+                Vec::new()
+            }
             ScreenInput::ProfileEdited(_)
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
@@ -6978,6 +7067,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn draw(&mut self, view: &View<'_>) {
         self.opinion_drawn = None;
+        let shown = self.start_guard.shown.take();
+        let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -7106,8 +7197,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 &view.hivecode_plan
         {
             self.open_overlay(Overlay::HivecodePlan);
-            let draw = |area, buf: &mut ratatui::buffer::Buffer| {
-                talaria_tui::hivecode_plan::draw(plan, area, buf, &self.theme.views)
+            // Said until an Enter counts.
+            let now = Instant::now();
+            let opens = self.start_guard.opens(shown.unwrap_or(now));
+            let too_soon = (is_too_soon && now < opens).then_some(opens);
+            let draw = |area, buf: &mut ratatui::buffer::Buffer| match plan {
+                PlanSurface::Charter(page) if too_soon.is_some() => {
+                    talaria_tui::swarm_charter::draw_too_soon(page, area, buf, &self.theme.views)
+                }
+                _ => talaria_tui::hivecode_plan::draw(plan, area, buf, &self.theme.views),
             };
             if plan.shows_graph() {
                 let _ = self
@@ -7117,6 +7215,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     });
             } else {
                 let _ = self.terminal.draw_overlay_with_cursor(draw);
+            }
+            if is_whole_approval(view, self.terminal.screen_area()) {
+                self.start_guard.shown = shown.or_else(|| Some(Instant::now()));
+                self.start_guard.is_too_soon = too_soon.is_some();
+                self.confirmation_wake = too_soon;
             }
             return;
         }
@@ -9626,6 +9729,7 @@ fn session(
         workspace_history: Vec::new(),
         workspace_private_visible: false,
         opinion_drawn: None,
+        start_guard: Default::default(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
@@ -15168,6 +15272,7 @@ mod tests {
             workspace_history: Vec::new(),
             workspace_private_visible: false,
             opinion_drawn: None,
+            start_guard: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -16440,6 +16545,7 @@ mod tests {
             workspace_history: Vec::new(),
             workspace_private_visible: false,
             opinion_drawn: None,
+            start_guard: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -17850,6 +17956,117 @@ mod tests {
             pasted.as_slice(),
             [UserAction::SwarmCharter(Input::Paste(text))] if text == "Why?"
         ));
+    }
+
+    /// What is approved has to be on the screen before Enter reaches the approval.
+    #[test]
+    fn a_swarm_is_not_approved_while_a_part_of_it_is_below_the_screen() {
+        use talaria_app::{
+            app::{InputCode, Screen},
+            swarm_charter::{Editor, Input, LoadedRoutes, Page, Session, Snapshot, WorksOn},
+        };
+        use talaria_workflow::swarm::charter::draft::{Draft, DraftRoute};
+
+        let route = |at| DraftRoute {
+            model: format!("model-{at}"),
+            provider: "one".into(),
+            effort: Some(talaria_workflow::engine::Effort::Low),
+            tier: None,
+        };
+        let mut draft = Draft::new("Find out why", &route(1), None);
+        draft.roles.coordinator.ladder = vec![(1..=8).map(route).collect()];
+        draft.roles.worker.ladder = draft.roles.coordinator.ladder.clone();
+        let file = Snapshot {
+            path: "/drafts/why.charter.json".into(),
+            revision: "0".repeat(64),
+        };
+        let session = Session {
+            owner: charter_target().owner,
+            folder: "/work".into(),
+            home: None,
+            route: route(1),
+        };
+        let mut editor = Editor::new(draft, Some(file), session);
+        let commit = || WorksOn {
+            commit: Some("c0ffee".into()),
+            text: "commit c0ffee".into(),
+            is_warning: false,
+            is_missing: false,
+        };
+        let routes = LoadedRoutes {
+            prices: talaria_workflow::staffing::PriceBook::from_snapshot(&serde_json::Value::Null),
+            catalog: None,
+            staffing: None,
+            zone: talaria_core::models::DisplayZone { minutes_east: 0 },
+        };
+        editor.learn(routes, commit());
+        let to_input = |code, ctrl| talaria_app::app::InputKey {
+            code,
+            ctrl,
+            alt: false,
+            shift: false,
+            super_key: false,
+            other: false,
+        };
+        editor.key(to_input(InputCode::Char('a'), true));
+        editor.look(commit());
+
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut page = Page::Draft(Box::new(editor));
+        let mut now = Instant::now();
+        let mut comes = |page: &Page, code, modifiers, after| {
+            let mut view = state.view();
+            view.hivecode_plan = Some(super::PlanSurface::Charter(page));
+            screen.draw(&view);
+            let event = crossterm::event::Event::Key(KeyEvent::new(code, modifiers));
+            now += after;
+            let actions = screen.input(super::ScreenInput::Terminal(event), &view, now);
+            matches!(actions[..], [UserAction::SwarmCharter(Input::Key(_))])
+        };
+        let pause = super::HELD_KEY;
+        let mut reaches = |page: &Page, code| comes(page, code, KeyModifiers::NONE, pause);
+        let mut steps = 0;
+        while reaches(&page, KeyCode::Down) {
+            assert!(!reaches(&page, KeyCode::Enter), "after {steps} rows");
+            let Page::Draft(editor) = &mut page else {
+                unreachable!()
+            };
+            editor.key(to_input(InputCode::Down, false));
+            steps += 1;
+        }
+        assert!(steps > 0);
+        assert!(reaches(&page, KeyCode::Enter));
+        assert!(reaches(&page, KeyCode::Up));
+        assert!(reaches(&page, KeyCode::Esc));
+
+        // Every other key takes a pause before Enter, and those that move in it take none.
+        let (none, moment) = (KeyModifiers::NONE, Duration::from_millis(1));
+        assert!(comes(&page, KeyCode::Char('x'), none, pause));
+        assert!(!comes(&page, KeyCode::Enter, none, pause - moment));
+        assert!(comes(&page, KeyCode::Up, none, pause));
+        assert!(comes(&page, KeyCode::Enter, none, moment));
+        // Nor does the one that opens it.
+        let Page::Draft(editor) = &mut page else {
+            unreachable!()
+        };
+        editor.key(to_input(InputCode::Esc, false));
+        assert!(comes(
+            &page,
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL,
+            pause
+        ));
+        let Page::Draft(editor) = &mut page else {
+            unreachable!()
+        };
+        editor.key(to_input(InputCode::Char('a'), true));
+        editor.look(commit());
+        for _ in 0..steps {
+            editor.key(to_input(InputCode::Down, false));
+        }
+        assert!(comes(&page, KeyCode::Enter, none, moment));
     }
 
     #[tokio::test]

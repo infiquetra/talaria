@@ -123,6 +123,10 @@ impl RunStatus {
             Self::Unreadable => "unreadable",
         }
     }
+    /// Whether it works or waits for an answer.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Starting | Self::Parked)
+    }
     /// The status as a person reads it: the raw word with its underscores as spaces. JSON keeps
     /// [`Self::as_str`].
     pub fn label(self) -> String {
@@ -789,6 +793,15 @@ pub fn summarize_run(path: &Path) -> RunSummary {
 /// The run in `path` by its own folder alone: nothing Hermes keeps is read.
 pub(crate) fn summarize_folder(path: &Path) -> RunSummary {
     summarize(path, "", false)
+}
+/// How the runs stand that were started from the charter with this revision.
+pub fn charter_runs(runs_dir: &Path, revision: &str) -> Vec<RunStatus> {
+    let entries = fs::read_dir(runs_dir).into_iter().flatten().flatten();
+    let folders = entries.map(|entry| entry.path()).filter(|path| {
+        let manifest = super::files::read_json::<Value>(&path.join("manifest.json"));
+        manifest.is_ok_and(|it| it["approval_policy"]["charter"]["revision"] == revision)
+    });
+    folders.map(|path| summarize_folder(&path).status).collect()
 }
 pub fn discover_runs(runs_dir: &Path) -> Vec<RunSummary> {
     discover_runs_with_local_cache(runs_dir, true)

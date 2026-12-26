@@ -1,4 +1,5 @@
-use talaria_workflow::staffing::{PriceValue, parse_price};
+use serde_json::json;
+use talaria_workflow::staffing::{PriceBook, PriceValue, parse_price};
 
 fn hermes_format(value: f64) -> String {
     if value >= 0.01 {
@@ -42,4 +43,21 @@ fn parses_hermes_price_strings() {
                 <= 0.5 * 10_f64.powi(-(precision as i32)) + f64::EPSILON * x.max(1.0)
         );
     }
+}
+
+/// What a token costs at most is the dearer of its two prices, and unknown without one of them.
+#[test]
+fn the_highest_price_needs_both() {
+    let price = |input: &str, output: &str| {
+        let pricing =
+            json!({"profile": "p", "prices": {"one": {"m": {"input": input, "output": output}}}});
+        PriceBook::from_snapshot(&pricing)
+            .price("p", "one", "m")
+            .unwrap()
+            .highest()
+    };
+    assert_eq!(price("$1.50", "$9"), Some(9.0));
+    assert_eq!(price("$12", "$9"), Some(12.0));
+    assert_eq!(price("free", "free"), Some(0.0));
+    assert_eq!(price("$1.50", ""), None);
 }

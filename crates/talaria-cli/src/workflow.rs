@@ -10,11 +10,12 @@ use std::{
 use clap::{Args, ColorChoice, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
+use talaria_app::swarm_charter::{Launch, Launched};
 use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
     runner::{
-        self, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
+        self, Refusal, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
         control::{GateChange, GateError, request_pause, request_unpause},
         execute,
         runs::GateState,
@@ -1905,47 +1906,141 @@ pub async fn launch_second_opinion(
     table: talaria_workflow::staffing::StaffingTable,
     budget_tokens: u64,
 ) -> Result<PathBuf, String> {
+    let prepare = async move || {
+        let req = RunRequest {
+            args: json!({"base": base, "head": head}),
+            budget_tokens: Some(budget_tokens),
+            on_unknown: OnUnknown::Fail,
+            ..confirmed_request("review-branch.js".into(), cwd, profile)?
+        };
+        execute::prepare_second_opinion(&req, table, None, &mut |_| {})
+            .await
+            .map_err(|exit| exit.problems.join(" · "))
+    };
+    let started = launch_detached("/second-opinion", prepare, Vec::new()).await;
+    match started {
+        Ok((run, _)) => Ok(run),
+        Err(NotLaunched::Refused(error) | NotLaunched::Failed(error)) => Err(error),
+    }
+}
+
+/// Start the detached run of a charter that was approved on the screen.
+pub async fn launch_swarm(launch: Launch) -> Launched {
+    let tokens = launch.charter.tokens;
+    let because = |text| Refusal { row: None, text };
+    let (tell, told) = std::sync::mpsc::channel();
+    let prepare = async move || {
+        let request = confirmed_request(launch.file, launch.folder, launch.profile);
+        let req = RunRequest {
+            budget_tokens: Some(tokens),
+            approved_charter: Some(Box::new(launch.charter)),
+            approved_commit: Some(launch.commit),
+            ..request.map_err(|error| (0, vec![because(error)]))?
+        };
+        let hear = &mut |event: &RunnerEvent| {
+            if let RunnerEvent::Diagnostic { text } = event {
+                let _ = tell.send(text.clone());
+            }
+        };
+        let prepared = execute::prepare_new_from(&req, None, None, hear).await;
+        prepared.map_err(|mut exit| {
+            if exit.refused.is_empty() {
+                let problems = exit.problems.split_off(exit.warnings);
+                exit.refused = problems.into_iter().map(because).collect();
+            }
+            (exit.warnings, exit.refused)
+        })
+    };
+    let child = ["--local", "--budget-tokens", &tokens.to_string()].map(str::to_owned);
+    let started = launch_detached("the swarm", prepare, child.into()).await;
+    let mut warnings: Vec<String> = told.try_iter().collect();
+    let run = match started {
+        Ok((run, trouble)) => {
+            warnings.extend(trouble);
+            Ok(run)
+        }
+        Err(NotLaunched::Refused((count, refused))) => {
+            warnings.truncate(count);
+            Err(refused)
+        }
+        Err(NotLaunched::Failed(error)) => Err(vec![because(error)]),
+    };
+    Launched { run, warnings }
+}
+
+/// A run in the usual folders, of something that a person confirmed on the screen.
+fn confirmed_request(script: PathBuf, cwd: PathBuf, profile: String) -> Result<RunRequest, String> {
+    Ok(RunRequest {
+        script,
+        approved_plan: None,
+        approved_charter: None,
+        approved_commit: None,
+        args: Value::Null,
+        profile,
+        session_model: None,
+        staffing: None,
+        cwd,
+        budget_tokens: None,
+        budget_usd: None,
+        on_unknown: OnUnknown::Wait,
+        runs_dir: absolute(runner::runs_dir(None)).map_err(|e| e.to_string())?,
+        workflows_dir: runner::workflows_dir(None),
+        talaria_version: env!("CARGO_PKG_VERSION").into(),
+        build: build_stamp(),
+        json: false,
+        record: None,
+        settle_bound: Duration::from_secs(30),
+        receipt_poll: Duration::from_millis(250),
+    })
+}
+
+enum NotLaunched<E> {
+    /// The run was not prepared.
+    Refused(E),
+    Failed(String),
+}
+
+/// Start what `prepare` gives as a process of its own, and give the folder of the run with what
+/// went wrong after it was started. `name` is what a person started.
+async fn launch_detached<E: Send + 'static>(
+    name: &'static str,
+    prepare: impl AsyncFnOnce() -> Result<execute::PreparedRun, E> + Send + 'static,
+    child: Vec<String>,
+) -> Result<(PathBuf, Option<String>), NotLaunched<E>> {
+    let failed =
+        move |error: String| NotLaunched::Failed(format!("could not start {name}: {error}"));
     // Preparation uses a thread-local event callback and synchronous run-directory I/O.
     // Keep both off the terminal's event loop.
     tokio::task::spawn_blocking(move || {
-        let req = RunRequest {
-            script: "review-branch.js".into(),
-            approved_plan: None,
-            approved_charter: None,
-            approved_commit: None,
-            args: json!({"base": base, "head": head}),
-            profile,
-            session_model: None,
-            staffing: None,
-            cwd,
-            budget_tokens: Some(budget_tokens),
-            budget_usd: None,
-            on_unknown: OnUnknown::Fail,
-            runs_dir: absolute(runner::runs_dir(None)).map_err(|e| e.to_string())?,
-            workflows_dir: runner::workflows_dir(None),
-            talaria_version: env!("CARGO_PKG_VERSION").into(),
-            build: build_stamp(),
-            json: false,
-            record: None,
-            settle_bound: Duration::from_secs(30),
-            receipt_poll: Duration::from_millis(250),
-        };
-        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let executable = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
         let prepared = tokio::runtime::Handle::current()
-            .block_on(execute::prepare_second_opinion(
-                &req,
-                table,
-                None,
-                &mut |_| {},
-            ))
-            .map_err(|exit| exit.problems.join(" · "))?;
+            .block_on(prepare())
+            .map_err(NotLaunched::Refused)?;
         let run = prepared.dir.path().to_owned();
-        execute::spawn_detached(prepared, &executable, &[])
-            .map_err(|e| format!("could not start /second-opinion: {e}"))?;
-        Ok(run)
+        let (_, trouble) = execute::spawn_detached(prepared, &executable, &child)
+            .map_err(|e| failed(e.to_string()))?;
+        Ok((run, trouble))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| failed(e.to_string()))?
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_error_names_what_was_to_start() {
+        for name in ["the swarm", "/second-opinion"] {
+            let broken = async || -> Result<execute::PreparedRun, ()> { panic!("on purpose") };
+            let started = launch_detached(name, broken, Vec::new()).await;
+            let Err(NotLaunched::Failed(error)) = started else {
+                panic!("{name} started");
+            };
+            let start = format!("could not start {name}: ");
+            assert!(error.starts_with(&start), "{error}");
+        }
+    }
 }
 
 async fn run_command(args: RunArgs, local: bool) -> u8 {
@@ -2126,7 +2221,10 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
             Err(e) => return fail(e, 1),
         };
         match execute::spawn_detached(prepared, &executable, &extra) {
-            Ok(_) => {
+            Ok((_, trouble)) => {
+                if let Some(trouble) = trouble {
+                    eprintln!("{}", safe(&trouble));
+                }
                 if args.json {
                     renderer.json(&json!({"run_id":run_id,"run_dir":run_dir,"detached":true}));
                 } else {

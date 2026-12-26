@@ -1,9 +1,15 @@
 ┌ Swarm charter · approvals-twice ─────────────────────────────────────────────────────────────────────────────────────┐
-│ ○ Draft · saved, 3f9a2c41                                                                            not started yet │
+│ ○ Draft · saved, 3f9a2c41                                                                             ready to start │
 │┌ Charter ───────────────────────────────────────────────────────────┐ ┌ Goal ───────────────────────────────────────┐│
 ││> Goal         This folder is the source of Talaria, a Rust         │ │  All that the swarm knows of what you want. ││
 ││               terminal client. Its fleet view lists all sessions   │ │  It does not see this chat.                 ││
-││               of a gateway. For a session that waits for approvals…│ │                                             ││
+││               of a gateway. For a session that waits for approvals │ │                                             ││
+││               it asks the gateway which approvals wait, and two    │ │                                             ││
+││               such requests for one session should be at least 2   │ │                                             ││
+││               seconds apart. Now and then two of them go out about │ │                                             ││
+││               1 millisecond apart. Find out how that can happen.   │ │                                             ││
+││               Nothing may be changed; this is only about finding   │ │                                             ││
+││               the cause.                                           │ │                                             ││
 ││  Done means   1 The exact order of events that leads to two        │ │                                             ││
 ││                 requests right after each other is described step  │ │                                             ││
 ││                 by step.                                           │ │                                             ││
@@ -27,14 +33,8 @@
 ││                                                                    │ │                                             ││
 ││  Name         approvals-twice                                      │ │                                             ││
 ││  Description  the beginning of the goal                            │ │                                             ││
-││                                                                    │ │                                             ││
-││  Check it     talaria workflow check                               │ │                                             ││
-││               ~/.config/talaria/drafts/approvals-twice.charter.json│ │                                             ││
-││  Start it     talaria workflow run                                 │ │                                             ││
-││               ~/.config/talaria/drafts/approvals-twice.charter.json│ │                                             ││
-││               --charter-revision                                   │ │                                             ││
-│└────────────────────────────────────────────────────────── ↓ 2 rows ┘ └─────────────────────────────────────────────┘│
+│└────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────────────┘│
 │                                                                                                                      │
 │ ↑↓ Move · Enter Change · Ctrl+E Your editor                                                                          │
-│ S How to start · ? All keys · Esc Chat                                                                               │
+│ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

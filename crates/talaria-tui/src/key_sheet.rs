@@ -182,7 +182,8 @@ pub fn swarm_charter_focus_note() -> FocusNote {
             "Ctrl+E open a text in your editor",
             "Tab apply a goal; in the list of models, choose one role or both",
             "Space take or leave a tool",
-            "S go to the command that starts the swarm",
+            "Ctrl+A see what would start; Enter then approves it and starts the swarm",
+            "T the commands that check and start it in a terminal",
             "Esc cancel, go back, and at last return to chat",
             "Every change is saved at once",
         ]

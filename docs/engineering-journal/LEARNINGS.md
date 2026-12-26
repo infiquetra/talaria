@@ -14,6 +14,36 @@ short answer is right: a person sees what they set up.
 **Generalizable rule.** Before a screen says that something will be refused, look at what the refusing code asks, and
 use its question and its rule. An answer that is good enough to choose from can be too short to forbid with.
 
+## 2026-12-26 — A held key passes a guard that is shorter than its first repeat
+
+**Evidence.** Ctrl+A followed by a held Enter started a swarm, although the approval took no Enter in its first quarter
+of a second. `an_enter_that_is_held_down_starts_nothing` in the
+[tests of the program](../../crates/talaria-cli/tests/integration/swarm_charter_screen.rs) fails when only that quarter
+is waited for.
+
+**Mechanism.** Most terminals send a held key as separate presses, with nothing that tells them apart. The second comes
+after the delay of the keyboard, which is 500 ms on many systems and 660 ms by default on X11. By then the quarter was
+over.
+
+The first remedy counted only presses of Enter. Then a card that was answered with `1`, or a message that somebody typed
+without looking, still ended in an Enter that started the swarm.
+
+**Generalizable rule.** To keep a key away from something that costs money, ask for a pause since the last key of any
+kind that is longer than the keyboard's usual delay, count also one that did nothing or went elsewhere, and say when a
+key came too soon. A person can set a longer delay, so do not promise it for every held key.
+
+## 2026-12-26 — A process of its own is a part of the program until it runs
+
+**Evidence.** The approval said that a swarm keeps running when Talaria is closed. That was true of a swarm that ran.
+Whoever quit in the seconds before lost the start, and nothing said so. `a_start_outlives_the_program_that_began_it` in
+the [tests of the program](../../crates/talaria-cli/tests/integration/swarm_charter_screen.rs) fails without the wait.
+
+**Mechanism.** The run is checked before its process exists: the gateway is asked for models, and a folder is made. That
+is a task of the program, and the program gave its tasks one second when it ended.
+
+**Generalizable rule.** If something is said to outlive the program, end the program only when it has begun or has
+failed, and say which of the two it was.
+
 ## 2026-12-26 — Rules that hear the time only from other events stand still between them
 
 **Evidence.** A swarm learned the time from the ends of its turns. A piece whose limit was over after ten minutes started

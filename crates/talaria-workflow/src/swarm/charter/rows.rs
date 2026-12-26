@@ -1,5 +1,6 @@
-//! A charter as a person reads it. The draft, the approval and `workflow check` all show these
-//! rows, whole, so nobody approves a setting that they were not shown.
+//! A charter as a person reads it. The draft and `workflow check` show these rows, whole. The
+//! approval leaves out only the description, which the run does not go by, and has the name above
+//! them, so nobody approves a setting that they were not shown.
 
 use serde_json::json;
 use talaria_core::text::grouped;
@@ -10,6 +11,8 @@ use super::{
 };
 
 const NOT_SET: &str = "not set";
+/// Stands before a model that is only for when the ones above it cannot go on.
+pub const OTHERWISE: &str = "or, if that cannot go on, ";
 
 /// In the order of the rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,7 +190,7 @@ fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole) -> Row {
             let before = match (step, at) {
                 (0, 0) => "",
                 (_, 0) => "then ",
-                _ => "or, if that cannot go on, ",
+                _ => OTHERWISE,
             };
             text.push(format!("{before}{}", route_text(route)));
         }

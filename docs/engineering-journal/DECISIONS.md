@@ -4,6 +4,39 @@
 
 ## 2026-12-26
 
+### A swarm starts on the second key, and only as it was shown
+
+**Decision.** Ctrl+A shows what a person approves and Enter there starts it
+([`approval.rs`](../../crates/talaria-app/src/swarm_charter/editor/approval.rs)). Enter does nothing while a row of the
+approval is below the screen. It also does nothing until the end of the approval has been on the screen as the topmost
+thing for a quarter of a second, and not within three quarters of a second after any other key or paste, wherever that
+went. Only the keys that scroll the approval and the Ctrl+A that opens it do not count. The screen says when an Enter
+came too soon ([`run.rs`](../../crates/talaria-cli/src/run.rs)). At the start Talaria compares the commit of the folder
+and the SHA-256 of the file with those on the screen, and reads the charter from the same bytes that it compared. The
+run gets the approved commit and keeps to it ([`swarm_charter.rs`](../../crates/talaria-app/src/swarm_charter.rs)). The
+run is a process of its own, as every detached run is, and the same function starts it as a second opinion
+([`workflow.rs`](../../crates/talaria-cli/src/workflow.rs)). The chat then watches it as it watches a run of Hyper.
+
+**Rationale.** A start costs money and cannot be taken back, so one key that slipped must not do it. The approval can be
+below a question of the chat, or be there while a person still types a message, and the Enter that ends such a thing is
+not an approval. The runner already knows why a charter cannot start. It now gives each reason with the row of the
+charter that it is about ([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs)), so the screen has no
+rules of its own.
+
+**Consequence.** With many models in a small window a person scrolls before they can start, and in such a window the
+criteria are only counted. The cost counts all tokens of the limit at the highest price. That is no maximum: cache reads
+are not in the limit, and calls that run when it is reached still finish. The row says both. Whoever quits while a swarm
+starts waits for the answer in the shell, up to 30 seconds or until Ctrl+C. After a restart of Talaria the chat does not
+know its run any more, and `/workflows` lists it. The approval does not go by the chat: it looks for the revision in the
+folder of the runs, and says if one of them is not over.
+
+**Rejected.** To start it with one key and a time to undo: the first turn is paid for by then. To leave rows out in a
+small window: a person would approve a model that they never saw. An estimate of the real cost: nobody knows how many
+rounds a question takes.
+
+**Revisit when.** The token limit counts cache reads and holds back what the running calls can use. Then the sum is a
+true maximum.
+
 ### A swarm without an open model asks its coordinator first, then the person
 
 **Decision.** When every model of a role is closed, its pieces wait. The coordinator hears it once and can answer a
@@ -66,7 +99,7 @@ a model that is typed is then allowed.
 A Save key: a person could approve an older revision than the one they see. Merging with a file that changed: nobody
 could say which charter they approve.
 
-**Revisit when.** Talaria starts the swarm itself. Then the two commands leave the screen.
+**Revisit when.** A charter has more in it than fits on one screen of rows.
 
 ### A swarm takes the first open route of its role, and Hermes' own fallbacks must be on the list
 

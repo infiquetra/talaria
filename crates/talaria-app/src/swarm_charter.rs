@@ -13,8 +13,10 @@ pub use editor::{Control, Editor, Item, List, Spot, State, Step};
 
 use std::{
     collections::HashMap,
+    future::Future,
     io::{self, Write},
     path::{Path, PathBuf},
+    task::Poll,
     time::{Duration, SystemTime},
 };
 
@@ -25,10 +27,15 @@ use talaria_core::{
 use talaria_workflow::{
     hivecode_plan::revision,
     join::quoted,
+    runner::{
+        ESTIMATED_COST, Refusal, RunStatus,
+        runs::{charter_runs, summarize_run},
+        runs_dir,
+    },
     staffing::{Roster, StaffingTable},
     swarm::charter::{
         draft::{Draft, DraftRoute},
-        file,
+        file::{self, CharterFile},
         problems::Gateway,
         rows::Setting,
     },
@@ -37,7 +44,7 @@ use talaria_workflow::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
-    app::{AppEffect, AppMessage, InputCode, InputKey, notice_lines},
+    app::{AppEffect, AppMessage, InputCode, InputKey, QUIT_WAIT, notice_lines},
     drafts::{
         folder::{Folder, Kind},
         routes::load_roster,
@@ -56,6 +63,10 @@ static CHARTER: Kind = Kind {
 /// The list has the ones that were changed last.
 const MOST_DRAFTS: usize = 100;
 const GIT: Duration = Duration::from_secs(5);
+/// How long the program goes on for a swarm that starts. The gateway is asked for its models.
+const START_LIMIT: Duration = Duration::from_secs(30);
+/// Said meanwhile, once the screen is gone.
+const WAITING: &str = "Waiting for the swarm to start. Ctrl+C stops waiting.";
 
 pub enum Input {
     Key(InputKey),
@@ -89,6 +100,8 @@ pub enum Page {
 
 pub struct Drafts {
     pub folder: String,
+    /// The swarm that this chat started last, while it is not over. It comes before the drafts.
+    pub running: Option<Running>,
     pub entries: Vec<Entry>,
     pub selected: usize,
     pub notice: Option<String>,
@@ -101,6 +114,13 @@ pub struct Entry {
     pub goal: String,
     pub is_ready: bool,
     pub age: String,
+}
+
+pub struct Running {
+    pub name: String,
+    /// What it is at, in a word or two.
+    pub at: String,
+    pub run: PathBuf,
 }
 
 /// Who writes a charter, and what it starts with.
@@ -118,6 +138,7 @@ pub struct Session {
 struct Places {
     drafts: PathBuf,
     staffing: PathBuf,
+    runs: PathBuf,
 }
 
 #[derive(Default)]
@@ -125,6 +146,10 @@ pub(crate) struct Charters {
     places: Option<Places>,
     sheets: HashMap<RowKey, Sheet>,
     count: u64,
+    /// What became of the starts that the end of the program waited for.
+    last_words: String,
+    /// What a chat has to hear once it is in front again.
+    news: HashMap<RowKey, String>,
 }
 
 struct Sheet {
@@ -135,6 +160,37 @@ struct Sheet {
     is_open: bool,
     /// The draft that this session had open last.
     last: Option<PathBuf>,
+    /// The draft that it started last, and the folder of the run.
+    started: Option<(PathBuf, PathBuf)>,
+    /// Its start came to nothing while it was closed.
+    is_refused_unseen: bool,
+}
+
+/// A charter that a person approved, as it was read from its file.
+pub struct Launch {
+    pub charter: CharterFile,
+    pub file: PathBuf,
+    pub folder: PathBuf,
+    pub profile: String,
+    /// The full id of the commit that was approved with it.
+    pub commit: String,
+}
+
+/// What became of it, and what the person should know all the same.
+pub struct Launched {
+    /// The folder of the run.
+    pub run: Result<PathBuf, Vec<Refusal>>,
+    pub warnings: Vec<String>,
+}
+
+impl Launched {
+    pub(crate) fn refused(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            run: Err(vec![Refusal { row: None, text }]),
+            warnings: Vec::new(),
+        }
+    }
 }
 
 pub struct Job {
@@ -150,10 +206,15 @@ enum Work {
     Look,
     /// Ask the gateway for what a run asks before it starts.
     Start,
+    /// Ask only Git, and look for runs of this revision.
+    Commit(String),
+    /// Start a swarm from this file, on this commit.
+    Launch(Snapshot, String),
 }
 
 enum FileWork {
-    List,
+    /// With the run that the chat started last.
+    List(Option<PathBuf>),
     New(String),
     /// What somebody typed: a path or a goal.
     Named(String),
@@ -168,16 +229,58 @@ pub struct Finished {
 }
 
 enum Outcome {
-    Drafts(Vec<Entry>),
+    Drafts(Vec<Entry>, Option<Running>),
     Draft(Box<Draft>, Option<Snapshot>),
     Saved(Result<Snapshot, String>),
     Seen(Box<LoadedRoutes>, WorksOn),
     /// What Hermes goes on with when a model fails, and the models that a run would find.
     Start(Vec<Used>, Option<Roster>),
+    /// With how the runs of the same revision stand.
+    Commit(WorksOn, Vec<RunStatus>),
+    /// The folder of the run, when its start began, and the warnings of it.
+    Started(PathBuf, i64, Vec<String>),
+    NotStarted(NotStarted),
+}
+
+#[derive(Default)]
+struct NotStarted {
+    refused: Vec<Refusal>,
+    /// The file is not the one that was approved.
+    is_changed: bool,
+    /// The folder is at another commit.
+    works_on: Option<WorksOn>,
+    warnings: Vec<String>,
+}
+
+impl NotStarted {
+    fn because(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            refused: vec![Refusal { row: None, text }],
+            ..Self::default()
+        }
+    }
+
+    fn why(&self) -> String {
+        let why: Vec<_> = self.refused.iter().map(|why| why.text.as_str()).collect();
+        why.join("\n")
+    }
+}
+
+impl Finished {
+    /// Who has to hear of the run that was started, and when its start began.
+    pub(crate) fn started(&self) -> Option<(&RowKey, i64)> {
+        match self.result {
+            Ok(Outcome::Started(_, since_ms, _)) => Some((&self.owner, since_ms)),
+            _ => None,
+        }
+    }
 }
 
 /// The commit that a swarm would work on.
 pub struct WorksOn {
+    /// The whole name of it, if there is one.
+    pub commit: Option<String>,
     pub text: String,
     pub is_warning: bool,
     /// There is none, so a swarm could not start.
@@ -211,6 +314,7 @@ impl Charters {
         self.places = Some(Places {
             drafts,
             staffing: StaffingTable::default_path(home),
+            runs: runs_dir(None),
         });
         Ok(())
     }
@@ -234,25 +338,35 @@ impl Charters {
                 page: None,
                 is_open: false,
                 last: None,
+                started: None,
+                is_refused_unseen: false,
             });
         let argument = argument.trim();
+        let is_refused = std::mem::take(&mut sheet.is_refused_unseen) && argument.is_empty();
         if let Some(Page::Draft(editor)) = &mut sheet.page
-            && editor.is_unsaved()
+            && (editor.is_unsaved() || editor.is_starting() || is_refused)
         {
-            let notice = match argument {
-                "" => "This draft is not saved yet.",
-                _ => {
-                    "This draft is not saved yet, so your new one was not started. ↑ in the chat brings back what you typed."
-                }
-            };
-            editor.notice = Some(notice.into());
+            if editor.is_starting() && !argument.is_empty() {
+                return vec![notice_lines(
+                    "A swarm of this chat is still starting, so your new draft was not started. ↑ brings back what you typed.",
+                )];
+            }
+            if editor.is_unsaved() {
+                let notice = match argument {
+                    "" => "This draft is not saved yet.",
+                    _ => {
+                        "This draft is not saved yet, so your new one was not started. ↑ in the chat brings back what you typed."
+                    }
+                };
+                editor.notice = Some(notice.into());
+            }
             sheet.is_open = true;
             let save = sheet.save(places);
             return save.into_iter().chain([AppEffect::Redraw]).collect();
         }
         sheet.session = session;
         let work = match argument {
-            "" => FileWork::List,
+            "" => FileWork::List(sheet.started.as_ref().map(|(_, run)| run.clone())),
             _ => FileWork::Named(argument.into()),
         };
         self.count += 1;
@@ -306,6 +420,14 @@ impl Charters {
                 sheet.id = self.count;
                 effects.push(sheet.job(places, Work::File(work)));
             }
+            Step::Look(revision) => effects.push(sheet.job(places, Work::Commit(revision))),
+            Step::Start(file, commit) => {
+                effects.push(sheet.job(places, Work::Launch(file, commit)));
+            }
+            Step::Watch(run) => {
+                sheet.is_open = false;
+                effects.push(AppEffect::WorkflowOpen(run));
+            }
         }
         effects.extend(sheet.save(places));
         effects
@@ -325,12 +447,14 @@ impl Charters {
             return Vec::new();
         }
         let mut effects = vec![AppEffect::Redraw];
+        let mut told = String::new();
         match (finished.result, &mut sheet.page) {
-            (Ok(Outcome::Drafts(entries)), page) => {
-                let last = sheet.last.as_ref();
+            (Ok(Outcome::Drafts(entries, running)), page) => {
+                let last = sheet.last.as_ref().filter(|_| running.is_none());
                 let selected = entries.iter().position(|entry| Some(&entry.path) == last);
                 *page = Some(Page::Drafts(Drafts {
                     folder: shell_path(&places.drafts, sheet.session.home.as_deref()),
+                    running,
                     entries,
                     selected: selected.unwrap_or(0),
                     notice: None,
@@ -339,7 +463,9 @@ impl Charters {
             }
             (Ok(Outcome::Draft(draft, file)), page) => {
                 sheet.last = file.as_ref().map(|file| file.path.clone());
-                let editor = Editor::new(*draft, file, sheet.session.clone());
+                let mut editor = Editor::new(*draft, file, sheet.session.clone());
+                let started = sheet.started.as_ref().map(|(draft, _)| draft);
+                editor.has_run = started.is_some() && started == sheet.last.as_ref();
                 *page = Some(Page::Draft(Box::new(editor)));
                 sheet.is_open = is_here;
                 effects.push(sheet.job(places, Work::Look));
@@ -350,6 +476,40 @@ impl Charters {
             }
             (Ok(Outcome::Start(used, roster)), Some(Page::Draft(editor))) => {
                 editor.start_needs(used, roster);
+            }
+            (Ok(Outcome::Commit(works_on, runs)), Some(Page::Draft(editor))) => {
+                editor.look(works_on);
+                editor.ran(&runs);
+            }
+            (Ok(Outcome::Started(run, _, warnings)), Some(Page::Draft(editor))) => {
+                editor.started();
+                sheet.started = sheet.last.clone().map(|draft| (draft, run.clone()));
+                told = warned(&warnings);
+                // Whoever went on with something else hears of it in the chat.
+                if sheet.is_open && is_here {
+                    sheet.is_open = false;
+                    effects.push(AppEffect::WorkflowOpen(run));
+                }
+            }
+            (Ok(Outcome::NotStarted(not)), Some(Page::Draft(editor))) => {
+                if !sheet.is_open {
+                    sheet.is_refused_unseen = true;
+                    told = format!(
+                        "The swarm was not started: {}\n/swarm opens its charter.\n",
+                        not.why()
+                    );
+                }
+                told += &warned(&not.warnings);
+                editor.not_started(not.refused);
+                if let Some(works_on) = not.works_on {
+                    editor.look(works_on);
+                }
+                if not.is_changed {
+                    let (file, draft) = editor.save_again();
+                    let save = FileWork::Save(file, Box::new(draft));
+                    effects.push(sheet.job(places, Work::File(save)));
+                }
+                effects.push(sheet.job(places, Work::Start));
             }
             (Ok(Outcome::Saved(result)), Some(Page::Draft(editor))) => {
                 if let Ok(file) = &result {
@@ -373,23 +533,82 @@ impl Charters {
             (Err(error), _) if is_here => effects.push(notice_lines(&error)),
             _ => {}
         }
+        if !told.is_empty() {
+            let news = self.news.entry(finished.owner).or_default();
+            *news += &told;
+        }
         effects
     }
 
-    /// Writes what no file has yet, before the program ends. `messages` has the results of the
-    /// saves that run already. What else was in it is in `others`, also when this is stopped before
-    /// its end.
+    pub(crate) fn has_news(&self) -> bool {
+        !self.news.is_empty()
+    }
+
+    /// What `owner`, which is in front, has not heard yet.
+    pub(crate) fn news(&mut self, owner: &RowKey) -> Option<AppEffect> {
+        let news = self.news.remove(owner)?;
+        Some(notice_lines(news.trim_end()))
+    }
+
+    /// How long the end of the program waits for [`Self::settle`].
+    fn settle_limit(&self) -> Duration {
+        match self.editors().any(Editor::is_starting) {
+            true => START_LIMIT,
+            false => QUIT_WAIT,
+        }
+    }
+
+    /// [`Self::settle`] until it takes too long, or one of `signals` says that somebody is tired
+    /// of waiting.
+    pub(crate) async fn wait(
+        &mut self,
+        mut signals: Vec<tokio::signal::unix::Signal>,
+        messages: &mut UnboundedReceiver<AppMessage>,
+        others: &mut Vec<AppMessage>,
+    ) {
+        let limit = self.settle_limit();
+        if self.editors().any(Editor::is_starting) {
+            let _ = writeln!(io::stderr(), "{WAITING}");
+        }
+        let signal = std::future::poll_fn(|cx| {
+            let is_here = signals
+                .iter_mut()
+                .any(|signal| signal.poll_recv(cx).is_ready());
+            if is_here {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        tokio::select! {
+            _ = tokio::time::timeout(limit, self.settle(messages, others)) => {}
+            () = signal => {}
+        }
+    }
+
+    /// Writes what no file has yet, before the program ends, and waits for a swarm that starts:
+    /// its start ends with the program. `messages` has the results of the work that runs already.
+    /// What else was in it is in `others`, also when this is stopped before its end.
     pub(crate) async fn settle(
         &mut self,
         messages: &mut UnboundedReceiver<AppMessage>,
         others: &mut Vec<AppMessage>,
     ) {
+        for news in std::mem::take(&mut self.news).values() {
+            let lines = news.lines().map(|line| sanitize(line) + "\n");
+            self.last_words.extend(lines);
+        }
         let mut jobs: Vec<Job> = Vec::new();
         let mut is_last = false;
         loop {
             let finished = if let Some(job) = jobs.pop() {
-                job.run(None, PathBuf::new()).await
-            } else if self.editors().any(Editor::is_saving) {
+                // They are all about files.
+                let no_start = |_| std::future::ready(Launched::refused(""));
+                job.run(None, PathBuf::new(), no_start).await
+            } else if self
+                .editors()
+                .any(|editor| editor.is_saving() || editor.is_starting())
+            {
                 match messages.recv().await {
                     Some(AppMessage::SwarmCharter(finished)) => finished,
                     Some(other) => {
@@ -407,14 +626,50 @@ impl Charters {
             } else {
                 break;
             };
+            self.last_words += &self.last_word(&finished).unwrap_or_default();
             jobs.extend(files(self.finish(None, finished)));
         }
     }
 
+    /// What became of a start, for the shell.
+    fn last_word(&self, finished: &Finished) -> Option<String> {
+        let Some(Page::Draft(editor)) = &self.sheets.get(&finished.owner)?.page else {
+            return None;
+        };
+        let (end, warnings) = match finished.result.as_ref().ok()? {
+            Outcome::Started(run, _, warnings) => {
+                let run = file_name(run);
+                let run = sanitize(&run);
+                let end = format!("was started. `talaria workflow list` shows it as {run}.");
+                (end, warnings)
+            }
+            Outcome::NotStarted(not) => {
+                let why = not.why();
+                let why: Vec<_> = why.lines().map(sanitize).collect();
+                (
+                    format!("was not started: {}", why.join("; ")),
+                    &not.warnings,
+                )
+            }
+            _ => return None,
+        };
+        let name = editor.name();
+        let warnings = warnings.iter().map(|text| sanitize(text) + "\n");
+        let warnings: String = warnings.collect();
+        Some(format!("The swarm of the charter {name} {end}\n{warnings}"))
+    }
+
     /// Puts every text that could not be saved in the first of `folders` that takes it, and says
-    /// where it is.
+    /// where it is, and what became of a start.
     pub(crate) fn rescue(&self, folders: &[PathBuf]) -> String {
-        let mut told = String::new();
+        let mut told = self.last_words.clone();
+        for editor in self.editors().filter(|editor| editor.is_starting()) {
+            let name = editor.name();
+            told += &format!(
+                "It is not known whether the swarm of the charter {name} was started. Look for it \
+                 with `talaria workflow list` before you start it again.\n"
+            );
+        }
         for (draft, why) in self.editors().filter_map(Editor::unsaved) {
             let (name, text) = (stem(draft), draft.text());
             let put = |folder: &PathBuf| -> io::Result<PathBuf> {
@@ -478,13 +733,17 @@ impl Sheet {
 impl Drafts {
     fn key(&mut self, key: InputKey) -> Step {
         self.notice = None;
-        let last = self.entries.len().saturating_sub(1);
+        let before = usize::from(self.running.is_some());
+        let last = (self.entries.len() + before).saturating_sub(1);
         match (key.ctrl, key.code) {
             (false, InputCode::Up) => self.selected = self.selected.saturating_sub(1),
             (false, InputCode::Down) => self.selected = (self.selected + 1).min(last),
             (false, InputCode::Esc) => return Step::Close,
             (false, InputCode::Enter) => {
-                if let Some(entry) = self.entries.get(self.selected) {
+                if let Some(running) = self.running.as_ref().filter(|_| self.selected == 0) {
+                    return Step::Watch(running.run.clone());
+                }
+                if let Some(entry) = self.entries.get(self.selected - before) {
                     return Step::Open(Some(entry.path.clone()));
                 }
             }
@@ -496,7 +755,16 @@ impl Drafts {
 }
 
 impl Job {
-    pub(crate) async fn run(self, client: Option<Client>, hermes_home: PathBuf) -> Finished {
+    /// `launch` starts a run that goes on by itself, and gives its folder.
+    pub(crate) async fn run<L>(
+        self,
+        client: Option<Client>,
+        hermes_home: PathBuf,
+        launch: impl FnOnce(Launch) -> L,
+    ) -> Finished
+    where
+        L: Future<Output = Launched>,
+    {
         let Self {
             session,
             id,
@@ -509,6 +777,21 @@ impl Job {
                 let routes = LoadedRoutes::load(client.as_ref(), &owner, Some(places.staffing));
                 let (routes, works_on) = tokio::join!(routes, works_on(&session.folder));
                 Ok(Outcome::Seen(Box::new(routes), works_on))
+            }
+            Work::Commit(revision) => {
+                let runs = move || charter_runs(&places.runs, &revision);
+                let runs = tokio::task::spawn_blocking(runs);
+                let (runs, works_on) = tokio::join!(runs, works_on(&session.folder));
+                Ok(Outcome::Commit(works_on, runs.unwrap_or_default()))
+            }
+            Work::Launch(file, commit) => {
+                let began = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                let since_ms = began.unwrap_or_default().as_millis() as i64;
+                let started = start(&session, places, file, &commit, launch).await;
+                Ok(match started {
+                    Ok((run, warnings)) => Outcome::Started(run, since_ms, warnings),
+                    Err(not) => Outcome::NotStarted(not),
+                })
             }
             // A configuration that cannot be read is no reason to refuse a run either.
             Work::Start => {
@@ -536,6 +819,98 @@ impl Job {
             }
         };
         Finished { owner, id, result }
+    }
+}
+
+/// Start exactly what was approved: these bytes, on this commit.
+async fn start<L>(
+    session: &Session,
+    places: Places,
+    file: Snapshot,
+    commit: &str,
+    launch: impl FnOnce(Launch) -> L,
+) -> Result<(PathBuf, Vec<String>), NotStarted>
+where
+    L: Future<Output = Launched>,
+{
+    let git = GitRunner::from_env();
+    let now = head(&git, &session.folder, GIT).await;
+    if now.as_deref() != Some(commit) {
+        let text = match now {
+            Some(_) => "the folder is not on the commit any more that you approved.",
+            None => "Git does not say any more which commit the folder is on.",
+        };
+        return Err(NotStarted {
+            works_on: Some(works_on(&session.folder).await),
+            ..NotStarted::because(text)
+        });
+    }
+    let path = file.path.clone();
+    let read = move || {
+        let folder = Folder::open(&places.drafts, &CHARTER)?;
+        folder.read(&file.path).map(|bytes| {
+            let is_same = revision(&bytes) == file.revision;
+            is_same.then(|| String::from_utf8_lossy(&bytes).into_owned())
+        })
+    };
+    let read = tokio::task::spawn_blocking(read).await;
+    let text = match read {
+        Ok(Ok(Some(text))) => text,
+        Ok(Ok(None)) => {
+            let text = "the file was changed on disk after you approved it.";
+            return Err(NotStarted {
+                is_changed: true,
+                ..NotStarted::because(text)
+            });
+        }
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+            let text = "its file was gone. It is written again now, so approve it once more.";
+            return Err(NotStarted {
+                is_changed: true,
+                ..NotStarted::because(text)
+            });
+        }
+        Ok(Err(error)) => {
+            let text = format!("the charter cannot be read: {error}");
+            return Err(NotStarted::because(text));
+        }
+        Err(_) => return Err(NotStarted::because("Talaria could not read the charter.")),
+    };
+    let charter = file::parse(&text, None);
+    let charter = charter.map_err(|problems| NotStarted::because(problems.join("; ")))?;
+    let launch = launch(Launch {
+        charter,
+        file: path,
+        folder: session.folder.clone(),
+        profile: session.owner.profile.clone(),
+        commit: commit.into(),
+    });
+    let Launched { run, mut warnings } = launch.await;
+    // The approval said what it may cost.
+    warnings.retain(|line| !line.starts_with(ESTIMATED_COST));
+    let refused = match run {
+        Ok(run) => return Ok((run, warnings)),
+        Err(refused) => refused,
+    };
+    // The run compares it once more. Another one is on the screen before it is approved.
+    let now = head(&git, &session.folder, GIT).await;
+    let works_on = match now.as_deref() == Some(commit) {
+        true => None,
+        false => Some(works_on(&session.folder).await),
+    };
+    Err(NotStarted {
+        refused,
+        warnings,
+        works_on,
+        ..NotStarted::default()
+    })
+}
+
+/// What a start warned of, for the chat.
+fn warned(warnings: &[String]) -> String {
+    match warnings {
+        [] => String::new(),
+        _ => format!("The start of the swarm warned:\n{}\n", warnings.join("\n")),
     }
 }
 
@@ -575,14 +950,22 @@ impl FileWork {
                 Some(path) if path.parent() == Some(&places.drafts) => open(path),
                 Some(path) => import(&path),
             },
-            Self::List => {
+            Self::List(run) => {
                 let files = folder.list(MOST_DRAFTS).map_err(unread)?;
                 let entry = |(path, changed)| entry(&folder, path, changed);
                 let entries: Vec<_> = files.into_iter().map(entry).collect();
                 if entries.is_empty() {
                     start("")
                 } else {
-                    Ok(Outcome::Drafts(entries))
+                    // Beside a newer run of the chat it is still there.
+                    let run = run.map(|run| (summarize_run(&run), run));
+                    let run = run.filter(|(now, _)| now.status.is_active());
+                    let running = run.map(|(now, run)| Running {
+                        at: now.at(),
+                        name: now.name,
+                        run,
+                    });
+                    Ok(Outcome::Drafts(entries, running))
                 }
             }
             Self::Open(path) => open(path),
@@ -647,7 +1030,18 @@ fn entry(folder: &Folder, path: PathBuf, changed: SystemTime) -> Entry {
     }
 }
 
+/// The commit that a folder is on. This is quick, also where a look at all files is not.
+async fn head(git: &GitRunner, folder: &Path, limit: Duration) -> Option<String> {
+    let head = ["rev-parse", "--verify", "HEAD^{commit}"];
+    let head = git.run_read_only(folder, &head, limit).await.ok()?;
+    (head.status == 0).then(|| head.stdout.trim().to_owned())
+}
+
 async fn works_on(folder: &Path) -> WorksOn {
+    works_on_by(&GitRunner::from_env(), folder, GIT).await
+}
+
+async fn works_on_by(git: &GitRunner, folder: &Path, limit: Duration) -> WorksOn {
     const STATUS: [&str; 5] = [
         "status",
         "--porcelain=v2",
@@ -656,6 +1050,7 @@ async fn works_on(folder: &Path) -> WorksOn {
         "--untracked-files=all",
     ];
     let warning = |text| WorksOn {
+        commit: None,
         text,
         is_warning: true,
         is_missing: false,
@@ -664,34 +1059,35 @@ async fn works_on(folder: &Path) -> WorksOn {
         is_missing: true,
         ..warning(text)
     };
-    let out = GitRunner::from_env()
-        .run_read_only(folder, &STATUS, GIT)
-        .await;
-    let out = match out {
-        Err(_) => return warning("not known, because Git gave no answer".into()),
-        Ok(out) if out.status != 0 => {
+    let status = git.run_read_only(folder, &STATUS, limit);
+    let (commit, status) = tokio::join!(head(git, folder, limit), status);
+    let changed = match (&commit, status) {
+        (None, Err(_)) => return warning("not known, because Git gave no answer".into()),
+        (None, Ok(out)) if out.status != 0 => {
             let why = out.stderr.lines().next().unwrap_or_default();
             let why = why.trim_start_matches("fatal: ");
             return missing(format!("no commit. Git: {why}"));
         }
-        Ok(out) => parse_status_v2(out.stdout.as_bytes()).ok(),
+        (None, Ok(_)) => return missing("no commit yet".into()),
+        (Some(_), out) => out.ok().filter(|out| out.status == 0),
     };
-    let Some((Some(commit), changed)) = out.map(|(head, files)| (head.oid, files.len())) else {
-        return missing("no commit yet".into());
+    let changed = changed.and_then(|out| parse_status_v2(out.stdout.as_bytes()).ok());
+    let changed = changed.map(|(_, files)| files.len());
+    let short = commit.iter().flat_map(|commit| commit.get(..8));
+    let short: String = short.collect();
+    let text = match changed {
+        Some(0) => format!("commit {short}"),
+        Some(1) => format!("commit {short}. 1 changed file here is not in it."),
+        Some(many) => format!("commit {short}. {many} changed files here are not in it."),
+        None => format!(
+            "commit {short}. Files changed since are not in it. Git took too long to count them."
+        ),
     };
-    let commit = commit.get(..8).unwrap_or(&commit);
-    match changed {
-        0 => WorksOn {
-            text: format!("commit {commit}"),
-            is_warning: false,
-            is_missing: false,
-        },
-        1 => warning(format!(
-            "commit {commit}. 1 changed file here is not in it."
-        )),
-        many => warning(format!(
-            "commit {commit}. {many} changed files here are not in it."
-        )),
+    WorksOn {
+        text,
+        is_warning: changed != Some(0),
+        is_missing: false,
+        commit,
     }
 }
 

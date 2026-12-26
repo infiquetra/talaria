@@ -31,6 +31,7 @@ use talaria_workflow::{
         },
     },
     staffing::{FixtureRosterSource, SystemClock},
+    swarm::charter::rows::Setting,
 };
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
@@ -2205,7 +2206,12 @@ fn a_detached_runner_that_dies_while_starting_leaves_an_interrupted_run_under_a_
     let runner = h.root.join("runner.sh");
     fs::write(&runner, "#!/bin/sh\nexec sleep 600\n").unwrap();
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
-    let pid = spawn_detached(prepared, &runner, &[]).unwrap();
+    // Nobody can write its number down, but it is there, and it costs.
+    fs::create_dir(folder.join("runner.json")).unwrap();
+    let (pid, trouble) = spawn_detached(prepared, &runner, &[]).unwrap();
+    let trouble = trouble.unwrap();
+    let said = format!("the run was started as process {pid}, but");
+    assert!(trouble.starts_with(&said), "{trouble}");
     // The launcher (this test) is still here and holds nothing; the runner holds the lock.
     assert_eq!(status(), RunStatus::Starting);
     kill_process(
@@ -4724,8 +4730,19 @@ fn a_charter_is_refused_when_hermes_could_use_a_model_that_it_does_not_list() {
         let take_out = told.find("take it out of `fallback_providers`").unwrap();
         assert!(add < take_out, "{told}");
     }
+    // A screen has rows and no file, so it says the same in other words.
+    let at: Vec<_> = exit.refused.iter().map(|refusal| refusal.row).collect();
+    assert_eq!(at, [Some(Setting::Coordinator), Some(Setting::Workers)]);
+    let text = "When a model fails, Hermes goes on by itself with vendor/other on scripted. \
+        Add it to this role, or take it out of the fallbacks in /models.";
+    assert!(
+        exit.refused.iter().all(|refusal| refusal.text == text),
+        "{:?}",
+        exit.refused
+    );
     // It is asked for each role: the worker lists this one, and the coordinator does not.
     let (exit, _) = start(config_with("alternate-model"));
+    assert_eq!(exit.refused.len(), 1, "{:?}", exit.refused);
     let told = |role: &str| exit.problems.iter().any(|p| p.contains(role));
     assert!(told("the coordinator does not list"), "{:?}", exit.problems);
     assert!(!told("the worker does not list"), "{:?}", exit.problems);
@@ -4769,16 +4786,23 @@ fn a_resume_of_a_charter_is_refused_for_a_new_hermes_fallback() {
 /// A script is no approval, so it is told and goes on.
 #[test]
 fn a_script_is_only_warned_about_a_hermes_fallback() {
-    let (h, request) = swarm_harness(&format!("return await {SWARM};"));
-    h.wire
-        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
-    let services = services(&h.wire, true).with_config(Arc::new(config_with("other")));
-    let (exit, events) = Worker::start(Start::New(request), services).finish();
-    assert_eq!(exit.code, 0, "{:?}", exit.problems);
-    let said = diagnostics_of(&events);
-    let told =
-        |text: &&String| text.contains("other on scripted") && text.contains("in the script");
-    assert_eq!(said.iter().filter(told).count(), 2, "{said:?}");
+    // The roles have tiers here, so the name of a model alone makes it no model of theirs.
+    let alias =
+        json!({"fallback_providers": [{"provider": "other-name", "model": "scripted-model"}]});
+    for (config, model) in [
+        (config_with("other"), "other on scripted"),
+        (FixedConfig(Ok(alias)), "scripted-model on other-name"),
+    ] {
+        let (h, request) = swarm_harness(&format!("return await {SWARM};"));
+        h.wire
+            .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+        let services = services(&h.wire, true).with_config(Arc::new(config));
+        let (exit, events) = Worker::start(Start::New(request), services).finish();
+        assert_eq!(exit.code, 0, "{:?}", exit.problems);
+        let said = diagnostics_of(&events);
+        let told = |text: &&String| text.contains(model) && text.contains("in the script");
+        assert_eq!(said.iter().filter(told).count(), 2, "{said:?}");
+    }
 }
 
 /// One route that cannot be used is no reason to refuse a role that has another.
@@ -4947,6 +4971,15 @@ fn a_charter_with_a_route_that_nobody_offers_starts_nothing() {
     assert_eq!(exit.code, 2);
     let told = |p: &String| p.contains("the swarm's worker") && p.contains("misspelt");
     assert!(exit.problems.iter().any(told), "{:?}", exit.problems);
+    let [refused] = &exit.refused[..] else {
+        panic!("{:?}", exit.refused)
+    };
+    assert_eq!(refused.row, Some(Setting::Workers));
+    assert!(
+        refused.text.starts_with("model 'misspelt'"),
+        "{}",
+        refused.text
+    );
     assert_eq!(sessions(&h), 0);
     assert!(!h.runs.exists());
 }
