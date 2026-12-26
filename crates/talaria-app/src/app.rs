@@ -25947,6 +25947,16 @@ async fn run_inner<S: Screen>(
             .stderr
             .push_str("Some model choices could not be saved before exit.\n");
     }
+    let mut others = Vec::new();
+    let settling = state.charters.settle(&mut messages, &mut others);
+    // What was not saved in time is rescued below.
+    let _ = tokio::time::timeout(QUIT_WAIT, settling).await;
+    for message in others {
+        let _ = executor.sender.send(message);
+    }
+    let mut folders = vec![std::env::temp_dir()];
+    folders.extend(state.home.clone());
+    outcome.stderr.push_str(&state.charters.rescue(&folders));
     flush_theme_file_commands(&mut state, &mut messages, &executor, &mut outcome.stderr).await;
     drive_status(screen, hermes_client::is_suspicious_key).await;
     screen.restore();

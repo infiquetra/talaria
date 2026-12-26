@@ -13,7 +13,7 @@ use talaria_core::{
     directory::rows::RowKey,
     models::{Catalog, CatalogKind, DisplayZone, EFFORT_NOT_OFFERED, Effort},
 };
-use talaria_workflow::staffing::{PriceBook, StaffingTable};
+use talaria_workflow::staffing::{Clock, PriceBook, Roster, StaffingTable, SystemClock};
 
 /// One `[tiers.<name>]` preset of the staffing table.
 pub(crate) struct Tier {
@@ -214,6 +214,28 @@ async fn load_catalog(client: Option<&Client>, owner: &RowKey) -> Option<ModelOp
         .call_with::<model_options::Marker>(params, options)
         .await
         .ok()
+}
+
+/// What a run asks the gateway before it starts. The answer also has the providers that Hermes
+/// signed in to by itself. The list to choose from leaves those out, so it cannot say what a run
+/// refuses. `None` without an answer, or without a model in it.
+pub(crate) async fn load_roster(client: Option<&Client>, profile: &str) -> Option<Roster> {
+    let params = ModelOptionsParams {
+        profile: Some(profile.into()),
+        ..Default::default()
+    };
+    let options = CallOptions {
+        timeout: Some(Duration::from_secs(15)),
+    };
+    let result = client?
+        .call_with::<model_options::Marker>(params, options)
+        .await
+        .ok()?;
+    let result = serde_json::to_value(result).ok()?;
+    let roster = Roster::from_model_options(&result, profile, SystemClock.now()).ok()?;
+    let mut offers = roster.providers().iter();
+    let has_models = offers.any(|offer| offer.authenticated && !offer.models.is_empty());
+    has_models.then_some(roster)
 }
 
 pub(crate) fn catalog_prices(profile: &str, catalog: Option<ModelOptionsResult>) -> PriceBook {

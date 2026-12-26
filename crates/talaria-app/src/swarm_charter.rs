@@ -13,26 +13,35 @@ pub use editor::{Control, Editor, Item, List, Spot, State, Step};
 
 use std::{
     collections::HashMap,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use hermes_client::Client;
-use talaria_core::{directory::rows::RowKey, review::parse_status_v2, rewind::text::relative_age};
+use talaria_core::{
+    directory::rows::RowKey, review::parse_status_v2, rewind::text::relative_age, text::sanitize,
+};
 use talaria_workflow::{
     hivecode_plan::revision,
-    staffing::StaffingTable,
+    join::quoted,
+    staffing::{Roster, StaffingTable},
     swarm::charter::{
         draft::{Draft, DraftRoute},
         file,
+        problems::Gateway,
         rows::Setting,
     },
     swarm::route::{Used, hermes_fallbacks},
 };
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
-    app::{AppEffect, InputCode, InputKey, notice_lines},
-    drafts::folder::{Folder, Kind},
+    app::{AppEffect, AppMessage, InputCode, InputKey, notice_lines},
+    drafts::{
+        folder::{Folder, Kind},
+        routes::load_roster,
+    },
     profiles_editor::RawEdit,
     worktree::GitRunner,
 };
@@ -139,15 +148,16 @@ enum Work {
     File(FileWork),
     /// Ask the gateway for its models, and Git for the commit.
     Look,
-    /// Ask the gateway what Hermes goes on with when a model fails.
-    Fallbacks,
+    /// Ask the gateway for what a run asks before it starts.
+    Start,
 }
 
 enum FileWork {
     List,
     New(String),
+    /// What somebody typed: a path or a goal.
+    Named(String),
     Open(PathBuf),
-    Import(PathBuf),
     Save(Option<Snapshot>, Box<Draft>),
 }
 
@@ -162,13 +172,16 @@ enum Outcome {
     Draft(Box<Draft>, Option<Snapshot>),
     Saved(Result<Snapshot, String>),
     Seen(Box<LoadedRoutes>, WorksOn),
-    Fallbacks(Vec<Used>),
+    /// What Hermes goes on with when a model fails, and the models that a run would find.
+    Start(Vec<Used>, Option<Roster>),
 }
 
 /// The commit that a swarm would work on.
 pub struct WorksOn {
     pub text: String,
     pub is_warning: bool,
+    /// There is none, so a swarm could not start.
+    pub is_missing: bool,
 }
 
 /// Nothing that a person wrote in an external editor is dropped without a word.
@@ -192,7 +205,7 @@ fn lost_edit(result: RawEdit) -> Option<String> {
 }
 
 impl Charters {
-    pub(crate) fn setup(&mut self, home: &Path) -> std::io::Result<()> {
+    pub(crate) fn setup(&mut self, home: &Path) -> io::Result<()> {
         let drafts = std::path::absolute(talaria_workflow::roster_envelope::drafts_dir(home)?)?;
         Folder::open(&drafts, &CHARTER)?;
         self.places = Some(Places {
@@ -222,31 +235,25 @@ impl Charters {
                 is_open: false,
                 last: None,
             });
+        let argument = argument.trim();
         if let Some(Page::Draft(editor)) = &mut sheet.page
             && editor.is_unsaved()
         {
-            editor.notice = Some("This draft is not saved yet.".into());
+            let notice = match argument {
+                "" => "This draft is not saved yet.",
+                _ => {
+                    "This draft is not saved yet, so your new one was not started. ↑ in the chat brings back what you typed."
+                }
+            };
+            editor.notice = Some(notice.into());
             sheet.is_open = true;
             let save = sheet.save(places);
             return save.into_iter().chain([AppEffect::Redraw]).collect();
         }
         sheet.session = session;
-        let argument = argument.trim();
-        let path = Path::new(argument);
-        let work = if argument.is_empty() {
-            FileWork::List
-        } else if file::is_charter_path(path) {
-            let path = match (path.strip_prefix("~"), &sheet.session.home) {
-                (Ok(rest), Some(home)) => home.join(rest),
-                _ => path.into(),
-            };
-            if path.parent() == Some(&places.drafts) {
-                FileWork::Open(path)
-            } else {
-                FileWork::Import(path)
-            }
-        } else {
-            FileWork::New(argument.into())
+        let work = match argument {
+            "" => FileWork::List,
+            _ => FileWork::Named(argument.into()),
         };
         self.count += 1;
         sheet.id = self.count;
@@ -336,12 +343,14 @@ impl Charters {
                 *page = Some(Page::Draft(Box::new(editor)));
                 sheet.is_open = is_here;
                 effects.push(sheet.job(places, Work::Look));
-                effects.push(sheet.job(places, Work::Fallbacks));
+                effects.push(sheet.job(places, Work::Start));
             }
             (Ok(Outcome::Seen(routes, works_on)), Some(Page::Draft(editor))) => {
                 editor.learn(*routes, works_on);
             }
-            (Ok(Outcome::Fallbacks(used)), Some(Page::Draft(editor))) => editor.fall_back_on(used),
+            (Ok(Outcome::Start(used, roster)), Some(Page::Draft(editor))) => {
+                editor.start_needs(used, roster);
+            }
             (Ok(Outcome::Saved(result)), Some(Page::Draft(editor))) => {
                 if let Ok(file) = &result {
                     sheet.last = Some(file.path.clone());
@@ -366,6 +375,84 @@ impl Charters {
         }
         effects
     }
+
+    /// Writes what no file has yet, before the program ends. `messages` has the results of the
+    /// saves that run already. What else was in it is in `others`, also when this is stopped before
+    /// its end.
+    pub(crate) async fn settle(
+        &mut self,
+        messages: &mut UnboundedReceiver<AppMessage>,
+        others: &mut Vec<AppMessage>,
+    ) {
+        let mut jobs: Vec<Job> = Vec::new();
+        let mut is_last = false;
+        loop {
+            let finished = if let Some(job) = jobs.pop() {
+                job.run(None, PathBuf::new()).await
+            } else if self.editors().any(Editor::is_saving) {
+                match messages.recv().await {
+                    Some(AppMessage::SwarmCharter(finished)) => finished,
+                    Some(other) => {
+                        others.push(other);
+                        continue;
+                    }
+                    None => break,
+                }
+            } else if let (false, Some(places)) = (is_last, &self.places) {
+                // One that failed before is tried once more.
+                is_last = true;
+                let sheets = self.sheets.values_mut();
+                jobs.extend(files(sheets.filter_map(|sheet| sheet.save(places))));
+                continue;
+            } else {
+                break;
+            };
+            jobs.extend(files(self.finish(None, finished)));
+        }
+    }
+
+    /// Puts every text that could not be saved in the first of `folders` that takes it, and says
+    /// where it is.
+    pub(crate) fn rescue(&self, folders: &[PathBuf]) -> String {
+        let mut told = String::new();
+        for (draft, why) in self.editors().filter_map(Editor::unsaved) {
+            let (name, text) = (stem(draft), draft.text());
+            let put = |folder: &PathBuf| -> io::Result<PathBuf> {
+                let mut file = tempfile::Builder::new()
+                    .prefix(&format!("{name}-"))
+                    .suffix(CHARTER.ending)
+                    .tempfile_in(folder)?;
+                file.write_all(text.as_bytes())?;
+                file.as_file().sync_all()?;
+                Ok(file.keep()?.1)
+            };
+            let place = match folders.iter().find_map(|folder| put(folder).ok()) {
+                Some(path) => format!("in {}", path.to_string_lossy().escape_debug()),
+                None => text
+                    .lines()
+                    .fold("only here:".into(), |text: String, line| {
+                        text + "\n" + &sanitize(line)
+                    }),
+            };
+            told += &format!("The charter {name} is not saved. {why}\nIts text is {place}\n");
+        }
+        told
+    }
+
+    fn editors(&self) -> impl Iterator<Item = &Editor> {
+        self.sheets.values().filter_map(|sheet| match &sheet.page {
+            Some(Page::Draft(editor)) => Some(&**editor),
+            _ => None,
+        })
+    }
+}
+
+/// The work on files that `effects` ask for.
+fn files(effects: impl IntoIterator<Item = AppEffect>) -> impl Iterator<Item = Job> {
+    effects.into_iter().filter_map(|effect| match effect {
+        AppEffect::SwarmCharter(job) if matches!(job.work, Work::File(_)) => Some(job),
+        _ => None,
+    })
 }
 
 impl Sheet {
@@ -424,17 +511,16 @@ impl Job {
                 Ok(Outcome::Seen(Box::new(routes), works_on))
             }
             // A configuration that cannot be read is no reason to refuse a run either.
-            Work::Fallbacks => {
-                let service = match client {
-                    Some(_) => crate::settings::discover_service(hermes_home).await,
-                    None => None,
+            Work::Start => {
+                let used = async {
+                    client.as_ref()?;
+                    let service = crate::settings::discover_service(hermes_home).await?;
+                    let config = service.effective_config(&owner.profile).await.ok()?;
+                    Some(hermes_fallbacks(&config))
                 };
-                let config = match service {
-                    Some(service) => service.effective_config(&owner.profile).await.ok(),
-                    None => None,
-                };
-                let used = config.as_ref().map(hermes_fallbacks);
-                Ok(Outcome::Fallbacks(used.unwrap_or_default()))
+                let roster = load_roster(client.as_ref(), &owner.profile);
+                let (used, roster) = tokio::join!(used, roster);
+                Ok(Outcome::Start(used.unwrap_or_default(), roster))
             }
             Work::File(work) => {
                 let is_save = matches!(work, FileWork::Save(..));
@@ -468,8 +554,27 @@ impl FileWork {
             };
             Ok(Outcome::Draft(Box::new(draft), file))
         };
+        // Byte for byte, so that it keeps the revision that `workflow check` shows for it.
+        let import = |path: &Path| {
+            let bytes = folder.read_import(&session.folder, path)?;
+            let draft = parse(path, &bytes)?;
+            let file = folder.save(None, stem(&draft), &bytes)?;
+            Ok(Outcome::Draft(Box::new(draft), Some(file)))
+        };
+        let open = |path: PathBuf| {
+            let bytes = folder.read(&path).map_err(unread)?;
+            let revision = revision(&bytes);
+            let draft = parse(&path, &bytes)?;
+            let file = Snapshot { path, revision };
+            Ok(Outcome::Draft(Box::new(draft), Some(file)))
+        };
         match self {
             Self::New(goal) => start(&goal),
+            Self::Named(text) => match named(&text, session) {
+                None => start(&text),
+                Some(path) if path.parent() == Some(&places.drafts) => open(path),
+                Some(path) => import(&path),
+            },
             Self::List => {
                 let files = folder.list(MOST_DRAFTS).map_err(unread)?;
                 let entry = |(path, changed)| entry(&folder, path, changed);
@@ -480,22 +585,7 @@ impl FileWork {
                     Ok(Outcome::Drafts(entries))
                 }
             }
-            Self::Open(path) => {
-                let bytes = folder.read(&path).map_err(unread)?;
-                let revision = revision(&bytes);
-                let draft = parse(&path, &bytes)?;
-                Ok(Outcome::Draft(
-                    Box::new(draft),
-                    Some(Snapshot { path, revision }),
-                ))
-            }
-            // Byte for byte, so that it keeps the revision that `workflow check` shows for it.
-            Self::Import(path) => {
-                let bytes = folder.read_import(&session.folder, &path)?;
-                let draft = parse(&path, &bytes)?;
-                let file = folder.save(None, stem(&draft), &bytes)?;
-                Ok(Outcome::Draft(Box::new(draft), Some(file)))
-            }
+            Self::Open(path) => open(path),
             Self::Save(last, draft) => {
                 let saved = folder.save(last.as_ref(), stem(&draft), draft.text().as_bytes())?;
                 Ok(Outcome::Saved(Ok(saved)))
@@ -504,9 +594,22 @@ impl FileWork {
     }
 }
 
+/// The path that `text` is. A goal can end like one, so with a space in it the file has to be
+/// there.
+fn named(text: &str, session: &Session) -> Option<PathBuf> {
+    let path = Path::new(text);
+    let path = match (path.strip_prefix("~"), &session.home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    };
+    let is_path = file::is_charter_path(&path)
+        && (!text.contains(char::is_whitespace) || session.folder.join(&path).exists());
+    is_path.then_some(path)
+}
+
 /// The name for a new file. One that a charter cannot have could be a path.
 fn stem(draft: &Draft) -> &str {
-    let problems = draft.problems(&[]);
+    let problems = draft.problems(&Gateway::default());
     let is_bad = problems.iter().any(|(row, _)| *row == Setting::Name);
     if is_bad { "swarm" } else { &draft.name }
 }
@@ -517,11 +620,11 @@ fn file_name(path: &Path) -> String {
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> Result<Draft, String> {
-    let text = String::from_utf8_lossy(bytes);
-    Draft::parse(&text).ok_or_else(|| {
-        let why = file::parse(&text, None).err().unwrap_or_default();
-        let why = why.into_iter().next().unwrap_or("it has more in it".into());
-        format!("{} cannot be edited here: {why}", file_name(path))
+    let refused = |why| format!("{} cannot be edited here: {why}", file_name(path));
+    let text = std::str::from_utf8(bytes).map_err(|_| refused("it is not UTF-8".into()))?;
+    Draft::parse(text).ok_or_else(|| {
+        let why = file::parse(text, None).err().unwrap_or_default();
+        refused(why.into_iter().next().unwrap_or("it has more in it".into()))
     })
 }
 
@@ -555,6 +658,11 @@ async fn works_on(folder: &Path) -> WorksOn {
     let warning = |text| WorksOn {
         text,
         is_warning: true,
+        is_missing: false,
+    };
+    let missing = |text| WorksOn {
+        is_missing: true,
+        ..warning(text)
     };
     let out = GitRunner::from_env()
         .run_read_only(folder, &STATUS, GIT)
@@ -564,18 +672,19 @@ async fn works_on(folder: &Path) -> WorksOn {
         Ok(out) if out.status != 0 => {
             let why = out.stderr.lines().next().unwrap_or_default();
             let why = why.trim_start_matches("fatal: ");
-            return warning(format!("no commit, and a swarm needs one. Git: {why}"));
+            return missing(format!("no commit. Git: {why}"));
         }
         Ok(out) => parse_status_v2(out.stdout.as_bytes()).ok(),
     };
     let Some((Some(commit), changed)) = out.map(|(head, files)| (head.oid, files.len())) else {
-        return warning("no commit yet, and a swarm needs one".into());
+        return missing("no commit yet".into());
     };
     let commit = commit.get(..8).unwrap_or(&commit);
     match changed {
         0 => WorksOn {
             text: format!("commit {commit}"),
             is_warning: false,
+            is_missing: false,
         },
         1 => warning(format!(
             "commit {commit}. 1 changed file here is not in it."
@@ -590,8 +699,8 @@ async fn works_on(folder: &Path) -> WorksOn {
 fn shell_path(path: &Path, home: Option<&Path>) -> String {
     let shown = talaria_core::workspace::display_path(path, home);
     match shown.strip_prefix("~/") {
-        Some(rest) => format!("~/{}", shell_words::quote(rest)),
+        Some(rest) => format!("~/{}", quoted(rest)),
         None if shown == "~" => shown,
-        None => shell_words::quote(&shown).into_owned(),
+        None => quoted(&shown),
     }
 }

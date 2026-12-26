@@ -119,6 +119,7 @@ impl Seat {
         let works_on = WorksOn {
             text: works_on.into(),
             is_warning: works_on.contains("changed"),
+            is_missing: works_on.contains("no commit"),
         };
         self.editor().learn(routes, works_on);
     }
@@ -251,19 +252,19 @@ fn screens() -> Vec<(&'static str, Page)> {
     let coordinator = Spot::Row(Setting::Coordinator);
     let workers = Spot::Row(Setting::Workers);
     let elsewhere = whole().row(Setting::AtOnce).keys("right");
+    let mut no_commit = whole();
+    no_commit.learns(true, "no commit yet");
     let mut offline = Seat::new(no_models).keys("enter");
     offline.learns(false, "commit c33f5142");
     let several = |models| Seat::new(|draft| several(draft, models)).go(coordinator);
     let hermes = |mut seat: Seat| {
         let one = json!({"model": "small-model-1.1", "provider": "provider-two"});
         let config = json!({"fallback_providers": [one]});
-        seat.editor().fall_back_on(hermes_fallbacks(&config));
+        seat.editor().start_needs(hermes_fallbacks(&config), None);
         seat
     };
-    let empty = Editor::new(
-        Draft::new("", &DraftRoute::default(), None),
-        None,
-        Session {
+    let empty = || {
+        let session = Session {
             owner: RowKey {
                 profile: "work".into(),
                 session_id: "s1".into(),
@@ -271,14 +272,21 @@ fn screens() -> Vec<(&'static str, Page)> {
             folder: "/".into(),
             home: None,
             route: DraftRoute::default(),
-        },
-    );
+        };
+        let draft = Draft::new("", &DraftRoute::default(), None);
+        Editor::new(draft, None, session)
+    };
     vec![
         ("complete", whole().0),
         ("complete-role", whole().go(coordinator).0),
         ("complete-end", whole().go(Spot::Start).0),
         ("copied", whole().go(Spot::Start).keys("enter").0),
-        ("empty", Page::Draft(Box::new(empty))),
+        ("no-commit", no_commit.row(Setting::AtOnce).0),
+        ("empty", Page::Draft(Box::new(empty()))),
+        (
+            "asked",
+            Seat(Page::Draft(Box::new(empty()))).keys("W h y esc").0,
+        ),
         ("goal-open", whole().keys("enter").0),
         (
             "criterion-open",
@@ -327,7 +335,7 @@ fn screens() -> Vec<(&'static str, Page)> {
         ("fallback", hermes(whole().go(coordinator)).0),
         (
             "role-fallback",
-            hermes(whole().go(coordinator).keys("enter down down")).0,
+            hermes(whole().go(coordinator)).keys("enter").0,
         ),
         ("drafts", drafts()),
     ]
@@ -442,7 +450,7 @@ fn every_state_fits_every_size() {
             let keys = ["Enter", "←→", "Space"];
             let has_key = keys.iter().any(|key| screen.contains(key));
             assert!(
-                has_key || *name == "goal-open" || *name == "empty",
+                has_key || ["goal-open", "empty", "asked"].contains(name),
                 "{name} {size:?}\n{screen}"
             );
         }
@@ -588,4 +596,18 @@ fn enter_is_offered_only_where_it_does_something() {
     assert_eq!(missing.key("enter"), Step::None);
     missing.key("up");
     assert!(shown(&missing.0, (80, 24)).contains("Enter Copy the command"));
+}
+
+/// What went wrong is there in full, also the name of the file that a person has to look for.
+#[test]
+fn a_message_has_as_many_rows_as_it_needs() {
+    let name = "find-out-why-two-approval-requests-go-out-2";
+    let page = Seat::new(|_| ()).row(Setting::AtOnce).keys("right");
+    let page = page.saves(Ok(file(name))).0;
+    for size in [(120, 40), (80, 24), (40, 12)] {
+        let screen = shown(&page, size);
+        let words = format!("Yours is now in {name}.charter.json");
+        assert!(says(&screen, &words), "{screen}");
+        assert!(screen.contains("> At once"), "{screen}");
+    }
 }

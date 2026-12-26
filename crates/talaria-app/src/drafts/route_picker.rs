@@ -92,6 +92,11 @@ impl RoutePicker {
         picker
     }
 
+    /// Show what is known now, with what was typed before.
+    pub(crate) fn learn(&mut self, routes: &KnownRoutes) {
+        self.rebuild(routes, self.text.is_empty());
+    }
+
     /// The shape the shared picker frame draws.
     pub fn view(&self) -> PickerView<'_> {
         PickerView {

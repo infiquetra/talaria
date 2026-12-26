@@ -8,11 +8,11 @@
 ││                 requests right after each other is described step  │ │  Tools        file, terminal                ││
 ││                 by step.                                           │ │                                             ││
 ││               2 The function and the lines that cause it are named │ │  Price        not listed                    ││
-││                 with file and line number, and quoted.             │ │  Taken from   tier cheap                    ││
-││               3 The smallest change that would prevent it is       │ │  At a limit   waits for the provider        ││
-││                 described in words, with the reason why no request │ │                                             ││
-││                 that is needed gets lost.                          │ │  Gets its piece, the results it needs and   ││
-││  Works on     commit c33f5142. 3 changed files here are not in it. │ │  its own earlier reports, not this chat.    ││
+││                 with file and line number, and quoted.             │ │  At a limit   waits for the provider        ││
+││               3 The smallest change that would prevent it is       │ │                                             ││
+││                 described in words, with the reason why no request │ │  Gets its piece, the results it needs and   ││
+││                 that is needed gets lost.                          │ │  its own earlier reports, not this chat.    ││
+││  Works on     commit c33f5142. 3 changed files here are not in it. │ │                                             ││
 ││                                                                    │ │                                             ││
 ││  Coordinator  strong-model-2 on provider-one, effort high          │ │                                             ││
 ││               tools file                                           │ │                                             ││

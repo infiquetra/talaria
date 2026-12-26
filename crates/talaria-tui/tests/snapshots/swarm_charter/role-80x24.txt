@@ -8,11 +8,11 @@
 ││  Tools        file, terminal                                               ││
 ││                                                                            ││
 ││  Price        not listed                                                   ││
-││  Taken from   tier cheap                                                   ││
 ││  At a limit   waits for the provider                                       ││
 ││                                                                            ││
 ││  Gets its piece, the results it needs and its own earlier reports, not     ││
 ││  this chat.                                                                ││
+││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││

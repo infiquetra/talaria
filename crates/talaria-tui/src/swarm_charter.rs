@@ -26,6 +26,8 @@ const WIDE: u16 = 110;
 const RIGHT: u16 = 47;
 /// A smaller screen has no boxes inside its frame.
 const BOXED: (u16, u16) = (50, 16);
+/// The most rows of what went wrong or is asked.
+const MESSAGE: usize = 3;
 /// The rows of a goal that has no room for all of it.
 const SHORT_GOAL: usize = 3;
 /// The mark of the selection, the longest label and a gap.
@@ -104,17 +106,23 @@ impl Screen<'_> {
         }
         let is_wide = is_boxed && area.width >= WIDE;
         let (message, is_warning) = editor.message();
-        if is_warning {
-            let row = inner.height - hint_rows - 1;
-            put(inner, row, &message, theme.warning, buf);
-        } else if !is_wide {
-            let row = inner.height - hint_rows - 1;
-            put(inner, row, &message, theme.muted, buf);
+        let (mut said, style) = match is_warning {
+            true => (word_wrapped(&message, inner.width), theme.warning),
+            false if is_wide => (vec![], theme.muted),
+            false => (vec![message], theme.muted),
+        };
+        if said.len() > MESSAGE {
+            said.truncate(MESSAGE);
+            said[MESSAGE - 1] += " …";
+        }
+        let message_rows = said.len().max(1) as u16;
+        for (row, text) in (inner.height - hint_rows - message_rows..).zip(&said) {
+            put(inner, row, text, style, buf);
         }
 
         let panel = Rect {
             y: whole.y + 1,
-            height: whole.height - hint_rows - 2,
+            height: whole.height - hint_rows - message_rows - 1,
             ..if is_boxed { whole } else { inner }
         };
         let page = editor.page();

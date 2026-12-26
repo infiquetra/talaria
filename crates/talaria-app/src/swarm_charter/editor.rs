@@ -6,12 +6,12 @@ use serde_json::{Value, json};
 use talaria_core::models;
 use talaria_workflow::{
     engine::Effort,
-    staffing::PriceBook,
+    staffing::{PriceBook, Roster},
     swarm::{
         charter::{
-            CRITERION_LIMIT, GOAL_LIMIT,
+            CRITERION_LIMIT, GOAL_LIMIT, MOST_ROUTES,
             draft::{Draft, DraftRole, DraftRoute},
-            problems::{Fallback, Part},
+            problems::{Fallback, Gateway, Part},
             rows::{Line, Setting},
         },
         route::Used,
@@ -150,17 +150,19 @@ pub struct Editor {
     session: Session,
     routes: KnownRoutes,
     prices: Option<PriceBook>,
-    hermes: Vec<Fallback>,
+    gateway: Gateway,
     works_on: Option<WorksOn>,
     at: Spot,
     /// What is selected on the page of a role, while it is open. `at` says which role it is.
     page: Option<Spot>,
     control: Option<Control>,
+    /// Esc was pressed once in a goal that is nowhere else yet.
+    is_asked: bool,
 }
 
 impl Editor {
     pub fn new(draft: Draft, file: Option<Snapshot>, session: Session) -> Self {
-        let problems = draft.problems(&[]);
+        let problems = draft.problems(&Gateway::default());
         let mut editor = Self {
             saved: draft.clone(),
             file,
@@ -170,11 +172,12 @@ impl Editor {
             session,
             routes: KnownRoutes::new(),
             prices: None,
-            hermes: Vec::new(),
+            gateway: Gateway::default(),
             works_on: None,
             at: Spot::Row(Setting::Goal),
             page: None,
             control: None,
+            is_asked: false,
             draft,
             problems,
         };
@@ -195,37 +198,56 @@ impl Editor {
         self.routes.learn(routes.catalog, routes.staffing);
         self.prices = Some(routes.prices);
         self.works_on = Some(works_on);
-        let used = std::mem::take(&mut self.hermes);
-        self.fall_back_on(used.into_iter().map(|fallback| fallback.used));
-        // An open list was made of what was known before.
-        if let (Some(Control::Model(_)), Some(spot)) = (&self.control, self.page) {
-            self.open(spot);
+        let Gateway { fallbacks, roster } = std::mem::take(&mut self.gateway);
+        self.start_needs(fallbacks.into_iter().map(|fallback| fallback.used), roster);
+        if let Some(Control::Model(picker)) = &mut self.control {
+            picker.learn(&self.routes);
         }
     }
 
-    /// Hermes itself goes on with these when a model fails.
-    pub fn fall_back_on(&mut self, used: impl IntoIterator<Item = Used>) {
+    /// What a run asks before it starts: the models that Hermes itself goes on with when one fails,
+    /// and those that there are.
+    pub fn start_needs(&mut self, used: impl IntoIterator<Item = Used>, roster: Option<Roster>) {
         let catalog = self.routes.catalog.as_ref();
         let is_known = |name: &str| catalog.is_some_and(|all| all.display_name(name).is_some());
         let known = |used: Used| Fallback {
             is_known: is_known(&used.provider),
             used,
         };
-        self.hermes = used.into_iter().map(known).collect();
+        self.gateway = Gateway {
+            fallbacks: used.into_iter().map(known).collect(),
+            roster,
+        };
         self.review();
     }
 
     fn review(&mut self) {
-        self.problems = self.draft.problems(&self.hermes);
+        self.problems = self.draft.problems(&self.gateway);
     }
 
+    /// Also while something else than the draft is on its way to the file.
     pub(super) fn is_unsaved(&self) -> bool {
-        self.draft != self.saved
+        self.is_saving() || self.draft != self.saved
+    }
+
+    pub(super) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// What no file has yet, and why.
+    pub(super) fn unsaved(&self) -> Option<(&Draft, &str)> {
+        let why = self.trouble.as_deref().unwrap_or("It took too long.");
+        self.is_unsaved().then_some((&self.draft, why))
+    }
+
+    /// Why the last save failed, as long as there is something to save.
+    fn trouble(&self) -> Option<&String> {
+        self.trouble.as_ref().filter(|_| self.is_unsaved())
     }
 
     /// The file and what to write to it, unless there is nothing to save or it is being saved.
     pub fn start_saving(&mut self) -> Option<(Option<Snapshot>, Draft)> {
-        if self.saving.is_some() || !self.is_unsaved() {
+        if self.is_saving() || self.draft == self.saved {
             return None;
         }
         self.saving = Some(self.draft.clone());
@@ -238,8 +260,7 @@ impl Editor {
             (Ok(file), Some(draft)) => {
                 if self.file.as_ref().is_some_and(|old| old.path != file.path) {
                     let name = file_name(&file.path);
-                    self.notice =
-                        Some(format!("The file changed on disk. Yours goes on in {name}"));
+                    self.notice = Some(format!("It changed on disk. Yours is now in {name}"));
                 }
                 self.saved = draft;
                 self.file = Some(file);
@@ -254,9 +275,14 @@ impl Editor {
         &self.draft.name
     }
 
+    #[cfg(test)]
+    pub(super) fn draft(&self) -> &Draft {
+        &self.draft
+    }
+
     pub fn state(&self) -> State<'_> {
         match &self.file {
-            _ if self.trouble.is_some() => State::NotSaved,
+            _ if self.trouble().is_some() => State::NotSaved,
             _ if self.is_unsaved() => State::Saving,
             None => State::New,
             Some(file) => State::Saved(&file.revision),
@@ -265,7 +291,8 @@ impl Editor {
 
     /// How many rows have something missing or wrong.
     pub fn problems(&self) -> usize {
-        self.problems.len()
+        let is_missing = self.works_on.as_ref().is_some_and(|on| on.is_missing);
+        self.problems.len() + usize::from(is_missing)
     }
 
     pub fn control(&self) -> Option<&Control> {
@@ -290,13 +317,14 @@ impl Editor {
     /// What went wrong, was just done or is asked, or else what the selected row is for. The
     /// second is whether it is the former.
     pub fn message(&self) -> (String, bool) {
-        let said = self.trouble.as_ref().or(self.notice.as_ref());
+        let said = self.notice.as_ref().or_else(|| self.trouble());
         match (said, self.control.as_ref(), self.selected()) {
             (Some(text), ..) => (text.clone(), true),
             (_, Some(Control::Remove), Spot::Criterion(at)) => {
                 (format!("Remove criterion {}?", at + 1), true)
             }
             (_, Some(Control::Remove), _) => ("Remove this model?".into(), true),
+            _ if self.is_asked => ("Esc again throws this goal away.".into(), true),
             _ if self.page.is_some() => (String::new(), false),
             _ => (self.about(), false),
         }
@@ -411,14 +439,14 @@ impl Editor {
     }
 
     fn commit(&self) -> Item {
-        let (text, is_warning) = match &self.works_on {
-            None => ("…", false),
-            Some(on) => (on.text.as_str(), on.is_warning),
-        };
+        const MISSING: &str = "A swarm starts from a commit. Make one, then open this draft again.";
+        let on = self.works_on.as_ref();
+        let is_missing = on.is_some_and(|on| on.is_missing);
         Item {
             label: "Works on",
-            lines: vec![line(text)],
-            is_warning,
+            lines: vec![line(on.map_or("…", |on| &on.text))],
+            is_warning: on.is_some_and(|on| on.is_warning),
+            problem: is_missing.then(|| MISSING.into()),
             ..Item::default()
         }
     }
@@ -427,7 +455,7 @@ impl Editor {
         if self.file.is_none() {
             return Vec::new();
         }
-        let rows = self.problems.len();
+        let rows = self.problems();
         let start = match self.command(Spot::Start) {
             Some(command) => command,
             None if rows == 1 => "when the row above that needs you is done".into(),
@@ -456,7 +484,7 @@ impl Editor {
         let path = shell_path(&file.path, home);
         match spot {
             Spot::Check => Some(format!("talaria workflow check {path}")),
-            Spot::Start if self.problems.is_empty() && !self.is_unsaved() => Some(format!(
+            Spot::Start if self.problems() == 0 && !self.is_unsaved() => Some(format!(
                 "talaria workflow run {path} --charter-revision {} --cwd {} --profile {}",
                 file.revision,
                 shell_path(&self.session.folder, home),
@@ -532,11 +560,17 @@ impl Editor {
         }
         for (at, (label, route)) in routes.into_iter().enumerate() {
             let is_set = !route.model.is_empty() && !route.provider.is_empty();
+            // With several, the swarm passes over this one.
+            let refused = self.gateway.refuses(route).filter(|_| models > 1);
+            let refused = refused.map(|why| format!(" · {why}")).unwrap_or_default();
             items.push(Item {
                 spot: Some(Spot::Model(at)),
                 label,
                 lines: if is_set {
-                    vec![line(&route.model), line(format!("on {}", route.provider))]
+                    vec![
+                        line(&route.model),
+                        line(format!("on {}{refused}", route.provider)),
+                    ]
                 } else {
                     vec![line("not set")]
                 },
@@ -549,7 +583,7 @@ impl Editor {
                 ..Item::default()
             });
         }
-        if models > 0 && Draft::takes_models(models + 1) {
+        if (1..MOST_ROUTES).contains(&models) {
             items.push(Item {
                 spot: Some(Spot::Model(models)),
                 lines: vec![line("+ Add a model")],
@@ -578,7 +612,7 @@ impl Editor {
             (Part::Tools, Some(Spot::Tools)) => true,
             _ => false,
         };
-        for (part, text) in self.draft.role_problems(name, &self.hermes) {
+        for (part, text) in self.draft.role_problems(name, &self.gateway) {
             let gap = items.iter().position(|item| is_gap(part, item.spot));
             let problem = &mut items[gap.unwrap_or(0)].problem;
             *problem = Some(match problem.take() {
@@ -621,7 +655,6 @@ impl Editor {
                     None => "not listed".into(),
                 },
             );
-            fact("Taken from", self.taken_from(route));
         }
         let goes_on = match self.route(1) {
             Some(_) => "goes on with the next model",
@@ -641,29 +674,6 @@ impl Editor {
             ..Item::default()
         });
         items
-    }
-
-    fn taken_from(&self, route: &DraftRoute) -> String {
-        let is_same = |model: &str, provider: &str| {
-            (route.model.as_str(), route.provider.as_str()) == (model, provider)
-        };
-        let session = &self.session.route;
-        let (name, effort) = if let Some(name) = &route.tier {
-            let tier = self.routes.tiers.iter().find(|tier| tier.name == *name);
-            let effort = tier.map_or(route.effort, |tier| {
-                tier.effort.and_then(|effort| read_effort(effort.as_wire()))
-            });
-            (format!("tier {name}"), effort)
-        } else if is_same(&session.model, &session.provider) {
-            ("this session's model".into(), session.effort)
-        } else {
-            return "your choice".into();
-        };
-        if effort.is_some() && effort != route.effort {
-            name + ", effort is yours"
-        } else {
-            name
-        }
     }
 
     /// Every level that the model has, with the chosen one in brackets.
@@ -730,6 +740,7 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.is_asked = false;
         match &mut self.control {
             Some(Control::Text(spot, edit)) if spot.text() == Some(true) => edit.insert(text, true),
             Some(Control::Text(_, edit)) => edit.insert(&text.replace(['\r', '\n'], " "), false),
@@ -780,8 +791,14 @@ impl Editor {
                 self.open(at);
             }
             (false, Char(' ')) if at == Spot::Tools => self.open(at),
-            (false, Char('s' | 'S')) if self.page.is_none() && self.file.is_some() => {
-                self.at = Spot::Start;
+            (false, Char('s' | 'S')) if self.page.is_none() => {
+                if self.file.is_some() {
+                    self.at = Spot::Start;
+                } else if self.draft.goal.is_empty() {
+                    self.at = Spot::Row(Setting::Goal);
+                    let first = "Say first what the swarm should find out. Enter opens the goal.";
+                    self.notice = Some(first.into());
+                }
             }
             (false, Char(digit @ '0'..='9')) if self.number().is_some() => {
                 self.control = Some(Control::Number(digit.into()));
@@ -826,6 +843,10 @@ impl Editor {
         self.control = match spot {
             Spot::Row(Setting::Coordinator | Setting::Workers) => {
                 self.page = Some(Spot::Model(0));
+                // What the role lacks comes first.
+                let items = self.page().map(|page| page.items).unwrap_or_default();
+                let gap = items.iter().find(|item| item.problem.is_some());
+                self.page = gap.and_then(|item| item.spot).or(self.page);
                 None
             }
             Spot::Model(at) => {
@@ -891,11 +912,11 @@ impl Editor {
         } else {
             now.saturating_sub(step)
         };
-        // One step of tokens is the least that is of any use.
-        let least = if setting == Setting::Tokens {
-            step
-        } else {
-            least
+        // One step of tokens is the least that is of any use, but less never means more.
+        let least = match setting {
+            Setting::Tokens if is_up || now == 0 => step,
+            Setting::Tokens => step.min(now),
+            _ => least,
         };
         self.draft.set_number(setting, next.clamp(least, most));
     }
@@ -903,7 +924,17 @@ impl Editor {
     fn control_key(&mut self, control: Control, key: InputKey) -> Step {
         use InputCode::{Backspace, Char, Enter, Esc, Tab};
         let plain = |code| !key.ctrl && key.code == code;
+        let was_asked = std::mem::take(&mut self.is_asked);
         let stays = match control {
+            Control::Text(Spot::Row(Setting::Goal), edit)
+                if plain(Esc)
+                    && !was_asked
+                    && self.draft.goal.is_empty()
+                    && !edit.text.trim().is_empty() =>
+            {
+                self.is_asked = true;
+                Some(Control::Text(Spot::Row(Setting::Goal), edit))
+            }
             _ if plain(Esc) && !matches!(control, Control::Model(_)) => None,
             Control::Text(spot, mut edit) => {
                 let is_long = spot.text() == Some(true);
