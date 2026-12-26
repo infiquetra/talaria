@@ -6,9 +6,9 @@
 ││                                                                    │ │                                             ││
 ││                                                                    │ │  Runs on your computer, as you, with code   ││
 ││                                                                    │ │  that agents wrote: once at the start,      ││
-││                                                                    │ │  after every join, and up to 8 more times   ││
-││                                                                    │ │  to be sure whose work broke it.            ││
-││                                                                    │ │                                             ││
+││                                                                    │ │  after every join, once more at the end,    ││
+││                                                                    │ │  and when it fails as often as it takes to  ││
+││                                                                    │ │  be sure whose work broke it.               ││
 ││                                                                    │ │                                             ││
 ││                                                                    │ │                                             ││
 ││                                                                    │ │                                             ││

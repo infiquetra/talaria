@@ -16,7 +16,7 @@ pub const EVERY_CHECK: &str = "Runs on your computer, as you, with code that age
 const LAST_CHECK: &str =
     "Runs in the same way, each time the coordinator says that the work is done.";
 /// The same when the other check, on which those words lean, is not there or not in view.
-pub const ONLY_LAST_CHECK: &str = "Runs on your computer, as you, with code that agents wrote: once at the start, and each time the coordinator says that the work is done.";
+pub const ONLY_LAST_CHECK: &str = "Runs on your computer, as you, with code that agents wrote, each time the coordinator says that the work is done. Without a check after every join also once at the start.";
 /// Stands before a model that is only for when the ones above it cannot go on.
 pub const OTHERWISE: &str = "or, if that cannot go on, ";
 

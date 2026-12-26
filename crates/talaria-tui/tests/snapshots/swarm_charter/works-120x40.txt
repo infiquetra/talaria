@@ -20,8 +20,8 @@
 ││  Check, always cargo test -p talaria-tui                           │ │                                             ││
 ││                Runs on your computer, as you, with code that       │ │                                             ││
 ││                agents wrote: once at the start, after every join,  │ │                                             ││
-││                and up to 8 more times to be sure whose work broke  │ │                                             ││
-││                it.                                                 │ │                                             ││
+││                once more at the end, and when it fails as often as │ │                                             ││
+││                it takes to be sure whose work broke it.            │ │                                             ││
 ││  Check, at end cargo test --workspace                              │ │                                             ││
 ││                Runs in the same way, each time the coordinator     │ │                                             ││
 ││                says that the work is done.                         │ │                                             ││
