@@ -623,3 +623,278 @@ fn a_second_try_puts_back_what_the_first_one_overwrote() {
         assert_eq!(last.get("still_overwritten"), still.as_ref(), "{last}");
     }
 }
+
+// ---- review 5 probes ----
+fn r5_stand(commit: &str) -> Stand {
+    Stand { head: commit.into(), all: commit.into(), tips: vec![commit.into()] }
+}
+fn r5_end(files: &[&str], since: Option<&[&str]>, commit: Option<&str>, unknown: Option<&str>) -> TurnEnd {
+    TurnEnd {
+        changed: Some(Changed {
+            since: since.map(|s| changed(s).files),
+            end: commit.map(r5_stand),
+            unknown: unknown.map(str::to_owned),
+            ..changed(files)
+        }),
+        ..at(2)
+    }
+}
+fn r5_results(play: &mut Play) -> Value {
+    for n in 0..3 {
+        let turn = play.on().first().map(|(label, _)| (*label).to_owned());
+        let Some(turn) = turn else { break };
+        play.says(&turn, json!({"done": true, "answer": "Fixed."}), 5 + n);
+    }
+    play.result()["pieces"].clone()
+}
+/// Nobody could tell what `q` changed of the finished work of `p`. `r` does not have `src/b`.
+#[test]
+fn r5_state_unknown_find_is_forgotten() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/a"]), writes("r", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let both = ["src/a", "src/b"];
+    play.end_as("@p p", &done, r5_end(&both, None, None, Some("not saved")));
+    play.end_as("@q q", &done, r5_end(&both, None, Some("c2"), None));
+    play.end_as("@r r", &done, r5_end(&both, Some(&["src/a"]), Some("c3"), None));
+    let pieces = r5_results(&mut play);
+    assert!(pieces[1]["changes_unknown"].is_string(), "{pieces}");
+    let last = &pieces[2];
+    assert!(last.get("still_overwritten").is_some() || last.get("changes_unknown").is_some(), "{last}");
+}
+/// `r` was to put `src/b` right and was cut short before it did.
+#[test]
+fn r5_state_cut_short_counts_as_put_right() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/a"]), writes("r", &["src/b"]), writes("s", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let cut = AgentOutcome::CutShort {
+        value: json!({"summary": "Not yet."}),
+        cut_short: talaria_workflow::engine::CutShort { steps: Some(60), limit: Some(60), saved_branch: None },
+    };
+    let both = ["src/a", "src/b"];
+    play.end_as("@p p", &done, r5_end(&both, None, Some("c1"), None));
+    play.end_as("@q q", &done, r5_end(&both, Some(&["src/b"]), Some("c2"), None));
+    play.end_as("@r r", &cut, r5_end(&both, Some(&[]), Some("c2"), None));
+    play.end_as("@s s", &done, r5_end(&both, Some(&["src/a"]), Some("c3"), None));
+    let pieces = r5_results(&mut play);
+    assert_eq!(pieces[2]["outcome"], "cut_short");
+    assert!(pieces[3].get("still_overwritten").is_some(), "{}", pieces[3]);
+}
+
+/// Which holes that are known already the play may use.
+#[derive(Clone, Copy)]
+struct R5Holes { owner_fails: bool, cut_is_done: bool, first_unsaved: bool, unknown: bool }
+
+#[derive(Clone, Default)]
+struct R5Folder { cur: [u32; 4], ok: Vec<std::collections::BTreeSet<u32>>, clean: bool, log: Vec<String> }
+
+fn r5_fuzz(steps: Vec<(u8, u8, u8, u16, u8)>, holes: R5Holes) -> Result<usize, TestCaseError> {
+    const F: [&str; 4] = ["src/a", "src/b", "src/ui/c", "src/ui/d"];
+    const OWN: [&[&str]; 9] = [
+        &["src/a"], &["src/b"], &["src/a", "src/b"], &["src/ui/"], &["src/ui/c", "src/a"], &["src/ui/d"],
+        &["src/"], &["src/a", "src/ui/"], &["src/b", "src/ui/d"],
+    ];
+    let has = |own: &[&str], f: &str| own.iter().any(|o| if o.ends_with('/') { f.starts_with(o) } else { *o == f });
+    let mut play = play();
+    let mut files: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut folders: BTreeMap<String, R5Folder> = BTreeMap::new();
+    let mut snaps: BTreeMap<String, [u32; 4]> = BTreeMap::new();
+    let (mut now, mut fresh, mut joins) = (1, 0u32, 0);
+    for (pick, how, own_pick, mods, unknown) in steps {
+        if matches!(play.actions.last(), Some(Action::Close(_))) { break; }
+        now += 1;
+        if play.running.is_empty() {
+            let actions = match play.swarm.asking() {
+                Some(_) => play.swarm.answered(Decision::Rerun, ResolutionSource::Operator),
+                None => match play.swarm.opens_at() { Some(at) => play.swarm.passed(at), None => break },
+            };
+            play.take(actions);
+            continue;
+        }
+        let turn = play.running[pick as usize % play.running.len()].clone();
+        let Some(piece) = turn.swarm.as_ref().unwrap().piece.clone() else {
+            let id = format!("p{}", files.len());
+            let own = OWN[own_pick as usize % OWN.len()].to_vec();
+            files.insert(id.clone(), own.clone());
+            play.says(&turn.label, json!({"plan": "x", "pieces": [writes(&id, &own)]}), now);
+            continue;
+        };
+        let own = files[&piece].clone();
+        let home = folder(&play, &turn.label).unwrap();
+        let from = turn.swarm.as_ref().unwrap().home.as_ref().unwrap().from.clone();
+        let place = folders.entry(home).or_insert_with(|| R5Folder { ok: vec![[0].into(); 4], clean: true, ..R5Folder::default() });
+        let before = place.cur;
+        for n in 0..4 {
+            let found = from.as_ref().map_or(0, |s| snaps[&s.all][n]);
+            match (mods >> (4 * n)) & 15 {
+                0 | 1 => { fresh += 1; place.cur[n] = fresh }
+                2 => place.cur[n] = 0,
+                3 => place.cur[n] = found,
+                4 => place.cur[n] = *place.ok[n].iter().next_back().unwrap(),
+                _ if has(&own, F[n]) && mods % 3 != 0 => { fresh += 1; place.cur[n] = fresh }
+                _ => {}
+            }
+            if place.cur[n] != before[n] && !has(&own, F[n]) { place.clean = false }
+        }
+        let cur = place.cur;
+        let differs = |old: [u32; 4]| -> Vec<String> { (0..4).filter(|&n| old[n] != cur[n]).map(|n| F[n].to_owned()).collect() };
+        let id = format!("s{}", snaps.len());
+        snaps.insert(id.clone(), cur);
+        let mut changed = Changed {
+            files: differs([0; 4]),
+            since: from.as_ref().map(|s| differs(snaps[&s.all])),
+            end: Some(r5_stand(&id)),
+            ..Changed::default()
+        };
+        let is_first = from.is_none();
+        let is_again = turn.label.contains("(try");
+        // One that has the files and is done, although not all is known, is a hole of its own.
+        let is_open = holes.unknown;
+        let mode = match if is_open { unknown % 12 } else { 11 } {
+            0 => { changed.unknown = Some("again".into()); "again" }
+            1 if !is_again && (!is_first || holes.first_unsaved) => {
+                changed = Changed { files: changed.files, unknown: Some("unsaved".into()), ..Changed::default() }; "unsaved"
+            }
+            2 if !is_again && (!is_first || holes.first_unsaved) => {
+                changed = Changed { unknown: Some("error".into()), ..Changed::default() }; "error"
+            }
+            _ => "known",
+        };
+        if mode != "known" { place.clean = false }
+        let how = match how % 12 { 0 => "fail", 1..=3 => "limit", 4 if !holes.cut_is_done => "cut", 4 => "done", _ => "done" };
+        place.log.push(format!("{} {own:?} {how} {mode} {before:?} -> {cur:?} files {:?} since {:?}", turn.label, changed.files, changed.since));
+        for n in 0..4 {
+            if !has(&own, F[n]) { continue }
+            match how {
+                "done" => place.ok[n] = [cur[n]].into(),
+                "cut" => { place.ok[n].insert(cur[n]); }
+                _ if !holes.owner_fails => { place.ok[n].insert(cur[n]); place.clean = false }
+                _ => place.clean = false,
+            }
+        }
+        let place = place.clone();
+        let end = TurnEnd { changed: Some(changed.clone()), ..at(now) };
+        let value = json!({"summary": "s"});
+        match how {
+            "fail" => play.fails(&turn.label, TurnEnd { changed: Some(changed), ..stopped(now, "context_overflow") }),
+            "limit" => play.fails(&turn.label, TurnEnd { changed: Some(changed), ..stopped(now, "rate_limit") }),
+            "cut" => {
+                let cut_short = talaria_workflow::engine::CutShort { steps: None, limit: None, saved_branch: None };
+                play.end_as(&turn.label, &AgentOutcome::CutShort { value, cut_short }, end)
+            }
+            _ => play.end_as(&turn.label, &AgentOutcome::Completed(value), end),
+        }
+        let result = play.actions.iter().find_map(|action| match action {
+            Action::Post { post, .. } => Some(json!(post)).filter(|post| post["type"] == "result" && post["piece"] == json!(piece)),
+            _ => None,
+        });
+        if let Some(result) = result.filter(|_| how == "done") {
+            let is_joined = ["outside", "still", "unknown"].iter().all(|key| result.get(*key).is_none_or(Value::is_null));
+            let bad: Vec<_> = (0..4).filter(|&n| !place.ok[n].contains(&cur[n])).map(|n| F[n]).collect();
+            joins += usize::from(is_joined);
+            prop_assert!(!is_joined || bad.is_empty(), "joined with a wrong {bad:?}\n{}", place.log.join("\n"));
+            prop_assert!(is_joined || !place.clean, "left out: {result}\n{}", place.log.join("\n"));
+        }
+    }
+    Ok(joins)
+}
+fn r5_steps() -> impl Strategy<Value = Vec<(u8, u8, u8, u16, u8)>> {
+    prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>(), any::<u16>(), any::<u8>()), 60)
+}
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, cases: 6_000, max_shrink_iters: 200_000, ..ProptestConfig::default() })]
+    #[test]
+    fn r5_fuzz_without_the_known_holes(steps in r5_steps()) {
+        r5_fuzz(steps, R5Holes { owner_fails: false, cut_is_done: false, first_unsaved: false, unknown: false })?;
+    }
+    #[test]
+    fn r5_fuzz_first_unsaved(steps in r5_steps()) {
+        r5_fuzz(steps, R5Holes { owner_fails: false, cut_is_done: false, first_unsaved: true, unknown: true })?;
+    }
+    #[test]
+    fn r5_fuzz_owner_fails(steps in r5_steps()) {
+        r5_fuzz(steps, R5Holes { owner_fails: true, cut_is_done: false, first_unsaved: false, unknown: false })?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, cases: 6_000, max_shrink_iters: 20_000, ..ProptestConfig::default() })]
+    #[test]
+    fn r5_fuzz_with_unknown_ones(steps in r5_steps()) {
+        r5_fuzz(steps, R5Holes { owner_fails: false, cut_is_done: false, first_unsaved: false, unknown: true })?;
+    }
+}
+/// `q` finished `src/b`, but not all is known of its folder. `r` does not have `src/b` and puts it
+/// back to what `p` had made.
+#[test]
+fn r5_state_finished_work_of_an_unknown_piece_is_taken_back() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/b"]), writes("r", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let both = ["src/a", "src/b"];
+    play.end_as("@p p", &done, r5_end(&both, None, Some("c1"), None));
+    play.end_as("@q q", &done, r5_end(&both, Some(&["src/b"]), Some("c2"), Some("it deleted its folder")));
+    let from = play.running("@r r").swarm.as_ref().unwrap().home.as_ref().unwrap().from.clone();
+    assert_eq!(from.unwrap().all, "c1", "compared with what was there before `q`");
+    // So `src/b`, which is as `p` left it, is no difference.
+    play.end_as("@r r", &done, r5_end(&both, Some(&["src/a"]), Some("c3"), None));
+    let pieces = r5_results(&mut play);
+    let last = &pieces[2];
+    assert!(last.get("outside").is_some() || last.get("still_overwritten").is_some() || last.get("changes_unknown").is_some(), "{last}");
+}
+
+/// `q` may change `src/b`, does half of it, runs out of models and is given up. `r` has only `src/a`.
+#[test]
+fn r5_state_given_up_owner_is_laundered() {
+    let route = |model: &str| json!({"model": model, "provider": model, "effort": "high"});
+    let role = |ladder: Value| json!({"tools": ["file"], "ladder": [ladder]});
+    let charter = Charter::parse(&json!({
+        "charter": {"goal": "Fix it.", "criteria": ["It is fixed."], "files": {"allowed": ["src/"]}},
+        "roles": {"coordinator": role(json!([route("lead")])), "worker": role(json!([route("one"), route("two")]))},
+        "budget": {"at_once": 4},
+    }))
+    .unwrap();
+    let mut play = Play::with(charter, None);
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/a", "src/b"]), writes("r", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = AgentOutcome::Completed(json!({"summary": "s"}));
+    let both = ["src/a", "src/b"];
+    play.end_as("@p p", &done, r5_end(&both, None, Some("c1"), None));
+    let half = |now| TurnEnd { changed: r5_end(&both, Some(&["src/b"]), Some("c2"), None).changed, ..stopped(now, "billing") };
+    play.fails("@q q", half(3));
+    if let Some(label) = workers(&play).first().map(|l| l.to_string()) { play.fails(&label, half(4)); }
+    let turn = coordinator(&play);
+    play.says(&turn, json!({"plan": "x"}), 5);
+    let turn = coordinator(&play);
+    play.says(&turn, json!({"plan": "x", "drop": ["q"]}), 6);
+    for _ in 0..4 {
+        if workers(&play).contains(&"@r r") { break; }
+        let actions = play.swarm.answered(Decision::Rerun, ResolutionSource::Operator);
+        play.take(actions);
+    }
+    play.end_as("@r r", &done, r5_end(&both, Some(&["src/a"]), Some("c3"), None));
+    let post = play.actions.iter().find_map(|action| match action {
+        Action::Post { post, .. } => Some(json!(post)).filter(|p| p["type"] == "result" && p["piece"] == "r"),
+        _ => None,
+    }).unwrap();
+    assert!(post.get("still").is_some() || post.get("outside").is_some() || post.get("unknown").is_some(), "{post}");
+}
+/// `q` has `src/b` and is done, but not all is known. `r` does not touch it.
+#[test]
+fn r5_state_the_next_one_is_blamed_for_an_unknown_piece() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/b"]), writes("r", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let both = ["src/a", "src/b"];
+    play.end_as("@p p", &done, r5_end(&both, None, Some("c1"), None));
+    play.end_as("@q q", &done, r5_end(&both, Some(&["src/b"]), Some("c2"), Some("it deleted its folder")));
+    // Compared with `c1`, the change of `q` is in it.
+    play.end_as("@r r", &done, r5_end(&both, Some(&both), Some("c3"), None));
+    let pieces = r5_results(&mut play);
+    assert_eq!(pieces[2].get("outside"), None, "{}", pieces[2]);
+}
