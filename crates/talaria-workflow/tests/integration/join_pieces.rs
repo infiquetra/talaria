@@ -1054,7 +1054,8 @@ async fn who_only_looks_at_the_folder_of_a_check_is_not_ended_with_it() {
 #[tokio::test]
 async fn the_number_of_a_check_goes_away_with_it() {
     let f = Fixture::new();
-    let check = "cat ../checkout.group; false";
+    // The shell can be faster than the note about it.
+    let check = "i=0; until [ -s ../checkout.group ] || [ $i -gt 999 ]; do i=$((i+1)); sleep 0.01; done; cat ../checkout.group; false";
     let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(check));
     let joined = f.join(&request).await.unwrap();
     let log = fs::read_to_string(&joined.check.unwrap().log).unwrap();
