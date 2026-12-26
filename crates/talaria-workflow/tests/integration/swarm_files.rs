@@ -60,7 +60,7 @@ pub(super) fn ends(play: &mut Play, label: &str, files: &[&str]) {
     let says = json!({"summary": "Changed.", "not_done": []});
     play.end_as(label, &AgentOutcome::Completed(says), end);
 }
-fn changed(files: &[&str]) -> Changed {
+pub(super) fn changed(files: &[&str]) -> Changed {
     Changed {
         files: files.iter().map(|&file| file.into()).collect(),
         all: Some("work".into()),
@@ -446,6 +446,86 @@ fn a_swarm_ends_after_its_last_landing() {
     assert_eq!(result["pieces"][0]["landed"], json!("commit-p"));
 }
 
+/// Only the work shows that it needs a file that nobody thought of, such as a test that calls what
+/// it changes. Nobody has that file, so the piece takes it and is whole.
+#[test]
+fn a_piece_takes_a_file_that_its_work_needs_and_nobody_has() {
+    let both = ["src/a", "src/test"];
+    let mut play = play();
+    let mut after = writes("after", &["src/test"]);
+    after["needs"] = json!(["p"]);
+    hands_out(
+        &mut play,
+        "coordinator #1",
+        &[writes("p", &["src/a"]), after],
+    );
+    let brief = &play.running("@p p").prompt;
+    assert!(brief.contains("make that change too"), "{brief}");
+    assert!(!brief.contains("which others have now"), "{brief}");
+    ends(&mut play, "@p p", &both);
+    let landing = play.swarm.landing().unwrap();
+    assert_eq!(landing.pieces[0].files, both);
+    lands(&mut play);
+    let result = posted(&play, "p").unwrap();
+    assert_eq!(result["landed"], "commit-p");
+    assert_eq!(result["taken"], json!(["src/test"]), "{result}");
+    assert_eq!(result.get("outside"), None);
+    // The coordinator reads which, and whoever was to change it goes on from there.
+    let told = told(&play);
+    assert!(told.contains("It also changed these"), "{told}");
+    assert_eq!(start(&play, "@after after"), "tip-1");
+}
+
+#[test]
+fn a_piece_takes_nothing_that_somebody_has_and_nothing_that_no_piece_may_have() {
+    let many: Vec<String> = (0..11).map(|n| format!("src/{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (also, takes) in [
+        (&["src/b"][..], false),
+        (&["src/free", "src/B"], false),
+        (&["src/golden/x"], false),
+        (&["docs/b"], false),
+        (&many, false),
+        (&many[1..], true),
+    ] {
+        let mut play = play();
+        let pieces = [writes("p", &["src/a"]), writes("q", &["src/b"])];
+        hands_out(&mut play, "coordinator #1", &pieces);
+        let brief = &play.running("@q q").prompt;
+        let held = "which others have now:\n> `src/a`";
+        assert!(brief.contains(held), "{brief}");
+        ends(&mut play, "@p p", &[&["src/a"], also].concat());
+        assert_eq!(play.swarm.landing().is_some(), takes, "{also:?}");
+        if !takes {
+            let result = posted(&play, "p").unwrap();
+            assert_eq!(result["outside"], json!(also));
+            assert_eq!(result.get("taken"), None);
+        }
+    }
+}
+
+/// What a piece took is its own until its work is joined.
+#[test]
+fn a_file_that_was_taken_waits_like_any_other() {
+    let mut play = play_with_checks(Some("quick"), None);
+    check_says(&mut play, Says::Passed);
+    let pieces = [writes("p", &["src/a"]), writes("q", &["src/b"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    ends(&mut play, "@p p", &["src/a", "src/test"]);
+    let landing = play.swarm.landing().unwrap().clone();
+    let broke = |_: &str| End::Broke {
+        commit: "failed".into(),
+        base: "before".into(),
+        failure: failure(),
+    };
+    tells(&mut play, landed(&landing, broke));
+    let again = &play.running("@p p (try 2)").prompt;
+    assert!(again.contains("`src/a`, `src/test`"), "{again}");
+    ends(&mut play, "@q q", &["src/b", "src/test"]);
+    let result = posted(&play, "q").unwrap();
+    assert_eq!(result["outside"], json!(["src/test"]), "{result}");
+}
+
 /// Work that is not finished stays out, is named, and holds no files.
 #[test]
 fn only_finished_work_of_its_own_lands() {
@@ -460,7 +540,7 @@ fn only_finished_work_of_its_own_lands() {
     for (outcome, changed, why) in [
         (
             &done,
-            changed(&["src/a", "src/b"]),
+            changed(&["src/a", "docs/b"]),
             "it changed files that it may not change",
         ),
         (

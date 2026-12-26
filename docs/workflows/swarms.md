@@ -414,10 +414,13 @@ may lead out of the project, and `.git` is refused. An approval shows the paths 
   investigates.
 - **A file has one writer.** A piece waits until every piece that was handed out before it for the same file, or for a
   folder that holds it, has ended; other pieces go on. Paths that differ only in upper and lower case count as the same.
+- **A worker may take a file that its work turns out to need,** such as a test that calls what it changes: up to 10 files
+  that the charter allows and that no other piece has at that moment. The page of the piece and the coordinator's next
+  brief name them. If somebody else has one of them, nothing of the work is joined.
 - **Finished work is joined at once.** When a piece is done, Talaria puts what it changed on the joined work of the swarm,
   as one commit. Every agent that starts after that has it: the next pieces, investigations and the coordinator.
 - **All of it or nothing.** What counts is how the files in the folder of the piece differ, when it is done, from how
-  they were when it began, committed or not. If any other file is in that difference, or Git cannot tell, nothing of it
+  they were when it began, committed or not. If a file that it may not have is in that difference, or Git cannot tell, nothing of it
   is joined. How the worker got there makes no difference: it may commit, amend, rebase or merge, and a file that it put
   back is no change. What it leaves on another branch, in the stash or in a file that Git ignores is not joined.
 - **A worker may go back to an older commit,** such as your main branch. A file that is still as it was there is no change,
@@ -479,13 +482,19 @@ and no agent waits for a place because of them.
 - **If `quick` fails after a join,** Talaria looks for the piece that broke it. The check has to fail twice with that piece
   and pass twice without it. All other work that was joined at the same time stays.
 - **That piece goes back to its worker once,** with the command, its exit code and the end of what it printed. The new
-  folder holds the joined project with the work just as it failed. After a second failure the coordinator gets the piece.
+  folder holds the joined project with the work just as it failed. After a second failure the coordinator gets the piece,
+  or [a stronger model](#stronger-models-for-harder-work) if the workers have one. A worker that says that it cannot mend it, for example
+  because that needs a file that somebody else has, hands the piece to the coordinator at once.
   Until its worker begins again, a ref under `refs/talaria/swarm/` keeps that commit from Git's own clean-up.
 - **Nobody is blamed** when the check fails without the piece too, passes and fails on the same files, or was ended from
   outside. The work is joined, and the coordinator is told what the check says. So a swarm can also mend a build that is
   already broken.
 - **Pieces that need each other belong together.** One that passes only with a later piece is blamed for that, so the
-  coordinator should make one piece of both.
+  coordinator is told to make one piece of a change and what it breaks elsewhere.
+- **Give every copy of the project a build folder of its own.** The check and each worker have a copy, and by default
+  each copy builds in itself. If you have told your build tool to use one folder for all of them, for example with
+  `CARGO_TARGET_DIR`, it can take the build of one copy for that of another: tests then pass or fail for work that is not
+  there. Unset that before you start the swarm. A cache that goes by what is in the files, such as `sccache`, is safe.
 - **If a program is missing after the check could run,** the check has failed: the work names a program that is not there.
 - **If the last check fails,** the coordinator gets what it printed and the pieces that were joined since it passed last, and goes on.
   Only when it passes the swarm is `done`. If the turns are used up before, it is `stuck`, with exit 5.
@@ -570,7 +579,8 @@ and the held-back share come together, the turns count, because no larger budget
 A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`: `passed`,
 `passed, not in a new folder`, `failed` or `not checked`, by the latest check on that commit. The second one means that an old
 build may hide a failure; only a swarm that ends before its last check says it. A piece with `files` has `landed` with its commit, or `not_landed` with the reason, `work` with the
-commit that has it and `outside` with the files that it may not change.
+commit that has it and `outside` with the files that it may not change. `taken` has the files that it was not given and
+needed.
 
 `outcome` is `completed`, `cut_short`, `failed` or `skipped`, and `null` for a piece that never ended. `saved_branch`
 holds the uncommitted work of a worker that failed.
@@ -729,7 +739,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when`, and `files` if it may change any |
 | `started` | `piece`, `worker`, `try`, `call`, and `step` if there are several: the one it is on, from 1, and how many there are |
-| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
+| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `taken` with those that it was not given and needed, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
 | `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit`, `not_landed` with `why`, or `broke` with the joined `commit` that failed the check, the one before it as `base`, `exit`, `log` and `tail`. `check` has `kind`, `runs`, `took_ms`, `is_new` if its answer is that of a new folder, `note` if that was not the usual one or an old build could not be used, and `says`: `passed`, `failed` or `nothing` with `why` |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`, or `up` to a stronger model), `reason` (Hermes' code, `not_usable` or `open_again`; for `up` it is `check_failed`, or the words of the coordinator, and then `by` is `coordinator`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |

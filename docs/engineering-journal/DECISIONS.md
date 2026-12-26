@@ -4,6 +4,30 @@
 
 ## 2026-12-26
 
+### A worker of a swarm may take a file that it was not given
+
+**Decision.** When a piece ends with changes in files that it does not own, Talaria gives it those files, if there are at most
+ten, the charter allows them, and no other piece works on them or has still to land
+([`files.rs`](../../crates/talaria-workflow/src/swarm/files.rs), `can_take`). Otherwise nothing of its work is joined, as
+before. A worker that was sent back and names something in `not_done` hands the piece to the coordinator, without a stronger
+model in between.
+
+**Rationale.** The coordinator lists the files before the work, and only the work shows which it needs. In a real run a piece
+added a field to a public struct, and a test that names all fields no longer compiled. The worker mended the test, saw
+everything pass, and took that back, because the file was not in its list. So the check failed a second time, a stronger
+model got a piece that it could not finish either, and each search for the culprit took four or five runs of the check. The
+list is there so that two
+workers do not write one file, and that still holds: whoever has a file keeps it, and a file that somebody changed since the
+piece began makes its landing fail.
+
+**Consequence.** What the person approved is the border, and the list of a piece is a plan. The board, the page of the piece
+and the coordinator's next brief name the files that were taken.
+
+**Rejected.** Asking the coordinator first: a worker cannot wait, so that costs it a new turn. No limit: a formatter that
+runs over the whole project would be joined with the work.
+
+**Revisit when.** Workers take files that their work does not need.
+
 ### Work moves up to a stronger model only after somebody saw it fail
 
 **Decision.** The workers' ladder has up to four steps. A piece starts on the first and moves up one step when the check

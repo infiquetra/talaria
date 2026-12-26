@@ -163,6 +163,8 @@ pub(super) struct Piece {
     was_tried: bool,
     /// What it may change. One without files investigates.
     pub files: Vec<String>,
+    /// Those of them that it was not given.
+    pub taken: Vec<String>,
     /// The call whose folder it works in, once it has begun to change files.
     pub home: Option<String>,
     /// Where it began, and what its work is compared with if that is another commit.
@@ -236,6 +238,7 @@ impl Piece {
             not_done: result.not_done.clone(),
             saved_branch: result.saved_branch.clone(),
             outside: result.outside.clone(),
+            taken: self.taken.clone(),
             landed: result.landed.clone(),
             not_landed: result.not_landed.clone(),
             work: result.work.clone(),
@@ -600,7 +603,9 @@ impl Swarm {
                     piece.broke.push(failure);
                     let is_spent = piece.broke.len().is_multiple_of(MOST_BROKE);
                     let can_rise = piece.step + 1 < self.charter.roles.worker.ladder.len();
-                    if (!is_spent || can_rise) && self.ending.is_none() {
+                    // A stronger model cannot do either what the piece does not allow.
+                    let gives_up = piece.broke.len() > 1 && !result.not_done.is_empty();
+                    if (!is_spent || can_rise) && !gives_up && self.ending.is_none() {
                         if let Some(from) = piece.on.clone().filter(|_| is_spent) {
                             piece.step += 1;
                             piece.raised = Some(Raised {
@@ -1471,6 +1476,7 @@ impl Swarm {
         };
         Ok(Piece {
             files,
+            taken: Vec::new(),
             home: None,
             start: None,
             base: None,
@@ -1595,11 +1601,17 @@ impl Swarm {
                 // It had its earlier work in its folder.
                 self.pieces[index].sent_back = None;
             }
-            let files = self.charter.files.as_ref();
-            let own = &self.pieces[index].files;
             result.branch = end.branch;
-            result.outside =
-                files.map_or_else(Vec::new, |files| files.outside(own, &changed.files));
+            if let Some(files) = &self.charter.files {
+                let others = files.outside(&self.pieces[index].files, &changed.files);
+                if files.can_take(&self.pieces, index, &others) {
+                    let piece = &mut self.pieces[index];
+                    piece.files.extend(others.iter().cloned());
+                    piece.taken.extend(others);
+                } else {
+                    result.outside = others;
+                }
+            }
             let is_done = result.outcome == PieceOutcome::Completed;
             result.not_landed = match (changed.unknown, &changed.all) {
                 (Some(why), _) => Some(format!("nobody knows all that it changed: {why}")),
@@ -1964,6 +1976,9 @@ impl Swarm {
                 }
                 if let Some(result) = result.filter(|r| !r.outside.is_empty()) {
                     said["outside"] = json!(result.outside);
+                }
+                if !piece.taken.is_empty() {
+                    said["taken"] = json!(piece.taken);
                 }
                 if let Some(result) = result {
                     if let Some(commit) = &result.landed {

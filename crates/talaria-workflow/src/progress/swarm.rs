@@ -130,6 +130,8 @@ pub struct Report {
     /// Why it did not land, what it changed and was not allowed to, and the commit that has it.
     pub not_landed: Option<String>,
     pub outside: Vec<String>,
+    /// What it changed besides its own files, because its work needed it.
+    pub taken: Vec<String>,
     pub work: Option<String>,
     /// The latest round when it came.
     pub round: usize,
@@ -361,6 +363,7 @@ impl Board {
                 not_done,
                 saved_branch,
                 outside,
+                taken,
                 landed,
                 not_landed,
                 work,
@@ -373,6 +376,7 @@ impl Board {
                         not_done: not_done.clone(),
                         saved_branch: saved_branch.clone(),
                         outside: outside.clone(),
+                        taken: taken.clone(),
                         landed: landed.clone(),
                         not_landed: not_landed.clone(),
                         work: work.clone(),
