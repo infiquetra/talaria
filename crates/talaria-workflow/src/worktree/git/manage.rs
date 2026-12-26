@@ -4,7 +4,11 @@
 //! run's own provenance records (the sidecar files next to the worktrees), and every git call
 //! goes through the hardened runner of the parent module.
 
-use super::*;
+use super::{
+    join::new_warning,
+    unseen::{left_behind, loose_commits, unseen},
+    *,
+};
 use serde::Serialize;
 
 fn path_text<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
@@ -301,7 +305,7 @@ fn uncommitted(folder: &Path) -> Result<usize, String> {
 }
 
 /// The operation Git has left unfinished in `repo`, when there is one.
-fn unfinished_operation(repo: &Path) -> Result<Option<&'static str>, String> {
+pub(super) fn unfinished_operation(repo: &Path) -> Result<Option<&'static str>, String> {
     for (name, what) in IN_PROGRESS {
         let path = text(
             repo,
@@ -680,8 +684,8 @@ enum Moment {
 
 /// What became of a folder a prune set aside to remove.
 enum SetAside {
-    /// Removed, with this many verified build output folders in it.
-    Removed(usize),
+    /// Removed, with these things in it.
+    Removed(Vec<String>),
     /// Not as it was examined, so it was moved back, for these reasons.
     Changed(Vec<String>),
 }
@@ -695,14 +699,20 @@ fn aside(folder: &Path) -> PathBuf {
     folder.with_file_name(name)
 }
 
-fn build_output_note(count: usize) -> Vec<String> {
-    if count == 0 {
-        return Vec::new();
+/// What goes with a folder that holds no work: verified build output, and commits its agent took
+/// back.
+fn goes_too(folder: &Path, build_output: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    if build_output > 0 {
+        lines.push(format!(
+            "{} deleted with the folder",
+            plural(build_output, "verified build output folder")
+        ));
     }
-    vec![format!(
-        "{} deleted with the folder",
-        plural(count, "verified build output folder")
-    )]
+    if present(folder) {
+        lines.extend(loose_commits(folder));
+    }
+    lines
 }
 
 fn plural(count: usize, noun: &str) -> String {
@@ -912,7 +922,7 @@ pub(super) fn parse_status(out: &[u8]) -> Vec<StatusEntry> {
 }
 
 fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
-    let out = checked(
+    let out = run(
         folder,
         &[
             "status".as_ref(),
@@ -922,9 +932,17 @@ fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
             // A user's `status.showUntrackedFiles=no` would hide every untracked and ignored file
             // and make a folder that holds work look empty.
             "--untracked-files=normal".as_ref(),
-            "--ignore-submodules=all".as_ref(),
+            "--ignore-submodules=dirty".as_ref(),
         ],
     )?;
+    if out.status.success() && !out.stderr.is_empty() {
+        // Git only warns about a folder that it may not open, and leaves it out.
+        let other = run(folder, &["ls-files", "--stage", "-z"].map(OsStr::new))?;
+        if let Some(warning) = new_warning(&out, &other) {
+            return Err(warning);
+        }
+    }
+    let out = success(out)?;
     let mut status = FolderStatus {
         changed: 0,
         ignored: Vec::new(),
@@ -1087,8 +1105,7 @@ impl GitWorktrees {
     /// Whether the data git keeps for `folder`, its index and `HEAD`, was made for this folder: the
     /// data of a linked worktree names its folder.
     pub(super) fn has_own_data(folder: &Path) -> bool {
-        let args = ["rev-parse", "--absolute-git-dir"].map(OsStr::new);
-        let Ok(data) = checked(folder, &args).and_then(|data| path_output(&data)) else {
+        let Ok(data) = git_data(folder) else {
             return false;
         };
         fs::read(data.join("gitdir")).is_ok_and(|named| {
@@ -1625,8 +1642,9 @@ impl GitWorktrees {
 
     /// Remove this run's worktrees, their branches and their provenance records.
     ///
-    /// Without `force`, only a worktree that is clean and whose work the source checkout's HEAD
-    /// already contains is removed; everything else is kept with the reason. With `force`,
+    /// Without `force`, only a worktree that is clean, that holds nothing `git status` hides and
+    /// whose work the source checkout's HEAD already contains is removed; everything else is kept
+    /// with the reason. With `force`,
     /// everything inside the run's own worktrees folder goes, and the entry says what was
     /// discarded. `dry_run` decides and reports but changes nothing.
     pub fn clean_up(&self, force: bool, dry_run: bool) -> Result<Vec<CleanupEntry>, String> {
@@ -1788,6 +1806,12 @@ impl GitWorktrees {
                     .filter_map(|entry| entry.reason.clone()),
             );
         }
+        let mut hidden = if report.folder_exists {
+            unseen(&report.path)
+        } else {
+            left_behind(repo, &report.path)
+        };
+        reasons.extend(hidden.iter().cloned());
         let mut discarded = Vec::new();
         if force {
             if let Some(problem) = &report.problem {
@@ -1814,6 +1838,10 @@ impl GitWorktrees {
                     report.ignored_build_output
                 ));
             }
+            discarded.append(&mut hidden);
+            if report.folder_exists {
+                discarded.extend(loose_commits(&report.path));
+            }
             if let Some(tip) = &report.branch_tip {
                 discarded.push(format!(
                     "branch {} is deleted; it was at {tip} (git branch <name> {tip} restores it)",
@@ -1829,7 +1857,7 @@ impl GitWorktrees {
         } else if !reasons.is_empty() {
             return entry(report, CleanupAction::Kept, reasons, Vec::new());
         } else {
-            discarded = build_output_note(report.ignored_build_output);
+            discarded = goes_too(&report.path, report.ignored_build_output);
         }
         let plan = if switched {
             match self.branch_plan(repo, sidecar, &report) {
@@ -1871,8 +1899,8 @@ impl GitWorktrees {
         let mut gone = None;
         if rule == Rule::OwnBranch && report.folder_exists {
             match Self::remove_set_aside(repo, &report, observe) {
-                Ok(SetAside::Removed(build_output)) => {
-                    discarded = build_output_note(build_output);
+                Ok(SetAside::Removed(with_it)) => {
+                    discarded = with_it;
                     gone = Some(WorktreeReport {
                         folder_exists: false,
                         ..report.clone()
@@ -1986,6 +2014,7 @@ impl GitWorktrees {
                         plural(other, "ignored file or folder")
                     ));
                 }
+                changes.extend(unseen(&held));
                 build_output
             }
             Err(error) => {
@@ -2005,13 +2034,14 @@ impl GitWorktrees {
                 Ok(SetAside::Changed(vec![why]))
             };
         }
+        let with_it = goes_too(&held, build_output);
         observe(Moment::SetAside, &held);
         let removed = checked(
             repo,
             &["worktree".as_ref(), "remove".as_ref(), held.as_os_str()],
         );
         match removed {
-            Ok(_) => Ok(SetAside::Removed(build_output)),
+            Ok(_) => Ok(SetAside::Removed(with_it)),
             Err(e) => Err(back(format!("cannot remove the folder: {e}"))),
         }
     }
@@ -2386,6 +2416,188 @@ mod tests {
         assert!(!tree.exists() && !f.has_branch(0) && !f.sidecar(0).exists());
     }
 
+    /// One entry for the only worktree of `f`, from each command that removes: `remove` with and
+    /// without `--force`, and `prune`.
+    type Removal = fn(&Fixture, bool) -> CleanupEntry;
+    const SAFE: Removal = |f, dry_run| f.provider.clean_up(false, dry_run).unwrap().remove(0);
+    const FORCE: Removal = |f, dry_run| f.provider.clean_up(true, dry_run).unwrap().remove(0);
+    const PRUNE: Removal = |f, dry_run| {
+        let mut entries = f.provider.prune(dry_run, &mut |_, _| Vec::new()).unwrap();
+        entries.remove(0)
+    };
+
+    /// A submodule named `library` in the source checkout's HEAD. No worktree has it set up.
+    fn add_submodule(f: &Fixture) {
+        let entry = format!("160000,{},library", head_of(&f.repo).unwrap());
+        git(&f.repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        fs::create_dir(f.repo.join("library")).unwrap();
+        commit(&f.repo, "more.txt");
+    }
+
+    /// Every removal but a forced one leaves the worktree of `f` alone and says `why`, and a
+    /// forced one names it.
+    fn only_force_removes(f: &Fixture, tree: &Path, why: &str) {
+        assert_eq!(git(tree, &["status", "--porcelain"]), "", "{why}");
+        for removal in [SAFE, PRUNE] {
+            for dry_run in [true, false] {
+                let entry = removal(f, dry_run);
+                assert_eq!(entry.action, CleanupAction::Kept, "{why}: {entry:?}");
+                assert!(entry.reasons.join("; ").contains(why), "{why}: {entry:?}");
+                assert!(tree.exists(), "{why}");
+            }
+        }
+        for (dry_run, action) in [
+            (true, CleanupAction::WouldRemove),
+            (false, CleanupAction::Removed),
+        ] {
+            let entry = FORCE(f, dry_run);
+            assert_eq!(entry.action, action, "{why}: {entry:?}");
+            assert!(entry.discarded.join("; ").contains(why), "{why}: {entry:?}");
+        }
+        assert!(!tree.exists(), "{why}");
+    }
+
+    #[test]
+    fn work_that_git_status_does_not_show_keeps_a_folder_and_force_names_it() {
+        type Hide = fn(&Path);
+        let cases: &[(&str, Hide)] = &[
+            (
+                "a submodule, which git status may not show: library",
+                |tree| {
+                    fs::write(tree.join("library/new.txt"), "work").unwrap();
+                },
+            ),
+            ("because Git was told to overlook them: base.txt", |tree| {
+                git(tree, &["update-index", "--assume-unchanged", "base.txt"]);
+                fs::write(tree.join("base.txt"), "work").unwrap();
+            }),
+            ("because Git was told to overlook them: base.txt", |tree| {
+                git(tree, &["update-index", "--skip-worktree", "base.txt"]);
+                fs::write(tree.join("base.txt"), "work").unwrap();
+            }),
+            ("refs/worktree/mine", |tree| {
+                git(tree, &["update-ref", "refs/worktree/mine", "HEAD"]);
+            }),
+            ("worktree in it: target/old", |tree| {
+                git(tree, &["worktree", "add", "--detach", "target/old"]);
+            }),
+            ("worktree in it: target/deep/bare", |tree| {
+                git(tree, &["init", "--bare", "target/deep/bare"]);
+            }),
+            ("worktree in it: docs", |tree| {
+                git(tree, &["init", "docs"]);
+            }),
+        ];
+        for (why, hide) in cases {
+            let f = fixture();
+            ignore_in_source(&f);
+            fs::create_dir(f.repo.join("docs")).unwrap();
+            commit(&f.repo, "docs/guide.txt");
+            add_submodule(&f);
+            let tree = f.tree(0);
+            fs::create_dir(tree.join("target")).unwrap();
+            fs::write(tree.join("target/CACHEDIR.TAG"), "").unwrap();
+            hide(&tree);
+            only_force_removes(&f, &tree, why);
+        }
+    }
+
+    /// Git warns, reports nothing and ends well, as it does for a folder it may not open.
+    #[cfg(unix)]
+    #[test]
+    fn a_warning_of_git_status_keeps_a_folder() {
+        let f = fixture();
+        std::os::unix::fs::symlink("nowhere", f.repo.join(".gitignore")).unwrap();
+        git(&f.repo, &["add", ".gitignore"]);
+        fs::create_dir(f.repo.join("docs")).unwrap();
+        commit(&f.repo, "docs/guide.txt");
+        let tree = f.tree(0);
+        only_force_removes(&f, &tree, "unable to access '.gitignore'");
+    }
+
+    /// The merge puts the change aside in a commit that only its own data names.
+    #[test]
+    fn a_change_that_an_unfinished_merge_set_aside_keeps_a_folder() {
+        let f = fixture();
+        let tree = f.tree(0);
+        let identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+        let other = ["commit-tree", "-p", "HEAD", "-m", "other", "HEAD^{tree}"];
+        let other = git(&tree, &[&identity[..], &other].concat());
+        fs::write(tree.join("base.txt"), "work").unwrap();
+        let merge = ["merge", "--no-commit", "--no-ff", "--autostash", &other];
+        git(&tree, &[&identity[..], &merge].concat());
+        only_force_removes(&f, &tree, "set uncommitted changes aside in commit ");
+    }
+
+    #[test]
+    fn another_commit_for_a_submodule_counts_as_a_change() {
+        let f = fixture();
+        add_submodule(&f);
+        let tree = f.tree(0);
+        let entry = format!("160000,{},library", head_of(&f.repo).unwrap());
+        git(&tree, &["update-index", "--cacheinfo", &entry]);
+        for removal in [SAFE, PRUNE] {
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Kept, "{entry:?}");
+        }
+        let said = FORCE(&f, false).discarded.join("; ");
+        assert!(said.contains("1 uncommitted changed file"), "{said}");
+    }
+
+    #[test]
+    fn a_removal_names_the_commits_that_no_branch_holds() {
+        for removal in [SAFE, PRUNE, FORCE] {
+            let f = fixture();
+            let tree = f.tree(0);
+            let base = head_of(&tree).unwrap();
+            let taken_back = |names: &[&str]| {
+                for name in names {
+                    commit(&tree, name);
+                }
+                let tip = head_of(&tree).unwrap();
+                git(&tree, &["reset", "--hard", &base]);
+                tip
+            };
+            let tip = taken_back(&["one.txt", "two.txt"]);
+            let kept = taken_back(&["kept.txt"]);
+            git(&f.repo, &["branch", "holds-it", &kept]);
+            // Git has already deleted this one, so nobody can bring it back.
+            let gone = taken_back(&["gone.txt"]);
+            let (folder, file) = gone.split_at(2);
+            fs::remove_file(f.repo.join(".git/objects").join(folder).join(file)).unwrap();
+            let named = |entry: CleanupEntry| {
+                let lines = entry.discarded.into_iter();
+                lines.filter(|line| line.contains("no branch")).collect()
+            };
+            let would: Vec<String> = named(removal(&f, true));
+            let did: Vec<String> = named(removal(&f, false));
+            assert_eq!(would.len(), 1, "{would:?}");
+            assert!(would[0].contains(&tip), "{would:?}");
+            assert_eq!(did, would);
+            assert!(!tree.exists());
+            git(&f.repo, &["branch", "again", &tip]);
+            assert_eq!(git(&f.repo, &["show", "again:one.txt"]), "one.txt");
+        }
+    }
+
+    #[test]
+    fn a_sparse_checkout_and_a_stash_do_not_keep_a_folder() {
+        for removal in [SAFE, PRUNE] {
+            let f = fixture();
+            add_submodule(&f);
+            let tree = f.tree(0);
+            fs::write(tree.join("base.txt"), "later").unwrap();
+            git(&tree, &["stash", "push"]);
+            git(&tree, &["sparse-checkout", "set", "--no-cone", "more.txt"]);
+            assert!(!tree.join("base.txt").exists());
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+            assert!(entry.discarded.is_empty(), "{entry:?}");
+            // The stash belongs to the repository, so it is still there.
+            assert_eq!(git(&f.repo, &["show", "stash@{0}:base.txt"]), "later");
+        }
+    }
+
     #[test]
     fn dry_run_decides_but_changes_nothing() {
         let f = fixture();
@@ -2420,6 +2632,97 @@ mod tests {
         assert!(!report.folder_exists && report.branch_exists);
         assert_eq!(f.actions(false, false)[0].1, CleanupAction::Removed);
         assert!(!f.has_branch(0) && !f.sidecar(0).exists());
+    }
+
+    /// Without its folder, a commit on no branch and a staged file are only in Git's data of it.
+    #[test]
+    fn what_only_git_still_has_of_a_missing_folder_is_named_and_keeps_it() {
+        type Work = fn(&Path) -> String;
+        let cases: &[(&str, Work)] = &[
+            ("no branch", |tree| {
+                git(tree, &["checkout", "--detach"]);
+                commit(tree, "work.txt");
+                fs::remove_file(git_data(tree).unwrap().join("logs/HEAD")).unwrap();
+                head_of(tree).unwrap()
+            }),
+            ("taken back", |tree| {
+                commit(tree, "work.txt");
+                let work = head_of(tree).unwrap();
+                git(tree, &["reset", "--hard", "HEAD~1"]);
+                work
+            }),
+            ("own ref", |tree| {
+                commit(tree, "work.txt");
+                let work = head_of(tree).unwrap();
+                git(tree, &["update-ref", "refs/worktree/mine", &work]);
+                git(tree, &["reset", "--hard", "HEAD~1"]);
+                // Git forgets what its logs say after a while.
+                fs::remove_file(git_data(tree).unwrap().join("logs/HEAD")).unwrap();
+                work
+            }),
+            ("staged", |tree| {
+                fs::write(tree.join("staged.txt"), "work").unwrap();
+                git(tree, &["add", "staged.txt"]);
+                "staged.txt".into()
+            }),
+        ];
+        for (what, work) in cases {
+            for moved in [true, false] {
+                let f = fixture();
+                let tree = f.tree(0);
+                let work = work(&tree);
+                let away = f.repo.with_file_name("away");
+                fs::rename(&tree, &away).unwrap();
+                if !moved {
+                    fs::remove_dir_all(&away).unwrap();
+                }
+                for removal in [SAFE, PRUNE] {
+                    for dry_run in [true, false] {
+                        let entry = removal(&f, dry_run);
+                        assert_eq!(entry.action, CleanupAction::Kept, "{what}: {entry:?}");
+                        assert!(entry.reasons[0].contains(&work), "{what}: {entry:?}");
+                    }
+                }
+                assert!(!moved || head_of(&away).is_ok(), "{what}");
+                for dry_run in [true, false] {
+                    let entry = FORCE(&f, dry_run);
+                    assert!(entry.discarded[0].contains(&work), "{what}: {entry:?}");
+                }
+                assert!(!f.sidecar(0).exists() && !f.has_branch(0), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_whose_commits_are_on_a_branch_is_cleaned_up() {
+        for removal in [SAFE, PRUNE] {
+            let f = fixture();
+            let tree = f.tree(0);
+            git(&tree, &["checkout", "-b", "mine"]);
+            commit(&tree, "work.txt");
+            git(&tree, &["checkout", "--detach"]);
+            git(&tree, &["rm", "base.txt"]);
+            fs::remove_dir_all(&tree).unwrap();
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+            assert_eq!(git(&f.repo, &["show", "mine:work.txt"]), "work.txt");
+            assert!(!f.has_branch(0) && !f.sidecar(0).exists());
+        }
+    }
+
+    /// Git deletes its data after the folder, and a kill can stop it there.
+    #[test]
+    fn a_removal_that_git_nearly_finished_is_finished() {
+        for file in ["HEAD", "commondir", "index", "logs/HEAD"] {
+            let f = fixture();
+            let tree = f.tree(0);
+            let data = git_data(&tree).unwrap();
+            fs::remove_dir_all(&tree).unwrap();
+            fs::remove_file(data.join(file)).unwrap();
+            let entry = PRUNE(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{file}: {entry:?}");
+            assert!(!data.exists() && !f.has_branch(0), "{file}");
+        }
     }
 
     #[cfg(unix)]
@@ -2708,6 +3011,24 @@ mod tests {
         assert_eq!(rows[0].action, CleanupAction::Removed, "{:?}", rows[0]);
         assert!(!tree.exists() && !f.has_branch(0) && !f.sidecar(0).exists());
         assert!(names_in(&f.run.join("worktrees")).is_empty());
+    }
+
+    #[test]
+    fn a_file_put_in_a_submodule_after_a_prune_examined_the_folder_is_not_deleted_with_it() {
+        let f = fixture();
+        add_submodule(&f);
+        let tree = f.tree(0);
+        let rows = prune_and(&f, &mut |moment, folder| {
+            if moment == Moment::Judged {
+                fs::write(folder.join("library/new.txt"), "work").unwrap();
+            }
+        });
+        assert_eq!(rows[0].action, CleanupAction::Kept, "{:?}", rows[0]);
+        let why = rows[0].reasons.join("; ");
+        assert!(why.contains("changed after it was examined"), "{why}");
+        assert!(why.contains("a submodule"), "{why}");
+        let kept = fs::read_to_string(tree.join("library/new.txt"));
+        assert_eq!(kept.unwrap(), "work");
     }
 
     #[test]

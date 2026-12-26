@@ -300,6 +300,22 @@ impl CallHistory {
             _ => None,
         })
     }
+    /// Whether any attempt used tokens, or `None` if no turn was settled. Usage that is not known
+    /// counts as some.
+    pub(crate) fn used_tokens(&self) -> Option<bool> {
+        let used = self.records.iter().filter_map(|line| match &line.record {
+            Record::TurnSettled { usage, .. } => {
+                Some(usage.as_ref().and_then(crate::tokens::turn_total) != Some(0))
+            }
+            _ => None,
+        });
+        used.reduce(|a, b| a || b)
+    }
+    /// Whether any attempt had a session.
+    pub(crate) fn had_session(&self) -> bool {
+        let bound = |line: &RecordLine| matches!(line.record, Record::SessionBound { .. });
+        self.records.iter().any(bound)
+    }
     pub fn session(&self) -> Option<String> {
         self.current().find_map(|r| match &r.record {
             Record::SessionBound { session_id, .. } => Some(session_id.clone()),

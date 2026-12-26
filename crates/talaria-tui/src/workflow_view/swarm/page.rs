@@ -20,7 +20,7 @@ use talaria_workflow::{
         swarm::Piece,
         swarm_view::{Focus, SwarmKey, pages},
     },
-    swarm::{board::Post, state::PieceOutcome},
+    swarm::{board::Post, route::because, state::PieceOutcome},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -376,6 +376,20 @@ fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
             Post::Piece { .. } => "added".to_owned(),
             Post::Started { attempt: 1, .. } => "started".to_owned(),
             Post::Started { attempt, .. } => format!("started, try {attempt}"),
+            Post::Route {
+                from, to, reason, ..
+            } => format!(
+                "left {}, because {}; now on {}",
+                from.named(),
+                because(reason),
+                to.named()
+            ),
+            Post::Outside { used, .. } => {
+                format!(
+                    "ran on {} on {}, which the charter does not list",
+                    used.model, used.provider
+                )
+            }
             Post::Result { outcome, .. } => match outcome {
                 PieceOutcome::Completed => "result".to_owned(),
                 PieceOutcome::CutShort => "result, cut short".to_owned(),

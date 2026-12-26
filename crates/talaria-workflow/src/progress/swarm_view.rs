@@ -799,10 +799,18 @@ impl SwarmView {
 fn about(post: &Post) -> Focus {
     match post {
         Post::Opened { .. } => Focus::Goal,
+        Post::Route {
+            piece: Some(piece), ..
+        }
+        | Post::Outside {
+            piece: Some(piece), ..
+        } => Focus::Piece(piece.clone()),
         Post::Planned { .. }
         | Post::Asked(_)
         | Post::Answered { .. }
         | Post::Closed { .. }
+        | Post::Route { .. }
+        | Post::Outside { .. }
         | Post::Unknown => Focus::Coordinator,
         Post::Piece { piece, .. } | Post::Started { piece, .. } | Post::Result { piece, .. } => {
             Focus::Piece(piece.clone())

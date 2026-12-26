@@ -443,6 +443,25 @@ manifest are deleted with it.
 unverified entry, the `reason`. Every worktree
 with uncommitted changes or unmerged commits is kept and listed with the reason.
 
+`git status` does not show everything that a removal deletes. Without `--force`, a worktree is also
+kept, with the reason, when it holds work of this kind that nothing could bring back:
+
+- a file in the folder of a submodule. Git never mentions one there while the submodule is not set
+  up. A submodule that is set up keeps the worktree as well, because Git refuses to remove it;
+- another repository or worktree inside the folder, also in build output or around tracked files;
+- a file that Git was told to overlook changes to (`--assume-unchanged`, `--skip-worktree`). Files
+  that a sparse checkout left out do not count, because they are not in the folder;
+- a merge, rebase, cherry-pick, revert or bisect that is not finished. With `--autostash`, the changes
+  it set aside are in a commit that only its own data names, and the output names it too;
+- a ref that only this folder has, under `refs/worktree/`, `refs/bisect/` or `refs/rewritten/`;
+- anything Git cannot tell. A warning of `git status` counts, such as the one about a folder that it
+  may not open.
+
+A commit that the agent took back, for example with `git reset` or `git commit --amend`, does not keep
+the worktree, because the agent decided against it. Only the folder's own log still names such a
+commit, so the output does: "commit … is on no branch", with the command that restores it until Git
+collects it. A stash belongs to the repository. It stays, and `git stash list` still shows it.
+
 An agent may switch its folder to a branch of its own (`git switch -c`) or to no branch. Such
 a folder is judged by what it has checked out: when it is clean by the same check and its
 checked-out commit is contained in the source checkout's `HEAD`, the folder is removed. Each
@@ -459,18 +478,26 @@ run is never deleted. Nothing unmerged is ever force-deleted without `--force`.
 `list --json` shows the agent's branch as `folder_branch`, and `remove --json` names the branches
 in `deleted_branches` and `kept_branches`. The closing sentence of `remove` names only the
 reasons the kept worktrees actually have (uncommitted changes, commits the source checkout
-lacks, ignored files that are not verified build output, a folder that could not be examined,
-or a folder or branch Talaria does not own), and mentions `--force` only when it would help.
+lacks, ignored files that are not verified build output, work that `git status` does not show,
+work that only Git's data of a missing folder still has, a folder that could not be examined, or a folder or branch Talaria does not own), and mentions
+`--force` only when it would help.
 
 With `--force` it removes everything for
 that run and prints what was discarded: the changed-file count, the ignored entries, the
-unmerged commit count, and always the branch tip (and the folder's own commit when it is
-not the branch tip), which `git branch <name> <tip>` can restore until Git collects it. If
+unmerged commit count, whatever `git status` does not show (as listed above, and commits on no
+branch), and always the branch tip (and the folder's own commit when it is not the branch tip),
+which `git branch <name> <tip>` can restore until Git collects it. If
 the folder could not be examined it says "could not tell what is lost" with the reason. `--dry-run` prints the same decisions and changes nothing.
 
 When a folder is already gone, only that worktree's own registration is dropped (with
 `git worktree remove <path>`); other stale registrations in the source repository are left
-alone, and `git worktree prune` finishes any that remain.
+alone, and `git worktree prune` finishes any that remain. Git's data for the folder goes with
+the registration. It can be the last thing that names a commit the folder had checked out or a
+file that was staged in it. So a worktree whose folder is gone, or was moved without
+`git worktree move`, is kept when this data names a commit that no branch holds, also one the
+agent took back, or when it has staged files or changes a rebase or merge set aside. The output
+names them: `git branch <name> <commit>` saves a commit, a folder that was moved is whole again
+when you move it back, and `--force` removes the worktree and names what it drops.
 
 Only a folder that resolves to the run's own `worktrees` directory and a branch under
 `talaria/wf/<run-id>/` are ever touched. A folder that is a link leading elsewhere is kept
@@ -500,8 +527,10 @@ A worktree is removed only when all of this holds:
   `run_finished` line and `outcome.json`. The later of their two times counts. A missing or
   unreadable record, a time of zero, or a time in the future keeps the run.
 - The folder passes the same checks as `remove` without `--force`: no changed or untracked
-  file, no ignored entry other than verified build output, and no commit the source checkout's
-  `HEAD` lacks. Verified build output is deleted with the folder and named in the output.
+  file, no ignored entry other than verified build output, no commit the source checkout's `HEAD`
+  lacks, and none of the work listed above that `git status` does not show. Verified build output
+  and commits on no branch go with the folder and are named in the output. A folder that is gone
+  keeps its worktree when only Git's data for it still names a commit or a staged file.
 - The folder still has the branch the run made for it checked out. A folder an agent switched
   to another branch, or to no branch, is kept, so the only branch prune ever deletes is the
   worktree's own `talaria/wf/<run-id>/<digest>-<occurrence>`, with `git branch -d`.

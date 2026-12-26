@@ -274,6 +274,10 @@ pub trait AdmissionGate: Send + Sync + 'static {
     fn budget_stop(&self) -> Option<String> {
         crate::engine::exhausted(&self.budget())
     }
+    /// When the limit ends that keeps this route from being used, as far as that is known.
+    fn limited_until_ms(&self, _launch: &ResolvedLaunch) -> Option<i64> {
+        None
+    }
     fn retry_after_failure(
         &self,
         _request: &AgentRequest,
@@ -319,7 +323,15 @@ pub enum GateReason {
 pub enum GateDecision {
     Proceed(GatePermit),
     Skip,
-    Abort { reason: String },
+    /// The turn cannot start on its route now, and the swarm has another one open.
+    GiveBack {
+        /// Hermes' code for what keeps it.
+        failure: &'static str,
+        until_ms: Option<i64>,
+    },
+    Abort {
+        reason: String,
+    },
 }
 pub struct GatePermit {
     release: Option<Box<dyn FnOnce() + Send>>,

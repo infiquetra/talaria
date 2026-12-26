@@ -36,6 +36,7 @@ use crate::{
     swarm::{
         SwarmOutcome,
         charter::{self, file::CharterFile},
+        route::{Used, hermes_fallbacks, same_model},
     },
     tokens::Reading,
     worktree::GitWorktrees,
@@ -240,6 +241,8 @@ struct Preflight {
     budget: RunBudget,
     roster: Arc<Roster>,
     snapshot: Value,
+    /// The effective Hermes configuration, or why it could not be read.
+    config: Result<Value, String>,
 }
 /// The staffing table. A run from a charter gets its limits and no tier.
 fn staffing(
@@ -315,27 +318,31 @@ async fn preflight(
             None => estimate,
         }
     ));
-    warn_harmful_settings(services, profile, output).await;
+    let config = warn_harmful_settings(services, profile, output).await;
     let snapshot = roster.snapshot_with(&table, &budget);
     Ok(Preflight {
         table,
         budget,
         roster,
         snapshot,
+        config,
     })
 }
 /// Warns, before any agent starts, about a Hermes setting that makes workflow agents fail late.
 /// It is a warning only: a configuration that cannot be read, or reads fine, adds nothing, and
 /// the run starts either way.
-async fn warn_harmful_settings(services: &RunnerServices, profile: &str, output: &mut Output<'_>) {
-    let Ok(effective) = services.config.effective(profile).await else {
-        return;
-    };
+async fn warn_harmful_settings(
+    services: &RunnerServices,
+    profile: &str,
+    output: &mut Output<'_>,
+) -> Result<Value, String> {
+    let effective = services.config.effective(profile).await?;
     for finding in talaria_core::config_check::findings(&effective) {
         if let Some(warning) = finding.workflow_warning(profile) {
             output.diagnostic(warning);
         }
     }
+    Ok(effective)
 }
 /// The roster with the session's model as its current pair, when the run has one.
 fn session_roster(roster: Arc<Roster>, session_model: Option<&(String, String)>) -> Arc<Roster> {
@@ -633,9 +640,20 @@ async fn prepare(
     let resolver = FilesystemResolver::new(req.workflows_dir.clone(), script_dir.into())
         .with_cwd(req.cwd.clone());
     refuse(
-        swarm_problems(&parsed, &args, &preflight, resolver).await,
+        swarm_problems(
+            &parsed,
+            &args,
+            &preflight,
+            resolver,
+            roles.is_some(),
+            output,
+        )
+        .await,
         output,
     )?;
+    if let Some(roles) = &roles {
+        refuse(unlisted(roles, &preflight, true, output), output)?;
+    }
     let wire = services.wires.open(&req.profile).await.map_err(|e| {
         output.diagnostic(e.to_string());
         1
@@ -753,6 +771,8 @@ async fn swarm_problems(
     args: &Option<Value>,
     preflight: &Preflight,
     resolver: FilesystemResolver,
+    is_charter: bool,
+    output: &mut Output<'_>,
 ) -> Vec<String> {
     if !uses_name(&parsed.body, "swarm") {
         return Vec::new();
@@ -764,7 +784,11 @@ async fn swarm_problems(
         resolver,
     )
     .await;
-    let mut problems = role_problems(&trial.roles, preflight);
+    let mut problems = role_problems(&trial.roles, preflight, output);
+    // A charter is refused for them instead.
+    if !is_charter {
+        unlisted(&trial.roles, preflight, false, output);
+    }
     problems.extend(trial.refused);
     problems.sort();
     problems.dedup();
@@ -803,20 +827,108 @@ fn calls_without_a_tier(
 }
 
 /// Why a swarm with these roles could not go on.
-fn role_problems(roles: &[AgentRequest], preflight: &Preflight) -> Vec<String> {
+fn role_problems(
+    roles: &[AgentRequest],
+    preflight: &Preflight,
+    output: &mut Output<'_>,
+) -> Vec<String> {
     if roles.is_empty() {
         return Vec::new();
     }
     let routes = StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone());
-    let refused = roles.iter().filter_map(|role| {
-        let error = routes.route(role).err()?;
-        Some(format!("the swarm's {}: {error}", role.label))
-    });
+    let check = |call: &AgentRequest| match routes.route(call) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    };
+    let (refused, passed_over) = charter::usable(roles, check);
+    for (label, error) in passed_over {
+        output.diagnostic(format!(
+            "the swarm's {label}: {error}; the swarm uses the others that this role lists"
+        ));
+    }
+    let refused = refused.into_iter();
+    let refused = refused.map(|(label, error)| format!("the swarm's {label}: {error}"));
     engine::needs_budget(&swarm_budget(preflight))
         .err()
         .into_iter()
         .chain(refused)
         .collect()
+}
+
+/// Hermes itself goes on with the models in its own configuration when one fails, and a session
+/// cannot switch that off. So a model that a role does not list could do its work. That breaks what
+/// was approved with a charter, and for a script it is only said.
+fn unlisted(
+    roles: &[AgentRequest],
+    preflight: &Preflight,
+    is_charter: bool,
+    output: &mut Output<'_>,
+) -> Vec<String> {
+    let profile = preflight.roster.profile();
+    let config = match &preflight.config {
+        Ok(config) => config,
+        Err(error) if !roles.is_empty() => {
+            output.diagnostic(format!(
+                "the Hermes configuration of profile '{profile}' could not be read ({error}), so nobody checked whether Hermes goes on with a model that this swarm does not list; the board shows it if it does"
+            ));
+            return Vec::new();
+        }
+        Err(_) => return Vec::new(),
+    };
+    let routes = StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone());
+    let mut found = Vec::new();
+    for used in hermes_fallbacks(config) {
+        for (role, calls) in charter::by_role(roles) {
+            let is = |model: &str, provider: &str| {
+                same_model((model, provider), (&used.model, &used.provider))
+            };
+            let listed = calls
+                .iter()
+                .any(|call| match (&call.model, &call.provider) {
+                    (Some(model), Some(provider)) => is(model, provider),
+                    _ => (routes.route(call)).is_ok_and(|route| is(&route.model, &route.provider)),
+                });
+            if listed {
+                continue;
+            }
+            let Used { model, provider } = &used;
+            // Hermes takes several names for some providers, and the roster has one of them.
+            let is_known = preflight
+                .roster
+                .providers()
+                .iter()
+                .any(|p| p.slug == *provider);
+            let same_name = |call: &AgentRequest| {
+                let named = call.model.as_deref();
+                named.is_some_and(|named| same_model((named, ""), (model, "")))
+            };
+            if !is_known && calls.iter().any(same_name) {
+                output.diagnostic(format!(
+                    "`fallback_providers` in the Hermes configuration of profile '{profile}' names {model} on {provider}, a provider that the gateway does not list by that name. If it is not the one that the {role} lists for this model, take it out"
+                ));
+                continue;
+            }
+            let place = if is_charter {
+                format!(
+                    "add it to `roles.{role}.ladder` in the charter, so that it is approved like the others"
+                )
+            } else {
+                format!("add it to the ladder of the {role} in the script")
+            };
+            found.push(format!(
+                    "when a model fails, Hermes goes on with {model} on {provider}, which the {role} does not list. Either {place}, or take it out of `fallback_providers` in the Hermes configuration of profile '{profile}'"
+                ));
+        }
+    }
+    found.sort();
+    found.dedup();
+    if is_charter {
+        return found;
+    }
+    for warning in found {
+        output.diagnostic(warning);
+    }
+    Vec::new()
 }
 
 pub async fn prepare_new(
@@ -1223,10 +1335,22 @@ async fn resume(
         // that comes after another is checked when it opens.
         let problems = match crate::journal::last_swarm(dir.path(), &records) {
             Ok(None) => {
-                swarm_problems(&parsed, &dir.manifest().args, &preflight, resolver).await
+                let args = &dir.manifest().args;
+                let mut problems =
+                    swarm_problems(&parsed, args, &preflight, resolver, roles.is_some(), &mut output)
+                        .await;
+                if let Some(roles) = &roles {
+                    problems.extend(unlisted(roles, &preflight, true, &mut output));
+                }
+                problems
             }
             Ok(Some((_, true))) => Vec::new(),
-            Ok(Some((charter, false))) => role_problems(&charter.routes(), &preflight),
+            Ok(Some((charter, false))) => {
+                let calls = charter.routes();
+                let mut problems = role_problems(&calls, &preflight, &mut output);
+                problems.extend(unlisted(&calls, &preflight, approved.is_some(), &mut output));
+                problems
+            }
             Err(error) => vec![error.to_string()],
         };
         refuse(problems, &mut output)?;
@@ -1504,6 +1628,8 @@ pub async fn run_child_with_options(
                 budget,
                 roster,
                 snapshot,
+                // Whoever prepared the run has checked it.
+                config: Ok(Value::Null),
             },
             restart_keys: Vec::new(),
             other_budget: None,
