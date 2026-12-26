@@ -49,6 +49,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - A workflow run that was killed at the moment when the folder for an agent was being made can be resumed. Before, that agent failed in every resume because its folder "was lost".
 - When a workflow run has used up its budget, its output ends with the command that goes on with it, and says where to read what its swarm found so far. Before, it could end with `Result:` and `null`.
 - `talaria workflow run` names the estimated cost it prints. When no tier had a price, the line was only the word `unknown`.
+- `talaria workflow worktrees prune` and `remove` keep a worktree with work that `git status` does not show, and say what it is: files in the folder of a submodule, files Git was told to overlook, another repository inside the folder, a ref only this worktree has, or a merge or rebase that is not finished. Before, they deleted it without a word. They also keep a worktree in which Git cannot read everything. Commits that no branch holds are named when their worktree goes, and `--force` names everything of this kind that it deletes. When the folder is gone or was moved away, they look at what Git still has of it: a commit that no branch holds or a staged file keeps the worktree and is named.
 - The command in the run view that lets a stopped run go on also works for a run that is not in the usual runs folder: it then has `--runs-dir`. Before, it did not find the run.
 
 ### Changed
