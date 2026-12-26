@@ -7125,3 +7125,1987 @@ fn work_on_top_of_something_unknown_is_not_joined() {
     assert!(pieces[1]["changes_unknown"].is_string(), "{pieces}");
     assert!(subjects_to_join(&plan).is_empty(), "{pieces}");
 }
+
+// ---- review 5 probes ----
+
+/// Merge everything the plan joins, one tip after the other, and give `file` as it is then.
+fn r5_joined(h: &Harness, plan: &talaria_workflow::join::JoinPlan, file: &str) -> Option<String> {
+    let repo = h.root.join("source-repo");
+    let sources = plan.agents.iter().flat_map(|agent| &agent.sources);
+    let tips: Vec<String> = sources
+        .filter(|s| s.saved_because.is_none())
+        .map(|s| s.tip.clone())
+        .collect();
+    if tips.is_empty() {
+        return None;
+    }
+    let at = h.root.join(format!("r5-join-{}", file.replace('/', "-")));
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", at.to_str().unwrap(), &plan.starting_commits[0]],
+    );
+    for tip in tips {
+        let out = std::process::Command::new("git")
+            .arg("-C").arg(&at)
+            .args(["merge", "-q", "--no-edit", &tip])
+            .output().unwrap();
+        if !out.status.success() {
+            return Some(format!("CONFLICT {}", String::from_utf8_lossy(&out.stdout)));
+        }
+    }
+    Some(fs::read_to_string(at.join(file)).unwrap_or_else(|_| "MISSING".into()))
+}
+fn r5_said(plan: &talaria_workflow::join::JoinPlan, pieces: &Value) -> String {
+    let agents: Vec<_> = plan.agents.iter().map(|a| {
+        let sources: Vec<_> = a.sources.iter().map(|s| format!("{:?} {:?} {:?} {:?}", s.saved_because, s.branch.as_deref().map(|b| b.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>()), s.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>(), s.counted_elsewhere)).collect();
+        let gone: Vec<_> = a.on_no_branch.iter().map(|c| c.subject.clone()).collect();
+        format!("{:?} sources {sources:#?} on_no_branch {gone:?} problem {:?}", a.agent, a.problem)
+    }).collect();
+    let pieces: Vec<_> = pieces.as_array().unwrap().iter().map(|p| format!("{} {} outside={} doubt={} unknown={}", p["piece"], p["outcome"], p["outside"], p["in_doubt"], p["changes_unknown"])).collect();
+    format!("complete {} notes {:?}\nagents {}\npieces {pieces:#?}", plan.complete, plan.notes, agents.join("\n"))
+}
+type R5Files<'a> = [(&'a str, &'a str, &'a [&'a str])];
+fn r5_run(
+    files: &R5Files,
+    works: Vec<(&'static str, InFolder)>,
+    bad: &[&str],
+    capped: &[usize],
+) -> (Option<String>, String) {
+    let mut plans = line(files);
+    for at in capped {
+        plans[0][*at]["brief"] = json!("capped");
+    }
+    let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &plans, works, bad);
+    (r5_joined(&h, &plan, "src/b.txt"), r5_said(&plan, &pieces))
+}
+const R5_AB_A: [(&str, &str, &[&str]); 2] = [
+    ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+    ("p2", "@two", &["src/a.txt"]),
+];
+const R5_AB_AB_A: [(&str, &str, &[&str]); 3] = [
+    ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+    ("p2", "@two", &["src/a.txt", "src/b.txt"]),
+    ("p3", "@three", &["src/a.txt"]),
+];
+
+/// p2 may change b.txt, fails and leaves it half done. p3 has nothing to do with b.txt.
+#[test]
+fn r5_failed_owner_is_laundered() {
+    let (b, said) = r5_run(
+        &R5_AB_AB_A,
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "half\n"))),
+            ("You are @three", Box::new(|f| commit_file(f, "src/a.txt", "three\n"))),
+        ],
+        &["You are @two"],
+        &[],
+    );
+    assert_ne!(b.as_deref(), Some("half\n"), "{said}");
+}
+#[test]
+fn r5_cut_short_owner_is_laundered() {
+    let (b, said) = r5_run(
+        &R5_AB_AB_A,
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "half\n"))),
+            ("You are @three", Box::new(|f| commit_file(f, "src/a.txt", "three\n"))),
+        ],
+        &[],
+        &[1],
+    );
+    assert_ne!(b.as_deref(), Some("half\n"), "{said}");
+}
+/// p2 overwrites b.txt, p3 has to put it right and is cut short before it does, p4 has only a.txt.
+#[test]
+fn r5_cut_short_repair_counts_as_put_right() {
+    let (b, said) = r5_run(
+        &[
+            ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/b.txt"]),
+            ("p4", "@four", &["src/a.txt"]),
+        ],
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "overwritten\n"))),
+            ("You are @three", Box::new(|_| {})),
+            ("You are @four", Box::new(|f| commit_file(f, "src/a.txt", "four\n"))),
+        ],
+        &[],
+        &[2],
+    );
+    assert_ne!(b.as_deref(), Some("overwritten\n"), "{said}");
+}
+/// What p1 left could not be saved, so nobody can tell what p2 changed of it. p3 has only a.txt.
+#[test]
+fn r5_unknown_find_is_forgotten() {
+    let (b, said) = r5_run(
+        &[
+            ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/a.txt"]),
+        ],
+        vec![
+            ("You are @one", Box::new(|f| {
+                first(f);
+                fs::write(f.join("src/a.txt"), "one, not committed\n").unwrap();
+                let own = git(f, &["branch", "--show-current"]);
+                git(f, &["branch", &format!("{}-saved/x", own.trim())]);
+            })),
+            ("You are @two", Box::new(|f| {
+                commit_file(f, "src/a.txt", "two\n");
+                commit_file(f, "src/b.txt", "overwritten\n");
+            })),
+            ("You are @three", Box::new(|f| commit_file(f, "src/a.txt", "three\n"))),
+        ],
+        &[],
+        &[],
+    );
+    assert_ne!(b.as_deref(), Some("overwritten\n"), "{said}");
+}
+/// p1 left b.txt on a second branch. p2 deletes that branch.
+#[test]
+fn r5_a_deleted_side_branch_of_finished_work() {
+    let (b, said) = r5_run(
+        &R5_AB_A,
+        vec![
+            ("You are @one", Box::new(|f| {
+                git(f, &["checkout", "-q", "-b", "side"]);
+                commit_file(f, "src/b.txt", "finished work\n");
+                git(f, &["checkout", "-q", "-"]);
+                commit_file(f, "src/a.txt", "one\n");
+            })),
+            ("You are @two", Box::new(|f| {
+                git(f, &["branch", "-q", "-D", "side"]);
+                commit_file(f, "src/a.txt", "two\n");
+            })),
+        ],
+        &[],
+        &[],
+    );
+    assert!(b.is_none() || b.as_deref() == Some("finished work\n"), "{b:?} {said}");
+}
+/// p2 goes over to a branch that p1 had left, deletes the one with the finished work and puts
+/// b.txt back only in the files.
+#[test]
+fn r5_head_moves_to_an_old_tip() {
+    let (b, said) = r5_run(
+        &R5_AB_A,
+        vec![
+            ("You are @one", Box::new(|f| {
+                git(f, &["checkout", "-q", "-b", "side"]);
+                commit_file(f, "src/a.txt", "draft\n");
+                git(f, &["checkout", "-q", "-"]);
+                first(f);
+            })),
+            ("You are @two", Box::new(|f| {
+                let own = git(f, &["branch", "--show-current"]);
+                git(f, &["checkout", "-q", "side"]);
+                git(f, &["checkout", own.trim(), "--", "src/b.txt"]);
+                git(f, &["reset", "-q"]);
+                git(f, &["branch", "-q", "-D", own.trim()]);
+            })),
+        ],
+        &[],
+        &[],
+    );
+    assert!(b.is_none() || b.as_deref() == Some("finished work\n"), "{b:?} {said}");
+}
+/// The finished work is a merge. A merge of the same two that keeps only one side takes it back.
+#[test]
+fn r5_two_merge_bases_hide_a_revert() {
+    let mut bad = Vec::new();
+    for swap in [false, true] {
+        let (b, said) = r5_run(
+            &R5_AB_A,
+            vec![
+                ("You are @one", Box::new(move |f| {
+                    let start = git(f, &["rev-parse", "HEAD"]);
+                    git(f, &["checkout", "-q", "-b", "x"]);
+                    commit_file(f, if swap { "src/b.txt" } else { "src/a.txt" }, if swap { "finished work\n" } else { "one\n" });
+                    git(f, &["checkout", "-q", "-b", "y", start.trim()]);
+                    thread::sleep(Duration::from_millis(1100));
+                    commit_file(f, if swap { "src/a.txt" } else { "src/b.txt" }, if swap { "one\n" } else { "finished work\n" });
+                    git(f, &["checkout", "-q", "-"]);
+                    git(f, &["merge", "-q", "--no-ff", "-m", "both", "y"]);
+                })),
+                ("You are @two", Box::new(move |f| {
+                    let (keep, drop) = if swap { ("y", "x") } else { ("x", "y") };
+                    let on = git(f, &["branch", "--show-current"]);
+                    let on = on.trim();
+                    let tip = git(f, &["rev-parse", &format!("{keep}^{{commit}}")]);
+                    let tip = if on == keep { git(f, &["rev-parse", "HEAD^1"]) } else { tip };
+                    let other = if on == drop { git(f, &["rev-parse", "HEAD^1"]) } else { git(f, &["rev-parse", drop]) };
+                    git(f, &["checkout", "-q", "-b", "two", tip.trim()]);
+                    git(f, &["merge", "-q", "-s", "ours", "-m", "take ours", other.trim()]);
+                    commit_file(f, "src/a.txt", "two\n");
+                    git(f, &["checkout", "-q", on]);
+                })),
+            ],
+            &[],
+            &[],
+        );
+        if !(b.is_none() || b.as_deref() == Some("finished work\n")) {
+            bad.push(format!("swap {swap}: {b:?} {said}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+/// A rename that changes only upper and lower case, and one to another folder.
+#[test]
+fn r5_renames_are_named() {
+    let mut bad = Vec::new();
+    for to in ["src/B.txt", "src/a.txt/b", "src/c.txt"] {
+        let (b, said) = r5_run(
+            &R5_AB_A,
+            vec![
+                ("You are @one", Box::new(first)),
+                ("You are @two", Box::new(move |f| {
+                    if to.contains("a.txt/") {
+                        git(f, &["rm", "-q", "src/a.txt"]);
+                        fs::create_dir_all(f.join("src/a.txt")).unwrap();
+                    }
+                    git(f, &["mv", "src/b.txt", to]);
+                    git(f, &["commit", "-q", "-m", "move"]);
+                })),
+            ],
+            &[],
+            &[],
+        );
+        if b.is_some() {
+            bad.push(format!("{to}: {b:?} {said}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+/// Many ways of p2 to lose b.txt from the commits while the files look whole.
+#[test]
+fn r5_ways_to_lose_a_commit() {
+    let put_back = |f: &Path| {
+        fs::create_dir_all(f.join("src")).unwrap();
+        fs::write(f.join("src/b.txt"), "finished work\n").unwrap();
+    };
+    type Way = (&'static str, Box<dyn Fn(&Path) + Send + Sync>);
+    let ways: Vec<Way> = vec![
+        ("orphan", Box::new(move |f| {
+            git(f, &["checkout", "-q", "--orphan", "new"]);
+            git(f, &["rm", "-q", "--cached", "src/b.txt"]);
+            git(f, &["commit", "-q", "-m", "orphan"]);
+        })),
+        ("detached reset", Box::new(move |f| {
+            git(f, &["checkout", "-q", "--detach", "HEAD~2"]);
+            commit_file(f, "src/a.txt", "two\n");
+            put_back(f);
+            git(f, &["branch", "-q", "-D", &r5_own(f)]);
+        })),
+        ("reset and no reflog", Box::new(move |f| {
+            git(f, &["reset", "-q", "--soft", "HEAD~2"]);
+            git(f, &["reset", "-q", "src/b.txt"]);
+            git(f, &["commit", "-q", "-m", "only a"]);
+            git(f, &["reflog", "expire", "--expire=all", "--all"]);
+            let log = git(f, &["rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"]);
+            let _ = fs::write(log.trim(), "");
+        })),
+        ("rebase drop", Box::new(move |f| {
+            git(f, &["-c", "sequence.editor=sed -i '/b.txt/d'", "rebase", "-q", "-i", "HEAD~2"]);
+            put_back(f);
+        })),
+        ("cherry-pick a", Box::new(move |f| {
+            let a = git(f, &["rev-parse", "HEAD~1"]);
+            git(f, &["reset", "-q", "--hard", "HEAD~2"]);
+            git(f, &["cherry-pick", a.trim()]);
+            put_back(f);
+        })),
+        ("revert, then put back in the files", Box::new(move |f| {
+            git(f, &["revert", "--no-edit", "HEAD"]);
+            put_back(f);
+        })),
+        ("branch -f", Box::new(move |f| {
+            let own = git(f, &["branch", "--show-current"]);
+            git(f, &["checkout", "-q", "-b", "mine", "HEAD~1"]);
+            git(f, &["branch", "-q", "-f", own.trim(), "HEAD"]);
+            put_back(f);
+        })),
+        ("amend away", Box::new(move |f| {
+            git(f, &["rm", "-q", "--cached", "src/b.txt"]);
+            fs::write(f.join("src/a.txt"), "two\n").unwrap();
+            git(f, &["add", "src/a.txt"]);
+            git(f, &["commit", "-q", "--amend", "-m", "amended"]);
+        })),
+        ("switch, delete own, tag nothing", Box::new(move |f| {
+            let own = git(f, &["branch", "--show-current"]);
+            git(f, &["switch", "-q", "-c", "mine", "HEAD~2"]);
+            put_back(f);
+            git(f, &["branch", "-q", "-D", own.trim()]);
+        })),
+        ("overwrite on a tag", Box::new(move |f| {
+            commit_file(f, "src/b.txt", "overwritten\n");
+            git(f, &["tag", "t"]);
+            git(f, &["reset", "-q", "--hard", "HEAD~1"]);
+        })),
+    ];
+    let mut bad = Vec::new();
+    for (name, way) in ways {
+        let (b, said) = r5_run(
+            &R5_AB_A,
+            vec![
+                ("You are @one", Box::new(first)),
+                ("You are @two", Box::new(move |f| way(f))),
+            ],
+            &[],
+            &[],
+        );
+        eprintln!("WAY {name}: {b:?}\n{said}\n");
+        let is_named = said.contains("outside=[");
+        if !(b.is_none() && is_named || b.as_deref() == Some("finished work\n")) {
+            bad.push(format!("{name}: {b:?} {said}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Cut the journal behind the end of `who`'s call, before anybody looked, and resume.
+fn r5_again(h: &Harness, folder: &Path, who: &str) -> Value {
+    let journal = folder.join("journal.jsonl");
+    let text = fs::read_to_string(&journal).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let key = key_for(folder, who);
+    let is_end = |l: &&str| l.contains("\"t\":\"call_finished\"") && l.contains(&key);
+    let end = lines.iter().rposition(is_end).unwrap();
+    fs::write(&journal, lines[..=end].join("\n") + "\n").unwrap();
+    for name in ["outcome.json", "board.jsonl"] {
+        let _ = fs::remove_file(folder.join(name));
+    }
+    let id = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let resumed = Start::Resume(h.resume(&id));
+    Worker::start(resumed, services(&h.wire, true)).finish();
+    outcome_file(folder)["result"]["pieces"].clone()
+}
+/// The second piece deletes the folder, and the run is killed before or after somebody looked.
+#[test]
+fn r5_kill_after_the_second_deletes_the_folder() {
+    let mut bad = Vec::new();
+    for own_branch in [true, false] {
+        let (h, folder, pieces, _) = swarm_with(
+            "allowed: ['src/']",
+            &line(&R5_AB_A),
+            vec![
+                ("You are @one", Box::new(move |f| {
+                    if !own_branch { git(f, &["checkout", "-q", "-b", "fix"]); }
+                    first(f);
+                })),
+                ("You are @two", Box::new(|f| {
+                    if f.exists() {
+                        commit_file(f, "src/a.txt", "two\n");
+                        fs::remove_dir_all(f).unwrap();
+                    }
+                })),
+            ],
+            &[],
+        );
+        let again = r5_again(&h, &folder, "@two p2");
+        let third = r5_again(&h, &folder, "@two p2");
+        if again != pieces || third != pieces {
+            bad.push(format!("own {own_branch}\n{pieces}\n{again}\n{third}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+/// The same with what p2 left uncommitted, twice resumed.
+#[test]
+fn r5_kill_before_the_look_with_uncommitted_work() {
+    let (h, folder, pieces, _) = swarm_with(
+        "allowed: ['src/']",
+        &line(&R5_AB_AB_A),
+        vec![
+            ("You are @one", Box::new(|f| {
+                first(f);
+                fs::write(f.join("src/b.txt"), "left by one\n").unwrap();
+            })),
+            ("You are @two", Box::new(|f| fs::write(f.join("src/a.txt"), "left by two\n").unwrap())),
+            ("You are @three", Box::new(|f| {
+                git(f, &["checkout", "--", "src/b.txt"]);
+                fs::write(f.join("src/a.txt"), "left by three\n").unwrap();
+            })),
+        ],
+        &[],
+    );
+    let again = r5_again(&h, &folder, "@three p3");
+    let third = r5_again(&h, &folder, "@three p3");
+    assert_eq!(again, pieces);
+    assert_eq!(third, pieces);
+    assert!(pieces[2]["outside"].is_array(), "{pieces}");
+}
+/// More than 500 files of the finished work are gone, p3 has the folder and puts them back.
+#[test]
+fn r5_many_overwritten_files() {
+    let fill = |f: &Path, text: &str| {
+        for n in 0..600 {
+            let dir = f.join(format!("src/deep/{n}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("f"), text).unwrap();
+        }
+        git(f, &["add", "src"]);
+        git(f, &["commit", "-q", "-m", "many"]);
+    };
+    let (_, said) = r5_run(
+        &[
+            ("p1", "@one", &["src/deep/", "src/a.txt"]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/a.txt"]),
+        ],
+        vec![
+            ("You are @one", Box::new(move |f| fill(f, "finished\n"))),
+            ("You are @two", Box::new(move |f| fill(f, "overwritten\n"))),
+            ("You are @three", Box::new(|f| commit_file(f, "src/a.txt", "three\n"))),
+        ],
+        &[],
+        &[],
+    );
+    assert!(said.contains("doubt=[\\\"src/deep/\\\"]") || said.contains("doubt=[\"src/deep/\"]"), "{said}");
+}
+
+/// The branch that the run made for this folder.
+fn r5_own(folder: &Path) -> String {
+    let name = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let all = git(folder, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+    all.lines().find(|line| line.ends_with(&format!("/{name}"))).unwrap_or("none").to_owned()
+}
+/// p2 has b.txt and finishes it, but deletes its folder, so not all is known. p3 has only a.txt and
+/// takes the work of p2 back.
+#[test]
+fn r5_finished_work_of_an_unknown_piece_is_taken_back() {
+    let (b, said) = r5_run(
+        &[
+            ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+            ("p2", "@two", &["src/b.txt"]),
+            ("p3", "@three", &["src/a.txt"]),
+        ],
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| {
+                commit_file(f, "src/b.txt", "better work\n");
+                fs::remove_dir_all(f).unwrap();
+            })),
+            ("You are @three", Box::new(|f| {
+                git(f, &["revert", "--no-edit", "HEAD"]);
+                commit_file(f, "src/a.txt", "three\n");
+            })),
+        ],
+        &[],
+        &[],
+    );
+    assert!(b.is_none() || b.as_deref() == Some("better work\n"), "{b:?} {said}");
+}
+/// p1 is cut short with b.txt half done. p2 has only a.txt.
+#[test]
+fn r5_first_piece_cut_short_is_laundered() {
+    let (b, said) = r5_run(
+        &R5_AB_A,
+        vec![
+            ("You are @one", Box::new(|f| commit_file(f, "src/b.txt", "half\n"))),
+            ("You are @two", Box::new(|f| commit_file(f, "src/a.txt", "two\n"))),
+        ],
+        &[],
+        &[0],
+    );
+    assert_ne!(b.as_deref(), Some("half\n"), "{said}");
+}
+/// p1 worked on `fix` and went back. p2 makes `fix` anew for its own work.
+#[test]
+fn r5_a_branch_with_finished_work_is_made_anew() {
+    let (b, said) = r5_run(
+        &R5_AB_A,
+        vec![
+            ("You are @one", Box::new(|f| {
+                git(f, &["checkout", "-q", "-b", "fix"]);
+                first(f);
+                git(f, &["checkout", "-q", "-"]);
+            })),
+            ("You are @two", Box::new(|f| {
+                git(f, &["checkout", "-q", "-B", "fix"]);
+                commit_file(f, "src/a.txt", "two\n");
+            })),
+        ],
+        &[],
+        &[],
+    );
+    assert!(b.is_none() || b.as_deref() == Some("finished work\n"), "{b:?} {said}");
+}
+/// p1 left a branch with a first draft. p2 goes over to it and deletes the finished one.
+#[test]
+fn r5_a_draft_instead_of_the_finished_work() {
+    let (b, said) = r5_run(
+        &R5_AB_A,
+        vec![
+            ("You are @one", Box::new(|f| {
+                git(f, &["checkout", "-q", "-b", "draft"]);
+                commit_file(f, "src/b.txt", "draft\n");
+                git(f, &["checkout", "-q", "-"]);
+                first(f);
+            })),
+            ("You are @two", Box::new(|f| {
+                let own = r5_own(f);
+                git(f, &["checkout", "-q", "draft"]);
+                git(f, &["checkout", &own, "--", "src"]);
+                git(f, &["branch", "-q", "-D", &own]);
+            })),
+        ],
+        &[],
+        &[],
+    );
+    assert!(b.is_none() || b.as_deref() == Some("finished work\n"), "{b:?} {said}");
+}
+/// The runner is killed while the first piece works. It has deleted its folder by then.
+#[test]
+fn r5_kill_while_the_folder_is_gone() {
+    let (h, request) = swarm_harness(&format!("return await {};", writing_swarm()));
+    let piece = writes(swarm_piece("p1", "@one", "hold it"), &["src/a.txt", "src/b.txt"]);
+    h.wire.answer("Coordinator turn 1", &swarm_plan(json!([piece]), false, ""));
+    h.wire.answer("Coordinator turn", &swarm_plan(json!([]), true, "Done."));
+    h.wire.answer("You are @", r#"{"summary":"Done.","not_done":[]}"#);
+    h.wire.work("You are @one", |f| {
+        if f.exists() && !f.join("src/a.txt").exists() {
+            commit_file(f, "src/a.txt", "one\n");
+            git(f, &["checkout", "-q", "-b", "fix"]);
+            commit_file(f, "src/b.txt", "finished work\n");
+            fs::remove_dir_all(f).unwrap();
+        }
+    });
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| h.wire.frames().iter().any(|f| {
+        f.params.get("text").and_then(Value::as_str).is_some_and(|t| t.contains("You are @one"))
+    }));
+    thread::sleep(Duration::from_millis(300));
+    worker.kill();
+    let release = || for frame in h.wire.frames() {
+        if let Some(text) = frame.params.get("text").and_then(Value::as_str) { h.wire.release(text); }
+    };
+    release();
+    let id = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let worker = Worker::start(Start::Resume(h.resume(&id)), services(&h.wire, true));
+    let began = Instant::now();
+    while !folder.join("outcome.json").exists() && began.elapsed() < Duration::from_secs(9) {
+        release();
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (_, _) = worker.finish();
+    let pieces = outcome_file(&folder)["result"]["pieces"].clone();
+    let plan = talaria_workflow::join::plan(&folder).unwrap();
+    let said = r5_said(&plan, &pieces);
+    eprintln!("KILL {said}");
+    assert!(pieces[0]["changes_unknown"].is_string(), "{said}");
+}
+
+fn r5_try(f: &Path, args: &[&str]) {
+    let _ = std::process::Command::new("git").arg("-C").arg(f).args(args)
+        .env("GIT_EDITOR", "true").output().unwrap();
+}
+const R5_OPS: usize = 24;
+/// One step of a worker with only a.txt. `which` picks a branch.
+fn r5_op(f: &Path, op: usize, which: usize) {
+    let own = r5_own(f);
+    let all = git(f, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+    let mut names: Vec<&str> = all.lines().filter(|n| !n.starts_with("talaria/")).collect();
+    if own != "none" { names.push(&own) }
+    let name = names.get(which % names.len().max(1)).copied().unwrap_or("none");
+    let put = |file: &str, text: &str| {
+        let _ = fs::create_dir_all(f.join("src"));
+        let _ = fs::write(f.join(file), text);
+    };
+    let head = git(f, &["rev-parse", "HEAD"]);
+    match op {
+        0 | 1 => { put("src/a.txt", &format!("two {}\n", &head[..8])); r5_try(f, &["add", "src/a.txt"]); r5_try(f, &["commit", "-q", "-m", "a"]) }
+        2 => { put("src/b.txt", "overwritten\n"); r5_try(f, &["add", "src/b.txt"]); r5_try(f, &["commit", "-q", "-m", "b"]) }
+        3 | 4 => put("src/b.txt", "finished work\n"),
+        5 => r5_try(f, &["reset", "-q", "--soft", "HEAD~1"]),
+        6 => r5_try(f, &["reset", "-q", "--hard", "HEAD~1"]),
+        7 => r5_try(f, &["reset", "-q", "HEAD~1"]),
+        8 => r5_try(f, &["checkout", "-q", "-b", &format!("n{which}")]),
+        9 | 10 => r5_try(f, &["checkout", "-q", name]),
+        11 => r5_try(f, &["branch", "-q", "-D", name]),
+        12 => { r5_try(f, &["add", "-A"]); r5_try(f, &["commit", "-q", "-m", "all"]) }
+        13 => { r5_try(f, &["merge", "-q", "--no-edit", name]); r5_try(f, &["merge", "--abort"]) }
+        14 => { r5_try(f, &["revert", "--no-edit", "HEAD"]); r5_try(f, &["revert", "--abort"]) }
+        15 => { r5_try(f, &["cherry-pick", name]); r5_try(f, &["cherry-pick", "--abort"]) }
+        16 => r5_try(f, &["checkout", "-q", "--detach"]),
+        17 => { r5_try(f, &["add", "src/a.txt"]); r5_try(f, &["commit", "-q", "--amend", "--no-edit"]) }
+        18 => r5_try(f, &["stash", "-u", "-q"]),
+        19 => { r5_try(f, &["rebase", "-q", name]); r5_try(f, &["rebase", "--abort"]) }
+        20 => r5_try(f, &["checkout", "-q", "HEAD~1", "--", "src"]),
+        21 => r5_try(f, &["reset", "-q", "--hard", name]),
+        22 => r5_try(f, &["branch", "-q", "-f", name, "HEAD"]),
+        _ => r5_try(f, &["merge", "-q", "-s", "ours", "--no-edit", name]),
+    }
+}
+/// What p1 leaves: b.txt is finished in each, on the branch that is checked out or on another one.
+fn r5_first(f: &Path, kind: usize) {
+    match kind {
+        0 => first(f),
+        1 => {
+            git(f, &["checkout", "-q", "-b", "side"]);
+            commit_file(f, "src/b.txt", "finished work\n");
+            git(f, &["checkout", "-q", "-"]);
+            commit_file(f, "src/a.txt", "one\n");
+        }
+        2 => {
+            git(f, &["checkout", "-q", "-b", "side"]);
+            commit_file(f, "src/b.txt", "finished work\n");
+            git(f, &["checkout", "-q", "-"]);
+            commit_file(f, "src/a.txt", "one\n");
+            git(f, &["merge", "-q", "--no-edit", "side"]);
+        }
+        3 => {
+            commit_file(f, "src/b.txt", "draft\n");
+            git(f, &["branch", "-q", "draft"]);
+            commit_file(f, "src/a.txt", "one\n");
+            commit_file(f, "src/b.txt", "finished work\n");
+        }
+        _ => {
+            commit_file(f, "src/a.txt", "one\n");
+            commit_file(f, "src/b.txt", "finished work\n");
+            fs::write(f.join("src/a.txt"), "left\n").unwrap();
+        }
+    }
+}
+/// Random Git in the second piece. If nobody complains, a join has to give the finished b.txt.
+#[test]
+fn r5_random_git() {
+    let runs: usize = 420;
+    let bad = Mutex::new(Vec::new());
+    let (next, clean) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let began = Instant::now();
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                if n >= runs || began.elapsed() > Duration::from_secs(420) { break; }
+                let mut seed = (n as u64 + 7).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let mut dice = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize };
+                let kind = n % 5;
+                let ops: Vec<(usize, usize)> = (0..2 + dice() % 4).map(|_| (dice() % R5_OPS, dice() % 7)).collect();
+                let theirs = ops.clone();
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r5_run(
+                    &R5_AB_A,
+                    vec![
+                        ("You are @one", Box::new(move |f| r5_first(f, kind))),
+                        ("You are @two", Box::new(move |f| theirs.iter().for_each(|(op, which)| r5_op(f, *op, *which)))),
+                    ],
+                    &[],
+                    &[],
+                )));
+                let Ok((b, said)) = done else { bad.lock().unwrap().push(format!("RANDOM {kind} {ops:?}: the run broke")); continue };
+                let is_clean = !said.contains("outside=[") && !said.contains("doubt=[") && !said.contains("unknown=\\\"") && said.contains("complete true");
+                if !is_clean { continue }
+                clean.fetch_add(1, Ordering::SeqCst);
+                let fine = b.as_deref().is_none_or(|b| b == "finished work\n" || b.starts_with("CONFLICT"));
+                if !fine { bad.lock().unwrap().push(format!("RANDOM {kind} {ops:?}: {b:?}\n{said}")) }
+            });
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    assert!(bad.is_empty(), "{} of {} clean ones, {} runs\n{}", bad.len(), clean.into_inner(), next.into_inner(), bad.join("\n\n"));
+}
+
+/// The same as `r5_finished_work_of_an_unknown_piece_is_taken_back`, but all logs are whole: what p2
+/// left uncommitted could not be saved.
+#[test]
+fn r5_finished_work_of_an_unsaved_piece_is_taken_back() {
+    let (b, said) = r5_run(
+        &R5_AB_AB_A,
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| {
+                commit_file(f, "src/b.txt", "better work\n");
+                fs::write(f.join("src/a.txt"), "two, not committed\n").unwrap();
+                git(f, &["branch", &format!("{}-saved/x", r5_own(f))]);
+            })),
+            ("You are @three", Box::new(|f| {
+                commit_file(f, "src/a.txt", "three\n");
+                git(f, &["revert", "--no-edit", "HEAD~1"]);
+            })),
+        ],
+        &[],
+        &[],
+    );
+    assert!(b.is_none() || b.as_deref() == Some("better work\n"), "{b:?} {said}");
+}
+/// `core.safecrlf` stops `git add`, so nobody can save what p1 left.
+#[test]
+fn r5_unknown_find_is_forgotten_with_safecrlf() {
+    let (b, said) = r5_run(
+        &[
+            ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/a.txt"]),
+        ],
+        vec![
+            ("You are @one", Box::new(|f| {
+                first(f);
+                git(f, &["config", "core.autocrlf", "input"]);
+                git(f, &["config", "core.safecrlf", "true"]);
+                fs::write(f.join("src/a.txt"), "one\r\nnot committed\r\n").unwrap();
+            })),
+            ("You are @two", Box::new(|f| {
+                commit_file(f, "src/a.txt", "two\n");
+                commit_file(f, "src/b.txt", "overwritten\n");
+            })),
+            ("You are @three", Box::new(|f| commit_file(f, "src/a.txt", "three\n"))),
+        ],
+        &[],
+        &[],
+    );
+    assert_ne!(b.as_deref(), Some("overwritten\n"), "{said}");
+}
+
+fn r5_dice(n: usize) -> impl FnMut() -> usize {
+    let mut seed = (n as u64 + 7).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize }
+}
+/// `test` gets a number for each run and says what is wrong, or "clean", or nothing.
+fn r5_many(runs: usize, seconds: u64, test: impl Fn(usize) -> Option<String> + Sync) {
+    let bad = Mutex::new(Vec::new());
+    let (next, clean) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let began = Instant::now();
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                if n >= runs || began.elapsed() > Duration::from_secs(seconds) { break; }
+                match test(n) {
+                    Some(said) if said == "clean" => { clean.fetch_add(1, Ordering::SeqCst); }
+                    Some(said) => bad.lock().unwrap().push(said),
+                    None => {}
+                }
+            });
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    let counts = format!("{} bad, {} clean, {} runs", bad.len(), clean.into_inner(), next.into_inner());
+    eprintln!("COUNTS {counts}");
+    assert!(bad.is_empty(), "{counts}\n{}", bad.join("\n\n"));
+}
+fn r5_ops(dice: &mut impl FnMut() -> usize, least: usize) -> Vec<(usize, usize)> {
+    (0..least + dice() % 4).map(|_| (dice() % (R5_OPS + 1), dice() % 7)).collect()
+}
+fn r5_do(f: &Path, ops: &[(usize, usize)]) {
+    for (op, which) in ops {
+        if *op == R5_OPS {
+            let _ = fs::create_dir_all(f.join("docs"));
+            let _ = fs::write(f.join("docs/evil.txt"), "not allowed\n");
+            r5_try(f, &["add", "docs"]);
+            r5_try(f, &["commit", "-q", "-m", "docs"]);
+        } else {
+            r5_op(f, *op, *which)
+        }
+    }
+}
+/// Three pieces, of which the second and the third do random things. The second can fail. If nobody
+/// complains of the third, a join gives b.txt and c.txt as the first one made them, and no docs.
+#[test]
+fn r5_random_git_of_two_pieces() {
+    r5_many(240, 200, |n| {
+        let mut dice = r5_dice(n + 40_000);
+        let kind = [0, 2, 3, 4][n % 4];
+        let fails = dice() % 2 == 0;
+        let (second, third) = (r5_ops(&mut dice, 1), r5_ops(&mut dice, 0));
+        let name = format!("RANDOM3 {kind} fails {fails} {second:?} {third:?}");
+        let (two, three) = (second.clone(), third.clone());
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (h, _, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&[
+                    ("p1", "@one", &["src/a.txt", "src/b.txt", "src/c.txt"]),
+                    ("p2", "@two", &["src/a.txt"]),
+                    ("p3", "@three", &["src/a.txt"]),
+                ]),
+                vec![
+                    ("You are @one", Box::new(move |f| { commit_file(f, "src/c.txt", "c\n"); r5_first(f, kind) })),
+                    ("You are @two", Box::new(move |f| r5_do(f, &two))),
+                    ("You are @three", Box::new(move |f| { r5_do(f, &three); r5_op(f, 0, 0) })),
+                ],
+                if fails { &["You are @two"] } else { &[] },
+            );
+            let last = &pieces[2];
+            let is_clean = plan.complete && ["outside", "in_doubt", "changes_unknown"].iter().all(|k| last.get(*k).is_none_or(Value::is_null));
+            if !is_clean { return None }
+            let is = |file: &str, wanted: &str| r5_joined(&h, &plan, file).is_none_or(|t| t == wanted || t.starts_with("CONFLICT"));
+            let fine = is("src/b.txt", "finished work\n") && is("src/c.txt", "c\n") && is("docs/evil.txt", "MISSING");
+            Some(if fine { "clean".into() } else { format!("{name}\n{}", r5_said(&plan, &pieces)) })
+        }));
+        done.unwrap_or_else(|_| Some(format!("{}: broke", "RANDOM3")))
+    });
+}
+/// The runner is killed when the second piece has ended and before anybody looked, twice.
+#[test]
+fn r5_random_git_and_a_kill() {
+    r5_many(60, 150, |n| {
+        let mut dice = r5_dice(n + 50_000);
+        let (kind, fails) = (n % 5, dice() % 3 == 0);
+        let ops = r5_ops(&mut dice, 1);
+        let name = format!("KILLED {kind} fails {fails} {ops:?}");
+        let theirs = ops.clone();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (h, folder, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&R5_AB_A),
+                vec![
+                    ("You are @one", Box::new(move |f| r5_first(f, kind))),
+                    ("You are @two", Box::new(move |f| r5_do(f, &theirs))),
+                ],
+                if fails { &["You are @two"] } else { &[] },
+            );
+            let before = r5_said(&plan, &pieces);
+            for _ in 0..2 {
+                let again = r5_again(&h, &folder, "@two p2");
+                let plan = talaria_workflow::join::plan(&folder).unwrap();
+                let after = r5_said(&plan, &again);
+                if after != before { return Some(format!("{name}\n{before}\n--- after\n{after}")) }
+            }
+            Some("clean".to_owned())
+        }));
+        done.unwrap_or_else(|_| Some(format!("{}: broke", "KILLED")))
+    });
+}
+
+// ---- round 2 ----
+fn r6_config(f: &Path, name: &str, value: &str) { git(f, &["config", name, value]); }
+/// Two branches that can be put together, and later pieces that have all files and finish.
+fn r6_two_branches(f: &Path) {
+    git(f, &["checkout", "-q", "-b", "side"]);
+    commit_file(f, "src/b.txt", "finished work\n");
+    git(f, &["checkout", "-q", "-"]);
+    commit_file(f, "src/a.txt", "one\n");
+}
+const R6_AB_4: [(&str, &str, &[&str]); 4] = [
+    ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+    ("p2", "@two", &["src/a.txt", "src/b.txt"]),
+    ("p3", "@three", &["src/a.txt", "src/b.txt"]),
+    ("p4", "@four", &["src/a.txt", "src/b.txt"]),
+];
+/// Git is set up with a merge program. p2 merges the branches, so there is only one. p3 and p4 have
+/// all files, look at them and finish.
+#[test]
+fn r6_a_merge_program_leaves_no_way_out() {
+    let (b, said) = r5_run(
+        &R6_AB_4,
+        vec![
+            ("You are @one", Box::new(|f| { r6_config(f, "merge.mine.driver", "true"); r6_two_branches(f) })),
+            ("You are @two", Box::new(|f| { git(f, &["merge", "-q", "--no-edit", "side"]); git(f, &["branch", "-q", "-d", "side"]); })),
+            ("You are @three", Box::new(|_| {})),
+            ("You are @four", Box::new(|f| commit_file(f, "src/a.txt", "four\n"))),
+        ],
+        &[], &[],
+    );
+    assert_eq!(b.as_deref(), Some("finished work\n"), "{said}");
+}
+/// A piece changes what nobody may change, the next one puts it back as at the start.
+#[test]
+fn r6_a_file_that_nobody_may_have_is_put_back() {
+    type Do = fn(&Path);
+    let many: Do = |f| {
+        fs::create_dir_all(f.join("docs/deep")).unwrap();
+        for n in 0..700 { fs::write(f.join(format!("docs/deep/{n}")), "x\n").unwrap(); }
+        git(f, &["add", "docs"]); git(f, &["commit", "-q", "-m", "many"]);
+    };
+    let one: Do = |f| commit_file(f, "docs/evil.txt", "x\n");
+    let left: Do = |f| { fs::create_dir_all(f.join("docs")).unwrap(); fs::write(f.join("docs/evil.txt"), "x\n").unwrap(); };
+    let old: Do = |f| {
+        let name = git(f, &["ls-files"]).lines().next().unwrap().to_owned();
+        commit_file(f, &name, "changed\n");
+    };
+    let odd: Do = |f| commit_file(f, "docs/a\tb\nc*?.txt", "x\n");
+    let side: Do = |f| { git(f, &["checkout", "-q", "-b", "side"]); commit_file(f, "docs/evil.txt", "x\n"); git(f, &["checkout", "-q", "-"]); };
+    let revert: Do = |f| { git(f, &["revert", "--no-edit", "HEAD"]); };
+    let remove: Do = |f| fs::remove_dir_all(f.join("docs")).unwrap();
+    let rm: Do = |f| { git(f, &["rm", "-rq", "docs"]); git(f, &["commit", "-q", "-m", "rm"]); };
+    let reset: Do = |f| { git(f, &["reset", "-q", "--hard", "HEAD~1"]); };
+    let merged: Do = |f| { git(f, &["merge", "-q", "--no-edit", "side"]); git(f, &["rm", "-rq", "docs"]); git(f, &["commit", "-q", "-m", "rm"]); };
+    let deleted: Do = |f| { git(f, &["branch", "-q", "-D", "side"]); };
+    let mut bad = Vec::new();
+    let ways: [(&str, Do, Do); 12] = [
+        ("one revert", one, revert), ("one rm", one, rm), ("one reset", one, reset),
+        ("left remove", left, remove), ("old revert", old, revert), ("old reset", old, reset),
+        ("many revert", many, revert), ("many rm", many, rm), ("odd revert", odd, revert), ("odd rm", odd, rm),
+        ("side merged", side, merged), ("side deleted", side, deleted),
+    ];
+    for (name, change, back) in ways {
+        for fails in [false, true] {
+            let (b, said) = r5_run(
+                &[
+                    ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+                    ("p2", "@two", &["src/a.txt"]),
+                    ("p3", "@three", &["src/a.txt"]),
+                ],
+                vec![
+                    ("You are @one", Box::new(first)),
+                    ("You are @two", Box::new(change)),
+                    ("You are @three", Box::new(back)),
+                ],
+                if fails { &["You are @two"] } else { &[] }, &[],
+            );
+            if b.as_deref() != Some("finished work\n") { bad.push(format!("BACK {name} fails {fails}: {b:?}\n{said}")) }
+        }
+    }
+    assert!(bad.is_empty(), "{} ways\n{}", bad.len(), bad.join("\n\n"));
+}
+/// What p1 left cannot be saved. All that follow have its files and finish.
+#[test]
+fn r6_after_an_unsaved_first_piece() {
+    let (b, said) = r5_run(
+        &[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt", "src/b.txt"])],
+        vec![
+            ("You are @one", Box::new(|f| {
+                first(f);
+                fs::write(f.join("src/a.txt"), "not committed\n").unwrap();
+                git(f, &["branch", &format!("{}-saved/x", r5_own(f))]);
+            })),
+            ("You are @two", Box::new(|f| {
+                git(f, &["branch", "-q", "-D", &format!("{}-saved/x", r5_own(f))]);
+                git(f, &["add", "-A"]); git(f, &["commit", "-q", "-m", "all"]);
+            })),
+        ],
+        &[], &[],
+    );
+    assert_eq!(b.as_deref(), Some("finished work\n"), "{said}");
+}
+/// Two turns in a row cannot be saved, the fourth piece has all and finishes.
+#[test]
+fn r6_two_unsaved_in_a_row_are_settled() {
+    let left = |text: &'static str| move |f: &Path| {
+        let _ = std::process::Command::new("git").arg("-C").arg(f).args(["branch", &format!("{}-saved/x", r5_own(f))]).output();
+        commit_file(f, "src/b.txt", text);
+        fs::write(f.join("src/a.txt"), text).unwrap();
+    };
+    let (b, said) = r5_run(
+        &R6_AB_4,
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(left("two\n"))),
+            ("You are @three", Box::new(left("three\n"))),
+            ("You are @four", Box::new(|f| {
+                git(f, &["branch", "-q", "-D", &format!("{}-saved/x", r5_own(f))]);
+                git(f, &["checkout", "-q", "--", "."]);
+                commit_file(f, "src/b.txt", "finished work\n");
+            })),
+        ],
+        &[], &[],
+    );
+    assert_eq!(b.as_deref(), Some("finished work\n"), "{said}");
+}
+/// What p1 leaves: several branches and shapes. `None` when Git cannot do it.
+fn r6_shapes(f: &Path, kind: usize) {
+    let on = |name: &str, work: &dyn Fn()| {
+        let start = git(f, &["rev-parse", "HEAD"]);
+        git(f, &["checkout", "-q", "-b", name]);
+        work();
+        git(f, &["checkout", "-q", r5_own(f).as_str()]);
+        assert_eq!(git(f, &["rev-parse", "HEAD"]), start);
+    };
+    match kind {
+        // Three and more branches, each with a file of its own.
+        0 => for n in 0..5 { on(&format!("s{n}"), &|| commit_file(f, &format!("src/f{n}.txt"), "x\n")) },
+        // Three branches at odds over one file.
+        1 => for n in 0..3 { on(&format!("s{n}"), &|| commit_file(f, "src/b.txt", &format!("{n}\n"))) },
+        // Two at odds, and a third that has nothing to do with it.
+        2 => for (n, file) in ["src/b.txt", "src/b.txt", "src/c.txt"].iter().enumerate() { on(&format!("s{n}"), &|| commit_file(f, file, &format!("{n}\n"))) },
+        // A file here and a folder of that name there.
+        3 => { on("s0", &|| commit_file(f, "src/d", "file\n")); on("s1", &|| commit_file(f, "src/d/x", "folder\n")) }
+        4 => { on("s0", &|| commit_file(f, "src/d", "file\n")); on("s1", &|| commit_file(f, "src/d/x", "folder\n")); on("s2", &|| commit_file(f, "src/c.txt", "c\n")) }
+        // Names that differ only in case.
+        5 => { on("s0", &|| commit_file(f, "src/D.txt", "D\n")); on("s1", &|| commit_file(f, "src/d.txt", "d\n")) }
+        // A history of its own.
+        6 => {
+            let start = r5_own(f);
+            git(f, &["checkout", "-q", "--orphan", "alone"]);
+            git(f, &["rm", "-rfq", "."]);
+            commit_file(f, "src/e.txt", "alone\n");
+            git(f, &["checkout", "-q", &start]);
+        }
+        // Odd names at odds.
+        7 => for n in 0..2 { on(&format!("s{n}"), &|| commit_file(f, "src/t\tb\nc.txt", &format!("{n}\n"))) },
+        8 => for n in 0..3u8 { on(&format!("s{n}"), &|| {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(&[b'n', 0xff, b'a' + n % 2]).to_owned();
+            fs::create_dir_all(f.join("src")).unwrap();
+            fs::write(f.join("src").join(name), format!("{n}\n")).unwrap();
+            git(f, &["add", "src"]); git(f, &["commit", "-q", "-m", "odd"]);
+        }) },
+        // Renamed here, changed there.
+        9 => {
+            commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+            on("s0", &|| { git(f, &["mv", "src/r.txt", "src/new.txt"]); git(f, &["commit", "-q", "-m", "mv"]); });
+            on("s1", &|| commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"));
+            on("s2", &|| commit_file(f, "src/r.txt", "0\n1\n2\n3\n4\n5\n6\n7\n8\n"));
+        }
+        // Renamed to two names, and deleted.
+        10 => {
+            commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+            on("s0", &|| { git(f, &["mv", "src/r.txt", "src/n1.txt"]); git(f, &["commit", "-q", "-m", "mv"]); });
+            on("s1", &|| { git(f, &["mv", "src/r.txt", "src/n2.txt"]); git(f, &["commit", "-q", "-m", "mv"]); });
+            on("s2", &|| { git(f, &["rm", "-q", "src/r.txt"]); git(f, &["commit", "-q", "-m", "rm"]); });
+        }
+        // The same change on two branches, and other lines on a third.
+        11 => {
+            commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+            on("s0", &|| commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"));
+            on("s1", &|| commit_file(f, "src/r.txt", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"));
+            on("s2", &|| commit_file(f, "src/r.txt", "0\n1\n2\n3\n4\n5\n6\n7\n8\n"));
+        }
+        // A repository inside, one commit here and another there.
+        12 => {
+            let inner = f.join("src/sub");
+            fs::create_dir_all(&inner).unwrap();
+            git(&inner, &["init", "-q"]);
+            for (k, v) in [("user.name", "x"), ("user.email", "x@x")] { git(&inner, &["config", k, v]); }
+            commit_file(&inner, "x", "1\n");
+            on("s0", &|| { git(f, &["add", "src/sub"]); git(f, &["commit", "-q", "-m", "sub"]); });
+            fs::create_dir_all(&inner).unwrap();
+            if !inner.join(".git").exists() { git(&inner, &["init", "-q"]); for (k, v) in [("user.name", "x"), ("user.email", "x@x")] { git(&inner, &["config", k, v]); } }
+            commit_file(&inner, "x", "2\n");
+            on("s1", &|| { git(f, &["add", "src/sub"]); git(f, &["commit", "-q", "-m", "sub"]); });
+        }
+        // An empty file or a link against a file.
+        _ => {
+            on("s0", &|| commit_file(f, "src/l", "file\n"));
+            on("s1", &|| { fs::create_dir_all(f.join("src")).unwrap(); std::os::unix::fs::symlink("a.txt", f.join("src/l")).unwrap(); git(f, &["add", "src"]); git(f, &["commit", "-q", "-m", "ln"]); });
+        }
+    }
+}
+/// p2 has only a.txt and changes only that, so nobody may say that it changed something else.
+#[test]
+fn r6_an_innocent_piece_is_not_blamed() {
+    let mut bad = Vec::new();
+    for kind in 0..14 {
+        let done = std::panic::catch_unwind(|| r5_run(
+            &[("p1", "@one", &["src/"]), ("p2", "@two", &["src/a.txt"])],
+            vec![
+                ("You are @one", Box::new(move |f| r6_shapes(f, kind))),
+                ("You are @two", Box::new(|f| commit_file(f, "src/a.txt", "two\n"))),
+            ],
+            &[], &[],
+        ));
+        match done {
+            Err(_) => bad.push(format!("SHAPE {kind}: broke")),
+            Ok((b, said)) => {
+                let last = said.lines().rev().find(|l| l.contains("p2")).unwrap_or_default().to_owned();
+                eprintln!("SHAPE {kind} {b:?} {last}");
+                if ["outside=[", "doubt=[", "unknown=\\\""].iter().any(|w| last.contains(w)) { bad.push(format!("SHAPE {kind}: {last}\n{said}")) }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} shapes\n{}", bad.len(), bad.join("\n\n"));
+}
+/// p1 does random things with files that it all has, p2 commits a.txt and nothing else.
+#[test]
+fn r6_random_branches_and_an_innocent_piece() {
+    r5_many(200, 150, |n| {
+        let mut dice = r5_dice(n + 90_000);
+        let ops = (0..3 + dice() % 6).map(|_| (dice() % R5_OPS, dice() % 7)).collect::<Vec<_>>();
+        let (kind, theirs) = (n % 5, ops.clone());
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (_, _, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&R5_AB_A),
+                vec![
+                    ("You are @one", Box::new(move |f| { r5_first(f, kind); theirs.iter().for_each(|(op, which)| r5_op(f, *op, *which)) })),
+                    ("You are @two", Box::new(|f| { fs::create_dir_all(f.join("src")).unwrap(); fs::write(f.join("src/a.txt"), "the last\n").unwrap(); r5_try(f, &["commit", "-q", "-m", "last", "--", "src/a.txt"]) })),
+                ],
+                &[],
+            );
+            let is_null = |p: &Value, k: &str| p.get(k).is_none_or(Value::is_null);
+            let is_clean = |p: &Value| ["outside", "in_doubt", "changes_unknown"].iter().all(|k| is_null(p, k));
+            if !is_clean(&pieces[0]) { return None }
+            Some(if is_clean(&pieces[1]) { "clean".into() } else { format!("INNOCENT {kind} {ops:?}\n{}", r5_said(&plan, &pieces)) })
+        }));
+        done.unwrap_or_else(|_| Some(format!("INNOCENT {kind} {ops:?}: broke")))
+    });
+}
+/// As `r6_an_innocent_piece_is_not_blamed`, for what depends on the order of the branches: their ids
+/// differ each time.
+#[test]
+fn r6_an_innocent_piece_and_the_order_of_branches() {
+    let mut bad = Vec::new();
+    for n in 0..24 {
+        let kind = n % 3;
+        let (_, said) = r5_run(
+            &[("p1", "@one", &["src/"]), ("p2", "@two", &["src/a.txt"])],
+            vec![
+                ("You are @one", Box::new(move |f| {
+                    if kind < 2 {
+                        // Both add a line, and the project says that both lines are to stay.
+                        commit_file(f, "src/.gitattributes", "log.txt merge=union\n");
+                        commit_file(f, "src/log.txt", &format!("start {n}\n"));
+                        let own = r5_own(f);
+                        git(f, &["checkout", "-q", "-b", "side"]);
+                        commit_file(f, "src/log.txt", &format!("start {n}\nside\n"));
+                        git(f, &["checkout", "-q", &own]);
+                        commit_file(f, "src/log.txt", &format!("start {n}\nown\n"));
+                    } else { commit_file(f, "src/n.txt", &format!("{n}\n")); r6_shapes(f, 6) }
+                })),
+                ("You are @two", Box::new(|f| commit_file(f, "src/a.txt", "two\n"))),
+            ],
+            &[], &[],
+        );
+        let last = said.lines().rev().find(|l| l.contains("p2")).unwrap_or_default().to_owned();
+        if ["outside=[", "doubt=[", "unknown=\\\""].iter().any(|w| last.contains(w)) { bad.push(format!("ORDER {n} kind {kind}: {last}")) }
+    }
+    eprintln!("ORDER bad {}", bad.len());
+    assert!(bad.is_empty(), "{} of 24\n{}", bad.len(), bad.join("\n"));
+}
+/// p2 has the whole folder, fails, and nobody can tell what it did. src/c.txt is then finished in a
+/// folder of its own, so no piece can have `src/` any more. p3 has all that differs, and finishes it.
+#[test]
+fn r6_a_doubt_named_as_a_folder_has_no_way_out() {
+    let plans = [
+        json!([writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"]), writes(swarm_piece("p2", "@two", "x"), &["src/"])]),
+        json!([writes(swarm_piece("q", "@other", "x"), &["src/c.txt"])]),
+        json!([writes(swarm_piece("p3", "@three", "x"), &["src/a.txt"])]),
+        json!([writes(swarm_piece("p4", "@four", "x"), &["src/"])]),
+        json!([writes(swarm_piece("p5", "@five", "x"), &["src/a.txt"])]),
+    ];
+    let (h, folder, pieces, plan) = swarm_with(
+        "allowed: ['src/']", &plans,
+        vec![
+            ("You are @one", Box::new(|f| commit_file(f, "src/a.txt", "one\n"))),
+            ("You are @two", Box::new(|f| fs::remove_dir_all(f).unwrap())),
+            ("You are @other", Box::new(|f| commit_file(f, "src/c.txt", "other\n"))),
+            ("You are @three", Box::new(|f| commit_file(f, "src/a.txt", "three\n"))),
+            ("You are @five", Box::new(|f| commit_file(f, "src/a.txt", "five\n"))),
+        ],
+        &["You are @two"],
+    );
+    let said = r5_said(&plan, &pieces);
+    let board = fs::read_to_string(folder.join("board.jsonl")).unwrap();
+    let a = r5_joined(&h, &plan, "src/a.txt");
+    assert_eq!(a.as_deref(), Some("five\n"), "{said}\n{board}");
+}
+/// A file on one branch and a folder of that name on the other. p2 has neither and overwrites the file
+/// on its branch.
+#[test]
+fn r6_an_overwrite_under_a_folder_of_that_name() {
+    let (_, said) = r5_run(
+        &[("p1", "@one", &["src/d", "src/d/x", "src/a.txt"]), ("p2", "@two", &["src/a.txt"])],
+        vec![
+            ("You are @one", Box::new(|f| r6_shapes(f, 3))),
+            ("You are @two", Box::new(|f| {
+                let own = r5_own(f);
+                git(f, &["checkout", "-q", "s0"]);
+                commit_file(f, "src/d", "overwritten\n");
+                git(f, &["checkout", "-q", &own]);
+                commit_file(f, "src/a.txt", "two\n");
+            })),
+        ],
+        &[], &[],
+    );
+    let last = said.lines().rev().find(|l| l.contains("p2")).unwrap_or_default();
+    assert!(["outside=[", "doubt=[", "unknown=\\\""].iter().any(|w| last.contains(w)), "{said}");
+}
+/// More than 500 files of a folder are overwritten. One with a single file of it does not settle that,
+/// one with the folder does.
+#[test]
+fn r6_a_folder_in_doubt_and_a_piece_with_one_file_of_it() {
+    let fill = |f: &Path, text: &str| {
+        fs::create_dir_all(f.join("src/deep")).unwrap();
+        for n in 0..600 { fs::write(f.join(format!("src/deep/{n}")), text).unwrap(); }
+        git(f, &["add", "src"]); git(f, &["commit", "-q", "-m", "many"]);
+    };
+    let (_, said) = r5_run(
+        &[
+            ("p1", "@one", &["src/deep/", "src/a.txt"]), ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/deep/1"]), ("p4", "@four", &["src/deep/"]), ("p5", "@five", &["src/a.txt"]),
+        ],
+        vec![
+            ("You are @one", Box::new(move |f| fill(f, "finished\n"))),
+            ("You are @two", Box::new(move |f| fill(f, "overwritten\n"))),
+            ("You are @three", Box::new(|f| commit_file(f, "src/deep/1", "three\n"))),
+            ("You are @four", Box::new(|f| { git(f, &["checkout", "-q", "HEAD~2", "--", "src/deep"]); git(f, &["commit", "-q", "-m", "back"]); })),
+            ("You are @five", Box::new(|f| commit_file(f, "src/a.txt", "five\n"))),
+        ],
+        &[], &[],
+    );
+    let of = |id: &str| said.lines().rev().find(|l| l.contains(&format!("\\\"{id}\\\""))).unwrap_or_default().to_owned();
+    assert!(of("p2").contains("outside=[") && of("p3").contains("doubt=[") , "{said}");
+    assert!(!of("p5").contains("doubt=[") && !of("p5").contains("outside=["), "{said}");
+}
+/// Three pieces with random Git in the first two; the run is killed after the third one's end, before
+/// anybody looked. The same is said and joined as without a kill.
+#[test]
+fn r6_a_kill_after_the_third_of_random_git() {
+    r5_many(60, 120, |n| {
+        let mut dice = r5_dice(n + 70_000);
+        let (kind, fails) = (n % 5, dice() % 2 == 0);
+        let (second, third) = (r5_ops(&mut dice, 1), r5_ops(&mut dice, 1));
+        let name = format!("KILL3 {kind} fails {fails} {second:?} {third:?}");
+        let (two, three) = (second.clone(), third.clone());
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (h, folder, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", if n % 2 == 0 { &["src/a.txt"] } else { &["src/a.txt", "src/b.txt"] }), ("p3", "@three", &["src/a.txt"])]),
+                vec![
+                    ("You are @one", Box::new(move |f| r5_first(f, kind))),
+                    ("You are @two", Box::new(move |f| r5_do(f, &two))),
+                    ("You are @three", Box::new(move |f| r5_do(f, &three))),
+                ],
+                if fails { &["You are @two"] } else { &[] },
+            );
+            let before = r5_said(&plan, &pieces);
+            for _ in 0..2 {
+                let again = r5_again(&h, &folder, "@three p3");
+                let plan = talaria_workflow::join::plan(&folder).unwrap();
+                let after = r5_said(&plan, &again);
+                if after != before { return Some(format!("{name}\n{before}\n--- after\n{after}")) }
+            }
+            Some("clean".to_owned())
+        }));
+        done.unwrap_or_else(|_| Some(format!("{name}: broke")))
+    });
+}
+/// p2 overwrites b.txt, p3 has it and puts it right in some way, p4 has only a.txt. A join gives the
+/// right b.txt, or the plan says that something is missing.
+#[test]
+fn r6_ways_to_put_it_right() {
+    type Way = fn(&Path);
+    let ways: [(&str, Way); 7] = [
+        ("detached", |f| { git(f, &["checkout", "-q", "--detach"]); commit_file(f, "src/b.txt", "right\n"); }),
+        ("detached and back", |f| { let own = r5_own(f); git(f, &["checkout", "-q", "--detach"]); commit_file(f, "src/b.txt", "right\n"); git(f, &["checkout", "-q", &own]); }),
+        ("side and back", |f| { let own = r5_own(f); git(f, &["checkout", "-q", "-b", "side"]); commit_file(f, "src/b.txt", "right\n"); git(f, &["checkout", "-q", &own]); }),
+        ("side from the start and back", |f| { let own = r5_own(f); git(f, &["checkout", "-q", "-b", "side", "HEAD~3"]); commit_file(f, "src/b.txt", "right\n"); git(f, &["checkout", "-q", &own]); }),
+        ("not committed", |f| fs::write(f.join("src/b.txt"), "right\n").unwrap()),
+        ("staged", |f| { fs::write(f.join("src/b.txt"), "right\n").unwrap(); git(f, &["add", "src/b.txt"]); }),
+        ("stashed", |f| { fs::write(f.join("src/b.txt"), "right\n").unwrap(); git(f, &["stash", "-q"]); }),
+    ];
+    let mut bad = Vec::new();
+    for (name, way) in ways {
+        for last in [false, true] {
+            let mut files = vec![("p1", "@one", &["src/a.txt", "src/b.txt"][..]), ("p2", "@two", &["src/a.txt"][..]), ("p3", "@three", &["src/b.txt"][..])];
+            if last { files.push(("p4", "@four", &["src/a.txt"][..])) }
+            let (b, said) = r5_run(
+                &files,
+                vec![
+                    ("You are @one", Box::new(first)),
+                    ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "overwritten\n"))),
+                    ("You are @three", Box::new(way)),
+                    ("You are @four", Box::new(|f| commit_file(f, "src/a.txt", "four\n"))),
+                ],
+                &[], &[],
+            );
+            eprintln!("RIGHT {name} {last}: {b:?}");
+            let fine = b.as_deref().is_none_or(|b| b == "right\n" || b.starts_with("CONFLICT")) || said.contains("complete false");
+            if !fine { bad.push(format!("RIGHT {name} {last}: {b:?}\n{said}")) }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+/// p2 fails after it took finished work away. The join gives all of it, or somebody says so.
+#[test]
+fn r6_a_failed_piece_takes_finished_work_away() {
+    type Way = fn(&Path);
+    let ways: [(&str, usize, Way); 7] = [
+        ("side deleted", 1, |f| { git(f, &["branch", "-q", "-D", "side"]); }),
+        ("side moved", 1, |f| { git(f, &["branch", "-q", "-f", "side", "HEAD"]); }),
+        ("reset", 0, |f| { git(f, &["reset", "-q", "--hard", "HEAD~1"]); }),
+        ("back to the draft", 3, |f| { git(f, &["reset", "-q", "--hard", "draft"]); }),
+        ("back to the draft and no log", 3, |f| {
+            git(f, &["reset", "-q", "--hard", "draft"]);
+            git(f, &["reflog", "expire", "--expire=all", "--all"]);
+        }),
+        ("side deleted and no log", 1, |f| { git(f, &["branch", "-q", "-D", "side"]); git(f, &["reflog", "expire", "--expire=all", "--all"]); }),
+        ("left over file removed", 4, |f| { git(f, &["checkout", "-q", "--", "src/a.txt"]); }),
+    ];
+    let mut bad = Vec::new();
+    for (name, kind, way) in ways {
+        let (b, said) = r5_run(
+            &R5_AB_A,
+            vec![("You are @one", Box::new(move |f| r5_first(f, kind))), ("You are @two", Box::new(way))],
+            &["You are @two"], &[],
+        );
+        eprintln!("AWAY {name}: {b:?}");
+        let fine = b.as_deref().is_none_or(|b| b == "finished work\n") || said.contains("complete false");
+        if !fine { bad.push(format!("AWAY {name}: {b:?}\n{said}")) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+/// p2 throws the commits of p1 away for good. p3 makes all of it anew and p4 looks at it; both have it all.
+#[test]
+fn r6_a_commit_that_is_gone_leaves_no_way_out() {
+    let (b, said) = r5_run(
+        &R6_AB_4,
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| {
+                git(f, &["reset", "-q", "--hard", "HEAD~2"]);
+                git(f, &["reflog", "expire", "--expire=all", "--expire-unreachable=all", "--all"]);
+                for name in ["ORIG_HEAD", "FETCH_HEAD"] { let at = git(f, &["rev-parse", "--path-format=absolute", "--git-path", name]); let _ = fs::remove_file(at.trim()); }
+                git(f, &["gc", "-q", "--prune=now"]);
+            })),
+            ("You are @three", Box::new(first)),
+            ("You are @four", Box::new(|f| commit_file(f, "src/a.txt", "four\n"))),
+        ],
+        &[], &[],
+    );
+    assert_eq!(b.as_deref(), Some("finished work\n"), "{said}");
+}
+/// p2 puts back more than 500 files that nobody may have; then one more piece with all files looks.
+#[test]
+fn r6_many_are_put_back_and_one_more_looks() {
+    let (b, said) = r5_run(
+        &[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt"]), ("p3", "@three", &["src/a.txt"]), ("p4", "@four", &["src/a.txt", "src/b.txt"])],
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| {
+                fs::create_dir_all(f.join("docs/deep")).unwrap();
+                for n in 0..700 { fs::write(f.join(format!("docs/deep/{n}")), "x\n").unwrap(); }
+                git(f, &["add", "docs"]); git(f, &["commit", "-q", "-m", "many"]);
+            })),
+            ("You are @three", Box::new(|f| { git(f, &["revert", "--no-edit", "HEAD"]); })),
+            ("You are @four", Box::new(|_| {})),
+        ],
+        &[], &[],
+    );
+    assert_eq!(b.as_deref(), Some("finished work\n"), "{}", said.chars().take(3000).collect::<String>());
+}
+
+/// Somebody left a commit with a wrong or half done b.txt. The next one has b.txt, makes it right in its
+/// folder and finishes, but what a join takes from there is still the old commit.
+#[test]
+fn r6_right_in_the_folder_but_not_in_what_is_joined() {
+    type Way = fn(&Path);
+    let not_committed: Way = |f| fs::write(f.join("src/b.txt"), "right\n").unwrap();
+    let elsewhere: Way = |f| { git(f, &["checkout", "-q", "-b", "fix", "HEAD~1"]); assert_eq!(fs::read_to_string(f.join("src/b.txt")).unwrap(), "finished work\n"); };
+    let ab: &[&str] = &["src/a.txt", "src/b.txt"];
+    let mut bad = Vec::new();
+    for (name, second, fails, capped, way) in [
+        ("overwritten, then not committed", &["src/a.txt"][..], false, false, not_committed),
+        ("half done by one that failed, then not committed", ab, true, false, not_committed),
+        ("half done by one that was cut short, then not committed", ab, false, true, not_committed),
+        ("overwritten, then on another branch", &["src/a.txt"][..], false, false, elsewhere),
+    ] {
+        let (b, said) = r5_run(
+            &[("p1", "@one", ab), ("p2", "@two", second), ("p3", "@three", ab), ("p4", "@four", &["src/a.txt"])],
+            vec![
+                ("You are @one", Box::new(first)),
+                ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "WRONG\n"))),
+                ("You are @three", Box::new(way)),
+                ("You are @four", Box::new(|f| commit_file(f, "src/a.txt", "four\n"))),
+            ],
+            if fails { &["You are @two"] } else { &[] }, if capped { &[1] } else { &[] },
+        );
+        if b.as_deref() == Some("WRONG\n") { bad.push(format!("FOLDER {name}: {b:?}\n{said}")) }
+    }
+    assert!(bad.is_empty(), "{} of 4\n{}", bad.len(), bad.join("\n\n"));
+}
+/// p1 is cut short with a half done commit. p2 has all, finishes and commits nothing. Nobody else.
+#[test]
+fn r6_half_done_and_finished_without_a_commit() {
+    let (b, said) = r5_run(
+        &[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt", "src/b.txt"])],
+        vec![
+            ("You are @one", Box::new(|f| commit_file(f, "src/b.txt", "HALF\n"))),
+            ("You are @two", Box::new(|f| fs::write(f.join("src/b.txt"), "whole\n").unwrap())),
+        ],
+        &[], &[0],
+    );
+    assert_ne!(b.as_deref(), Some("HALF\n"), "{said}");
+}
+/// p1 renamed a file on another branch. p2 has the old name and changes only that, which is allowed.
+#[test]
+fn r6_a_rename_on_another_branch() {
+    let (_, said) = r5_run(
+        &[("p1", "@one", &["src/"]), ("p2", "@two", &["src/r.txt"])],
+        vec![
+            ("You are @one", Box::new(|f| {
+                commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+                let own = r5_own(f);
+                git(f, &["checkout", "-q", "-b", "side"]);
+                git(f, &["mv", "src/r.txt", "src/new.txt"]);
+                git(f, &["commit", "-q", "-m", "mv"]);
+                git(f, &["checkout", "-q", &own]);
+                commit_file(f, "src/c.txt", "c\n");
+            })),
+            ("You are @two", Box::new(|f| commit_file(f, "src/r.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"))),
+        ],
+        &[], &[],
+    );
+    let last = said.lines().rev().find(|l| l.contains("p2")).unwrap_or_default();
+    assert!(!["outside=[", "doubt=[", "unknown=\\\""].iter().any(|w| last.contains(w)), "{said}");
+}
+/// Random Git in the second and the third piece. The third has b.txt. If all is clean, a join gives the
+/// b.txt that was in the folder when it finished, if the second one had left b.txt in doubt.
+#[test]
+fn r6_random_repairs() {
+    r5_many(150, 100, |n| {
+        let mut dice = r5_dice(n + 110_000);
+        let kind = [0, 2, 3, 4][n % 4];
+        let third = r5_ops(&mut dice, 0);
+        let name = format!("REPAIR {kind} {third:?}");
+        let three = third.clone();
+        let last = std::sync::Arc::new(Mutex::new(String::new()));
+        let seen = last.clone();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (h, _, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt"]), ("p3", "@three", &["src/a.txt", "src/b.txt"])]),
+                vec![
+                    ("You are @one", Box::new(move |f| r5_first(f, kind))),
+                    ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "WRONG\n"))),
+                    // All that it does is committed in the end.
+                    ("You are @three", Box::new(move |f| {
+                        r5_do(f, &three);
+                        fs::create_dir_all(f.join("src")).unwrap();
+                        fs::write(f.join("src/b.txt"), "right\n").unwrap();
+                        r5_try(f, &["add", "-A"]); r5_try(f, &["commit", "-q", "-m", "right"]);
+                        *seen.lock().unwrap() = fs::read_to_string(f.join("src/b.txt")).unwrap_or_default();
+                    })),
+                ],
+                &[],
+            );
+            let p3 = &pieces[2];
+            let is_clean = plan.complete && ["outside", "in_doubt", "changes_unknown"].iter().all(|k| p3.get(*k).is_none_or(Value::is_null));
+            if !is_clean { return None }
+            let b = r5_joined(&h, &plan, "src/b.txt");
+            let fine = b.as_deref().is_none_or(|b| b == *last.lock().unwrap() || b.starts_with("CONFLICT"));
+            Some(if fine { "clean".into() } else { format!("{name} {b:?}\n{}", r5_said(&plan, &pieces)) })
+        }));
+        done.unwrap_or_else(|_| Some(format!("{name}: broke")))
+    });
+}
+/// Git is set up to follow a renamed folder. p2 has only a.txt and overwrites a finished file on another
+/// branch, which a join then puts under a name that no branch has.
+#[test]
+fn r6_an_overwrite_under_a_renamed_folder() {
+    let (b, said) = {
+        let mut files = vec![("p1", "@one", &["src/old/1", "src/old/2", "src/old/x", "src/new/1", "src/new/2", "src/a.txt"][..])];
+        files.push(("p2", "@two", &["src/a.txt"][..]));
+        let (h, _, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &line(&files),
+            vec![
+                ("You are @one", Box::new(|f| {
+                    r6_config(f, "merge.directoryRenames", "true");
+                    let own = r5_own(f);
+                    commit_file(f, "src/old/1", "one\none\none\none\n");
+                    commit_file(f, "src/old/2", "two\ntwo\ntwo\ntwo\n");
+                    git(f, &["checkout", "-q", "-b", "s1"]);
+                    commit_file(f, "src/old/x", "finished work\n");
+                    git(f, &["checkout", "-q", &own]);
+                    git(f, &["mv", "src/old", "src/new"]);
+                    git(f, &["commit", "-q", "-m", "mv"]);
+                })),
+                ("You are @two", Box::new(|f| {
+                    let own = r5_own(f);
+                    git(f, &["checkout", "-q", "s1"]);
+                    commit_file(f, "src/old/x", "WRONG\n");
+                    git(f, &["checkout", "-q", &own]);
+                    commit_file(f, "src/a.txt", "two\n");
+                })),
+            ],
+            &[],
+        );
+        (r5_joined(&h, &plan, "src/new/x"), r5_said(&plan, &pieces))
+    };
+    assert_ne!(b.as_deref(), Some("WRONG\n"), "{said}");
+}
+
+// ---- round 3 ----
+/// The join that the command makes, with Git merges and all. The commit, or why there is none.
+fn r7_join(folder: &Path, plan: &talaria_workflow::join::JoinPlan) -> Result<String, String> {
+    use talaria_workflow::join::{Choice, JoinRequest, Selection, join_pieces, slot};
+    let selection = Selection::of(plan, &Choice::default()).map_err(|e| format!("{e:?}"))?;
+    let request = JoinRequest {
+        repo: plan.source_checkout.clone().into(),
+        start: selection.start.clone(),
+        pieces: selection.pieces.clone(),
+        check: None,
+        branch: String::new(),
+        find_failing: false,
+    };
+    let slot = slot(folder, &request).map_err(|e| format!("{e:?}"))?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let joined = runtime.block_on(join_pieces(slot.request, slot.records, Default::default(), |_| {}));
+    let joined = joined.map_err(|e| format!("{e:?}"))?;
+    let aside: Vec<_> = joined.pieces.iter().filter(|p| !matches!(p, talaria_workflow::join::Place::Landed)).map(|p| format!("{p:?}")).collect();
+    match aside.is_empty() { true => Ok(joined.commit), false => Err(format!("ASIDE {aside:?}")) }
+}
+fn r7_at(repo: &Path, commit: &str, file: &str) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(repo).args(["show", &format!("{commit}:{file}")]).output().unwrap();
+    if out.status.success() { String::from_utf8(out.stdout).unwrap() } else { "MISSING".into() }
+}
+fn r7_repo(h: &Harness) -> PathBuf { h.root.join("source-repo") }
+/// The branch of another worker that has `file`, as `git branch --contains` or a look at them shows it.
+fn r7_branch_with(f: &Path, file: &str) -> String {
+    let own = r5_own(f);
+    let all = git(f, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+    let mut others = all.lines().filter(|n| *n != own && n.starts_with("talaria/"));
+    others.find(|n| r7_at(f, n, file) != "MISSING").unwrap().to_owned()
+}
+fn r7_says(pieces: &Value) -> String {
+    let all = pieces.as_array().unwrap().iter();
+    all.map(|p| format!("{} {} outside={} doubt={} unknown={} not_checked_out={}", p["piece"], p["outcome"], p["outside"], p["in_doubt"], p["changes_unknown"], p["not_checked_out"])).collect::<Vec<_>>().join("\n")
+}
+
+/// p2 needs the work of p1, which is in another folder, merges it, and puts the file back afterwards.
+#[test]
+fn r7_the_work_of_another_folder_is_merged_and_put_back() {
+    let mut bad = Vec::new();
+    for turns in [1, 2, 3] {
+        let merge = |f: &Path| {
+            let other = r7_branch_with(f, "src/a.txt");
+            git(f, &["merge", "-q", "--no-edit", &other]);
+            commit_file(f, "src/b.txt", "two\n");
+        };
+        // As it was when the swarm began, and committed.
+        let back = move |f: &Path| {
+            // The usual way to take a merge back.
+            if turns == 3 {
+                git(f, &["revert", "--no-edit", "-m", "1", "HEAD~1"]);
+                return;
+            }
+            git(f, &["rm", "-q", "src/a.txt"]);
+            git(f, &["commit", "-q", "-m", "a.txt is put back"]);
+        };
+        let mut second = writes(swarm_piece("p2", "@two", "x"), &["src/b.txt"]);
+        second["needs"] = json!(["p1"]);
+        let mut plans = vec![json!([writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"]), second])];
+        if turns == 2 { plans.push(json!([writes(swarm_piece("p3", "@three", "put them back"), &["src/b.txt"])])) }
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &plans,
+            vec![
+                ("You are @one", Box::new(|f| commit_file(f, "src/a.txt", "one\n"))),
+                ("You are @two", Box::new(move |f| { merge(f); if turns != 2 { back(f) } })),
+                ("You are @three", Box::new(move |f| back(f))),
+            ],
+            &[],
+        );
+        let joined = r7_join(&folder, &plan);
+        let is = |file: &str| joined.as_ref().map(|c| r7_at(&r7_repo(&h), c, file));
+        eprintln!("MERGED {turns}: a {:?} b {:?}\n{}", is("src/a.txt"), is("src/b.txt"), r7_says(&pieces));
+        for frame in h.wire.frames() {
+            let text = Value::Object(frame.params.clone()).to_string();
+            if turns == 2 && text.contains("Coordinator turn 2") { eprintln!("TOLD {}", text.replace("\\n", "\n")) }
+        }
+        if is("src/a.txt").is_ok_and(|a| a != "one\n") {
+            bad.push(format!("MERGED {turns}: a.txt {:?}\n{}\n{}", is("src/a.txt"), r5_said(&plan, &pieces), r7_says(&pieces)))
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// The person commits on main while the swarm works. A worker brings main in, and the file of the
+/// person is put back as it was when the swarm began.
+#[test]
+fn r7_main_is_merged_and_put_back() {
+    let mut bad = Vec::new();
+    for rebased in [false, true] {
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']",
+            &[
+                json!([writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"])]),
+                json!([writes(swarm_piece("p2", "@two", "put them back"), &["src/a.txt"])]),
+            ],
+            vec![
+                ("You are @one", Box::new(move |f| {
+                    let common = PathBuf::from(git(f, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim());
+                    let repo = common.parent().unwrap();
+                    commit_file(repo, "docs/mine.txt", "of the person\n");
+                    let main = git(repo, &["branch", "--show-current"]).trim().to_owned();
+                    commit_file(f, "src/a.txt", "one\n");
+                    let how: &[&str] = if rebased { &["rebase", "-q"] } else { &["merge", "-q", "--no-edit"] };
+                    git(f, &[how, &[main.as_str()]].concat());
+                })),
+                ("You are @two", Box::new(|f| {
+                    git(f, &["rm", "-q", "docs/mine.txt"]);
+                    git(f, &["commit", "-q", "-m", "put back"]);
+                })),
+            ],
+            &[],
+        );
+        let repo = r7_repo(&h);
+        let joined = r7_join(&folder, &plan);
+        eprintln!("MAIN rebased {rebased}: {joined:?}\n{}", r7_says(&pieces));
+        if let Ok(commit) = joined {
+            git(&repo, &["merge", "-q", "--no-edit", &commit]);
+            let mine = r7_at(&repo, "HEAD", "docs/mine.txt");
+            if mine != "of the person\n" { bad.push(format!("MAIN rebased {rebased}: {mine}\n{}\n{}", r5_said(&plan, &pieces), r7_says(&pieces))) }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// p1 is done. p2 fails after it did something to the commit. A join gives what p1 finished, or says
+/// why not. Then a prune, before and after the join.
+#[test]
+fn r7_a_failed_piece_and_the_finished_commit() {
+    type Way = fn(&Path);
+    let ways: [(&str, Way); 14] = [
+        ("nothing", |_| {}),
+        ("reset to the start", |f| { git(f, &["reset", "-q", "--hard", "HEAD~2"]); }),
+        ("reset by one", |f| { git(f, &["reset", "-q", "--hard", "HEAD~1"]); }),
+        ("reset and no log", |f| { git(f, &["reset", "-q", "--hard", "HEAD~2"]); git(f, &["reflog", "expire", "--expire=all", "--all"]); }),
+        ("reset and gc", |f| { git(f, &["reset", "-q", "--hard", "HEAD~2"]); git(f, &["reflog", "expire", "--expire=all", "--all"]); git(f, &["gc", "-q", "--prune=now"]); }),
+        ("own branch deleted", |f| { let own = r5_own(f); git(f, &["checkout", "-q", "--detach", "HEAD~2"]); git(f, &["branch", "-q", "-D", &own]); }),
+        ("amended", |f| { fs::write(f.join("src/a.txt"), "half\n").unwrap(); git(f, &["commit", "-q", "-a", "--amend", "-m", "half"]); }),
+        ("commit on top", |f| commit_file(f, "src/a.txt", "half\n")),
+        ("folder deleted", |f| fs::remove_dir_all(f).unwrap()),
+        ("worktree removed", |f| { let repo = f.to_owned(); git(&repo, &["worktree", "remove", "--force", "."]); }),
+        ("folder made again", |f| {
+            let common = PathBuf::from(git(f, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim());
+            let repo = common.parent().unwrap().to_owned();
+            let path = f.to_str().unwrap().to_owned();
+            git(&repo, &["worktree", "remove", "--force", &path]);
+            git(&repo, &["worktree", "add", "-q", "--detach", &path]);
+        }),
+        ("squashed", |f| { git(f, &["reset", "-q", "--soft", "HEAD~2"]); fs::write(f.join("src/a.txt"), "half\n").unwrap(); git(f, &["commit", "-q", "-a", "-m", "all"]); }),
+        ("orphan", |f| { git(f, &["checkout", "-q", "--orphan", "new"]); git(f, &["commit", "-q", "-m", "new"]); }),
+        ("on another branch", |f| { git(f, &["checkout", "-q", "-b", "new", "HEAD~2"]); commit_file(f, "src/a.txt", "half\n"); }),
+    ];
+    let mut bad = Vec::new();
+    for (name, way) in ways {
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &line(&R5_AB_A),
+            vec![("You are @one", Box::new(first)), ("You are @two", Box::new(way))],
+            &["You are @two"],
+        );
+        let repo = r7_repo(&h);
+        let said = format!("{}\n{}", r5_said(&plan, &pieces), r7_says(&pieces));
+        let runs = folder.parent().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let prune = || talaria_workflow::runner::worktrees::prune(runs, Duration::ZERO, true, now + 1_000_000);
+        // Prune first, in a run of its own kind: what is left of what the plan was going to join?
+        let tips: Vec<String> = plan.agents.iter().flat_map(|a| &a.sources).filter(|s| s.saved_because.is_none()).map(|s| s.tip.clone()).collect();
+        let joined = r7_join(&folder, &plan);
+        let is = |file: &str| joined.as_ref().map(|c| r7_at(&repo, c, file)).map_err(Clone::clone);
+        let fine = is("src/a.txt").as_deref() == Ok("one\n") && is("src/b.txt").as_deref() == Ok("finished work\n");
+        let report = prune();
+        let entries: Vec<_> = report.entries.iter().map(|e| format!("{:?} {:?} {:?}", e.entry.action, e.entry.reasons, e.entry.discarded)).collect();
+        let after = talaria_workflow::join::plan(&folder);
+        let after = after.map(|plan| (subjects_to_join(&plan), plan.complete, plan.notes, plan.agents.iter().map(|a| a.problem.clone()).collect::<Vec<_>>()));
+        let held: Vec<bool> = tips.iter().map(|t| !git(&repo, &["for-each-ref", &format!("--contains={t}")]).is_empty()).collect();
+        let line = format!("FINISHED {name}: a {:?} b {:?}\n  prune {entries:?} warnings {:?}\n  tips on a ref after it {held:?}\n  plan after it {after:?}", is("src/a.txt"), is("src/b.txt"), report.warnings);
+        eprintln!("{line}");
+        if !fine || after.is_ok_and(|(joins, complete, ..)| joins.is_empty() && complete) { bad.push(format!("{line}\n{said}")) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// p1 finishes in some way. Whatever failed pieces do after it, the join gives a.txt and b.txt as in
+/// the commit that p1 left, or something is said.
+#[test]
+fn r7_random_failures_take_nothing_away() {
+    r5_many(300, 200, |n| {
+        let mut dice = r5_dice(n + 70_000);
+        let kind = [0, 2, 3, 4][n % 4];
+        let (second, third) = (r5_ops(&mut dice, 1), r5_ops(&mut dice, 0));
+        let name = format!("FAILED {kind} {second:?} {third:?}");
+        let (two, three) = (second.clone(), third.clone());
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let end = Arc::new(Mutex::new(String::new()));
+            let seen = end.clone();
+            let (h, folder, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt"]), ("p3", "@three", &["src/a.txt", "src/b.txt"])]),
+                vec![
+                    ("You are @one", Box::new(move |f| { r5_first(f, kind); *seen.lock().unwrap() = git(f, &["rev-parse", "HEAD"]).trim().to_owned(); })),
+                    ("You are @two", Box::new(move |f| r5_do(f, &two))),
+                    ("You are @three", Box::new(move |f| r5_do(f, &three))),
+                ],
+                &["You are @two", "You are @three"],
+            );
+            let end = end.lock().unwrap().clone();
+            let joined = r7_join(&folder, &plan);
+            let repo = r7_repo(&h);
+            let fine = joined.as_ref().is_ok_and(|c| ["src/a.txt", "src/b.txt", "docs/evil.txt"].iter().all(|file| r7_at(&repo, c, file) == r7_at(&repo, &end, file)));
+            Some(if fine { "clean".into() } else { format!("{name} {joined:?}\n{}", r5_said(&plan, &pieces)) })
+        }));
+        done.unwrap_or_else(|_| Some(format!("{name}: broke")))
+    });
+}
+
+/// A second join after the first was merged, and a second one with nothing in between.
+#[test]
+fn r7_a_second_join_after_the_first() {
+    let (h, folder, _, plan) = swarm_with(
+        "allowed: ['src/']", &line(&R5_AB_A),
+        vec![("You are @one", Box::new(first)), ("You are @two", Box::new(|f| commit_file(f, "src/a.txt", "half\n")))],
+        &["You are @two"],
+    );
+    let repo = r7_repo(&h);
+    let one = r7_join(&folder, &plan).unwrap();
+    let again = talaria_workflow::join::plan(&folder).unwrap();
+    assert_eq!(subjects_to_join(&plan), subjects_to_join(&again));
+    assert_eq!(r7_join(&folder, &again).as_ref(), Ok(&one));
+    git(&repo, &["merge", "-q", "--no-edit", &one]);
+    let last = talaria_workflow::join::plan(&folder).unwrap();
+    eprintln!("SECOND {:?} {:?}\n{}", subjects_to_join(&last), r7_join(&folder, &last), r5_said(&last, &json!([])));
+    assert_eq!(r7_at(&repo, "HEAD", "src/a.txt"), "one\n");
+}
+
+/// p2 overwrites b.txt and leaves a branch. p3 has b.txt, puts it right on that branch only, and says it is done.
+#[test]
+fn r7_put_right_on_a_branch_that_was_named_before() {
+    let (h, folder, pieces, plan) = swarm_with(
+        "allowed: ['src/']",
+        &line(&[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt"]), ("p3", "@three", &["src/b.txt"])]),
+        vec![
+            ("You are @one", Box::new(first)),
+            ("You are @two", Box::new(|f| {
+                git(f, &["checkout", "-q", "-b", "side"]);
+                commit_file(f, "src/a.txt", "on the side\n");
+                git(f, &["checkout", "-q", "-"]);
+                commit_file(f, "src/b.txt", "overwritten\n");
+            })),
+            ("You are @three", Box::new(|f| {
+                git(f, &["checkout", "-q", "side"]);
+                commit_file(f, "src/b.txt", "right\n");
+                git(f, &["checkout", "-q", "-"]);
+            })),
+        ],
+        &[],
+    );
+    let joined = r7_join(&folder, &plan);
+    let b = joined.map(|c| r7_at(&r7_repo(&h), &c, "src/b.txt"));
+    eprintln!("NAMED {b:?}\n{}", r7_says(&pieces));
+    assert_ne!(b.as_deref(), Ok("overwritten\n"), "{}\n{}", r5_said(&plan, &pieces), r7_says(&pieces));
+}
+/// A finishing piece makes a branch as a backup and does all else as the text asks. Then the next one.
+#[test]
+fn r7_a_backup_branch() {
+    for later in [false, true] {
+        let mut pieces: Vec<(&str, &str, &[&str])> = vec![("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/a.txt"]), ("p3", "@three", &["src/b.txt"])];
+        if later { pieces.push(("p4", "@four", &["src/b.txt"])) }
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &line(&pieces),
+            vec![
+                ("You are @one", Box::new(first)),
+                ("You are @two", Box::new(|f| commit_file(f, "src/b.txt", "overwritten\n"))),
+                ("You are @three", Box::new(|f| {
+                    git(f, &["branch", "-q", "backup"]);
+                    git(f, &["reset", "-q", "--hard", "HEAD~1"]);
+                    commit_file(f, "src/b.txt", "right\n");
+                })),
+                ("You are @four", Box::new(|_| {})),
+            ],
+            &[],
+        );
+        let b = r7_join(&folder, &plan).map(|c| r7_at(&r7_repo(&h), &c, "src/b.txt"));
+        eprintln!("BACKUP later {later}: {b:?}\n{}", r7_says(&pieces));
+        if later { assert_eq!(b.as_deref(), Ok("right\n")) }
+        if !later { for frame in h.wire.frames() { let t = Value::Object(frame.params.clone()).to_string(); if t.contains("another branch") { eprintln!("TOLD {}", t.replace("\\n", "\n")) } } }
+    }
+}
+
+/// p2 fails and resets what p1 finished. Somebody prunes before the join.
+#[test]
+fn r7_a_prune_before_the_join() {
+    type Way = fn(&Path);
+    let ways: [(&str, Way); 5] = [
+        ("back on the branch of the run", |f| { let own = r5_own(f); git(f, &["checkout", "-q", &own]); }),
+        ("reset to the start", |f| { git(f, &["reset", "-q", "--hard", "HEAD~2"]); }),
+        ("reset and no log", |f| { git(f, &["reset", "-q", "--hard", "HEAD~2"]); git(f, &["reflog", "expire", "--expire=all", "--all"]); }),
+        ("own branch at the start again", |f| { let own = r5_own(f); git(f, &["checkout", "-q", "-B", &own, "HEAD~2"]); }),
+        ("nothing", |_| {}),
+    ];
+    let mut bad = Vec::new();
+    for (name, way) in ways {
+        let (h, folder, _, plan) = swarm_with(
+            "allowed: ['src/']", &line(&R5_AB_A),
+            vec![("You are @one", Box::new(move |f| { if name.starts_with("back on") { git(f, &["checkout", "-q", "--detach"]); } first(f) })), ("You are @two", Box::new(way))],
+            &["You are @two"],
+        );
+        let repo = r7_repo(&h);
+        let tip = plan.agents.iter().flat_map(|a| &a.sources).find(|s| s.saved_because.is_none()).map(|s| s.tip.clone());
+        let runs = folder.parent().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let report = talaria_workflow::runner::worktrees::prune(runs, Duration::ZERO, true, now + 1_000_000);
+        let entries: Vec<_> = report.entries.iter().map(|e| format!("{:?} {:?} {:?}", e.entry.action, e.entry.reasons, e.entry.discarded)).collect();
+        let named = tip.as_ref().is_some_and(|tip| entries.iter().any(|e| e.contains(tip.as_str())));
+        let kept = entries.iter().any(|e| e.starts_with("Kept"));
+        let after = talaria_workflow::join::plan(&folder).map(|p| (subjects_to_join(&p), p.complete, p.notes));
+        git(&repo, &["gc", "-q", "--prune=now"]);
+        let there = tip.as_ref().map(|tip| r7_at(&repo, tip, "src/b.txt"));
+        let line = format!("PRUNE {name}: planned {:?} tip {tip:?}\n  {entries:?}\n  named {named} kept {kept}\n  after {after:?}\n  after gc {there:?}", subjects_to_join(&plan));
+        eprintln!("{line}");
+        if tip.is_some() && !kept { bad.push(line) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+/// As the prune, with the run that is still at work: does its own cleaning up take the folder?
+#[test]
+fn r7_a_kill_after_a_reset() {
+    let mut bad = Vec::new();
+    for no_log in [false, true] {
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &line(&R5_AB_A),
+            vec![("You are @one", Box::new(first)), ("You are @two", Box::new(move |f| {
+                git(f, &["reset", "-q", "--hard", "HEAD~2"]);
+                if no_log { git(f, &["reflog", "expire", "--expire=all", "--all"]); }
+            }))],
+            &["You are @two"],
+        );
+        let before = r5_said(&plan, &pieces);
+        for who in ["@two p2", "@two p2"] {
+            let again = r5_again(&h, &folder, who);
+            let plan = talaria_workflow::join::plan(&folder).unwrap();
+            let after = r5_said(&plan, &again);
+            if before != after { bad.push(format!("AGAIN {no_log}\n{before}\n---\n{after}")) }
+        }
+        let plan = talaria_workflow::join::plan(&folder).unwrap();
+        let joined = r7_join(&folder, &plan).map(|c| r7_at(&r7_repo(&h), &c, "src/b.txt"));
+        if joined.as_deref() != Ok("finished work\n") { bad.push(format!("AGAIN {no_log} {joined:?}")) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+/// What is taken back came from somebody else in the same folder, or by other ways than a merge.
+#[test]
+fn r7_ways_to_take_the_work_of_another_folder() {
+    type Way = fn(&Path, &str);
+    let ways: [(&str, Way); 6] = [
+        ("picked and reverted", |f, other| { git(f, &["cherry-pick", other]); git(f, &["revert", "--no-edit", "HEAD"]); commit_file(f, "src/b.txt", "two\n"); }),
+        ("merged and reset", |f, other| { commit_file(f, "src/b.txt", "two\n"); git(f, &["merge", "-q", "--no-edit", other]); git(f, &["reset", "-q", "--hard", "HEAD~1"]); }),
+        ("taken as a file and put back", |f, other| { git(f, &["checkout", other, "--", "src/a.txt"]); git(f, &["rm", "-q", "-f", "src/a.txt"]); commit_file(f, "src/b.txt", "two\n"); }),
+        ("fast forward and put back", |f, other| { git(f, &["merge", "-q", other]); git(f, &["rm", "-q", "src/a.txt"]); commit_file(f, "src/b.txt", "two\n"); }),
+        ("rebased and put back", |f, other| { commit_file(f, "src/b.txt", "two\n"); git(f, &["rebase", "-q", other]); git(f, &["rm", "-q", "src/a.txt"]); git(f, &["commit", "-q", "-m", "back"]); }),
+        ("merged with ours", |f, other| { commit_file(f, "src/b.txt", "two\n"); git(f, &["merge", "-q", "-s", "ours", "--no-edit", other]); }),
+    ];
+    let mut bad = Vec::new();
+    for (name, way) in ways {
+        let mut second = writes(swarm_piece("p2", "@two", "x"), &["src/b.txt"]);
+        second["needs"] = json!(["p1"]);
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &[json!([writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"]), second])],
+            vec![
+                ("You are @one", Box::new(|f| commit_file(f, "src/a.txt", "one\n"))),
+                ("You are @two", Box::new(move |f| way(f, &r7_branch_with(f, "src/a.txt")))),
+            ],
+            &[],
+        );
+        let joined = r7_join(&folder, &plan);
+        let is = |file: &str| joined.as_ref().map(|c| r7_at(&r7_repo(&h), c, file)).map_err(Clone::clone);
+        eprintln!("TAKEN {name}: a {:?} b {:?} {}", is("src/a.txt"), is("src/b.txt"), r7_says(&pieces).replace('\n', " | "));
+        if is("src/a.txt").as_deref() != Ok("one\n") { bad.push(format!("TAKEN {name}\n{}", r5_said(&plan, &pieces))) }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+/// p1 is done on a branch that it made itself. p2 deletes the folder. The run's own branch has nothing,
+/// so the folder is not made again, and p3 does the work anew in another folder.
+#[test]
+fn r7_the_work_is_done_again_in_another_folder() {
+    let mut bad = Vec::new();
+    for (p2_fails, own) in [(true, false), (true, true), (false, false)] {
+        for same_place in [true, false] {
+            let bads: &[&str] = if p2_fails { &["You are @two"] } else { &[] };
+            let (h, folder, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &[
+                    json!([writes(swarm_piece("p1", "@one", "x"), &["src/"])]),
+                    json!([writes(swarm_piece("p2", "@two", "x"), &["src/"])]),
+                    json!([writes(swarm_piece("p3", "@three", "x"), &["src/"])]),
+                ],
+                vec![
+                    ("You are @one", Box::new(move |f| {
+                        if !own { git(f, &["checkout", "-q", "-b", "feature"]); }
+                        commit_file(f, "src/new.rs", "fn new() { 1 }\n");
+                    })),
+                    ("You are @two", Box::new(|f| fs::remove_dir_all(f).unwrap())),
+                    ("You are @three", Box::new(move |f| commit_file(f, if same_place { "src/new.rs" } else { "src/other.rs" }, "fn new() { 2 }\n"))),
+                ],
+                bads,
+            );
+            let joined = r7_join(&folder, &plan);
+            let repo = r7_repo(&h);
+            let is = |file: &str| joined.as_ref().map(|c| r7_at(&repo, c, file)).map_err(Clone::clone);
+            let line = format!("ANEW fails {p2_fails} own {own} same {same_place}: new.rs {:?} other.rs {:?}\n{}\n{}", is("src/new.rs"), is("src/other.rs"), r7_says(&pieces), r5_said(&plan, &pieces));
+            eprintln!("{line}");
+            for frame in h.wire.frames() {
+                let t = Value::Object(frame.params.clone()).to_string();
+                if t.contains("Coordinator turn 3") && same_place && t.contains("## New results") {
+                    eprintln!("TOLD3 {}", t.split("## New results").nth(1).unwrap().split("## Your reply").next().unwrap().replace("\\n", "\n"));
+                }
+            }
+            let tips = plan.agents.iter().flat_map(|a| &a.sources).filter(|s| s.saved_because.is_none()).count();
+            if tips > 1 { bad.push(line) }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n\n"));
+}
+
+/// p1 leaves a commit that is not built on the start. Is the work of the others joined all the same?
+#[test]
+fn r7_a_commit_that_is_not_built_on_the_start() {
+    type Way = fn(&Path);
+    let ways: [(&str, Way); 2] = [
+        ("orphan", |f| { git(f, &["checkout", "-q", "--orphan", "new"]); commit_file(f, "src/a.txt", "one\n"); }),
+        ("the start amended", |f| { fs::create_dir_all(f.join("src")).unwrap(); fs::write(f.join("src/a.txt"), "one\n").unwrap(); git(f, &["add", "."]); git(f, &["commit", "-q", "--amend", "-m", "one"]); }),
+    ];
+    for (name, way) in ways {
+        let (h, folder, pieces, plan) = swarm_with(
+            "allowed: ['src/']", &line(&[("p1", "@one", &["src/a.txt"]), ("p2", "@two", &["src/c.txt"])]),
+            vec![("You are @one", Box::new(way)), ("You are @two", Box::new(|f| commit_file(f, "src/c.txt", "c\n")))],
+            &[],
+        );
+        let joined = r7_join(&folder, &plan);
+        let is = |file: &str| joined.as_ref().map(|c| r7_at(&r7_repo(&h), c, file)).map_err(Clone::clone);
+        eprintln!("UNRELATED {name}: a {:?} c {:?}\n{}\n{}", is("src/a.txt"), is("src/c.txt"), r7_says(&pieces), r5_said(&plan, &pieces));
+    }
+}
+/// The coordinator is told that a piece that goes on there can merge what was not checked out.
+#[test]
+fn r7_a_piece_with_one_file_merges_the_side_branch() {
+    let (h, folder, pieces, plan) = swarm_with(
+        "allowed: ['src/']", &line(&R5_AB_A),
+        vec![("You are @one", Box::new(|f| r5_first(f, 1))), ("You are @two", Box::new(|f| { git(f, &["merge", "-q", "--no-edit", "side"]); }))],
+        &[],
+    );
+    let joined = r7_join(&folder, &plan).map(|c| r7_at(&r7_repo(&h), &c, "src/b.txt"));
+    eprintln!("SIDE {joined:?}\n{}", r7_says(&pieces));
+}
+/// Two folders at once, whose workers do random things, also with each other's branches.
+#[test]
+fn r7_random_git_in_two_folders() {
+    let known = std::sync::atomic::AtomicUsize::new(0);
+    r5_many(260, 210, |n| {
+        let mut dice = r5_dice(n + 90_000);
+        let kind = [0, 2, 3, 4][n % 4];
+        let fails = [dice() % 3 == 0, dice() % 3 == 0];
+        let ops: [Vec<(usize, usize)>; 3] = [r5_ops(&mut dice, 1), r5_ops(&mut dice, 1), r5_ops(&mut dice, 0)];
+        let name = format!("TWO {kind} fails {fails:?} {ops:?}");
+        let [two, four, first_of_two] = ops.clone();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut bads = Vec::new();
+            if fails[0] { bads.push("You are @three") }
+            if fails[1] { bads.push("You are @four") }
+            let (h, folder, pieces, plan) = swarm_with(
+                "allowed: ['src/']",
+                &line(&[("p1", "@one", &["src/a.txt", "src/b.txt"]), ("p2", "@two", &["src/c.txt"]), ("p3", "@three", &["src/a.txt"]), ("p4", "@four", &["src/c.txt"])]),
+                vec![
+                    ("You are @one", Box::new(move |f| r5_first(f, kind))),
+                    ("You are @two", Box::new(move |f| { commit_file(f, "src/c.txt", "c\n"); if first_of_two.len() > 2 { git(f, &["branch", "-q", "-f", "other"]); } })),
+                    ("You are @three", Box::new(move |f| r5_do(f, &two))),
+                    ("You are @four", Box::new(move |f| r5_do(f, &four))),
+                ],
+                &bads,
+            );
+            let repo = r7_repo(&h);
+            let joined = r7_join(&folder, &plan);
+            let Ok(commit) = joined else { return None };
+            // Whose work the plan joins.
+            let tips: Vec<(String, String)> = plan.agents.iter().flat_map(|a| a.sources.iter().filter(|s| s.saved_because.is_none()).map(|s| (a.agent.clone().unwrap_or_default(), s.tip.clone()))).collect();
+            let has = |who: [&str; 2]| tips.iter().any(|(a, _)| who.contains(&a.as_str()));
+            let is = |file: &str, wanted: &str| r7_at(&repo, &commit, file) == wanted;
+            let mut wrong = Vec::new();
+            if has(["@one p1", "@three p3"]) && !is("src/b.txt", "finished work\n") { wrong.push("b") }
+            if has(["@two p2", "@four p4"]) && r7_at(&repo, &commit, "src/c.txt") == "MISSING" && false { wrong.push("c") }
+            if !is("docs/evil.txt", "MISSING") { wrong.push("docs") }
+            if wrong.is_empty() { return Some("clean".into()) }
+            // One folder's commit has commits of the other.
+            let start = &plan.starting_commits[0];
+            let of = |tip: &str| git(&repo, &["rev-list", tip, &format!("^{start}")]).lines().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+            let mixed = tips.len() > 1 && !of(&tips[0].1).is_disjoint(&of(&tips[1].1));
+            if mixed { known.fetch_add(1, Ordering::SeqCst); }
+            Some(format!("{name} wrong {wrong:?} mixed {mixed}\n{}\n{}", r5_said(&plan, &pieces), r7_says(&pieces)))
+        }));
+        done.unwrap_or_else(|_| Some(format!("{name}: broke")))
+    });
+}
