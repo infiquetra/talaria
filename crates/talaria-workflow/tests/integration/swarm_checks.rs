@@ -3,6 +3,8 @@ use super::{
     swarm_landing::{Ended, InFolder, SRC, landings, put, runs, submitted, swarm, waits_for_lines},
     *,
 };
+#[path = "swarm_checks_probes.rs"]
+mod probes;
 
 /// The swarm of [`swarm`] with these checks.
 fn checked(checks: Value, plans: &[Value], works: Vec<(&str, InFolder)>) -> (Harness, RunRequest) {
