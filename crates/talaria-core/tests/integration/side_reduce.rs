@@ -8,7 +8,9 @@ use serde_json::json;
 use talaria_core::session::{
     Cell, Effect, Event, NoticeKind, SessionId, SessionState, ToolStatus, TurnState, update,
 };
-use talaria_core::side::{Origin, PendingKind, RequestId, ShellOutcome, SideOutcome, carry_over};
+use talaria_core::side::{
+    GOAL_QUESTION, Origin, PendingKind, RequestId, ShellOutcome, SideOutcome, carry_over,
+};
 
 fn fresh() -> SessionState {
     SessionState::empty(SessionId::new(SESSION))
@@ -624,4 +626,44 @@ fn streaming_reply_and_tool_keep_their_cells_after_a_side_cell_lands() {
         .collect();
     assert_eq!(tools, [ToolStatus::Succeeded]);
     assert_eq!(shell_cells(&state).len(), 1);
+}
+
+/// The question for the goal of a swarm is a page long, and only its first line is of use to
+/// somebody who reads the answer.
+#[test]
+fn the_question_for_a_goal_is_shown_by_its_first_line() {
+    let whole = format!("{GOAL_QUESTION}\n\nThe goal now:\n> why?");
+    let ask = |state: &mut SessionState| {
+        let question = whole.clone();
+        let started_ms = 0;
+        let asked = Event::SideAsked {
+            question,
+            started_ms,
+        };
+        let effects = update(state, asked);
+        assert!(matches!(&effects[..], [Effect::AskSide { question, .. }] if *question == whole));
+    };
+    let mut state = fresh();
+    ask(&mut state);
+    let _ = update(&mut state, btw(1, "btw_1", Some(&whole), "GOAL"));
+    // Somebody else asked this one.
+    let _ = update(&mut state, btw(2, "btw_2", Some(&whole), "GOAL"));
+    // This one is never answered.
+    ask(&mut state);
+    let accepted = Event::SideAccepted {
+        request_id: RequestId(2),
+        task_id: "btw_3".into(),
+        accepted_ms: 0,
+    };
+    let _ = update(&mut state, accepted);
+    let _ = update(&mut state, Event::SideClock { now_ms: 300_000 });
+
+    let questions: Vec<_> = side_cells(&state)
+        .iter()
+        .map(|cell| &cell.question)
+        .collect();
+    assert_eq!(questions, [GOAL_QUESTION, GOAL_QUESTION]);
+    let notice = &notices(&state)[0].text;
+    assert!(notice.contains(GOAL_QUESTION), "{notice}");
+    assert!(!notice.contains("why?"), "{notice}");
 }

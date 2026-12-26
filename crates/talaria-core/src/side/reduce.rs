@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::session::{Cell, Effect, Event, NoticeCell, NoticeKind, SessionState};
 use crate::side::text::{
-    QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE, SIDE_USAGE, side_timeout_notice,
+    QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE, SIDE_USAGE, shown_question,
+    side_timeout_notice,
 };
 use crate::side::{
     Origin, PendingKind, PendingTask, RequestId, SIDE_ANSWER_TIMEOUT_MS, ShellCell, SideCell,
@@ -217,7 +218,7 @@ pub(crate) fn btw_complete(state: &mut SessionState, payload: &Value) {
     };
     state.side.answered.insert(task_id.to_string());
     state.insert_final(Cell::Side(SideCell {
-        question: asked,
+        question: shown_question(&asked).into(),
         outcome,
         origin,
         late,
@@ -244,7 +245,7 @@ fn take_pending(
 fn settle_side(state: &mut SessionState, request_id: RequestId, outcome: SideOutcome) {
     if let Some(PendingKind::Side { question, .. }) = take_pending(state, request_id, true) {
         state.insert_final(Cell::Side(SideCell {
-            question,
+            question: shown_question(&question).into(),
             outcome,
             origin: Origin::Here,
             late: false,

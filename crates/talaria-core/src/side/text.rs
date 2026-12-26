@@ -14,11 +14,24 @@ pub const SIDE_UNKNOWN_NOTICE: &str = "The connection dropped before Hermes conf
 /// The question shown when an answer arrives without one.
 pub const QUESTION_NOT_GIVEN: &str = "(question not given)";
 
+/// The first line of the question that has a model write the goal of a swarm. The rest of it is a
+/// page about the form of the answer, and is not shown.
+pub const GOAL_QUESTION: &str = "Write out the goal of a swarm from this conversation.";
+
 /// Refusal reasons are cut to this many code points before they are shown.
 const REASON_CHARS: usize = 64;
 
+/// As much of a question as there is to show.
+pub(super) fn shown_question(question: &str) -> &str {
+    match question.lines().next() {
+        Some(GOAL_QUESTION) => GOAL_QUESTION,
+        _ => question,
+    }
+}
+
 /// The warning for a side question still unanswered when its wait runs out.
 pub fn side_timeout_notice(question: &str) -> String {
+    let question = shown_question(question);
     format!(
         "No answer yet to the side question \"{question}\" after 5 minutes. Hermes may have stopped it (for example during a restart). A late answer will still appear."
     )

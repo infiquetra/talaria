@@ -7,9 +7,9 @@ pub mod text;
 pub use classify::{Submission, classify};
 pub use reduce::btw_command;
 pub use text::{
-    NO_SESSION_NOTICE, QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE, SIDE_USAGE,
-    clean_output, format_duration, shell_outcome_text, shell_refusal_text, side_outcome_text,
-    side_refusal_text, side_timeout_notice,
+    GOAL_QUESTION, NO_SESSION_NOTICE, QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE,
+    SIDE_USAGE, clean_output, format_duration, shell_outcome_text, shell_refusal_text,
+    side_outcome_text, side_refusal_text, side_timeout_notice,
 };
 
 use std::collections::BTreeSet;
