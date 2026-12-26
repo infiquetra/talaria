@@ -707,7 +707,7 @@ impl AdmissionGate for Scheduler {
             launch.provider.clone().unwrap_or_default(),
         );
         let model = launch.model.clone();
-        let spare = request.swarm.as_ref().is_some_and(|turn| turn.spare);
+        let spare = request.swarm.as_ref().is_some_and(|turn| turn.others);
         Box::pin(async move {
             let (rx, seq) = {
                 let mut s = inner.lock();
@@ -784,7 +784,7 @@ impl AdmissionGate for Scheduler {
             .failure(&mut s, (&key, attempt, last.turn), launch, reason, false);
         let allowed = matches!(reason, "rate_limit" | "upstream_rate_limit" | "overloaded")
             // Another route goes on at once, so nobody waits for this one.
-            && !request.swarm.as_ref().is_some_and(|turn| turn.spare)
+            && !request.swarm.as_ref().is_some_and(|turn| turn.others)
             && self.inner.reached(&s).is_none()
             && s.journal_error.is_none()
             && !self

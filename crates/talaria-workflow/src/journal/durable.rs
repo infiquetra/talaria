@@ -171,12 +171,6 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             if let Some(earlier) = earlier {
                 let _ = earlier.await;
             }
-            // The limit of its route ends then. Others may start meanwhile.
-            let mut place = place;
-            if let Some(from) = request.swarm.as_ref().and_then(|turn| turn.from_ms) {
-                place = oneshot::channel().0;
-                super::reach(from).await;
-            }
             match inner.run(request.clone(), place).await {
                 Ok(outcome) => outcome,
                 Err(JournalError::RecordTooLarge { t, .. }) => {
@@ -230,6 +224,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
         Box::pin(async move {
             let answered = journal.ask(swarm, ask).await;
             answered.unwrap_or_else(|error| Err(format!("journal write failed: {error}")))
+        })
+    }
+    fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
+        Box::pin(async move {
+            super::reach(at_ms).await;
+            at_ms.max(super::now_ms())
         })
     }
     fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
@@ -341,7 +341,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         let used = history.used_tokens();
         // An answer without tokens is an answer. A role with one route goes on as it always did.
         let can_be_unpaid =
-            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.spare);
+            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.others);
         end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
         // Only what was cut off is gone on with.
         if end.failure.is_some() && launch.isolation.is_some() && history.had_session() {
@@ -731,7 +731,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 if request
                     .swarm
                     .as_ref()
-                    .is_some_and(|turn| turn.spare && self.has_usable_route(turn))
+                    .is_some_and(|turn| turn.others && self.has_usable_route(turn))
                 {
                     let why = (NOT_USABLE, None);
                     return self.give_back(&request, (&key, attempt), why, reason).await;

@@ -60,10 +60,11 @@ The end of an approved Hyper plan adds the engine event `work_join`, whose `step
 assignments or `checking`. It is for whoever watches the run: the join keeps its own record under `joins/`, and a
 resume reads that and not this event. Older versions of Talaria cannot read a journal that has it.
 
-A [swarm](swarms.md) adds six engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
+A [swarm](swarms.md) adds seven engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
 `swarm_paused` with what it had when the budget ended it, `swarm_budget` when a resume gave the run
-another budget, `swarm_answered` when the swarm was told what the person decided, and `swarm_resumed` when a resume
-opened the routes again that only a person can open.
+another budget, `swarm_answered` when the swarm was told what the person decided, `swarm_resumed` when a resume
+opened the routes again that only a person can open, and `swarm_time` with `at_ms` when a limit ended that work
+waited for.
 `left` in `swarm_opened` and `swarm_budget`, and `budget` in the `agent_finished` of a swarm's turn, hold what the
 budget read at that moment. The swarm goes on by these numbers, so a replay hands out the recorded ones. If
 the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and
@@ -78,8 +79,8 @@ by these and reads no clock. `outside` names a model that Hermes used and the ro
 that is there with one route as well.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
-`piece`, and, if the role lists several routes, `spare`: it is given back when its route is limited, and does not wait
-in the queue; `from_ms` says that it starts at that time, when a limit ends). The CallId of such a turn is a hash of
+`piece`, and, if the role lists several routes, `others`: it is given back when its route is limited, and does not wait
+in the queue). The CallId of such a turn is a hash of
 that object, the workflow path, how many of the swarm's turns had ended before it, and its tier, toolsets and isolation.
 The prompt and the schema are not in it, so a brief can be worded anew. `agent_finished` has one more outcome for a
 turn, `not_started` with its reason: the gateway never took the prompt. The call's own `call_finished` is `failed` then.

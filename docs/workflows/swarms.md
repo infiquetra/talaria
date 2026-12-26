@@ -222,11 +222,12 @@ seen.
 If every model that a role lists is closed, its work waits, and nothing of it fails. This is for roles with more than one
 model; a role with one goes on as before.
 
-1. A limit that ends within five minutes is waited for without a word to anybody. The turn starts when it ends.
+1. A limit that ends within five minutes is waited for without a word to anybody. The piece shows as waiting, and other
+   work can take its place. It starts when the limit ends, whatever else runs.
 2. If workers have no model, the coordinator hears it once, with the reasons and times. It can answer a piece itself,
    give it up with `drop`, or let it wait.
 3. When nothing else is running, the swarm asks you, with cause `no_route`. If the coordinator itself has no model, it
-   asks at once; what runs, runs on.
+   asks at once; what runs, runs on, and pieces whose model is open still start.
 
 The question names each model, why it is closed and until when. If a limit ends at a known time, the swarm goes on by
 itself then, and the journal says `reopened` and not that you answered. Otherwise:

@@ -29,6 +29,8 @@ pub struct RunJournal {
     notices: broadcast::Sender<JournalNotice>,
     _lock: Arc<File>,
     poll: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Whoever takes the answers of the person. Two at once would take the same one.
+    taking: tokio::sync::Mutex<()>,
     appends: tokio::sync::RwLock<()>,
     #[cfg(feature = "fake-gateway")]
     observer: Mutex<Option<AppendObserver>>,
@@ -168,6 +170,7 @@ impl RunJournal {
             notices,
             _lock: lock,
             poll: Mutex::new(None),
+            taking: tokio::sync::Mutex::new(()),
             appends: tokio::sync::RwLock::new(()),
             #[cfg(feature = "fake-gateway")]
             observer: Mutex::new(None),
@@ -348,6 +351,7 @@ impl RunJournal {
                 | EngineEvent::SwarmBudget { .. }
                 | EngineEvent::SwarmAnswered { .. }
                 | EngineEvent::SwarmResumed { .. }
+                | EngineEvent::SwarmTime { .. }
                 | EngineEvent::AgentFinished { .. }
         ) && self.index.lock().map_err(io_error)?.swarms.any()
         {
@@ -687,15 +691,20 @@ impl RunJournal {
                 });
             }
             if is_open {
+                // The person may have answered since somebody last looked.
+                self.poll_resolutions().await?;
+                let is_asked =
+                    |index: &Index| index.asks.get(&ask.key).is_some_and(AskHistory::is_open);
+                if !is_asked(&*self.index.lock().map_err(io_error)?) {
+                    continue;
+                }
                 let opened = self.append(Record::HostFinished {
                     key: ask.key.clone(),
                     episode,
                     resolution: Resolution::Rerun,
                     source: ResolutionSource::Reopened,
                 });
-                // The person may have answered in this very moment.
-                let is_asked =
-                    |index: &Index| index.asks.get(&ask.key).is_some_and(AskHistory::is_open);
+                // The other one who takes answers may have been first.
                 if let Err(error) = opened.await
                     && is_asked(&*self.index.lock().map_err(io_error)?)
                 {
@@ -736,6 +745,7 @@ impl RunJournal {
         }
     }
     async fn poll_resolutions(&self) -> Result<Vec<JournalWarning>, JournalError> {
+        let _taking = self.taking.lock().await;
         let folder = self.dir.path().join("resolutions");
         let files = tokio::task::spawn_blocking(move || {
             let mut files = Vec::new();
@@ -803,7 +813,9 @@ impl RunJournal {
                                 source: ResolutionSource::Operator,
                             })
                             .await?;
-                        } else if ask.is_open() || place != (0, ask.episode) {
+                        } else if place != (0, ask.episode)
+                            || !matches!(ask.answer, Some((_, ResolutionSource::Operator)))
+                        {
                             // Otherwise a kill came between the line and the end of its file.
                             warnings.push(JournalWarning::StaleResolution { key: r.key.clone() });
                         }

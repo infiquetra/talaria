@@ -35,10 +35,7 @@ pub struct SwarmTurn {
     pub piece: Option<String>,
     /// Its role lists other routes too. So a turn that cannot start on this one is given back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub spare: bool,
-    /// It starts at this time, in milliseconds since 1970, because a limit ends then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_ms: Option<i64>,
+    pub others: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -125,6 +125,8 @@ pub enum Told {
     Answer(Decision, ResolutionSource),
     /// The run was resumed, so routes that only a person can open are tried again.
     Resumed,
+    /// It is this time by now, and a route opened that work waits for.
+    Time(i64),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -152,6 +154,10 @@ pub trait AgentBackend: Send + Sync + 'static {
     /// be asked, the swarm ends with what it has.
     fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
         Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
+    }
+    /// Wait until this time, in milliseconds since 1970, and say what time it is then.
+    fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
+        Box::pin(async move { at_ms })
     }
 }
 /// What the person decided, or why the run ends.
@@ -504,6 +510,11 @@ pub enum EngineEvent {
     /// The run was resumed while the open swarm had routes closed that only a person can open.
     SwarmResumed {
         swarm: u32,
+    },
+    /// It was this time, and a route of the open swarm opened that work waited for.
+    SwarmTime {
+        swarm: u32,
+        at_ms: i64,
     },
     /// The open swarm was told what the person decided.
     SwarmAnswered {

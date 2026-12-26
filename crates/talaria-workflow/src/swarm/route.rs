@@ -74,16 +74,6 @@ enum Closes {
     Nothing,
 }
 
-/// Whether work that failed like this has to stay away from the route although it is open again. A
-/// limit with an end and what a person puts right are over when the route opens.
-pub(super) fn outlasts(failure: &str, until_ms: Option<i64>) -> bool {
-    match closes(failure) {
-        Some(Closes::Limited) => until_ms.is_none(),
-        Some(Closes::Provider | Closes::Model) => false,
-        Some(Closes::Nothing) | None => true,
-    }
-}
-
 /// `None` for a failure that another route would not help with.
 fn closes(failure: &str) -> Option<Closes> {
     Some(match failure {
@@ -147,20 +137,14 @@ pub(super) struct Closures {
     now_ms: i64,
 }
 
-/// The route that a turn takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Choice {
-    /// Its place in the role's list.
-    pub route: usize,
-    /// The limit there ends at this time, so the turn starts then.
-    pub from_ms: Option<i64>,
-}
-
 /// Where work goes from here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Next {
-    Start(Choice),
-    /// Every route is closed for longer than a turn should wait in the queue.
+    /// On the route at this place in the role's list.
+    Start(usize),
+    /// A limit ends within minutes, and the work starts then.
+    Soon,
+    /// Every route is closed for longer than that.
     Shut,
     /// The work failed on what is open.
     Nowhere,
@@ -258,26 +242,48 @@ impl Closures {
         Some((&closed.reason, closed.until_ms))
     }
 
-    /// Where work starts or goes on: on the first open route. If a limit of another ends soon it
-    /// starts there at that time. `failed` has the routes on which it failed although they are open,
-    /// or where nobody knows whether they are.
-    pub fn next(&self, routes: &[Route], failed: &[usize]) -> Next {
-        let left = (0..routes.len()).filter(|at| !failed.contains(at));
-        let soon = self.now_ms.saturating_add(SOON_MS);
-        let starts = left.filter_map(|at| match self.closed(&routes[at]) {
-            None => Some((i64::MIN, at)),
-            // It may be over. If the queue knows better, it says so.
-            Some(closed) if closed.has_unknown_end() => Some((self.now_ms, at)),
-            Some(closed) => (closed.until_ms.filter(|until| *until <= soon)).map(|u| (u, at)),
-        });
-        match starts.min() {
-            Some((at_ms, route)) => Next::Start(Choice {
-                route,
-                from_ms: Some(at_ms).filter(|at| *at > self.now_ms),
-            }),
-            None if routes.len() > 1 && !self.any_open(routes) => Next::Shut,
-            None => Next::Nowhere,
+    /// Whether work that failed like this has to stay away from the route although it may be open.
+    /// A limit whose end is known, and what a person puts right, are over when the route opens.
+    pub fn outlasts(&self, route: &Route, failure: &str) -> bool {
+        let mut closed = self.closed.iter().filter(|closed| closed.route == *route);
+        match closes(failure) {
+            Some(Closes::Limited) => closed.any(Closed::has_unknown_end),
+            Some(Closes::Provider | Closes::Model) => false,
+            Some(Closes::Nothing) | None => true,
         }
+    }
+
+    /// Where work starts or goes on: on the first open route. `failed` has the routes on which it
+    /// failed although they are open, or where nobody knows whether they are. A role with one route
+    /// starts there whatever is known of it.
+    pub fn next(&self, routes: &[Route], failed: &[usize]) -> Next {
+        if routes.len() < 2 {
+            return Next::Start(0);
+        }
+        let mut left = (0..routes.len()).filter(|at| !failed.contains(at));
+        // Where the end of a limit is unknown it may be over. If the queue knows better, it says so.
+        let may_be_open =
+            |at: &usize| (self.closed(&routes[*at])).is_none_or(Closed::has_unknown_end);
+        let is_open = |at: &usize| self.closed(&routes[*at]).is_none();
+        let start = left.clone().find(is_open);
+        if let Some(at) = start.or_else(|| left.clone().find(may_be_open)) {
+            return Next::Start(at);
+        }
+        let soon = self.now_ms.saturating_add(SOON_MS);
+        let ends_soon = |route| self.opens_at([route]).is_some_and(|until| until <= soon);
+        match self.any_open(routes) {
+            _ if left.any(|at| ends_soon(&routes[at])) => Next::Soon,
+            true => Next::Nowhere,
+            // What it failed on may work again by then.
+            false if routes.iter().any(ends_soon) => Next::Soon,
+            false => Next::Shut,
+        }
+    }
+
+    /// When the first of these routes opens that are closed now, if that is known.
+    pub fn opens_at<'a>(&self, routes: impl IntoIterator<Item = &'a Route>) -> Option<i64> {
+        let ends = routes.into_iter().filter_map(|r| self.closed(r)?.until_ms);
+        ends.min()
     }
 
     pub fn any_open(&self, routes: &[Route]) -> bool {
@@ -293,10 +299,7 @@ impl Closures {
             format!("{}: {}{until}", route.named(), because(&closed.reason))
         });
         let words: Vec<_> = words.collect();
-        (
-            words.join("; "),
-            closed().filter_map(|(_, c)| c.until_ms).min(),
-        )
+        (words.join("; "), self.opens_at(routes))
     }
 
     /// It is this time by now.

@@ -1686,8 +1686,7 @@ fn with_another_route(n: u32) -> AgentRequest {
         session: n,
         member: "@one".into(),
         piece: Some("p".into()),
-        spare: true,
-        from_ms: None,
+        others: true,
     }));
     request
 }
