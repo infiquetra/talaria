@@ -93,7 +93,7 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         (format!("{{{}}}", role("{tools: ['file', 'file'], ladder: [['a']]}")), "`roles.coordinator.tools` must be a non-empty array of distinct"),
         (format!("{{{}}}", role("{tools: ['file']}")), "`roles.coordinator.ladder` must be an array of steps"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: ['a']}")), "`roles.coordinator.ladder` must be an array of steps"),
-        (format!("{{{}}}", role("{tools: ['file'], ladder: [['a'], ['b']]}")), "more than one step in `roles.coordinator.ladder` is not supported yet"),
+        (format!("{{{}}}", role("{tools: ['file'], ladder: [['a'], ['b']]}")), "`roles.coordinator.ladder` has more than one step, and only the work of a worker can move up"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [['a', 'b', 'a']]}")), "`roles.coordinator.ladder` names tier a after the same model"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [[{model: 'm', provider: 'p'}]]}")), "`roles.coordinator.ladder.effort` must be one of"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [[{model: 'm', effort: 'low'}]]}")), "`roles.coordinator.ladder.provider` must be a name"),

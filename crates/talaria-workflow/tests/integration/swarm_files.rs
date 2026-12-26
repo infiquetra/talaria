@@ -39,7 +39,7 @@ fn play() -> Play {
     let files = json!({"allowed": ["src/"], "off_limits": ["src/golden/"]});
     Play::with(charter(files), None)
 }
-fn writes(id: &str, files: &[&str]) -> Value {
+pub(super) fn writes(id: &str, files: &[&str]) -> Value {
     let mut piece = piece(id, &format!("@{id}"), &[]);
     piece["files"] = json!(files);
     piece
@@ -52,7 +52,7 @@ fn changes(play: &mut Play, label: &str, files: &[&str]) {
     ends(play, label, files);
     lands(play);
 }
-fn ends(play: &mut Play, label: &str, files: &[&str]) {
+pub(super) fn ends(play: &mut Play, label: &str, files: &[&str]) {
     let end = TurnEnd {
         changed: Some(changed(files)),
         ..at(2)
@@ -68,7 +68,7 @@ fn changed(files: &[&str]) -> Changed {
     }
 }
 /// The waiting landing ends, and each of its pieces lands as a commit with its name.
-fn lands(play: &mut Play) {
+pub(super) fn lands(play: &mut Play) {
     if let Some(landing) = play.swarm.landing().cloned() {
         let landed = landed(&landing, |piece| End::Landed {
             commit: format!("commit-{piece}"),
@@ -76,7 +76,7 @@ fn lands(play: &mut Play) {
         tells(play, landed);
     }
 }
-fn landed(landing: &Landing, end: impl Fn(&str) -> End) -> Landed {
+pub(super) fn landed(landing: &Landing, end: impl Fn(&str) -> End) -> Landed {
     let pieces = landing.pieces.iter().map(|work| Answer {
         piece: work.piece.clone(),
         folder: work.folder.clone(),
@@ -92,7 +92,7 @@ fn landed(landing: &Landing, end: impl Fn(&str) -> End) -> Landed {
     }
 }
 /// The swarm hears how the landing went. What it said before stays readable.
-fn tells(play: &mut Play, landed: Landed) {
+pub(super) fn tells(play: &mut Play, landed: Landed) {
     let mut actions = std::mem::take(&mut play.actions);
     let new = play.swarm.landed(landed).unwrap();
     play.take(new.clone());
@@ -108,12 +108,12 @@ fn workers(play: &Play) -> Vec<&str> {
     let on = play.on().into_iter().map(|(label, _)| label);
     on.filter(|label| label.starts_with('@')).collect()
 }
-fn coordinator(play: &Play) -> String {
+pub(super) fn coordinator(play: &Play) -> String {
     let mut turns = play.on().into_iter();
     let turn = turns.find(|(label, _)| label.starts_with("coordinator"));
     turn.expect("the coordinator works").0.to_owned()
 }
-fn told(play: &Play) -> &str {
+pub(super) fn told(play: &Play) -> &str {
     &play.running(&coordinator(play)).prompt
 }
 /// The call whose folder this turn works in. `None` for a turn that changes nothing.
@@ -242,7 +242,7 @@ fn check_says(play: &mut Play, says: Says) {
     };
     tells(play, landed);
 }
-fn failure() -> Failure {
+pub(super) fn failure() -> Failure {
     Failure {
         exit: Some(1),
         log: "checks/1.log".into(),
@@ -908,7 +908,7 @@ fn cut_short() -> AgentOutcome {
 }
 
 /// What was said of this piece when it ended just now.
-fn posted(play: &Play, id: &str) -> Option<Value> {
+pub(super) fn posted(play: &Play, id: &str) -> Option<Value> {
     let posts = play.actions.iter().filter_map(|action| match action {
         Action::Post { post, .. } => Some(json!(post)),
         _ => None,

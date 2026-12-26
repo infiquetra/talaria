@@ -7,6 +7,8 @@ pub mod file;
 pub mod problems;
 pub mod rows;
 
+use std::fmt::Write;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -31,6 +33,8 @@ const MOST_HELD_BACK: f64 = 0.5;
 pub const GOAL_LIMIT: usize = 20_000;
 /// The most models that a role may list.
 pub const MOST_ROUTES: usize = 8;
+/// How many steps the ladder of the workers has at most.
+pub const MOST_STEPS: usize = 4;
 const CRITERIA: usize = 50;
 pub const CRITERION_LIMIT: usize = 1_000;
 const MOST_PATHS: usize = 200;
@@ -99,7 +103,7 @@ pub(crate) struct Place {
 pub struct Role {
     pub tools: Vec<String>,
     /// Steps, weakest first. Each is a list of equally strong routes: a turn takes the first
-    /// that is open. For now there is one step.
+    /// that is open. Only the workers can have more than one.
     pub ladder: Vec<Vec<Route>>,
 }
 
@@ -245,10 +249,13 @@ impl Charter {
         ];
         let calls = roles.into_iter().flat_map(|(name, role)| {
             role.places().map(move |place| {
-                let label = match place.at {
-                    0 => name.into(),
-                    at => format!("{name}{FALLBACK}{at}"),
-                };
+                let mut label = String::from(name);
+                if place.step > 0 {
+                    let _ = write!(label, "{STEP}{}", place.step + 1);
+                }
+                if place.at > 0 {
+                    let _ = write!(label, "{FALLBACK}{}", place.at);
+                }
                 role.request(place, label, String::new())
             })
         });
@@ -256,25 +263,28 @@ impl Charter {
     }
 }
 
+const STEP: &str = ", step ";
 const FALLBACK: &str = ", fallback ";
 
 /// The calls of [`Charter::routes`], those of one role together with its name.
 pub(crate) fn by_role(calls: &[AgentRequest]) -> impl Iterator<Item = (&str, &[AgentRequest])> {
-    let roles = calls.chunk_by(|_, next| next.label.contains(FALLBACK));
+    let is_more = |label: &str| label.contains(STEP) || label.contains(FALLBACK);
+    let roles = calls.chunk_by(move |_, next| is_more(&next.label));
     roles.map(|calls| (calls[0].label.as_str(), calls))
 }
 
 /// The label of a route, and what is wrong with it.
 type Unusable = (String, String);
 
-/// What `check` says is wrong with the routes: first those of a role that has none left, and then
-/// those that the role can do without.
+/// What `check` says is wrong with the routes: first those of a step that has none left, and then
+/// those that their step can do without.
 pub(crate) fn usable(
     calls: &[AgentRequest],
     check: impl Fn(&AgentRequest) -> Result<(), String>,
 ) -> (Vec<Unusable>, Vec<Unusable>) {
     let (mut problems, mut warnings) = (Vec::new(), Vec::new());
-    for (_, calls) in by_role(calls) {
+    let step = |call: &AgentRequest| call.label.split(FALLBACK).next().map(str::to_owned);
+    for calls in calls.chunk_by(|call, next| step(call) == step(next)) {
         let failed = |call: &AgentRequest| Some((call.label.clone(), check(call).err()?));
         let failed: Vec<_> = calls.iter().filter_map(failed).collect();
         if failed.len() == calls.len() {
@@ -521,15 +531,21 @@ impl Reader<'_> {
                 json!(tool)
             ));
         }
-        let routes = self.ladder(role.get("ladder"), &format!("{path}.ladder"));
+        let most = if name == "worker" { MOST_STEPS } else { 1 };
+        let ladder = self.ladder(role.get("ladder"), most, &format!("{path}.ladder"));
         Some(Role {
             tools: tools?,
-            ladder: vec![routes?],
+            ladder: ladder?,
         })
     }
 
-    /// The routes of the one step that a ladder can have for now, best first.
-    fn ladder(&mut self, ladder: Option<&Value>, path: &str) -> Option<Vec<Route>> {
+    /// At most so many steps, each with its routes, best first.
+    fn ladder(
+        &mut self,
+        ladder: Option<&Value>,
+        most: usize,
+        path: &str,
+    ) -> Option<Vec<Vec<Route>>> {
         let steps: Option<Vec<&Vec<Value>>> = ladder
             .and_then(Value::as_array)
             .and_then(|steps| steps.iter().map(Value::as_array).collect());
@@ -553,11 +569,31 @@ impl Reader<'_> {
                 ),
             });
         };
-        let [step] = steps.as_slice() else {
-            return self.say(format!(
-                "more than one step in `{path}` is not supported yet"
-            ));
-        };
+        if steps.len() > most {
+            return self.say(match most {
+                1 => format!(
+                    "`{path}` has more than one step, and only the work of a worker can move up"
+                ),
+                _ => format!("`{path}` has at most {most} steps"),
+            });
+        }
+        let mut ladder: Vec<Vec<Route>> = Vec::new();
+        for step in steps {
+            let routes = self.step(step, path)?;
+            let known = |route: &&Route| ladder.iter().flatten().any(|other| other == *route);
+            if let Some(twice) = routes.iter().find(known) {
+                return self.say(format!(
+                    "`{path}` names {} on two steps; a higher step needs another model or another effort",
+                    twice.named()
+                ));
+            }
+            ladder.push(routes);
+        }
+        Some(ladder)
+    }
+
+    /// The routes of one step.
+    fn step(&mut self, step: &[Value], path: &str) -> Option<Vec<Route>> {
         if step.len() > MOST_ROUTES {
             return self.say(format!(
                 "a step of `{path}` has at most {MOST_ROUTES} routes"

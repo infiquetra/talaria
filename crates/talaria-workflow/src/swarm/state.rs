@@ -14,13 +14,13 @@ use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     board::Post,
     brief::{self, Order, Reply},
-    charter::{Charter, Place, Route, Step},
+    charter::{Charter, Place, Role, Route, Step},
     clip,
     files::{self, Changed, Home},
     funds::Funds,
     land::{Answer, Check, Checked, End, Failure, Kind, Landed, Landing, Says, Work},
     progress::Progress,
-    route::{Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
+    route::{CHECK_FAILED, Closures, Move, Next, OPEN_AGAIN, TurnEnd, is_the_routes_fault, utc},
     shorten,
 };
 use crate::{
@@ -152,6 +152,12 @@ pub(super) struct Piece {
     pub tries: Vec<Try>,
     /// The step of the workers' ladder that it is on.
     pub step: usize,
+    /// The route that its latest try started on.
+    on: Option<Route>,
+    /// It has moved up and nobody has started on the new step yet.
+    raised: Option<Raised>,
+    /// A model did the work and it ended by itself, for good or bad.
+    was_tried: bool,
     /// What it may change. One without files investigates.
     pub files: Vec<String>,
     /// The call whose folder it works in, once it has begun to change files.
@@ -165,6 +171,14 @@ pub(super) struct Piece {
     pub lands: Option<(PieceResult, String)>,
     /// What it did before the check sent it back, in case nobody gets to mend it.
     pub sent_back: Option<(PieceResult, String)>,
+}
+
+/// Why a piece is on a higher step than it, or the piece it follows from, was before.
+#[derive(Clone, Debug, PartialEq)]
+struct Raised {
+    by: &'static str,
+    from: Route,
+    reason: String,
 }
 
 /// A turn that could not go on and whose work the next one takes over.
@@ -200,6 +214,11 @@ impl Piece {
             work: Some(work),
             ..result
         })
+    }
+
+    /// Its next try is the first on a step that the check brought it to.
+    pub fn is_raised(&self) -> bool {
+        !self.broke.is_empty() && self.broke.len().is_multiple_of(MOST_BROKE)
     }
 
     fn is_waiting(&self) -> bool {
@@ -406,11 +425,11 @@ impl Swarm {
         self.end = end;
     }
 
-    /// Whether a role has more than one route, so that the end of a turn can decide on the next.
+    /// Whether a role has more than one route, so that how a turn ended can decide on what is next.
     pub fn has_fallbacks(&self) -> bool {
         let roles = &self.charter.roles;
-        let mut steps = roles.coordinator.ladder.iter().chain(&roles.worker.ladder);
-        steps.any(|routes| routes.len() > 1)
+        let has_more = |role: &Role| role.places().nth(1).is_some();
+        has_more(&roles.coordinator) || has_more(&roles.worker)
     }
 
     /// A call for each route of each role, to ask about. None is ever started.
@@ -528,7 +547,17 @@ impl Swarm {
                 } => {
                     let piece = &mut self.pieces[index];
                     piece.broke.push(failure);
-                    if piece.broke.len() < MOST_BROKE && self.ending.is_none() {
+                    let is_spent = piece.broke.len().is_multiple_of(MOST_BROKE);
+                    let can_rise = piece.step + 1 < self.charter.roles.worker.ladder.len();
+                    if (!is_spent || can_rise) && self.ending.is_none() {
+                        if let Some(from) = piece.on.clone().filter(|_| is_spent) {
+                            piece.step += 1;
+                            piece.raised = Some(Raised {
+                                by: RUNNER,
+                                from,
+                                reason: CHECK_FAILED.into(),
+                            });
+                        }
                         // Its worker goes on where its work and that of the others is.
                         (piece.start, piece.base) = (Some(commit), Some(base));
                         (piece.home, piece.call) = (None, None);
@@ -822,6 +851,15 @@ impl Swarm {
         Step { is_lead, step }
     }
 
+    /// The step that this work is on, from 1, and how many there are, if there is more than one.
+    fn steps(&self, seat: Seat) -> Option<[usize; 2]> {
+        let steps = match seat {
+            Seat::Coordinator => return None,
+            Seat::Worker(_) => self.charter.roles.worker.ladder.len(),
+        };
+        (steps > 1).then(|| [self.step(seat).step + 1, steps])
+    }
+
     /// The routes that this work can take.
     fn routes_for(&self, seat: Seat) -> &[Route] {
         self.charter.roles.of(self.step(seat))
@@ -1010,6 +1048,25 @@ impl Swarm {
             step: step.step,
             at: route,
         };
+        let raised = match seat {
+            Seat::Worker(index) => {
+                self.pieces[index].on = routes.get(route).cloned();
+                self.pieces[index].raised.take()
+            }
+            Seat::Coordinator => None,
+        };
+        if let Some(raised) = raised {
+            let up = Post::Route {
+                kind: Move::Up,
+                piece: self.whose(seat).0,
+                role: None,
+                from: raised.from,
+                to: routes[route].clone(),
+                reason: raised.reason,
+                until_ms: None,
+            };
+            actions.push(post(raised.by, up));
+        }
         if from == route {
             return place;
         }
@@ -1366,6 +1423,7 @@ impl Swarm {
                 shorten(from, NAME_LIMIT)
             ));
         }
+        let (step, raised) = self.start_step(&id, from, order.stronger.trim())?;
         // Nobody asked a swarm without files for any, so they are no reason to lose a turn.
         let files = match &self.charter.files {
             Some(rules) => rules.wanted(&id, &order.files)?,
@@ -1383,6 +1441,10 @@ impl Swarm {
             title: clip(order.title.trim(), LINE_LIMIT),
             why: clip(order.why.trim(), TEXT_LIMIT),
             from: from.into(),
+            step,
+            raised,
+            on: None,
+            was_tried: false,
             needs,
             brief: clip(order.brief.trim(), TEXT_LIMIT),
             done_when: clip(order.done_when.trim(), TEXT_LIMIT),
@@ -1390,9 +1452,49 @@ impl Swarm {
             result: None,
             unread: false,
             tries: Vec::new(),
-            step: 0,
             id,
         })
+    }
+
+    /// The step that a new piece starts on. The coordinator can ask for one above that of a piece
+    /// that was tried. One that goes on from a piece which the check failed starts where that ended.
+    fn start_step(
+        &self,
+        id: &str,
+        from: &str,
+        stronger: &str,
+    ) -> Result<(usize, Option<Raised>), String> {
+        let steps = self.charter.roles.worker.ladder.len();
+        // Nobody asked a swarm with one step for this.
+        if steps < 2 {
+            return Ok((0, None));
+        }
+        let earlier = self.pieces.iter().find(|piece| piece.id == from);
+        if stronger.is_empty() {
+            let failed = earlier.filter(|piece| {
+                !piece.broke.is_empty() && piece.result.as_ref().is_some_and(|r| r.landed.is_none())
+            });
+            return Ok((failed.map_or(0, |piece| piece.step), None));
+        }
+        let refused = |why: String| Err(format!("piece {id} asks for stronger models, {why}"));
+        let Some(earlier) = earlier else {
+            return refused("but its `from` names no piece that others worked on".into());
+        };
+        let on = earlier.on.clone();
+        let Some(on) = on.filter(|_| earlier.was_tried && earlier.result.is_some()) else {
+            return refused(format!(
+                "but {from} has no result of its own that shows a need"
+            ));
+        };
+        if earlier.step + 1 >= steps {
+            return refused(format!("and {from} already had the strongest ones"));
+        }
+        let raised = Raised {
+            by: COORDINATOR,
+            from: on,
+            reason: clip(stronger, LINE_LIMIT),
+        };
+        Ok((earlier.step + 1, Some(raised)))
     }
 
     fn worker_ended(
@@ -1403,6 +1505,13 @@ impl Swarm {
         actions: &mut Vec<Action>,
     ) {
         self.heard = false;
+        self.pieces[index].was_tried = match outcome {
+            AgentOutcome::Completed(_) | AgentOutcome::CutShort { .. } => true,
+            AgentOutcome::Failed { .. } | AgentOutcome::FailedWithReport { .. } => {
+                !end.unpaid && !is_the_routes_fault(end.failure.as_deref())
+            }
+            _ => false,
+        };
         let nth = self.ended;
         let ended = |outcome, summary: &str, saved_branch| PieceResult {
             saved_branch,
@@ -1642,6 +1751,7 @@ impl Swarm {
             request.schema = Some(brief::reply_schema(
                 self.offered,
                 self.charter.files.is_some(),
+                self.charter.roles.worker.ladder.len() > 1,
             ));
             self.reading.clear();
             for (index, piece) in self.pieces.iter_mut().enumerate() {
@@ -1764,6 +1874,7 @@ impl Swarm {
                     worker: member,
                     attempt,
                     call: request.call_id.digest.clone(),
+                    step: self.steps(seat),
                 },
             ));
         }
@@ -1789,6 +1900,9 @@ impl Swarm {
             },
             None if piece.lands.is_some() => "done, and its work is being joined",
             None if piece.call.is_some() => "running",
+            None if piece.raised.as_ref().is_some_and(|up| up.by == RUNNER) => {
+                "waiting: the check failed twice with its work, so stronger models get it"
+            }
             None if !piece.broke.is_empty() => {
                 "waiting: the check failed with its work, so its worker gets it back"
             }
@@ -1821,6 +1935,10 @@ impl Swarm {
                     "not_done": result.map(|r| &r.not_done),
                     "saved_branch": result.and_then(|r| r.saved_branch.as_ref()),
                 });
+                let steps = self.charter.roles.worker.ladder.len();
+                if steps > 1 {
+                    said["step"] = json!(piece.step + 1);
+                }
                 // Only a swarm that changes files has something to say of them.
                 if !piece.files.is_empty() {
                     said["files"] = json!(piece.files);
