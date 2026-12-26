@@ -30,9 +30,10 @@ const BOXED: (u16, u16) = (50, 16);
 const MESSAGE: usize = 3;
 /// The rows of a goal that has no room for all of it.
 const SHORT_GOAL: usize = 3;
-/// What gives way in the approval, one after the other: rows of the goal, the empty rows, and the
-/// criteria, which are only counted then.
-const APPROVAL: [(usize, bool, bool); 6] = [
+/// What gives way in the approval, one after the other: rows of a long goal, the empty rows, and
+/// the criteria, which are only counted then.
+const APPROVAL: [(usize, bool, bool); 7] = [
+    (usize::MAX, true, true),
     (SHORT_GOAL, true, true),
     (SHORT_GOAL, false, true),
     (SHORT_GOAL, true, false),

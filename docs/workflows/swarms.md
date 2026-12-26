@@ -89,9 +89,10 @@ meantime, Talaria leaves it alone and goes on in a new file, and says so. If a d
 why, and the next key tries again. When you quit, Talaria tries once more. If that fails too, it writes the charter to
 your temporary folder or your home folder and names the file. Move it into the drafts folder to go on with it.
 
-When no row needs you any more, press Ctrl+A. The next screen shows what you approve: the goal in short, the criteria,
-the folder and its commit, the profile, the models of both roles in the order in which they are used, the limits and the
-revision of the file. In a small window the criteria are only counted; Esc goes back to where they stand in full.
+When no row needs you any more, press Ctrl+A. The next screen shows what you approve: the goal, the criteria, the folder
+and its commit, the profile, the models of both roles in the order in which they are used, the limits and the revision
+of the file. Where there is no room for all of it, a long goal is cut and the criteria are only counted; Esc goes back
+to where they stand in full.
 **Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first; Enter
 works when you have reached the end.
 

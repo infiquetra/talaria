@@ -746,6 +746,18 @@ fn a_person_sees_on_one_screen_what_they_approve() {
     }
 }
 
+/// The goal is what a person approves first.
+#[test]
+fn a_long_goal_is_whole_where_there_is_room() {
+    let goal = "Find out why the footer is drawn twice. ".repeat(4) + "Name the very last line.";
+    let page = Seat::new(|draft| draft.goal = goal).approves().0;
+    for (size, is_whole) in [((120, 40), true), ((80, 24), false)] {
+        let screen = shown(&page, size);
+        assert_eq!(screen.contains("very last line."), is_whole, "{screen}");
+        assert_eq!(rows_below(&page, Rect::new(0, 0, size.0, size.1)), Some(0));
+    }
+}
+
 /// Where there is less room, all of it goes by before Enter is offered.
 #[test]
 fn nothing_below_the_screen_is_approved() {
