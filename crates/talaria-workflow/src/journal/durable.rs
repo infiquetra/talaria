@@ -369,18 +369,27 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         }
         Ok(self.resolver.resolve(request))
     }
-    /// Whether any route of this turn's role can be used. If none can, a person has to put that
-    /// right first, and the turn runs on a resume.
-    fn has_usable_route(&self, turn: &SwarmTurn) -> bool {
+    /// Whether any route of the step that this turn is on can be used. If none can, a person has to
+    /// put that right first, and the turn runs on a resume.
+    fn has_usable_route(&self, turn: &SwarmTurn, request: &AgentRequest) -> bool {
         let charter = self.journal.swarm_charter(turn.swarm);
         let role = charter.as_ref().map(|charter| match turn.piece {
             Some(_) => &charter.roles.worker,
             None => &charter.roles.coordinator,
         });
         role.is_some_and(|role| {
-            let mut calls =
-                (0..role.routes().len()).map(|at| role.request(at, String::new(), String::new()));
-            calls.any(|call| self.resolver.resolve(&call).is_ok())
+            let call = |place| role.request(place, String::new(), String::new());
+            let route = |call: &AgentRequest| {
+                let model = (call.model.clone(), call.provider.clone(), call.effort);
+                (call.tier.clone(), model)
+            };
+            // No two steps have the same route.
+            let on = role
+                .places()
+                .find(|place| route(&call(*place)) == route(request));
+            role.places()
+                .filter(|place| on.is_none_or(|on| on.step == place.step))
+                .any(|place| self.resolver.resolve(&call(place)).is_ok())
         })
     }
     /// Whether the call could not be made on any folder. Another route would not help one whose
@@ -911,7 +920,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 if request
                     .swarm
                     .as_ref()
-                    .is_some_and(|turn| turn.others && self.has_usable_route(turn))
+                    .is_some_and(|turn| turn.others && self.has_usable_route(turn, &request))
                     && self.is_the_routes_fault(&request)
                 {
                     let why = (NOT_USABLE, None);

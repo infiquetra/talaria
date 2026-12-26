@@ -14,7 +14,7 @@ use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     board::Post,
     brief::{self, Order, Reply},
-    charter::{Charter, Role},
+    charter::{Charter, Place, Role, Route, Step},
     clip,
     files::{self, Changed, Home},
     funds::Funds,
@@ -23,7 +23,7 @@ use super::{
         Work,
     },
     progress::Progress,
-    route::{Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
+    route::{CHECK_FAILED, Closures, Move, Next, OPEN_AGAIN, TurnEnd, is_the_routes_fault, utc},
     shorten,
 };
 use crate::{
@@ -153,6 +153,14 @@ pub(super) struct Piece {
     pub unread: bool,
     /// Its earlier tries, which another route went on from.
     pub tries: Vec<Try>,
+    /// The step of the workers' ladder that it is on.
+    pub step: usize,
+    /// The route that its latest try started on.
+    on: Option<Route>,
+    /// It has moved up and nobody has started on the new step yet.
+    raised: Option<Raised>,
+    /// A model did the work and it ended by itself, for good or bad.
+    was_tried: bool,
     /// What it may change. One without files investigates.
     pub files: Vec<String>,
     /// The call whose folder it works in, once it has begun to change files.
@@ -168,10 +176,18 @@ pub(super) struct Piece {
     pub sent_back: Option<(PieceResult, String)>,
 }
 
+/// Why a piece is on a higher step than it, or the piece it follows from, was before.
+#[derive(Clone, Debug, PartialEq)]
+struct Raised {
+    by: &'static str,
+    from: Route,
+    reason: String,
+}
+
 /// A turn that could not go on and whose work the next one takes over.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Try {
-    route: usize,
+    route: Place,
     /// The routes were opened again since, so this one is tried once more.
     over: bool,
     /// The work failed on this route. It did not when the turn was only given back.
@@ -237,6 +253,11 @@ impl Piece {
         })
     }
 
+    /// Its next try is the first on a step that the check brought it to.
+    pub fn is_raised(&self) -> bool {
+        !self.broke.is_empty() && self.broke.len().is_multiple_of(MOST_BROKE)
+    }
+
     fn is_waiting(&self) -> bool {
         self.call.is_none() && self.result.is_none() && self.lands.is_none()
     }
@@ -284,7 +305,7 @@ pub struct Swarm {
     workflow_path: Vec<String>,
     pub(super) charter: Charter,
     /// Who works in which session, and on which route of the role.
-    running: BTreeMap<u32, (Seat, usize)>,
+    running: BTreeMap<u32, (Seat, Place)>,
     /// Sessions started, and how many of them were the coordinator's. A round that another route
     /// went on with counts once.
     sessions: u32,
@@ -296,8 +317,8 @@ pub struct Swarm {
     closures: Closures,
     /// How the turn ended that [`Swarm::update`] is told next.
     end: Option<TurnEnd>,
-    /// The route on which new work of the coordinator and of the workers starts.
-    current: [usize; 2],
+    /// The place of the route on which new work of a step starts, if it is not the first.
+    current: BTreeMap<Step, usize>,
     /// The newest joined commit, where every turn starts. A swarm without files has none.
     tip: Option<String>,
     /// The branch that holds it, once something has landed.
@@ -338,8 +359,8 @@ pub struct Swarm {
     pub(super) warned: Option<u32>,
     /// The swarm waits for the person. If only the coordinator has no model, pieces still start.
     asking: Option<Asked>,
-    /// It asked last because the coordinator has no model.
-    lead_is_shut: bool,
+    /// The steps without a model that it asked about last.
+    shut: Vec<Step>,
     /// Questions to the person so far.
     asks: u32,
     /// The last turn that could be used was one round too many without progress.
@@ -395,7 +416,7 @@ impl Swarm {
             unpaid: 0,
             closures: Closures::default(),
             end: None,
-            current: [0; 2],
+            current: BTreeMap::new(),
             tip,
             branch: None,
             landing: None,
@@ -417,7 +438,7 @@ impl Swarm {
             progress: Progress::new(charter.stall),
             warned: None,
             asking: None,
-            lead_is_shut: false,
+            shut: Vec::new(),
             asks: 0,
             stalled: false,
             met: Vec::new(),
@@ -455,10 +476,11 @@ impl Swarm {
         self.end = end;
     }
 
-    /// Whether a role has more than one route, so that the end of a turn can decide on the next.
+    /// Whether a role has more than one route, so that how a turn ended can decide on what is next.
     pub fn has_fallbacks(&self) -> bool {
         let roles = &self.charter.roles;
-        roles.coordinator.routes().len() > 1 || roles.worker.routes().len() > 1
+        let has_more = |role: &Role| role.places().nth(1).is_some();
+        has_more(&roles.coordinator) || has_more(&roles.worker)
     }
 
     /// A call for each route of each role, to ask about. None is ever started.
@@ -479,9 +501,7 @@ impl Swarm {
         // Whoever resumed the run had time to put it right, so nobody has to answer as well.
         if let Some(ask) = &mut self.asking
             && ask.cause == AttentionCause::NoRoute
-            && self
-                .closures
-                .any_open(self.charter.roles.of(self.lead_is_shut))
+            && self.closures.any_open(self.charter.roles.on(&self.shut))
         {
             ask.until_ms = Some(0);
         }
@@ -578,7 +598,17 @@ impl Swarm {
                 } => {
                     let piece = &mut self.pieces[index];
                     piece.broke.push(failure);
-                    if piece.broke.len() < MOST_BROKE && self.ending.is_none() {
+                    let is_spent = piece.broke.len().is_multiple_of(MOST_BROKE);
+                    let can_rise = piece.step + 1 < self.charter.roles.worker.ladder.len();
+                    if (!is_spent || can_rise) && self.ending.is_none() {
+                        if let Some(from) = piece.on.clone().filter(|_| is_spent) {
+                            piece.step += 1;
+                            piece.raised = Some(Raised {
+                                by: RUNNER,
+                                from,
+                                reason: CHECK_FAILED.into(),
+                            });
+                        }
                         // Its worker goes on where its work and that of the others is.
                         (piece.start, piece.base) = (Some(commit), Some(base));
                         (piece.home, piece.call) = (None, None);
@@ -814,12 +844,11 @@ impl Swarm {
         let lead = self.wake && !lead_asks && !self.coordinates() && waits(Seat::Coordinator);
         let can_work = self.used() + 1 < self.charter.most_turns()
             && self.funds.as_ref().and_then(Funds::low).is_none();
-        let work =
-            can_work && (0..self.pieces.len()).any(|at| self.ready(at) && waits(Seat::Worker(at)));
-        let roles = [(lead, true), (work, false)].into_iter();
-        let waiting = roles.filter(|(waits, _)| *waits);
+        let ready = (0..self.pieces.len()).filter(|at| can_work && self.ready(*at));
+        let work = ready.map(Seat::Worker).filter(|seat| waits(*seat));
+        let waiting = lead.then_some(Seat::Coordinator).into_iter().chain(work);
         waiting
-            .filter_map(|(_, lead)| self.closures.opens_at(self.charter.roles.of(lead)))
+            .filter_map(|seat| self.closures.opens_at(self.routes_for(seat)))
             .min()
     }
 
@@ -834,7 +863,8 @@ impl Swarm {
     /// The question is for a model of the coordinator, so the workers go on.
     fn asks_for_the_lead(&self) -> bool {
         let ask = self.asking.as_ref();
-        ask.is_some_and(|ask| ask.cause == AttentionCause::NoRoute) && self.lead_is_shut
+        ask.is_some_and(|ask| ask.cause == AttentionCause::NoRoute)
+            && self.shut.iter().any(|step| step.is_lead)
     }
 
     fn coordinates(&self) -> bool {
@@ -871,11 +901,27 @@ impl Swarm {
         actions
     }
 
-    fn role(&self, seat: Seat) -> &Role {
-        match seat {
-            Seat::Coordinator => &self.charter.roles.coordinator,
-            Seat::Worker(_) => &self.charter.roles.worker,
-        }
+    /// The step that this work is on.
+    fn step(&self, seat: Seat) -> Step {
+        let (is_lead, step) = match seat {
+            Seat::Coordinator => (true, 0),
+            Seat::Worker(index) => (false, self.pieces[index].step),
+        };
+        Step { is_lead, step }
+    }
+
+    /// The step that this work is on, from 1, and how many there are, if there is more than one.
+    fn steps(&self, seat: Seat) -> Option<[usize; 2]> {
+        let steps = match seat {
+            Seat::Coordinator => return None,
+            Seat::Worker(_) => self.charter.roles.worker.ladder.len(),
+        };
+        (steps > 1).then(|| [self.step(seat).step + 1, steps])
+    }
+
+    /// The routes that this work can take.
+    fn routes_for(&self, seat: Seat) -> &[Route] {
+        self.charter.roles.of(self.step(seat))
     }
 
     fn tries(&self, seat: Seat) -> &[Try] {
@@ -898,12 +944,12 @@ impl Swarm {
     fn falls_back(
         &mut self,
         seat: Seat,
-        route: usize,
+        route: Place,
         outcome: &AgentOutcome,
         end: &TurnEnd,
     ) -> bool {
-        let routes = self.role(seat).routes().to_vec();
-        let Some(on) = routes.get(route) else {
+        let routes = self.routes_for(seat).to_vec();
+        let Some(on) = routes.get(route.at) else {
             return false;
         };
         self.closures.now(end.at_ms);
@@ -926,7 +972,7 @@ impl Swarm {
         let failed = !end.given_back;
         let mut tried = self.failed_on(seat);
         let code = end.failure.as_deref().unwrap_or_default();
-        tried.extend((failed && self.closures.outlasts(on, code)).then_some(route));
+        tried.extend((failed && self.closures.outlasts(on, code)).then_some(route.at));
         let next = self.closures.next(&routes, &tried);
         // The last turn is the coordinator's.
         let most = self.charter.most_turns() - u32::from(matches!(seat, Seat::Worker(_)));
@@ -963,10 +1009,6 @@ impl Swarm {
         true
     }
 
-    fn has_others(&self, is_worker: bool) -> bool {
-        self.charter.roles.of(!is_worker).len() > 1
-    }
-
     /// Whatever this work failed on may be tried once more.
     fn try_again(&mut self, seat: Seat) {
         let tries = match seat {
@@ -978,16 +1020,18 @@ impl Swarm {
 
     /// The routes that this work has to stay away from, because it failed there.
     fn failed_on(&self, seat: Seat) -> Vec<usize> {
-        let routes = self.role(seat).routes();
-        let stays =
-            |t: &&Try| t.failed && !t.over && self.closures.outlasts(&routes[t.route], &t.reason);
+        let (step, routes) = (self.step(seat).step, self.routes_for(seat));
+        let stays = |t: &&Try| {
+            let is_here = t.route.step == step;
+            is_here && t.failed && !t.over && self.closures.outlasts(&routes[t.route.at], &t.reason)
+        };
         let failed = self.tries(seat).iter().filter(stays);
-        failed.map(|t| t.route).collect()
+        failed.map(|t| t.route.at).collect()
     }
 
     /// Where this work starts.
     fn next(&self, seat: Seat) -> Next {
-        let routes = self.role(seat).routes();
+        let routes = self.routes_for(seat);
         self.closures.next(routes, &self.failed_on(seat))
     }
 
@@ -998,16 +1042,26 @@ impl Swarm {
 
     /// Why pieces wait that could start if the workers had a model.
     pub(super) fn no_model(&self) -> Option<String> {
-        let waits =
-            (0..self.pieces.len()).any(|at| self.ready(at) && self.is_shut(Seat::Worker(at)));
-        waits.then(|| self.closures.shut(self.charter.roles.worker.routes()).0)
+        let steps = self.shut_steps();
+        let shut = || self.closures.shut(self.charter.roles.on(&steps)).0;
+        (!steps.is_empty()).then(shut)
+    }
+
+    /// The steps on which pieces wait that could start if a model of it were open.
+    fn shut_steps(&self) -> Vec<Step> {
+        let ready = (0..self.pieces.len()).filter(|at| self.ready(*at));
+        let shut = ready.map(Seat::Worker).filter(|seat| self.is_shut(*seat));
+        let steps: BTreeSet<Step> = shut.map(|seat| self.step(seat)).collect();
+        steps.into_iter().collect()
     }
 
     /// Ask the person what to do without a model for this role.
     fn ask_for_a_model(&mut self, role: &str, actions: &mut Vec<Action>) {
-        self.lead_is_shut = role == COORDINATOR;
-        let routes = self.charter.roles.of(self.lead_is_shut);
-        let (why, until_ms) = self.closures.shut(routes);
+        self.shut = match role {
+            COORDINATOR => vec![self.step(Seat::Coordinator)],
+            _ => self.shut_steps(),
+        };
+        let (why, until_ms) = self.closures.shut(self.charter.roles.on(&self.shut));
         let mut reason = format!("no model of the {role} is open ({why})");
         if let Some(at) = until_ms.and_then(utc) {
             reason.push_str(&format!("; it goes on by itself at {at}"));
@@ -1024,8 +1078,8 @@ impl Swarm {
 
     /// The route that work starts on now, with a line on the board if it is another one than
     /// before.
-    fn choose(&mut self, seat: Seat, actions: &mut Vec<Action>) -> usize {
-        let routes = self.role(seat).routes().to_vec();
+    fn choose(&mut self, seat: Seat, actions: &mut Vec<Action>) -> Place {
+        let (step, routes) = (self.step(seat), self.routes_for(seat).to_vec());
         // It waited because all were closed, and what opened is one that it failed on.
         if self.next(seat) == Next::Nowhere {
             self.try_again(seat);
@@ -1036,14 +1090,37 @@ impl Swarm {
             Next::Soon | Next::Shut | Next::Nowhere => 0,
         };
         let last = self.tries(seat).last().cloned();
-        let current = &mut self.current[usize::from(matches!(seat, Seat::Worker(_)))];
-        let from = last.as_ref().map_or(*current, |last| last.route);
+        let current = self.current.entry(step).or_default();
+        let from = last.as_ref().map_or(*current, |last| last.route.at);
         // The next piece starts on the first route again, if that one is still open.
         if last.is_none() || matches!(seat, Seat::Coordinator) {
             *current = route;
         }
+        let place = Place {
+            step: step.step,
+            at: route,
+        };
+        let raised = match seat {
+            Seat::Worker(index) => {
+                self.pieces[index].on = routes.get(route).cloned();
+                self.pieces[index].raised.take()
+            }
+            Seat::Coordinator => None,
+        };
+        if let Some(raised) = raised {
+            let up = Post::Route {
+                kind: Move::Up,
+                piece: self.whose(seat).0,
+                role: None,
+                from: raised.from,
+                to: routes[route].clone(),
+                reason: raised.reason,
+                until_ms: None,
+            };
+            actions.push(post(raised.by, up));
+        }
         if from == route {
-            return route;
+            return place;
         }
         let (reason, until_ms) = match &last {
             Some(last) => (last.reason.clone(), last.until_ms),
@@ -1068,7 +1145,7 @@ impl Swarm {
                 until_ms,
             },
         ));
-        route
+        place
     }
 
     fn coordinator_ended(&mut self, outcome: &AgentOutcome, actions: &mut Vec<Action>) {
@@ -1386,6 +1463,7 @@ impl Swarm {
                 shorten(from, NAME_LIMIT)
             ));
         }
+        let (step, raised) = self.start_step(&id, from, order.stronger.trim())?;
         // Nobody asked a swarm without files for any, so they are no reason to lose a turn.
         let files = match &self.charter.files {
             Some(rules) => rules.wanted(&id, &order.files)?,
@@ -1403,6 +1481,10 @@ impl Swarm {
             title: clip(order.title.trim(), LINE_LIMIT),
             why: clip(order.why.trim(), TEXT_LIMIT),
             from: from.into(),
+            step,
+            raised,
+            on: None,
+            was_tried: false,
             needs,
             brief: clip(order.brief.trim(), TEXT_LIMIT),
             done_when: clip(order.done_when.trim(), TEXT_LIMIT),
@@ -1414,6 +1496,47 @@ impl Swarm {
         })
     }
 
+    /// The step that a new piece starts on. The coordinator can ask for one above that of a piece
+    /// that was tried. One that goes on from a piece which the check failed starts where that ended.
+    fn start_step(
+        &self,
+        id: &str,
+        from: &str,
+        stronger: &str,
+    ) -> Result<(usize, Option<Raised>), String> {
+        let steps = self.charter.roles.worker.ladder.len();
+        // Nobody asked a swarm with one step for this.
+        if steps < 2 {
+            return Ok((0, None));
+        }
+        let earlier = self.pieces.iter().find(|piece| piece.id == from);
+        if stronger.is_empty() {
+            let failed = earlier.filter(|piece| {
+                !piece.broke.is_empty() && piece.result.as_ref().is_some_and(|r| r.landed.is_none())
+            });
+            return Ok((failed.map_or(0, |piece| piece.step), None));
+        }
+        let refused = |why: String| Err(format!("piece {id} asks for stronger models, {why}"));
+        let Some(earlier) = earlier else {
+            return refused("but its `from` names no piece that others worked on".into());
+        };
+        let on = earlier.on.clone();
+        let Some(on) = on.filter(|_| earlier.was_tried && earlier.result.is_some()) else {
+            return refused(format!(
+                "but {from} has no result of its own that shows a need"
+            ));
+        };
+        if earlier.step + 1 >= steps {
+            return refused(format!("and {from} already had the strongest ones"));
+        }
+        let raised = Raised {
+            by: COORDINATOR,
+            from: on,
+            reason: clip(stronger, LINE_LIMIT),
+        };
+        Ok((earlier.step + 1, Some(raised)))
+    }
+
     fn worker_ended(
         &mut self,
         index: usize,
@@ -1422,6 +1545,13 @@ impl Swarm {
         actions: &mut Vec<Action>,
     ) {
         self.heard = false;
+        self.pieces[index].was_tried = match outcome {
+            AgentOutcome::Completed(_) | AgentOutcome::CutShort { .. } => true,
+            AgentOutcome::Failed { .. } | AgentOutcome::FailedWithReport { .. } => {
+                !end.unpaid && !is_the_routes_fault(end.failure.as_deref())
+            }
+            _ => false,
+        };
         let nth = self.ended;
         let ended = |outcome, summary: &str, saved_branch| PieceResult {
             saved_branch,
@@ -1637,6 +1767,7 @@ impl Swarm {
             request.schema = Some(brief::reply_schema(
                 self.offered,
                 self.charter.files.is_some(),
+                self.charter.roles.worker.ladder.len() > 1,
             ));
             self.reading.clear();
             for (index, piece) in self.pieces.iter_mut().enumerate() {
@@ -1644,7 +1775,7 @@ impl Swarm {
                     self.reading.push(index);
                 }
             }
-            self.start(request, COORDINATOR.into(), None, None, actions);
+            self.start(request, Seat::Coordinator, None, None, actions);
             let turn = (Seat::Coordinator, route);
             self.running.insert(self.sessions, turn);
         }
@@ -1666,7 +1797,7 @@ impl Swarm {
             let role = &self.charter.roles.worker;
             let mut request = role.request(route, label, brief::worker(self, piece));
             request.schema = Some(brief::report_schema());
-            let (worker, id) = (piece.worker.clone(), piece.id.clone());
+            let id = piece.id.clone();
             let piece = &self.pieces[index];
             let try_ = (piece.tries.len() + piece.broke.len()) as u32 + 1;
             let home = self.home_of(&self.pieces[index]);
@@ -1675,7 +1806,13 @@ impl Swarm {
                 self.pieces[index].start.clone_from(&self.tip);
             }
             let is_writer = home.is_some();
-            let call = self.start(request, worker, Some((id, try_)), home, actions);
+            let call = self.start(
+                request,
+                Seat::Worker(index),
+                Some((id, try_)),
+                home,
+                actions,
+            );
             if is_writer && is_first {
                 self.pieces[index].home = Some(call.digest.clone());
             }
@@ -1720,11 +1857,15 @@ impl Swarm {
     fn start(
         &self,
         mut request: AgentRequest,
-        member: String,
+        seat: Seat,
         piece: Option<(String, u32)>,
         home: Option<Home>,
         actions: &mut Vec<Action>,
     ) -> CallId {
+        let member = match seat {
+            Seat::Coordinator => COORDINATOR.to_owned(),
+            Seat::Worker(index) => self.pieces[index].worker.clone(),
+        };
         request.isolation = Some(Isolation::Worktree);
         request.workflow_path = self.workflow_path.clone();
         let begun = piece.as_ref().zip(home.as_ref()).and_then(|((id, _), _)| {
@@ -1736,7 +1877,7 @@ impl Swarm {
             session: self.sessions,
             member: member.clone(),
             piece: piece.as_ref().map(|(piece, _)| piece.clone()),
-            others: self.has_others(piece.is_some()),
+            others: self.routes_for(seat).len() > 1,
             home,
             start: begun.or_else(|| self.tip.clone()),
         }));
@@ -1749,6 +1890,7 @@ impl Swarm {
                     worker: member,
                     attempt,
                     call: request.call_id.digest.clone(),
+                    step: self.steps(seat),
                 },
             ));
         }
@@ -1774,6 +1916,9 @@ impl Swarm {
             },
             None if piece.lands.is_some() => "done, and its work is being joined",
             None if piece.call.is_some() => "running",
+            None if piece.raised.as_ref().is_some_and(|up| up.by == RUNNER) => {
+                "waiting: the check failed twice with its work, so stronger models get it"
+            }
             None if !piece.broke.is_empty() => {
                 "waiting: the check failed with its work, so its worker gets it back"
             }
@@ -1809,6 +1954,10 @@ impl Swarm {
                     "not_done": result.map(|r| &r.not_done),
                     "saved_branch": result.and_then(|r| r.saved_branch.as_ref()),
                 });
+                let steps = self.charter.roles.worker.ladder.len();
+                if steps > 1 {
+                    said["step"] = json!(piece.step + 1);
+                }
                 // Only a swarm that changes files has something to say of them.
                 if !piece.files.is_empty() {
                     said["files"] = json!(piece.files);

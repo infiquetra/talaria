@@ -13,6 +13,9 @@ pub(crate) const NOT_USABLE: &str = "not_usable";
 /// Why a role goes back to a route that is better placed in its list.
 pub(crate) const OPEN_AGAIN: &str = "open_again";
 
+/// Why a piece goes on with a stronger model without a word of the coordinator.
+pub(crate) const CHECK_FAILED: &str = "check_failed";
+
 /// What is known of a turn that ended, besides its outcome. It is recorded with that end, so a
 /// resume chooses the same routes again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -92,6 +95,8 @@ impl Used {
 pub enum Move {
     /// To another route of the same step.
     Sideways,
+    /// To the next step of the ladder.
+    Up,
     /// A move that a later version writes.
     #[serde(other)]
     Unknown,
@@ -108,6 +113,11 @@ enum Closes {
     Model,
     /// Nothing. Only the piece that failed goes on elsewhere.
     Nothing,
+}
+
+/// Whether a turn failed because of its route, so that it says nothing about the work.
+pub(super) fn is_the_routes_fault(failure: Option<&str>) -> bool {
+    failure.is_some_and(|failure| closes(failure).is_some())
 }
 
 /// `None` for a failure that another route would not help with.
@@ -142,6 +152,7 @@ pub fn because(reason: &str) -> &str {
         "server_error" => "its provider had an error",
         "timeout" => "its provider did not answer in time",
         OPEN_AGAIN => "the first choice is open again",
+        CHECK_FAILED => "the check failed twice with its work",
         other => other,
     }
 }
@@ -322,14 +333,18 @@ impl Closures {
         ends.min()
     }
 
-    pub fn any_open(&self, routes: &[Route]) -> bool {
-        routes.iter().any(|route| self.closed(route).is_none())
+    pub fn any_open<'a>(&self, routes: impl IntoIterator<Item = &'a Route>) -> bool {
+        (routes.into_iter()).any(|route| self.closed(route).is_none())
     }
 
     /// Why none of these is open, in words, and when the first opens if that is known.
-    pub fn shut(&self, routes: &[Route]) -> (String, Option<i64>) {
-        let closed = || routes.iter().filter_map(|r| Some((r, self.closed(r)?)));
-        let words = closed().map(|(route, closed)| {
+    pub fn shut<'a>(
+        &self,
+        routes: impl IntoIterator<Item = &'a Route> + Clone,
+    ) -> (String, Option<i64>) {
+        let closed = routes.clone().into_iter();
+        let closed = closed.filter_map(|r| Some((r, self.closed(r)?)));
+        let words = closed.map(|(route, closed)| {
             let until = closed.until_ms.and_then(utc);
             let until = until.map_or(String::new(), |at| format!(", until {at}"));
             format!("{}: {}{until}", route.named(), because(&closed.reason))

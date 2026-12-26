@@ -38,13 +38,13 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | `charter.goal` | What to find out. At most 20,000 characters |
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
 | `charter.files` | [What the swarm may change](#when-a-swarm-changes-files): `allowed`, and `off_limits` for exceptions. Without it nothing is changed |
-| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step: the 1 to 8 models that the role may use, [the best one first](#when-a-model-cannot-go-on). Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
+| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds steps of 1 to 8 models each, [the best one of a step first](#when-a-model-cannot-go-on). The workers can have up to 4 steps, [the weakest first](#stronger-models-for-harder-work), and the coordinator has one. Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
 | `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
 | `budget.stall` | After how many [rounds without progress](#when-it-goes-in-circles) the swarm asks you: 1 to 50, 4 if you leave it out |
 
-Any other setting is refused by name. So is a second step in a ladder.
+Any other setting is refused by name.
 
 A swarm needs a token budget for the run, because nobody knows beforehand how many turns it takes. The budget stops a
 swarm as it stops every other agent. It is the only token budget: `swarm()` has none of its own. `talaria workflow run`
@@ -356,6 +356,36 @@ itself then, and the journal says `reopened` and not that you answered. Otherwis
 
 You cannot add a model to a swarm that is open, because its charter is fixed. For that, start a new run. With
 `--on-unknown fail` the swarm waits for a limit with a known end, and otherwise ends as with `fail`.
+
+## Stronger models for harder work
+
+The workers can have a ladder with several steps, the weakest first. A stronger model or more effort is a step:
+
+```js
+worker: {
+  tools: ['file', 'terminal'],
+  ladder: [
+    [{ model: '<model>', provider: '<provider>', effort: 'low' }],
+    [{ model: '<stronger model>', provider: '<provider>', effort: 'high' }],
+  ],
+},
+```
+
+A piece starts on the first step. Two things move work up, one step at a time and never down:
+
+- **The check.** When [`quick`](#checks-on-the-joined-work) has failed twice with a piece and passed without it, the piece
+  goes on with the next step. That model gets the joined project with the work just as it failed, and what the check
+  printed. It has two tries as well. After the last step the coordinator gets the piece.
+- **The coordinator.** When it is not satisfied with the result of a piece, it can hand the work out again as a new piece
+  that starts one step higher. It has to name the earlier piece and say why. It is refused if that piece has no result of
+  its own, for example because of a limit, or was on the last step already.
+
+A limit, an unreachable model or a failed sign-in moves nothing up: work then goes on with another model of its step, or
+waits. If a piece that the check failed is handed out again without a word, it starts on the step where that one ended.
+
+You approve the whole ladder and what moves work up before the swarm starts. The board has a line for every move, with who
+wanted it and why. The page of a piece shows its step, and the result has it as `step`. The estimate in the approval counts
+all tokens at the highest price in the charter, so a dearer step raises it. The limits of the budget stay the same.
 
 ## When a swarm changes files
 
@@ -671,10 +701,10 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `opened` | `charter` |
 | `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when`, and `files` if it may change any |
-| `started` | `piece`, `worker`, `try`, `call` |
+| `started` | `piece`, `worker`, `try`, `call`, and `step` if there are several: the one it is on, from 1, and how many there are |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
 | `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit`, `not_landed` with `why`, or `broke` with the joined `commit` that failed the check, the one before it as `base`, `exit`, `log` and `tail`. `check` has `kind`, `runs`, `took_ms`, `is_new` if its answer is that of a new folder, `note` if that was not the usual one or an old build could not be used, and `says`: `passed`, `failed` or `nothing` with `why` |
-| `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
+| `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`, or `up` to a stronger model), `reason` (Hermes' code, `not_usable` or `open_again`; for `up` it is `check_failed`, or the words of the coordinator, and then `by` is `coordinator`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`, `no_route` or `no_answer`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |

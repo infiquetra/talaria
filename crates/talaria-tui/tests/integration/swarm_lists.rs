@@ -509,6 +509,49 @@ fn a_change_of_model_is_told_in_plain_words() {
     );
 }
 
+/// Whoever pays for the stronger model reads what it was used for, and who wanted that.
+#[test]
+fn a_move_to_a_stronger_model_says_who_wanted_it() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    let strong = Route::Full {
+        model: "strong-1".into(),
+        provider: "elsewhere".into(),
+        effort: Effort::High,
+    };
+    charter.roles.worker.ladder.push(vec![strong]);
+    let mut told = story::Teller::open("beside", charter);
+    let piece = |id: &str, from: &str, stronger: &str| {
+        json!([{"piece": id, "worker": format!("@{id}"), "title": "Look", "from": from, "stronger": stronger,
+            "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}])
+    };
+    let plan = |piece| story::plans("Look.", json!([]), piece);
+    told.end(1.0, "coordinator #1", 1_000, plan(piece("p1", "goal", "")));
+    told.end(2.0, "@p1 p1", 1_000, story::found("Perhaps."));
+    let again = piece("p2", "p1", "It only guessed.");
+    told.end(3.0, "coordinator #2", 1_000, plan(again));
+    told.end(4.0, "@p2 p2", 1_000, story::found("Seen."));
+    let told = told.stop();
+    let last = &told.moments.last().unwrap().what;
+    let mut seat = on(Tab::Board, &told, last, (160, 40));
+    seat.press(Home);
+    while !chosen(&seat).contains("moves up") {
+        seat.press(Down);
+    }
+    let row = chosen(&seat);
+    for part in [
+        "Coordinator",
+        "strong-1 on elsewhere",
+        "instead of tier cheap",
+    ] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+    assert!(inspector(&seat).join(" ").contains("It only guessed."));
+    seat.press(Enter);
+    let page = seat.text();
+    assert!(page.contains("step 2 of 2"), "{page}");
+    assert!(page.contains("moved up from tier cheap"), "{page}");
+}
+
 /// The person reads why nothing goes on, what helps, and that it can go on by itself.
 #[test]
 fn a_swarm_without_a_model_says_what_helps() {

@@ -83,6 +83,9 @@ pub enum Post {
         attempt: u32,
         /// The agent call, as `call_id.digest` in the journal.
         call: String,
+        /// The step of the ladder that it is on, from 1, and how many there are, if more than one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<[usize; 2]>,
     },
     Result {
         piece: String,
@@ -116,7 +119,8 @@ pub enum Post {
         role: Option<String>,
         from: Route,
         to: Route,
-        /// Hermes' code for the failure, `not_usable`, or `open_again`.
+        /// Hermes' code for the failure, `not_usable`, or `open_again`. For a move up it is
+        /// `check_failed`, or what the coordinator said, and then it wrote the line.
         reason: String,
         /// When the limit of the route ends that was left, in milliseconds since 1970.
         #[serde(default, skip_serializing_if = "Option::is_none")]
