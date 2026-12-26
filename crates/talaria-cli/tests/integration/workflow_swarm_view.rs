@@ -32,7 +32,8 @@ fn shows(terminal: &mut Terminal, words: &str) {
 
 #[test]
 fn the_view_of_a_swarm_follows_its_files() {
-    let temp = tempfile::tempdir().unwrap();
+    // The gateway's socket needs a short path, and the folder of the run has to fit in one row.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
     let home = temp.path().join("gateway");
     fs::create_dir(&home).unwrap();
     let _gateway = StandaloneGateway::start(&home);
