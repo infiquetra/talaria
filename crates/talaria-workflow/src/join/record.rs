@@ -96,7 +96,6 @@ pub(super) enum Next {
 #[derive(Debug)]
 pub(super) struct Done {
     pub place: Place,
-    pub merges: Vec<String>,
     /// The commit the join had come to with it, and the files of that.
     pub commit: String,
     pub tree: String,
@@ -244,7 +243,6 @@ impl State {
                 commit: merges
                     .last()
                     .map_or_else(|| self.commit().to_owned(), Clone::clone),
-                merges,
                 tree,
             }),
             (Next::Merge(at) | Next::SetAside(at), Line::SetAside { piece, why })
@@ -253,7 +251,6 @@ impl State {
                 self.pieces.truncate(at);
                 self.pieces.push(Done {
                     place: Place::SetAside(why),
-                    merges: Vec::new(),
                     commit: self.commit().to_owned(),
                     tree: self.tree_with(at).to_owned(),
                 });
