@@ -219,6 +219,10 @@ impl SwarmLog {
                 swarm: *swarm,
                 told: Told::Resumed,
             }),
+            EngineEvent::SwarmTime { swarm, at_ms } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Time(*at_ms),
+            }),
             EngineEvent::SwarmAnswered {
                 swarm,
                 answer,
@@ -566,10 +570,8 @@ impl Board {
             Item::Told { told, .. } => match told {
                 Told::Budget(left) => self.ledger.budget(*left),
                 Told::Answer(answer, source) => self.ledger.answered(*answer, *source),
-                Told::Resumed => {
-                    self.ledger.resumed();
-                    Ok(Written::default())
-                }
+                Told::Time(at_ms) => self.ledger.passed(*at_ms),
+                Told::Resumed => self.ledger.resumed(),
             },
             Item::Ended {
                 call,

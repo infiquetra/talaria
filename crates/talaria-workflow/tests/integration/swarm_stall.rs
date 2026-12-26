@@ -257,7 +257,7 @@ fn a_swarm_that_asks_lets_its_workers_end_and_fail_closes_it() {
         assert_eq!(closed.outcome, SwarmOutcome::Stuck);
         let who = match source {
             ResolutionSource::Operator => ", and you ended it",
-            ResolutionSource::Policy => ", and the run was started with --on-unknown fail",
+            _ => ", and the run was started with --on-unknown fail",
         };
         assert!(closed.reason.ends_with(who), "{}", closed.reason);
         assert_eq!(closed.result["plan"], "Out of ideas.");

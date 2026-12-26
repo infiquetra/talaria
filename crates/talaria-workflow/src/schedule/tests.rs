@@ -1686,7 +1686,7 @@ fn with_another_route(n: u32) -> AgentRequest {
         session: n,
         member: "@one".into(),
         piece: Some("p".into()),
-        spare: Some(crate::swarm::route::Spare::Moves),
+        others: true,
     }));
     request
 }

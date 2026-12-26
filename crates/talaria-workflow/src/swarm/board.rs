@@ -210,11 +210,24 @@ impl Ledger {
         self.write(number, actions)
     }
 
+    /// It was this time, and a route opened that work waited for.
+    pub fn passed(&mut self, at_ms: i64) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal tells a swarm the time, and none is open".into(),
+            ));
+        };
+        let (number, actions) = (*number, swarm.passed(at_ms));
+        self.write(number, actions)
+    }
+
     /// The run was resumed, and routes that only a person can open are tried again.
-    pub fn resumed(&mut self) {
-        if let Some((_, swarm)) = &mut self.swarm {
-            swarm.resumed();
-        }
+    pub fn resumed(&mut self) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Ok(Written::default());
+        };
+        let (number, actions) = (*number, swarm.resumed());
+        self.write(number, actions)
     }
 
     pub fn ended(

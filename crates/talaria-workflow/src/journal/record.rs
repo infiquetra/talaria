@@ -309,6 +309,8 @@ impl<'de> Deserialize<'de> for Record {
 pub enum ResolutionSource {
     Operator,
     Policy,
+    /// Nobody answered. A model opened that the swarm was waiting for.
+    Reopened,
 }
 impl Record {
     pub fn kind(&self) -> &'static str {

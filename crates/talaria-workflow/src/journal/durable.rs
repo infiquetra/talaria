@@ -228,6 +228,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             answered.unwrap_or_else(|error| Err(format!("journal write failed: {error}")))
         })
     }
+    fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
+        Box::pin(async move {
+            super::reach(at_ms).await;
+            at_ms.max(super::now_ms())
+        })
+    }
     fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
         crate::engine::needs_budget(&self.budget())?;
         let check = |request: &AgentRequest| self.inner.resolver.resolve(request).map(|_| ());
@@ -328,14 +334,16 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         {
             let resets_at = last.result_meta["failure_resets_at"].as_f64();
             let resets_at = resets_at.map(|seconds| (seconds * 1000.0) as i64);
-            end.until_ms = resets_at.or_else(|| self.gate.limited_until_ms(launch));
+            // One that ends in a hundred years is a mistake of somebody, and nothing to wait for.
+            end.until_ms = (resets_at.or_else(|| self.gate.limited_until_ms(launch)))
+                .filter(|until| until.saturating_sub(end.at_ms) < 36_525 * 86_400_000);
             end.failure = Some(failure);
         }
         // An earlier attempt of the same call may have worked, and this one not.
         let used = history.used_tokens();
         // An answer without tokens is an answer. A role with one route goes on as it always did.
         let can_be_unpaid =
-            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.spare.is_some());
+            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.others);
         end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
         // Only what was cut off is gone on with. If there is nothing, its branch is gone by now.
         let is_there = || {
@@ -747,7 +755,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 if request
                     .swarm
                     .as_ref()
-                    .is_some_and(|turn| turn.spare.is_some() && self.has_usable_route(turn))
+                    .is_some_and(|turn| turn.others && self.has_usable_route(turn))
                 {
                     let why = (NOT_USABLE, None);
                     return self.give_back(&request, (&key, attempt), why, reason).await;
@@ -1011,7 +1019,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                 parked.detail
                             ),
                             // A swarm asks for itself, and never for a call.
-                            (ResolutionSource::Policy, _) | (_, AttentionCause::Stalled) => {
+                            (ResolutionSource::Policy | ResolutionSource::Reopened, _)
+                            | (_, AttentionCause::Stalled | AttentionCause::NoRoute) => {
                                 "on_unknown is fail".into()
                             }
                             (_, AttentionCause::Unknown) => {
@@ -2093,8 +2102,7 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
 }
 
 /// Why a turn that never started ended, when the swarm goes on with another route.
-const GIVEN_BACK: &str =
-    "not started, because its route is limited; the swarm goes on with another one";
+const GIVEN_BACK: &str = "not started, because its model is limited or its account is empty";
 /// Starts every journal note about work found on a route the run was not following; the run
 /// result lists these.
 pub const ROUTE_WARNING: &str = "runner: untracked work: ";
