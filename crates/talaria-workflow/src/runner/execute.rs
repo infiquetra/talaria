@@ -36,7 +36,7 @@ use crate::{
     swarm::{
         SwarmOutcome,
         charter::{self, file::CharterFile, rows::Setting},
-        route::{Listed, Used, hermes_fallbacks},
+        route::{Listed, Used, hermes_fallbacks, same_model},
     },
     tokens::Reading,
     worktree::GitWorktrees,
@@ -194,6 +194,8 @@ pub struct RunExit {
     pub run_id: Option<String>,
     /// All that was said, warnings too.
     pub problems: Vec<String>,
+    /// How many of them are only warnings, when a run is refused. They come first.
+    pub warnings: usize,
     /// What is wrong with the roles of a charter, once more in the words of its rows.
     pub refused: Vec<Refusal>,
 }
@@ -209,6 +211,7 @@ pub struct Refusal {
 struct Output<'a> {
     out: &'a mut dyn FnMut(&RunnerEvent),
     problems: Vec<String>,
+    warnings: Option<usize>,
     refused: Vec<Refusal>,
     run_id: Option<String>,
 }
@@ -217,6 +220,7 @@ impl<'a> Output<'a> {
         Self {
             out,
             problems: Vec::new(),
+            warnings: None,
             refused: Vec::new(),
             run_id: None,
         }
@@ -241,6 +245,8 @@ impl<'a> Output<'a> {
             code,
             run_id: self.run_id.clone(),
             problems: self.problems.clone(),
+            // Alone, the last one is the reason.
+            warnings: (self.warnings).unwrap_or(self.problems.len().saturating_sub(1)),
             refused: self.refused.clone(),
         }
     }
@@ -788,6 +794,9 @@ async fn prepare(
 
 /// Print every problem and end with exit 2 when there is one.
 fn refuse(problems: Vec<String>, output: &mut Output<'_>) -> Result<(), i32> {
+    if !problems.is_empty() {
+        output.warnings = Some(output.problems.len());
+    }
     for problem in &problems {
         output.diagnostic(problem);
     }
@@ -917,9 +926,14 @@ fn unlisted(
             let calls: Vec<_> = (calls.iter())
                 .filter_map(|call| match (&call.model, &call.provider) {
                     (Some(model), Some(provider)) => Some((model.clone(), provider.clone())),
-                    _ => {
-                        let route = routes.route(call).ok()?;
-                        Some((route.model, route.provider))
+                    (named, _) => {
+                        let route = routes.route(call).ok();
+                        let route = route.map(|route| (route.model, route.provider));
+                        let is_it = |(model, provider): &(String, String)| {
+                            same_model((model, provider), (&used.model, &used.provider))
+                        };
+                        // Nobody wrote the model of a tier here, so its name alone says nothing.
+                        (route.filter(is_it)).or(named.clone().map(|model| (model, String::new())))
                     }
                 })
                 .collect();
@@ -1653,11 +1667,13 @@ pub async fn run_child_with_options(
     }
 }
 
+/// Gives the id of the process, and what went wrong after it was there: the run goes on then, and
+/// a second start would pay twice.
 pub fn spawn_detached(
     mut prepared: PreparedRun,
     executable: &Path,
     extra_args: &[String],
-) -> std::io::Result<u32> {
+) -> std::io::Result<(u32, Option<String>)> {
     use std::process::{Command, Stdio};
     prepared
         .services
@@ -1731,20 +1747,21 @@ pub fn spawn_detached(
         command.spawn()?
     };
     let pid = child.id();
-    files::write_json(
-        &prepared.dir.path().join("runner.json"),
-        &RunnerFile {
-            pid,
-            started_at_ms: files::now_ms(),
-        },
-    )?;
-    if child.try_wait()?.is_some()
-        && files::read_json::<RunnerFile>(&prepared.dir.path().join("runner.json"))
-            .is_ok_and(|owner| owner.pid == pid)
-    {
-        files::remove(&prepared.dir.path().join("runner.json"))?;
-    }
-    Ok(pid)
+    let file = prepared.dir.path().join("runner.json");
+    let mut note = || {
+        let started_at_ms = files::now_ms();
+        files::write_json(&file, &RunnerFile { pid, started_at_ms })?;
+        if child.try_wait()?.is_some()
+            && files::read_json::<RunnerFile>(&file).is_ok_and(|owner| owner.pid == pid)
+        {
+            files::remove(&file)?;
+        }
+        io::Result::Ok(())
+    };
+    let trouble = note().err().map(|error| {
+        format!("the run was started as process {pid}, but that could not be written down: {error}")
+    });
+    Ok((pid, trouble))
 }
 
 enum Input {

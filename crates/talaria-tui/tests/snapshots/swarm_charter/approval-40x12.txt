@@ -2,11 +2,11 @@
 │ Approve this and start the swarm?    │
 │   Goal         This folder is the …  │
 │   Done means   3 criteria            │
-│   Works on     commit c33f5142. 3    │
+│   Works on     ~/code/talaria        │
+│                commit c33f5142. 3    │
 │                changed files here    │
 │                are not in it.        │
+│   Profile      work                  │
 │   Coordinator  strong-model-2 on     │
-│                provider-one, effort  │
-│                high                  │
-│ ↓ Read on, 22 rows · Esc Back        │
+│ ↓ Read on, 27 rows · Esc Back        │
 └──────────────────────────────────────┘

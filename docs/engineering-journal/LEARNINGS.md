@@ -14,6 +14,20 @@ short answer is right: a person sees what they set up.
 **Generalizable rule.** Before a screen says that something will be refused, look at what the refusing code asks, and
 use its question and its rule. An answer that is good enough to choose from can be too short to forbid with.
 
+## 2026-12-26 — A held key passes a guard that is shorter than its first repeat
+
+**Evidence.** Ctrl+A followed by a held Enter started a swarm, although the approval took no Enter in its first quarter
+of a second. `an_enter_that_is_held_down_starts_nothing` in the
+[tests of the program](../../crates/talaria-cli/tests/integration/swarm_charter_screen.rs) fails when only that quarter
+is waited for.
+
+**Mechanism.** Most terminals send a held key as separate presses, with nothing that tells them apart. The second comes
+after the delay of the keyboard, which is 500 ms on many systems and 660 ms by default on X11. By then the quarter was
+over.
+
+**Generalizable rule.** To keep a held key away from something that costs money, ask for a pause since the last press
+that is longer than the keyboard's delay, and count each press, also one that did nothing or went elsewhere.
+
 ## 2026-12-26 — A process of its own is a part of the program until it runs
 
 **Evidence.** The approval said that a swarm keeps running when Talaria is closed. That was true of a swarm that ran.

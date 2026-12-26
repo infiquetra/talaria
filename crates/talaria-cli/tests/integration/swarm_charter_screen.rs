@@ -196,13 +196,7 @@ fn the_fallbacks_of_hermes_are_asked_for_when_a_charter_is_opened() {
     assert!(screen.contains("● 1 row needs you"), "{screen}");
 }
 
-/// A chat in a repository, with a gateway whose turns end when the test says so.
-fn chat(place: &Place) -> Terminal {
-    let tier = "[defaults]\ntier = 'cheap'\n[tiers.cheap]\nmodel = 'scripted-model'\n\
-        provider = 'scripted'\neffort = 'low'\n";
-    fs::write(place.path("config/staffing.toml"), tier).unwrap();
-    let config = "[fleet]\nenabled = false\n";
-    fs::write(place.path("config/config.toml"), config).unwrap();
+fn in_repository(place: &Place) -> Terminal {
     let home = place.path("");
     let launch = Launch::new(&home)
         .hermes_home(&place.path("gateway"))
@@ -212,7 +206,17 @@ fn chat(place: &Place) -> Terminal {
         )
         .env("TALARIA_RUNS_DIR", &place.path("runs").to_string_lossy());
     let model = ("scripted-model", "scripted");
-    let mut terminal = resume(&place.gateway, launch, &place.path("repo"), model);
+    resume(&place.gateway, launch, &place.path("repo"), model)
+}
+
+/// A chat in a repository, with a gateway whose turns end when the test says so.
+fn chat(place: &Place) -> Terminal {
+    let tier = "[defaults]\ntier = 'cheap'\n[tiers.cheap]\nmodel = 'scripted-model'\n\
+        provider = 'scripted'\neffort = 'low'\n";
+    fs::write(place.path("config/staffing.toml"), tier).unwrap();
+    let config = "[fleet]\nenabled = false\n";
+    fs::write(place.path("config/config.toml"), config).unwrap();
+    let mut terminal = in_repository(place);
     press(&mut terminal, COMMAND, COMMAND);
     std::thread::sleep(Duration::from_millis(250));
     press(&mut terminal, "\r", "● 1 row needs you");
@@ -220,9 +224,15 @@ fn chat(place: &Place) -> Terminal {
     press(&mut terminal, "\x1b[C", "ready to start");
     press(&mut terminal, "\x1b", "Ctrl+A Approve and start");
     // The first key only shows what would start.
-    press(&mut terminal, "\x01", "Enter Approve and start");
+    approve(&mut terminal);
     assert!(!place.path("runs").exists());
     terminal
+}
+
+/// Open the approval, and wait until an Enter is for it.
+fn approve(terminal: &mut Terminal) {
+    press(terminal, "\x01", "Enter Approve and start");
+    std::thread::sleep(Duration::from_secs(1));
 }
 
 fn runs(place: &Place) -> Vec<PathBuf> {
@@ -296,6 +306,127 @@ fn a_swarm_is_started_left_and_found_again() {
     assert!(sent.len() >= 4);
     let chat = json!(chat_id());
     assert!(sent.iter().all(|sent| sent.params["session_id"] != chat));
+}
+
+/// The gateway says something in the chat. The program can have a newer socket than that.
+fn happens(gateway: &StandaloneGateway, kind: &str, mut payload: Value) {
+    let chat = gateway.requests("session.resume")[0].connection;
+    payload["prompt_id"] = json!("prompt-9");
+    payload["execution_generation"] = json!(1);
+    let params = json!({"type": kind, "authority_epoch": 1, "execution_generation": 1,
+        "admission_id": "adm-1", "timestamp": 1_761_177_600.0, "payload": payload});
+    gateway.replay_on(chat, &[json!({ "params": params })]);
+}
+
+/// The card of a tool is over the approval, and the key that answers it comes twice, or somebody
+/// else was faster.
+#[test]
+fn an_enter_that_was_meant_for_a_card_starts_nothing() {
+    for (gap, is_theirs) in [(60, false), (150, false), (60, true)] {
+        let place = Place::new();
+        let mut terminal = chat(&place);
+        let gateway = &place.gateway;
+        let card = json!({"kind": "approval", "command": "rm -rf ./build", "description": "",
+            "choices": ["once", "deny"]});
+        happens(gateway, "approval.request", card);
+        shows(&mut terminal, "Allow once");
+        std::thread::sleep(Duration::from_millis(400));
+        if !is_theirs {
+            terminal.type_keys("\r");
+            let answer = gateway.wait_request("approval.respond", 0, WAIT);
+            assert_eq!(answer.unwrap().params["choice"], "once");
+        }
+        happens(gateway, "approval.settled", json!({}));
+        shows(&mut terminal, "start the swarm?");
+        std::thread::sleep(Duration::from_millis(gap));
+        terminal.type_keys("\r");
+        std::thread::sleep(Duration::from_secs(2));
+        let screen = terminal.screen_text();
+        assert!(runs(&place).is_empty(), "{gap} {is_theirs}\n{screen}");
+        assert!(screen.contains("Enter Approve and start"), "{screen}");
+        // Read, and then pressed once more.
+        terminal.type_keys("\r");
+        place.wait_for("the run", || !runs(&place).is_empty());
+        let _runner = Runner(runs(&place).remove(0));
+    }
+}
+
+/// Without the keyboard protocol of newer terminals a held key is the same key many times.
+#[test]
+fn an_enter_that_is_held_down_starts_nothing() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    press(&mut terminal, "\x1b", "ready to start");
+    terminal.type_keys("\x01\r");
+    // It repeats after a while, and then fast.
+    std::thread::sleep(Duration::from_millis(600));
+    for _ in 0..60 {
+        terminal.type_keys("\r");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(runs(&place).is_empty(), "{}", terminal.screen_text());
+    shows(&mut terminal, "Enter Approve and start");
+}
+
+/// Talaria was closed, and the swarm works on. The files know it, not the memory of the program.
+#[test]
+fn a_running_charter_says_so_after_a_restart_and_warnings_are_in_the_chat() {
+    let place = Place::new();
+    let config = json!({"compression": {"in_place": false}});
+    place.gateway.set_config_reply(config);
+    let mut terminal = chat(&place);
+    terminal.type_keys("\r");
+    place.wait_for("the run", || !runs(&place).is_empty());
+    let _runner = Runner(runs(&place).remove(0));
+    shows(&mut terminal, "Swarm run");
+    press(&mut terminal, "\x1b", "Type a message");
+    shows(&mut terminal, "The start of the swarm warned:");
+    shows(&mut terminal, "in_place");
+    signal(terminal.pid(), "-TERM");
+    terminal.finish(WAIT);
+
+    let mut terminal = in_repository(&place);
+    press(&mut terminal, "/swarm", "/swarm");
+    std::thread::sleep(Duration::from_millis(250));
+    press(&mut terminal, "\r", "find-out-why");
+    press(&mut terminal, "\r", "ready to start");
+    approve(&mut terminal);
+    shows(&mut terminal, "This charter is running already.");
+    assert_eq!(runs(&place).len(), 1);
+}
+
+/// The gateway does not answer, and the person does not want to wait for it.
+#[test]
+fn a_quit_during_a_start_says_so_and_can_be_cut_short() {
+    for is_key in [true, false] {
+        let place = Place::new();
+        let mut terminal = chat(&place);
+        let (reached, _release) = place.gateway.hold_next_handshake();
+        terminal.type_keys("\r");
+        let asked = async { tokio::time::timeout(WAIT, reached).await };
+        place.gateway.block_on(asked).unwrap().unwrap();
+        signal(terminal.pid(), "-TERM");
+        shows(
+            &mut terminal,
+            "Waiting for the swarm to start. Ctrl+C stops waiting.",
+        );
+        assert!(!terminal.exited());
+        if is_key {
+            terminal.type_keys("\x03");
+        } else {
+            signal(terminal.pid(), "-TERM");
+        }
+        let end = terminal.finish(Duration::from_secs(5));
+        assert_eq!(end.exit_code, Some(143), "{}", end.text);
+        assert!(crate::support::cooked_mode(&end.termios), "{}", end.text);
+        let told = end.text.replace("\r\n", " ");
+        assert!(
+            told.contains("It is not known whether the swarm of the charter"),
+            "{told}"
+        );
+        assert!(runs(&place).is_empty());
+    }
 }
 
 /// The gateway takes its time, and the person quits meanwhile.

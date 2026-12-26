@@ -2203,7 +2203,12 @@ fn a_detached_runner_that_dies_while_starting_leaves_an_interrupted_run_under_a_
     let runner = h.root.join("runner.sh");
     fs::write(&runner, "#!/bin/sh\nexec sleep 600\n").unwrap();
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
-    let pid = spawn_detached(prepared, &runner, &[]).unwrap();
+    // Nobody can write its number down, but it is there, and it costs.
+    fs::create_dir(folder.join("runner.json")).unwrap();
+    let (pid, trouble) = spawn_detached(prepared, &runner, &[]).unwrap();
+    let trouble = trouble.unwrap();
+    let said = format!("the run was started as process {pid}, but");
+    assert!(trouble.starts_with(&said), "{trouble}");
     // The launcher (this test) is still here and holds nothing; the runner holds the lock.
     assert_eq!(status(), RunStatus::Starting);
     kill_process(
@@ -4778,16 +4783,23 @@ fn a_resume_of_a_charter_is_refused_for_a_new_hermes_fallback() {
 /// A script is no approval, so it is told and goes on.
 #[test]
 fn a_script_is_only_warned_about_a_hermes_fallback() {
-    let (h, request) = swarm_harness(&format!("return await {SWARM};"));
-    h.wire
-        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
-    let services = services(&h.wire, true).with_config(Arc::new(config_with("other")));
-    let (exit, events) = Worker::start(Start::New(request), services).finish();
-    assert_eq!(exit.code, 0, "{:?}", exit.problems);
-    let said = diagnostics_of(&events);
-    let told =
-        |text: &&String| text.contains("other on scripted") && text.contains("in the script");
-    assert_eq!(said.iter().filter(told).count(), 2, "{said:?}");
+    // The roles have tiers here, so the name of a model alone makes it no model of theirs.
+    let alias =
+        json!({"fallback_providers": [{"provider": "other-name", "model": "scripted-model"}]});
+    for (config, model) in [
+        (config_with("other"), "other on scripted"),
+        (FixedConfig(Ok(alias)), "scripted-model on other-name"),
+    ] {
+        let (h, request) = swarm_harness(&format!("return await {SWARM};"));
+        h.wire
+            .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+        let services = services(&h.wire, true).with_config(Arc::new(config));
+        let (exit, events) = Worker::start(Start::New(request), services).finish();
+        assert_eq!(exit.code, 0, "{:?}", exit.problems);
+        let said = diagnostics_of(&events);
+        let told = |text: &&String| text.contains(model) && text.contains("in the script");
+        assert_eq!(said.iter().filter(told).count(), 2, "{said:?}");
+    }
 }
 
 /// One route that cannot be used is no reason to refuse a role that has another.

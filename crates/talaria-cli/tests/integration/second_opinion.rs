@@ -140,7 +140,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$PWD" HERMES_HOME="$PWD" TMPDIR="$
     )
     .unwrap();
     fs::set_permissions(&child_entry, fs::Permissions::from_mode(0o700)).unwrap();
-    let pid = execute::spawn_detached(prepared, &child_entry, &[]).unwrap();
+    let (pid, _) = execute::spawn_detached(prepared, &child_entry, &[]).unwrap();
     let child = Pid::from_raw(pid.try_into().unwrap()).unwrap();
     // The launcher may already have reaped a fast child.
     let _ = waitpid(Some(child), WaitOptions::empty());

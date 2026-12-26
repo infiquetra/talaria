@@ -129,7 +129,7 @@ impl Seat {
 
     /// The first of the two steps, and what Git says then.
     fn approves(mut self) -> Self {
-        assert_eq!(self.key("^a"), Step::Look);
+        assert_eq!(self.key("^a"), Step::Look(REVISION.into()));
         self.editor().look(commit(CHANGED));
         self
     }
@@ -563,8 +563,13 @@ fn every_state_fits_every_size() {
                 "{name} {size:?}\n{screen}"
             );
         }
-        let too_small = shown(page, (31, 7));
-        assert!(too_small.contains("Resize"), "{too_small}");
+        // Nothing is approved there, and nothing breaks.
+        for size in (0..32).flat_map(|side| [(side, 24), (80, side.min(7)), (side, side)]) {
+            let screen = shown(page, size);
+            let room = Rect::new(0, 0, size.0, size.1);
+            assert_eq!(rows_below(page, room), None, "{name} {size:?}");
+            assert!(size != (31, 7) || screen.contains("Resize"), "{screen}");
+        }
     }
 }
 
@@ -714,17 +719,29 @@ fn enter_is_offered_only_where_it_does_something() {
     assert!(shown(&whole.0, (40, 12)).contains("^A Approve"));
 }
 
-/// Three models for each role are the most that a small window has room for with all the rest.
+/// Three models for each role need a little more than a small window has.
 #[test]
 fn a_person_sees_on_one_screen_what_they_approve() {
-    for seat in [Seat::new(|_| ()), three()] {
+    for (seat, is_long) in [(Seat::new(|_| ()), false), (three(), true)] {
         let page = seat.approves().0;
         for size in [(120, 40), (110, 30), (80, 24)] {
             let area = Rect::new(0, 0, size.0, size.1);
             let screen = shown(&page, size);
-            assert_eq!(rows_below(&page, area), Some(0), "{size:?}\n{screen}");
+            let below = if is_long && size.1 == 24 { 3 } else { 0 };
+            assert_eq!(rows_below(&page, area), Some(below), "{size:?}\n{screen}");
+            if below > 0 {
+                continue;
+            }
             assert!(screen.contains("Enter Approve and start"), "{screen}");
             assert!(screen.contains(&REVISION[32..]), "{screen}");
+            assert!(screen.contains("No progress"), "{screen}");
+            // The criteria are only counted where there is no room for them.
+            let is_whole = screen.contains("Done means   1 ");
+            assert_eq!(
+                is_whole,
+                size.1 == 40 || !is_long && size.1 > 24,
+                "{size:?}\n{screen}"
+            );
         }
     }
 }
@@ -740,7 +757,7 @@ fn nothing_below_the_screen_is_approved() {
         });
         seat = seat.approves();
         let rows = |seat: &mut Seat| {
-            let (list, _) = seat.editor().approval().unwrap();
+            let (list, _) = seat.editor().approval(false).unwrap();
             let lines = list.items.into_iter().flat_map(|item| item.lines);
             lines.map(|line| line.text).collect::<Vec<_>>()
         };
@@ -757,7 +774,12 @@ fn nothing_below_the_screen_is_approved() {
         }
         assert!(steps > 0, "{at:?}");
         let screen = shown(&seat.0, at);
-        assert!(screen.contains("Enter Approve and start"), "{screen}");
+        // Whatever the size, it says that this costs something.
+        let start = match at.1 {
+            ..16 => "Enter Start, costs tokens",
+            _ => "Enter starts it and costs tokens.",
+        };
+        assert!(at.0 == 32 || screen.contains(start), "{screen}");
         seen.extend(screen.lines().skip(2));
         for text in rows(&mut seat) {
             assert!(says(&seen, &text), "{at:?} {text}\n{seen}");

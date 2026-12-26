@@ -678,16 +678,11 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// Start a run of an approved charter that goes on by itself, and give its folder.
     fn launch_swarm(
         _launch: crate::swarm_charter::Launch,
-    ) -> impl Future<Output = Result<PathBuf, Vec<talaria_workflow::runner::Refusal>>> + Send + 'static
+    ) -> impl Future<Output = crate::swarm_charter::Launched> + Send + 'static
     where
         Self: Sized,
     {
-        async {
-            Err(vec![talaria_workflow::runner::Refusal {
-                row: None,
-                text: "this screen cannot start one.".into(),
-            }])
-        }
+        async { crate::swarm_charter::Launched::refused("this screen cannot start one.") }
     }
     fn can_offer_review(&self) -> bool {
         self.draft_snapshot()
@@ -5049,6 +5044,10 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
+    if state.charters.has_news() {
+        let owner = plan_owner(state);
+        effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
+    }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
     if let Some(text) = closed {
         effects.push(notice_lines(text));
@@ -10982,7 +10981,6 @@ fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     };
     let (model, provider) = session_model(state).unwrap_or_default();
     let effort = state.effort.as_deref();
-    let chat = SessionId::new(owner.session_id.clone());
     let session = crate::swarm_charter::Session {
         owner,
         folder,
@@ -10994,8 +10992,7 @@ fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
             tier: None,
         },
     };
-    let active = state.hivecode.active_run(&chat);
-    state.charters.command(session, active, argument)
+    state.charters.command(session, argument)
 }
 
 fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
@@ -25972,11 +25969,19 @@ async fn run_inner<S: Screen>(
             .stderr
             .push_str("Some model choices could not be saved before exit.\n");
     }
+    // The rest can take a while. Without the screen Ctrl+C is a signal again.
+    let interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    drive_status(screen, hermes_client::is_suspicious_key).await;
+    screen.restore();
     let mut others = Vec::new();
-    let limit = state.charters.settle_limit();
-    let settling = state.charters.settle(&mut messages, &mut others);
+    // A terminal that is closed can hang up twice, so a hangup does not say that somebody is
+    // tired of waiting.
+    let signals = interrupt.into_iter().chain(terminate).collect();
     // What was not saved in time is rescued below.
-    let _ = tokio::time::timeout(limit, settling).await;
+    state
+        .charters
+        .wait(signals, &mut messages, &mut others)
+        .await;
     for message in others {
         let _ = executor.sender.send(message);
     }
@@ -25984,8 +25989,6 @@ async fn run_inner<S: Screen>(
     folders.extend(state.home.clone());
     outcome.stderr.push_str(&state.charters.rescue(&folders));
     flush_theme_file_commands(&mut state, &mut messages, &executor, &mut outcome.stderr).await;
-    drive_status(screen, hermes_client::is_suspicious_key).await;
-    screen.restore();
     if let Some(tree) = tree {
         tree.leave(signalled, &mut outcome).await;
     }

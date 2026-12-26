@@ -1,5 +1,6 @@
-//! A charter as a person reads it. The draft, the approval and `workflow check` all show these
-//! rows, whole, so nobody approves a setting that they were not shown.
+//! A charter as a person reads it. The draft and `workflow check` show these rows, whole. The
+//! approval leaves out only the description, which the run does not go by, and has the name above
+//! them, so nobody approves a setting that they were not shown.
 
 use serde_json::json;
 use talaria_core::text::grouped;

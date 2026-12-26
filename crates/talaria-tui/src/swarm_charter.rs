@@ -30,8 +30,16 @@ const BOXED: (u16, u16) = (50, 16);
 const MESSAGE: usize = 3;
 /// The rows of a goal that has no room for all of it.
 const SHORT_GOAL: usize = 3;
-/// What gives way in the approval, one after the other: rows of the goal, and the empty rows.
-const APPROVAL: [(usize, bool); 4] = [(SHORT_GOAL, true), (2, true), (2, false), (1, false)];
+/// What gives way in the approval, one after the other: rows of the goal, the empty rows, and the
+/// criteria, which are only counted then.
+const APPROVAL: [(usize, bool, bool); 6] = [
+    (SHORT_GOAL, true, true),
+    (SHORT_GOAL, false, true),
+    (SHORT_GOAL, true, false),
+    (2, true, false),
+    (2, false, false),
+    (1, false, false),
+];
 /// Instead of what Enter does, while a part of the approval is below the screen.
 const READ_ON: &str = "Enter starts it once you have read to the end.";
 /// The mark of the selection, the longest label and a gap.
@@ -79,12 +87,13 @@ pub fn draw(page: &Page, area: Rect, buf: &mut Buffer, styles: &ViewStyles) -> O
     cursor
 }
 
-/// How many rows of an open approval are below the screen. Nobody approves those.
+/// How many rows of an open approval are below the screen. Nobody approves those. `None` if there
+/// is no approval, or no room for one.
 pub fn rows_below(page: &Page, area: Rect) -> Option<usize> {
     let Page::Draft(editor) = page else {
         return None;
     };
-    let (list, away) = editor.approval()?;
+    let (_, away) = editor.approval(false).filter(|_| fits(area))?;
     let styles = ViewStyles::default();
     let screen = Screen {
         editor,
@@ -92,7 +101,7 @@ pub fn rows_below(page: &Page, area: Rect) -> Option<usize> {
         theme: &styles.workflow_theme(),
         styles: &styles,
     };
-    Some(screen.approval(&list, away, area).below)
+    Some(screen.approval(away, area).below)
 }
 
 struct Approval {
@@ -125,7 +134,7 @@ impl Screen<'_> {
         draw_frame(&title, area, buf, styles);
         let whole = Block::bordered().inner(area);
         let inner = body(whole);
-        if let Some((list, away)) = editor.approval() {
+        if let Some((list, away)) = editor.approval(false) {
             self.draw_approval(&list, away, area, buf);
             return None;
         }
@@ -210,14 +219,14 @@ impl Screen<'_> {
     }
 
     /// The rows of the approval in view. What happens then stands beside them if that leaves room
-    /// for all of them.
-    fn approval(&self, list: &List, away: usize, area: Rect) -> Approval {
+    /// for all of them, the criteria too.
+    fn approval(&self, away: usize, area: Rect) -> Approval {
         let inner = body(Block::bordered().inner(area));
         // The question is above them. The keys are below, and what Enter does if there is room.
         let below = if area.height >= BOXED.1 { 2 } else { 1 };
         let room = Rect {
             y: inner.y + 1,
-            height: inner.height - 1 - below,
+            height: inner.height.saturating_sub(1 + below),
             ..inner
         };
         let beside = Rect {
@@ -227,8 +236,8 @@ impl Screen<'_> {
             ..room
         };
         let has_box = area.width >= WIDE;
-        let lines = self.approval_rows(list, beside);
-        if has_box && lines.len() <= usize::from(beside.height) {
+        let (lines, is_whole) = self.approval_rows(beside);
+        if has_box && is_whole {
             return Approval {
                 room: beside,
                 has_box,
@@ -236,7 +245,7 @@ impl Screen<'_> {
                 below: 0,
             };
         }
-        let lines = self.approval_rows(list, room);
+        let (lines, _) = self.approval_rows(room);
         let height = usize::from(room.height);
         let above = away.min(lines.len().saturating_sub(height));
         Approval {
@@ -247,18 +256,22 @@ impl Screen<'_> {
         }
     }
 
-    fn approval_rows(&self, list: &List, room: Rect) -> Vec<Line<'static>> {
+    /// With whether there is room for the criteria.
+    fn approval_rows(&self, room: Rect) -> (Vec<Line<'static>>, bool) {
         let mut lines = Vec::new();
-        for (goal, has_gaps) in APPROVAL {
-            lines = self.rows(list, room.width, None, Some(goal)).lines;
+        for (goal, has_gaps, has_criteria) in APPROVAL {
+            let Some((list, _)) = self.editor.approval(has_criteria) else {
+                break;
+            };
+            lines = self.rows(&list, room.width, None, Some(goal)).lines;
             if !has_gaps {
                 lines.retain(|line| !line.spans.is_empty());
             }
             if lines.len() <= usize::from(room.height) {
-                break;
+                return (lines, has_criteria);
             }
         }
-        lines
+        (lines, false)
     }
 
     fn draw_approval(&self, list: &List, away: usize, area: Rect, buf: &mut Buffer) {
@@ -271,7 +284,7 @@ impl Screen<'_> {
         let inner = body(Block::bordered().inner(area));
         let question = fit(&editor.question(), inner.width);
         put(inner, 0, question, theme.selected, buf);
-        let shown = self.approval(list, away, area);
+        let shown = self.approval(away, area);
         let room = shown.room;
         if shown.has_box {
             let around = Rect {
@@ -306,6 +319,8 @@ impl Screen<'_> {
             _ if editor.is_starting() => "Esc Chat",
             1.. => &read_on,
             _ if is_waiting => "Esc Back",
+            // There is no other row that says it.
+            _ if area.height < BOXED.1 => "Enter Start, costs tokens · Esc Back",
             _ => "Enter Approve and start · Esc Back",
         };
         put_hints(inner, last, keys, theme, styles, buf);

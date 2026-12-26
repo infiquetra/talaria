@@ -120,17 +120,10 @@ impl RunWatch {
     fn floor_ms(&self) -> i64 {
         self.seen
             .values()
-            .filter(|(status, _)| is_active(*status))
+            .filter(|(status, _)| status.is_active())
             .map(|(_, started)| *started)
             .fold(self.since_ms, i64::min)
     }
-}
-
-fn is_active(status: RunStatus) -> bool {
-    matches!(
-        status,
-        RunStatus::Running | RunStatus::Starting | RunStatus::Parked
-    )
 }
 
 /// A routed prompt's turn while the agent builds a workflow.
@@ -868,7 +861,7 @@ impl HivecodeService {
             });
         watch.since_ms = since_ms;
         watch.armed_at_ms = now_ms;
-        watch.seen.retain(|_, (status, _)| is_active(*status));
+        watch.seen.retain(|_, (status, _)| status.is_active());
         if !self.scanning {
             self.next_scan_ms = Some(self.next_scan_ms.map_or(now_ms, |at| at.min(now_ms)));
         }
@@ -916,14 +909,14 @@ impl HivecodeService {
                 if before.is_none() && row.status == RunStatus::Interrupted {
                     continue;
                 }
-                let active = is_active(row.status);
+                let active = row.status.is_active();
                 if before.is_none() && active {
                     actions.push((
                         session.clone(),
                         Action::Notice(notice::run_started(&row.name, &row.run_id, key)),
                     ));
                 }
-                if !active && before.is_none_or(is_active) {
+                if !active && before.is_none_or(RunStatus::is_active) {
                     actions.push((
                         session.clone(),
                         Action::Notice(notice::run_finished(
@@ -949,7 +942,7 @@ impl HivecodeService {
                 actions.push((session.clone(), Action::Changed));
             }
             // A run that ends may be another window's, so only the window ends a watch.
-            let any_active = watch.seen.values().any(|(status, _)| is_active(*status));
+            let any_active = watch.seen.values().any(|(status, _)| status.is_active());
             if !any_active && now_ms.saturating_sub(watch.armed_at_ms) > WATCH_WINDOW_MS {
                 ended.push(session.clone());
             }
@@ -966,6 +959,6 @@ impl HivecodeService {
     }
     /// The session's run while it is running or waiting for an answer.
     pub fn active_run(&self, session: &SessionId) -> Option<&RunSummary> {
-        self.tracked(session).filter(|run| is_active(run.status))
+        self.tracked(session).filter(|run| run.status.is_active())
     }
 }

@@ -148,7 +148,7 @@ fn inner(area: Rect) -> Rect {
 
 /// The border around the whole screen of an editor.
 pub(crate) fn draw_frame(title: &str, area: Rect, buf: &mut Buffer, styles: &ViewStyles) {
-    let title = cut_to_width(&sanitize(title), area.width - 4);
+    let title = cut_to_width(&sanitize(title), area.width.saturating_sub(4));
     Block::bordered()
         .border_set(styles.border_set())
         .border_style(styles.inline(tokens::DIALOG_BORDER, Style::new()))
@@ -160,7 +160,12 @@ pub(crate) fn draw_frame(title: &str, area: Rect, buf: &mut Buffer, styles: &Vie
 }
 
 pub(crate) fn body(area: Rect) -> Rect {
-    Rect::new(area.x + 1, area.y, area.width - 2, area.height)
+    Rect::new(
+        area.x + 1,
+        area.y,
+        area.width.saturating_sub(2),
+        area.height,
+    )
 }
 
 fn active_graph(editor: &Editor) -> Option<&PlanGraph> {

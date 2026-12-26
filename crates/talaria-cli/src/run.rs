@@ -528,6 +528,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_history: Vec<WorkspaceCommit>,
     workspace_private_visible: bool,
     opinion_drawn: Option<u64>,
+    start_guard: StartGuard,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -1220,6 +1221,35 @@ fn unix_now() -> f64 {
 }
 
 const CONFIRMATION_GUARD: Duration = Duration::from_millis(250);
+/// A key that is held down comes again after up to about two thirds of a second, and then faster.
+const HELD_KEY: Duration = Duration::from_millis(750);
+
+/// An Enter that was meant for something else starts no swarm.
+#[derive(Default)]
+struct StartGuard {
+    /// Since when the whole approval is on the screen, with nothing before it.
+    drawn: Option<Instant>,
+    /// The last Enter, whatever it was for.
+    enter: Option<Instant>,
+}
+
+/// The charter whose approval is open, if there is one.
+fn approval_of<'a>(view: &View<'a>) -> Option<&'a swarm_charter::Editor> {
+    match view.hivecode_plan {
+        Some(PlanSurface::Charter(swarm_charter::Page::Draft(editor))) => {
+            matches!(editor.control(), Some(swarm_charter::Control::Approve(..))).then_some(editor)
+        }
+        _ => None,
+    }
+}
+
+impl StartGuard {
+    fn takes_enter(&mut self, now: Instant) -> bool {
+        let is_held = |last| now < last + HELD_KEY;
+        !self.enter.replace(now).is_some_and(is_held)
+            && (self.drawn).is_some_and(|since| now >= since + CONFIRMATION_GUARD)
+    }
+}
 
 fn confirmation_key(key: Key, focused: Option<Instant>, now: Instant) -> Option<ConfirmKey> {
     if key.kind == KeyKind::Release
@@ -6632,9 +6662,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn launch_swarm(
         launch: swarm_charter::Launch,
-    ) -> impl std::future::Future<Output = Result<PathBuf, Vec<talaria_workflow::runner::Refusal>>>
-    + Send
-    + 'static {
+    ) -> impl std::future::Future<Output = swarm_charter::Launched> + Send + 'static {
         crate::workflow::launch_swarm(launch)
     }
 
@@ -6938,7 +6966,16 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
         // closes as Esc would before the card takes this input.
         let yield_scale = view.effort_scale.is_some() && self.prompts.takes_keys();
+        let is_enter = matches!(&input, ScreenInput::Terminal(Event::Key(key))
+            if key.code == crossterm::event::KeyCode::Enter && key.kind != KeyEventKind::Release);
+        // Counted wherever it goes.
+        let is_early = is_enter && !self.start_guard.takes_enter(now);
         let mut actions = match input {
+            ScreenInput::Terminal(_)
+                if is_early && self.plan_takes_keys(view) && approval_of(view).is_some() =>
+            {
+                Vec::new()
+            }
             ScreenInput::ProfileEdited(_)
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
@@ -6999,6 +7036,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn draw(&mut self, view: &View<'_>) {
         self.opinion_drawn = None;
+        let approval_drawn = self.start_guard.drawn.take();
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -7138,6 +7176,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     });
             } else {
                 let _ = self.terminal.draw_overlay_with_cursor(draw);
+            }
+            let has_room = talaria_tui::hivecode_plan::fits(self.terminal.screen_area());
+            if has_room && approval_of(view).is_some_and(|editor| editor.can_start().is_some()) {
+                self.start_guard.drawn = approval_drawn.or_else(|| Some(Instant::now()));
             }
             return;
         }
@@ -9647,6 +9689,7 @@ fn session(
         workspace_history: Vec::new(),
         workspace_private_visible: false,
         opinion_drawn: None,
+        start_guard: Default::default(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
@@ -15189,6 +15232,7 @@ mod tests {
             workspace_history: Vec::new(),
             workspace_private_visible: false,
             opinion_drawn: None,
+            start_guard: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -16461,6 +16505,7 @@ mod tests {
             workspace_history: Vec::new(),
             workspace_private_visible: false,
             opinion_drawn: None,
+            start_guard: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -17930,12 +17975,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
         let mut page = Page::Draft(Box::new(editor));
+        let mut now = Instant::now();
         let mut reaches = |page: &Page, code| {
             let mut view = state.view();
             view.hivecode_plan = Some(super::PlanSurface::Charter(page));
             screen.draw(&view);
             let event = crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
-            let actions = screen.input(super::ScreenInput::Terminal(event), &view, Instant::now());
+            now += super::HELD_KEY;
+            let actions = screen.input(super::ScreenInput::Terminal(event), &view, now);
             matches!(actions[..], [UserAction::SwarmCharter(Input::Key(_))])
         };
         let mut steps = 0;

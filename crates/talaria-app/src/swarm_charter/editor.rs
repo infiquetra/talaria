@@ -142,8 +142,8 @@ pub enum Step {
     Edit(Spot, String),
     /// Open a draft, or a new one.
     Open(Option<PathBuf>),
-    /// Ask Git for the commit again.
-    Look,
+    /// Ask Git for the commit again, and whether this revision has run.
+    Look(String),
     /// Start a swarm from exactly this file, on this commit.
     Start(Snapshot, String),
     /// Open the screen of a run.
@@ -167,6 +167,8 @@ pub struct Editor {
     is_starting: bool,
     /// A swarm was started from this file.
     pub(super) has_run: bool,
+    /// A swarm of this revision is not over.
+    is_running: bool,
     /// Why the last start came to nothing, until the draft changes.
     refused: Vec<Refusal>,
     at: Spot,
@@ -194,6 +196,7 @@ impl Editor {
             works_on: None,
             is_starting: false,
             has_run: false,
+            is_running: false,
             refused: Vec::new(),
             at: Spot::Row(Setting::Goal),
             page: None,
@@ -240,6 +243,14 @@ impl Editor {
             roster,
         };
         self.review();
+        // What needs the person now cannot wait below an open approval.
+        if matches!(self.control, Some(Control::Approve(..)))
+            && !self.is_starting
+            && !self.problems.is_empty()
+        {
+            self.control = None;
+            self.approve();
+        }
     }
 
     fn review(&mut self) {

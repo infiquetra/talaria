@@ -10,6 +10,7 @@ use std::{
 use clap::{Args, ColorChoice, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
+use talaria_app::swarm_charter::{Launch, Launched};
 use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
@@ -1917,36 +1918,53 @@ pub async fn launch_second_opinion(
             .map_err(|exit| exit.problems.join(" · "))
     };
     let started = launch_detached("/second-opinion", prepare, Vec::new()).await;
-    started.map_err(|error| match error {
-        NotLaunched::Refused(error) | NotLaunched::Failed(error) => error,
-    })
+    match started {
+        Ok((run, _)) => Ok(run),
+        Err(NotLaunched::Refused(error) | NotLaunched::Failed(error)) => Err(error),
+    }
 }
 
 /// Start the detached run of a charter that was approved on the screen.
-pub async fn launch_swarm(
-    launch: talaria_app::swarm_charter::Launch,
-) -> Result<PathBuf, Vec<Refusal>> {
+pub async fn launch_swarm(launch: Launch) -> Launched {
     let tokens = launch.charter.tokens;
-    let because = |text| vec![Refusal { row: None, text }];
+    let because = |text| Refusal { row: None, text };
+    let (tell, told) = std::sync::mpsc::channel();
     let prepare = async move || {
+        let request = confirmed_request(launch.file, launch.folder, launch.profile);
         let req = RunRequest {
             budget_tokens: Some(tokens),
             approved_charter: Some(Box::new(launch.charter)),
-            ..confirmed_request(launch.file, launch.folder, launch.profile).map_err(because)?
+            ..request.map_err(|error| (0, vec![because(error)]))?
         };
-        let prepared = execute::prepare_new_from(&req, None, None, &mut |_| {}).await;
-        prepared.map_err(|mut exit| match exit.refused.is_empty() {
-            // Before the last one there are only warnings.
-            true => because(exit.problems.pop().unwrap_or_default()),
-            false => exit.refused,
+        let hear = &mut |event: &RunnerEvent| {
+            if let RunnerEvent::Diagnostic { text } = event {
+                let _ = tell.send(text.clone());
+            }
+        };
+        let prepared = execute::prepare_new_from(&req, None, None, hear).await;
+        prepared.map_err(|mut exit| {
+            if exit.refused.is_empty() {
+                let problems = exit.problems.split_off(exit.warnings);
+                exit.refused = problems.into_iter().map(because).collect();
+            }
+            (exit.warnings, exit.refused)
         })
     };
     let child = ["--local", "--budget-tokens", &tokens.to_string()].map(str::to_owned);
     let started = launch_detached("the swarm", prepare, child.into()).await;
-    started.map_err(|error| match error {
-        NotLaunched::Refused(refused) => refused,
-        NotLaunched::Failed(error) => because(error),
-    })
+    let mut warnings: Vec<String> = told.try_iter().collect();
+    let run = match started {
+        Ok((run, trouble)) => {
+            warnings.extend(trouble);
+            Ok(run)
+        }
+        Err(NotLaunched::Refused((count, refused))) => {
+            warnings.truncate(count);
+            Err(refused)
+        }
+        Err(NotLaunched::Failed(error)) => Err(vec![because(error)]),
+    };
+    Launched { run, warnings }
 }
 
 /// A run in the usual folders, of something that a person confirmed on the screen.
@@ -1980,13 +1998,13 @@ enum NotLaunched<E> {
     Failed(String),
 }
 
-/// Start what `prepare` gives as a process of its own, and give the folder of the run. `name` is
-/// what a person started.
+/// Start what `prepare` gives as a process of its own, and give the folder of the run with what
+/// went wrong after it was started. `name` is what a person started.
 async fn launch_detached<E: Send + 'static>(
     name: &'static str,
     prepare: impl AsyncFnOnce() -> Result<execute::PreparedRun, E> + Send + 'static,
     child: Vec<String>,
-) -> Result<PathBuf, NotLaunched<E>> {
+) -> Result<(PathBuf, Option<String>), NotLaunched<E>> {
     let failed =
         move |error: String| NotLaunched::Failed(format!("could not start {name}: {error}"));
     // Preparation uses a thread-local event callback and synchronous run-directory I/O.
@@ -1997,9 +2015,9 @@ async fn launch_detached<E: Send + 'static>(
             .block_on(prepare())
             .map_err(NotLaunched::Refused)?;
         let run = prepared.dir.path().to_owned();
-        execute::spawn_detached(prepared, &executable, &child)
+        let (_, trouble) = execute::spawn_detached(prepared, &executable, &child)
             .map_err(|e| failed(e.to_string()))?;
-        Ok(run)
+        Ok((run, trouble))
     })
     .await
     .map_err(|e| failed(e.to_string()))?
@@ -2199,7 +2217,10 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
             Err(e) => return fail(e, 1),
         };
         match execute::spawn_detached(prepared, &executable, &extra) {
-            Ok(_) => {
+            Ok((_, trouble)) => {
+                if let Some(trouble) = trouble {
+                    eprintln!("{}", safe(&trouble));
+                }
                 if args.json {
                     renderer.json(&json!({"run_id":run_id,"run_dir":run_dir,"detached":true}));
                 } else {

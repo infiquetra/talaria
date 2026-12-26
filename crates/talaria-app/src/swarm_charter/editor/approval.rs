@@ -1,8 +1,8 @@
 //! What a person agrees to before the swarm starts, and what became of the start.
 
-use talaria_core::text::grouped;
+use talaria_core::{text::grouped, workspace::display_path};
 use talaria_workflow::{
-    runner::Refusal,
+    runner::{Refusal, RunStatus},
     staffing::{Price, PriceValue},
     swarm::charter::rows::{Line, OTHERWISE, Setting},
 };
@@ -57,13 +57,20 @@ impl Editor {
         self.page = None;
         self.refused.clear();
         self.works_on = None;
+        let revision = file.revision.clone();
         self.control = Some(Control::Approve(file, 0));
-        Step::Look
+        Step::Look(revision)
     }
 
     /// What Git says of the folder now.
     pub fn look(&mut self, works_on: WorksOn) {
         self.works_on = Some(works_on);
+    }
+
+    /// How the runs of this revision stand, whoever started them.
+    pub fn ran(&mut self, runs: &[RunStatus]) {
+        self.has_run |= !runs.is_empty();
+        self.is_running = runs.iter().any(|run| run.is_active());
     }
 
     /// The run goes on by itself now.
@@ -98,6 +105,10 @@ impl Editor {
     /// The question of the approval, long and short.
     pub fn question(&self) -> [&'static str; 2] {
         match self.has_run {
+            _ if self.is_running => [
+                "This charter is running already. Start it a second time?",
+                "Runs already. Start again?",
+            ],
             true => [
                 "Approve this and start it again, as a new run?",
                 "Start it again, as a new run?",
@@ -106,8 +117,9 @@ impl Editor {
         }
     }
 
-    /// What is approved. A long goal is cut where it is drawn, and nothing else.
-    pub fn approval(&self) -> Option<(List, usize)> {
+    /// What is approved, the criteria only counted unless there is room for them. A long goal is
+    /// cut where it is drawn, and nothing else.
+    pub fn approval(&self, has_criteria: bool) -> Option<(List, usize)> {
         let Some(Control::Approve(file, away)) = &self.control else {
             return None;
         };
@@ -119,13 +131,13 @@ impl Editor {
         let mut items = Vec::new();
         for row in self.draft.rows() {
             let lines = match row.setting {
-                Setting::DoneMeans => {
+                Setting::DoneMeans if !has_criteria => {
                     let count = self.draft.criteria.len();
                     let noun = if count == 1 { "criterion" } else { "criteria" };
                     vec![line(format!("{count} {noun}"))]
                 }
                 Setting::Coordinator | Setting::Workers => in_order(row.lines),
-                Setting::NoProgress | Setting::Name | Setting::Description => continue,
+                Setting::Name | Setting::Description => continue,
                 _ => row.lines,
             };
             items.push(Item {
@@ -134,7 +146,15 @@ impl Editor {
                 ..fact(row.setting.label(), lines)
             });
             match row.setting {
-                Setting::DoneMeans => items.push(self.commit()),
+                Setting::DoneMeans => {
+                    let owner = &self.session.owner;
+                    let home = self.session.home.as_deref();
+                    let mut commit = self.commit();
+                    let folder = display_path(&self.session.folder, home);
+                    commit.lines.insert(0, line(folder));
+                    items.push(commit);
+                    items.push(fact("Profile", vec![line(&owner.profile)]));
+                }
                 Setting::KeptBack => items.push(fact("Cost", vec![line(self.cost())])),
                 _ => {}
             }
@@ -173,8 +193,8 @@ impl Editor {
         }
     }
 
-    /// The most that the tokens of the limit can cost, and how that is counted. The limit leaves
-    /// cache reads out. What it will cost nobody knows.
+    /// What the tokens of the limit cost at the highest price, and how that is counted. It is no
+    /// upper limit: cache reads are not in it, and calls that run when it is reached can pass it.
     fn cost(&self) -> String {
         let (Some(prices), Some(tokens)) = (&self.prices, self.draft.budget.tokens) else {
             return "…".into();
@@ -203,7 +223,7 @@ impl Editor {
         }
         let dollars = |value| PriceValue::Usd(value).text();
         format!(
-            "up to about {}, plus cache reads: {} tokens at {} per million, the highest price here",
+            "about {} plus cache reads: {} tokens at {} per million, the highest price here. It can end a little higher.",
             dollars(tokens as f64 * highest / 1e6),
             grouped(tokens),
             dollars(highest),
