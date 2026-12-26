@@ -379,3 +379,50 @@ fn identity_of(folder: &Path) -> Option<String> {
     let found = fs::symlink_metadata(folder).ok()?;
     Some(format!("{:?}", found.created().ok()?))
 }
+
+#[cfg(all(test, unix))]
+mod r10 {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    /// A Git command of a killed runner still has the folder. The number that is noted there is that
+    /// of an earlier check, which has ended long ago, and the system gave the number to somebody else.
+    #[test]
+    fn r10_nobody_is_killed_for_the_number_of_a_check_that_has_ended() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path()).unwrap();
+        let (repo, place) = (root.join("repo"), root.join("checks"));
+        fs::create_dir(&repo).unwrap();
+        fs::create_dir(&place).unwrap();
+        let git = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+            all.extend(args);
+            let args: Vec<&OsStr> = all.iter().map(OsStr::new).collect();
+            text(&repo, &args).unwrap()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let lock = File::create(place.join("lock")).unwrap();
+        let mut folder = CheckFolder::new(&repo, &place, "quick", &lock);
+        folder.make(&commit).map_err(|_| "make").unwrap();
+        // The check ran here, and ended with all that it started.
+        let mut other = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        folder.began(other.id()).unwrap();
+        folder.let_go();
+        drop(folder);
+        // The next landing: Git checks out, and the runner is killed.
+        let held = OpenOptions::new().read(true).write(true).open(place.join("quick.lock")).unwrap();
+        held.try_lock().unwrap();
+        let mut at_work = Command::new("sleep").arg("2").stdin(held).process_group(0).spawn().unwrap();
+        // The resume.
+        let mut folder = CheckFolder::new(&repo, &place, "quick", &lock);
+        let made = folder.make(&commit).is_ok();
+        let ended = other.try_wait().unwrap();
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = at_work.wait();
+        assert!(made);
+        assert_eq!(ended, None, "a process that no check started was ended");
+    }
+}

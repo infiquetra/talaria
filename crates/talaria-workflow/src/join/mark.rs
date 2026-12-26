@@ -132,3 +132,48 @@ pub(crate) fn end_group(id: u32) {
 }
 #[cfg(not(unix))]
 pub(crate) fn end_group(_id: u32) {}
+
+#[cfg(all(test, target_os = "linux"))]
+mod r10 {
+    use super::*;
+
+    /// A check that ends while something it started is just beginning: `server & ` with a session of
+    /// its own at the end of a script.
+    #[test]
+    fn r10_what_is_just_starting_ends_too() {
+        let temp = tempfile::tempdir().unwrap();
+        let (place, ids) = (temp.path().canonicalize().unwrap(), temp.path().join("ids"));
+        let mark = Mark::of(&place);
+        let lock = std::fs::File::create(place.join("lock")).unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let command = format!(
+            "for i in 1 2 3 4; do setsid -f sh -c 'echo $$ >> {}; exec sleep 20' </dev/null >/dev/null 2>&1; done",
+            ids.display()
+        );
+        let rounds = 60;
+        for _ in 0..rounds {
+            let ran = crate::join::check::run(
+                &command,
+                &place,
+                &place.join("log"),
+                &lock,
+                &mark,
+                &stop,
+                |_| Ok(()),
+            );
+            assert!(ran.is_ok());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let left = mark.carriers();
+        for id in &left {
+            let _ = std::process::Command::new("kill").args(["-9", &id.to_string()]).status();
+        }
+        let started = std::fs::read_to_string(&ids).unwrap_or_default().lines().count();
+        assert!(
+            left.is_empty(),
+            "{} of the {} that {rounds} checks started still run after the checks ({started} came to their first line)",
+            left.len(),
+            rounds * 4
+        );
+    }
+}

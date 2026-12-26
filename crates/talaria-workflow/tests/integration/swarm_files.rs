@@ -1104,3 +1104,73 @@ proptest! {
         plays_with_files(steps)?;
     }
 }
+
+/// A piece came back from the check, and no model is open for its worker. The coordinator gives it up.
+/// Is it told where the work is, and does the piece end once?
+#[test]
+fn r10_a_piece_that_came_back_and_is_given_up_names_its_work() {
+    let route = |model: &str| json!({"model": model, "provider": model, "effort": "high"});
+    let role = |models: &[&str]| {
+        let routes: Vec<Value> = models.iter().map(|model| route(model)).collect();
+        json!({"tools": ["file"], "ladder": [routes]})
+    };
+    let charter = Charter::parse(&json!({
+        "charter": {"goal": "Fix it.", "criteria": ["It is fixed."], "files": {"allowed": ["src/"]}},
+        "roles": {"coordinator": role(&["boss"]), "worker": role(&["one", "two"])},
+        "budget": {"at_once": 4},
+        "verifier": {"checks": {"quick": "quick"}},
+    }))
+    .unwrap();
+    let mut play = Play::with(charter, None);
+    check_says(&mut play, Says::Passed);
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    ends(&mut play, "@p p", &["src/a"]);
+    let landing = play.swarm.landing().unwrap().clone();
+    let broke = |_: &str| End::Broke {
+        commit: "failed".into(),
+        base: "before".into(),
+        failure: failure(),
+    };
+    tells(&mut play, landed(&landing, broke));
+    let mut seen = Vec::new();
+    while let Some(label) = workers(&play).first().map(|label| (*label).to_owned()) {
+        seen.push(label.clone());
+        play.fails(&label, stopped(3, "auth"));
+    }
+    let posts = |play: &Play| -> Vec<Value> {
+        let posts = play.actions.iter().filter_map(|action| match action {
+            Action::Post { by, post } => Some(json!({"by": by, "post": post})),
+            _ => None,
+        });
+        posts
+            .filter(|post| post["post"]["type"] == "result" && post["post"]["piece"] == "p")
+            .collect()
+    };
+    let turn = coordinator(&play);
+    let says = json!({"plan": "I do without.", "drop": ["p"], "done": true, "answer": "x"});
+    play.says(&turn, says, 4);
+    let first = posts(&play);
+    println!("tries {seen:?}; posts after the drop {first:#?}");
+    check_says(&mut play, Says::Failed(failure()));
+    let turn = coordinator(&play);
+    let brief = told(&play).to_owned();
+    let at = brief.find("### p by").unwrap();
+    println!("then {turn} is told:\n{}\n", &brief[at..]);
+    play.says(&turn, json!({"plan": "y", "done": true, "answer": "x"}), 5);
+    if play.swarm.landing().is_some() {
+        check_says(&mut play, Says::Passed);
+    }
+    let last = posts(&play);
+    println!("last posts {last:#?}");
+    if let Some(Action::Close(closed)) = play.actions.last() {
+        println!("result {:#?}", closed.result["pieces"]);
+    }
+    let mut wrong = Vec::new();
+    if !brief.contains("commit work") {
+        wrong.push(format!("the coordinator is not told where the work is; the board: {}", first[0]));
+    }
+    if let Some(again) = last.first() {
+        wrong.push(format!("the piece ended once more: {again}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
