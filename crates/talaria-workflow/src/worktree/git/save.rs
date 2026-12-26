@@ -148,7 +148,7 @@ impl SavedWork {
 }
 
 /// The first `shown` of `paths`, control characters escaped, then a count of the rest.
-fn listed(paths: &[String], shown: usize, separator: &str) -> String {
+pub(super) fn listed(paths: &[String], shown: usize, separator: &str) -> String {
     let mut text = paths
         .iter()
         .take(shown)
@@ -299,17 +299,33 @@ fn gone(path: &Path) -> bool {
         .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
 }
 
+/// Whether anything is in the place of a submodule. A new worktree has an empty folder there.
+fn filled(place: &Path) -> bool {
+    fs::read_dir(place).map_or_else(|_| !gone(place), |mut entries| entries.next().is_some())
+}
+
 /// Whether the submodule at `path` holds something that the commit checked out in it does not. The
-/// folder's own git never says so. A new worktree has an empty folder there.
+/// folder's own git never says so.
 fn holds_more(folder: &Folder, path: &[u8]) -> bool {
     let place = folder.path.join(os_path(path));
-    let filled =
-        fs::read_dir(&place).map_or_else(|_| !gone(&place), |mut entries| entries.next().is_some());
     let inside = Folder {
         path: &place,
         env: folder.env,
     };
-    filled && !settled(&inside)
+    filled(&place) && !settled(&inside)
+}
+
+/// The submodules of `folder` that hold anything at all.
+pub(super) fn filled_submodules(folder: &Path) -> Result<Vec<String>, String> {
+    let index = Folder {
+        path: folder,
+        env: &[],
+    }
+    .entries(&INDEX, &[])?;
+    let mut paths = submodules(&index);
+    paths.retain(|path| filled(&folder.join(os_path(path))));
+    let shown = paths.iter().map(|path| String::from_utf8_lossy(path));
+    Ok(shown.map(|path| format!("{path}/")).collect())
 }
 
 /// Whether a repository inside the folder is one git can read, with no change in it. Git runs in
