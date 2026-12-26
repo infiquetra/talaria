@@ -364,13 +364,14 @@ may lead out of the project, and `.git` is refused. An approval shows the paths 
 - **If a worker deletes its folder**, it is made again from its branch. Without anything on that branch the files are free,
   and the work counts as unknown.
 
-**A join takes one commit from each folder:** the one that is checked out when the last piece that finishes there ends.
-If a later piece fails, its commits are left out and the finished work is joined all the same. Commits that a worker
-leaves on another branch are not joined either. The board and the coordinator name such a branch, and a piece that goes
-on in the folder can merge it.
+**A join takes one commit from each folder:** the one that is checked out when a piece finishes there with nothing in
+doubt, and of these the last. If a later piece fails, or finishes with something in doubt, what it did is left out and
+the work before it is joined all the same. Commits that a worker leaves on another branch are not joined either. The
+board and the coordinator name such a branch, and a piece that goes on in the folder can merge it.
 
-After every turn, Talaria compares the folder and that commit with where the folder started and with what the piece
-found. The work in a folder is not joined as long as one of its files is **in doubt**:
+After every turn, Talaria compares the folder and the commit with where the folder started and with what the piece
+found. What is done in a folder is not joined from the moment on when one of its files is **in doubt**, and as long as
+it is:
 
 - a piece changed it that may not change it, also if it is the finished work of a piece before it,
 - a piece that has it did not finish: it failed, was cut short at a limit or was given up, or

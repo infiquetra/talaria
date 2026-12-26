@@ -641,7 +641,7 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
         if !left.is_empty() {
             let _ = write!(
                 cards,
-                "These files were in doubt, and what it did to them is not in the commit that is checked out: it is not committed, or on another branch. So the work in this folder is not joined as it is:\n{}Hand out a piece that has them, to go on there and commit them.\n",
+                "These files were in doubt, and what it did to them is not in the commit that is checked out: it is not committed, or on another branch. So what is done in this folder from here on is not joined as it is:\n{}Hand out a piece that has them, to go on there and commit them.\n",
                 quoted(&names(&left), usize::MAX)
             );
         }

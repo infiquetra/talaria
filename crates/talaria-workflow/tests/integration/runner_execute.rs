@@ -6124,7 +6124,7 @@ fn amended_and_reset_commits() {
             "squash" => assert_eq!(subjects_to_join(&plan), ["squashed"]),
             _ => {
                 assert_eq!(pieces[1]["outside"], json!(["src/b.txt"]));
-                assert!(subjects_to_join(&plan).is_empty());
+                assert_eq!(subjects_to_join(&plan), ["src/b.txt", "src/a.txt"]);
             }
         }
     }
@@ -6970,7 +6970,11 @@ fn half_done_work_is_not_joined_with_the_next_piece() {
             if is_cut_short { &[] } else { &["You are @two"] },
         );
         assert_eq!(pieces[2]["in_doubt"], json!(["src/b.txt"]), "{pieces}");
-        assert!(brings(&h, &plan, "src/b.txt").is_empty(), "{pieces}");
+        assert_eq!(
+            brings(&h, &plan, "src/b.txt"),
+            ["finished work\n"],
+            "{pieces}"
+        );
         let sources = plan.agents.iter().flat_map(|agent| &agent.sources);
         let in_doubt = Some(talaria_workflow::join::SavedBecause::InDoubt);
         assert!(
@@ -7055,6 +7059,44 @@ fn a_piece_that_fails_takes_no_finished_work_away() {
     );
 }
 
+/// The second piece is done as well, but overwrote a file of the first one. That takes nothing away
+/// from what was good before. Once a third piece has put it right, all of it is joined.
+#[test]
+fn a_finished_piece_in_doubt_takes_nothing_away() {
+    for is_put_right in [false, true] {
+        let works: Vec<(&str, InFolder)> = vec![
+            ("You are @one", Box::new(first)),
+            (
+                "You are @two",
+                Box::new(|folder| {
+                    commit_file(folder, "src/a.txt", "two\n");
+                    commit_file(folder, "src/b.txt", "wrong\n");
+                }),
+            ),
+            (
+                "You are @three",
+                Box::new(|folder| commit_file(folder, "src/b.txt", "right\n")),
+            ),
+        ];
+        let three = [
+            ("p1", "@one", &["src/a.txt", "src/b.txt"][..]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/b.txt"]),
+        ];
+        let lines = line(&three[..if is_put_right { 3 } else { 2 }]);
+        let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
+        let text = match is_put_right {
+            true => "right\n",
+            false => "finished work\n",
+        };
+        assert_eq!(brings(&h, &plan, "src/b.txt"), [text], "{pieces}");
+        let sources = plan.agents.iter().flat_map(|agent| &agent.sources);
+        let kept: Vec<_> = sources.filter_map(|one| one.saved_because).collect();
+        let outside = talaria_workflow::join::SavedBecause::OutsideItsFiles;
+        assert_eq!(kept.contains(&outside), !is_put_right, "{kept:?}");
+    }
+}
+
 /// The second piece commits a wrong `src/b.txt`. The third one has it and makes it right, but not in
 /// the commit that is checked out.
 #[test]
@@ -7090,7 +7132,11 @@ fn a_file_in_doubt_has_to_be_right_in_what_is_joined() {
             json!(["src/b.txt"]),
             "{name}: {pieces}"
         );
-        assert!(subjects_to_join(&plan).is_empty(), "{name}");
+        assert_eq!(
+            brings(&h, &plan, "src/b.txt"),
+            ["finished work\n"],
+            "{name}"
+        );
         let told = h.wire.frames().iter().any(|frame| {
             let text = frame.params.get("text").and_then(Value::as_str);
             text.is_some_and(|text| text.contains("is not in the commit that is checked out"))

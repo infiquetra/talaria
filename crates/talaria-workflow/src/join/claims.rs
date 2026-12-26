@@ -41,12 +41,11 @@ impl Claimant<'_> {
 }
 
 /// What a swarm says of the work in one of its folders.
-#[derive(Default)]
 pub(crate) struct Looked {
-    /// Why it is only kept.
-    pub kept: Option<SavedBecause>,
-    /// The commit that was checked out when the last piece was done there. It is all that is joined.
+    /// The commit that is joined: the last one that a piece was done with and nothing kept back.
     pub tip: Option<String>,
+    /// Why anything else there is only saved.
+    pub rest: SavedBecause,
 }
 
 /// What one agent gets.
@@ -200,10 +199,7 @@ impl<'a> Claims<'a> {
                         _ if !self.agents[agent].completed() => {
                             Some(SavedBecause::AgentDidNotComplete)
                         }
-                        (_, Some(looked)) if looked.kept.is_some() => looked.kept,
-                        (_, looked) => {
-                            (looked.filter(is_other)).map(|_| SavedBecause::NotCheckedOut)
-                        }
+                        (_, looked) => looked.filter(is_other).map(|looked| looked.rest),
                     };
                     self.list(agent, line, because, &mut shares[agent]);
                 }
@@ -216,8 +212,7 @@ impl<'a> Claims<'a> {
     /// `work` with the commit that is joined from a folder of a swarm as a line of its own, whatever
     /// became of the branches since.
     fn checked_out(&self, agent: &Claimant, mut work: Work) -> Result<Work, String> {
-        let looked = agent.looked.filter(|looked| looked.kept.is_none());
-        let Some(tip) = looked.and_then(|looked| looked.tip.as_ref()) else {
+        let Some(tip) = agent.looked.and_then(|looked| looked.tip.as_ref()) else {
             return Ok(work);
         };
         let tree = agent.tree;

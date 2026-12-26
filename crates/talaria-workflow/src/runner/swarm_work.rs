@@ -11,8 +11,7 @@ use crate::{
     worktree::folder_call,
 };
 
-/// By the name of the folder. The last piece that was done in it decides, because everything there
-/// was compared then.
+/// By the name of the folder. Each piece that is done in it decides on all that is there by then.
 pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<String, Looked> {
     let (lines, _) = read_from(&run_dir.join(FILE), 0).unwrap_or_default();
     let (mut piece_of, mut kept_by) = (BTreeMap::new(), BTreeMap::new());
@@ -47,15 +46,13 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
                 let Some(turn) = &request.swarm else { continue };
                 let call = folder_call(&request);
                 let folder = format!("{}-{}", call.digest, call.occurrence);
-                let kept = match turn.home {
+                let rest = match turn.home {
                     None => SavedBecause::OnlyInvestigated,
                     // Until a piece is done there.
                     Some(_) => SavedBecause::ChangesUnknown,
                 };
-                looked.entry(folder.clone()).or_insert_with(|| Looked {
-                    kept: Some(kept),
-                    ..Looked::default()
-                });
+                let first = || Looked { tip: None, rest };
+                looked.entry(folder.clone()).or_insert_with(first);
                 folders.insert(request.call_id, folder);
             }
             Ok(Some(EngineEvent::AgentFinished {
@@ -74,8 +71,14 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
                     Some(Some(why)) => Some(*why),
                     _ => Some(SavedBecause::ChangesUnknown),
                 };
-                let tip = changed.end.map(|end| end.head);
-                looked.insert(folder.clone(), Looked { kept, tip });
+                let Some(looked) = looked.get_mut(folder) else {
+                    continue;
+                };
+                // What was good before stays good, whatever came on top of it.
+                looked.rest = kept.unwrap_or(SavedBecause::NotCheckedOut);
+                if let (None, Some(end)) = (kept, changed.end) {
+                    looked.tip = Some(end.head);
+                }
             }
             _ => {}
         }

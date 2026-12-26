@@ -270,8 +270,8 @@ pub(crate) fn changed(
         }
     }
     let looked = Looked {
-        kept: None,
         tip: Some(head.clone()),
+        rest: SavedBecause::NotCheckedOut,
     };
     let agent = Claimant {
         tree: &tree,

@@ -9,7 +9,7 @@
 **Decision.** A charter lists what may be changed, as files and folders without patterns. A piece gets some of them, and
 its worktree belongs to the piece: a second try and a later piece on the same files go on in it. What differs from the
 folder's start is recorded with the end of each turn. Work with other changes is kept and not joined. A join takes one
-commit from each folder: the one that is checked out when the last piece that finishes there ends.
+commit from each folder: the last one that a piece finished with and nothing kept back.
 
 **Rationale.** Without a join inside the swarm, a second writer that starts from the old code can only make a conflict.
 Whether two patterns overlap can depend on files that do not exist yet. The record lets a resume decide the same without
