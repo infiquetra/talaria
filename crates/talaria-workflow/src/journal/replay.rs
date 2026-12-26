@@ -17,6 +17,8 @@ pub enum AttentionCause {
     Stopped,
     /// A swarm made no progress for as long as its charter allows. It asks, and not an agent.
     Stalled,
+    /// Every model that a role of a swarm may use is closed. The swarm asks here too.
+    NoRoute,
 }
 impl AttentionCause {
     /// The answers an operator may give a call parked for this cause, as the command line
@@ -27,6 +29,10 @@ impl AttentionCause {
             _ => &["fail", "rerun", "abort"],
         }
     }
+    /// Whether a swarm asks, and not a call that has to be answered.
+    pub fn is_of_a_swarm(self) -> bool {
+        matches!(self, Self::Stalled | Self::NoRoute)
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
@@ -34,6 +40,7 @@ impl AttentionCause {
             Self::IdentityConflict => "identity_conflict",
             Self::Stopped => "stopped",
             Self::Stalled => "stalled",
+            Self::NoRoute => "no_route",
         }
     }
 }
