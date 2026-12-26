@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│┌ Charter ───────────────────────────────────────────────────────────────────┐│
+││> Goal         This folder is the source of Talaria, a Rust terminal        ││
+││               client. Its fleet view lists all sessions of a gateway. For  ││
+││               a session that waits for approvals it asks the gateway which…││
+││  Done means   1 The exact order of events that leads to two requests right ││
+││                 after each other is described step by step.                ││
+││               2 The function and the lines that cause it are named with    ││
+││                 file and line number, and quoted.                          ││
+││               3 The smallest change that would prevent it is described in  ││
+││                 words, with the reason why no request that is needed gets  ││
+││                 lost.                                                      ││
+││  Works on     commit c33f5142. 3 changed files here are not in it.         ││
+││                                                                            ││
+││  Coordinator  strong-model-2 on provider-one, effort high                  ││
+││               tools file                                                   ││
+││  Workers      small-model-1.1 on provider-two, effort medium               ││
+││               tools file, terminal                                         ││
+│└───────────────────────────────────────────────────────────────── ↓ 17 rows ┘│
+│ All that the swarm knows of what you want. It does not see this chat.        │
+│ ↑↓ Move · Enter Change · Ctrl+E Your editor                                  │
+│ S How to start · ? All keys · Esc Chat                                       │
+└──────────────────────────────────────────────────────────────────────────────┘

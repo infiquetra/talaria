@@ -49,6 +49,7 @@ pub mod session_picker;
 pub mod side;
 pub mod status;
 pub mod subagents;
+pub mod swarm_charter;
 pub mod terminal;
 pub mod theme;
 pub mod tool_cell;

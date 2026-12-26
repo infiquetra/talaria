@@ -40,6 +40,7 @@ use talaria_app::launch::{Launch, StartMode, new_launch_id};
 use talaria_app::peek::CardAnswer;
 use talaria_app::prompts::{LiveMaskedTarget, MaskedKind, MaskedRequestInfo, MaskedTarget};
 use talaria_app::subagents::SubagentAction;
+use talaria_app::swarm_charter;
 use talaria_app::theme_file::BorderPreset;
 use talaria_core::SeatState;
 use talaria_core::appearance::ThemeReport;
@@ -171,6 +172,11 @@ pub enum ScreenInput {
     /// dispatch, and the planner decides whether the field it was opened for is still there.
     HivecodePlanEdited {
         target: talaria_app::hivecode_plan::EditorTarget,
+        result: RawEdit,
+    },
+    /// The same for one text of a swarm charter.
+    SwarmCharterEdited {
+        target: swarm_charter::EditorTarget,
         result: RawEdit,
     },
     Terminal(crossterm::event::Event),
@@ -2560,18 +2566,28 @@ impl<W: io::Write> TuiScreen<W> {
 
     /// The full planner, not the review chooser, has the keyboard.
     fn planner_takes_keys(&self, view: &View<'_>) -> bool {
-        matches!(view.hivecode_plan, Some(PlanSurface::Edit(_))) && self.plan_takes_keys(view)
+        let is_open = |plan: &PlanSurface<'_>| !matches!(plan, PlanSurface::Choose { .. });
+        view.hivecode_plan.as_ref().is_some_and(is_open) && self.plan_takes_keys(view)
     }
 
     /// The help key pressed in the planner. Esc is never taken from the planner, whatever the
     /// key map says: it is the only way out of an edit, a control and the planner itself. The
     /// key map already refuses a plain character as the help key, so typing is safe.
     fn planner_help_key(&self, raw: &crossterm::event::KeyEvent, view: &View<'_>) -> bool {
+        use swarm_charter::Page;
         let key = Key::from(*raw);
+        // The charter offers `?` too, except where it would be a part of a text.
+        let is_question = key.code == KeyCode::Char('?')
+            && match &view.hivecode_plan {
+                Some(PlanSurface::Charter(Page::Draft(editor))) => !editor.is_typing(),
+                Some(PlanSurface::Charter(Page::Drafts(_))) => true,
+                _ => false,
+            };
         key.kind == KeyKind::Press
             && key.code != KeyCode::Esc
             && self.planner_takes_keys(view)
-            && self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::FocusHelp)
+            && (is_question
+                || self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::FocusHelp))
     }
 
     fn plan_takes_keys(&self, view: &View<'_>) -> bool {
@@ -2779,7 +2795,12 @@ impl<W: io::Write> TuiScreen<W> {
         if self.planner_takes_keys(view) {
             return Some(SheetFocus {
                 context: KeyContext::Composer,
-                note: Some(talaria_tui::key_sheet::hivecode_plan_focus_note()),
+                note: Some(match &view.hivecode_plan {
+                    Some(PlanSurface::Charter(_)) => {
+                        talaria_tui::key_sheet::swarm_charter_focus_note()
+                    }
+                    _ => talaria_tui::key_sheet::hivecode_plan_focus_note(),
+                }),
             });
         }
         if self.overlay != Overlay::Live
@@ -4421,7 +4442,17 @@ impl<W: io::Write> TuiScreen<W> {
                 }
                 _ => None,
             };
-            return input.map(UserAction::HivecodePlan).into_iter().collect();
+            let is_charter = matches!(plan, Some(PlanSurface::Charter(_)));
+            let action = |input| match input {
+                Input::Key(key) if is_charter => {
+                    UserAction::SwarmCharter(swarm_charter::Input::Key(key))
+                }
+                Input::Paste(text) if is_charter => {
+                    UserAction::SwarmCharter(swarm_charter::Input::Paste(text))
+                }
+                input => UserAction::HivecodePlan(input),
+            };
+            return input.map(action).into_iter().collect();
         }
         if let Event::Key(raw) = &event
             && let Some(actions) = self.overlay_control(Key::from(*raw), view)
@@ -6657,60 +6688,30 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         &mut self,
         request: talaria_app::hivecode_plan::EditorRequest,
     ) -> Option<(talaria_app::hivecode_plan::EditorTarget, RawEdit)> {
-        use talaria_app::hivecode_plan::{EDITOR_FILE, EditorRequest, Field, MAX_BYTES};
+        use talaria_app::hivecode_plan::{EditorRequest, Field};
         let EditorRequest { target, text } = request;
-        let argv = match editor::resolve_editor(
-            Some(&self.config.editor.command),
-            &|key| std::env::var(key).ok(),
-            &executable_on_path,
-        ) {
-            Ok(argv) => argv,
-            Err(editor::EditorError::Parse(reason)) => {
-                return Some((target, RawEdit::Failed(editor::parse_notice(&reason))));
-            }
-        };
-        if let Err(error) = self.release_terminal() {
-            let _ = self.take_terminal();
-            return Some((
-                target,
-                RawEdit::Failed(format!(
-                    "Could not release the terminal ({:?}).",
-                    error.kind()
-                )),
-            ));
-        }
         let noun = match target.field {
             Field::Description => "description",
             Field::ExpectedResult => "expected result",
             _ => "prompt",
         };
-        let sender = self.sender.clone();
-        // The file always has the same name inside a new private folder: nothing from the
-        // plan, such as an assignment's ID or title, ever reaches a path.
-        let edited =
-            tokio::task::spawn_blocking(move || match private_editor_dir("talaria-plan-") {
-                Ok(directory) => talaria_app::profiles_editor::edit_text_raw_named(
-                    &argv,
-                    &text,
-                    directory.path(),
-                    directory.path(),
-                    EDITOR_FILE,
-                    noun,
-                    usize::try_from(MAX_BYTES).unwrap_or(usize::MAX),
-                ),
-                Err(_) => RawEdit::Failed(format!(
-                    "Could not create a private temporary directory; the {noun} is unchanged."
-                )),
-            });
-        tokio::spawn(async move {
-            let result = edited.await.unwrap_or_else(|_| {
-                RawEdit::Failed(format!(
-                    "The editor stopped unexpectedly; the {noun} is unchanged."
-                ))
-            });
-            let _ = sender.send(ScreenInput::HivecodePlanEdited { target, result });
+        let back = target.clone();
+        let failed = self.edit_draft_text(noun, text, move |result| {
+            ScreenInput::HivecodePlanEdited { target, result }
         });
-        None
+        failed.map(|result| (back, result))
+    }
+
+    fn edit_swarm_charter(
+        &mut self,
+        request: swarm_charter::EditorRequest,
+    ) -> Option<(swarm_charter::EditorTarget, RawEdit)> {
+        let swarm_charter::EditorRequest { target, noun, text } = request;
+        let back = target.clone();
+        let failed = self.edit_draft_text(noun, text, move |result| {
+            ScreenInput::SwarmCharterEdited { target, result }
+        });
+        failed.map(|result| (back, result))
     }
 
     fn sync_models(&mut self, picker: Option<PickerView<'_>>, confirmation: Option<&Confirmation>) {
@@ -6919,6 +6920,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let mut actions = match input {
             ScreenInput::ProfileEdited(_)
             | ScreenInput::HivecodePlanEdited { .. }
+            | ScreenInput::SwarmCharterEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
                 let restored = self.take_terminal();
@@ -7100,7 +7102,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.sync_prompts(view, Instant::now());
         }
         if self.plan_takes_keys(view)
-            && let Some(plan @ PlanSurface::Edit(_)) = &view.hivecode_plan
+            && let Some(plan @ (PlanSurface::Edit(_) | PlanSurface::Charter(_))) =
+                &view.hivecode_plan
         {
             self.open_overlay(Overlay::HivecodePlan);
             let draw = |area, buf: &mut ratatui::buffer::Buffer| {
@@ -8843,6 +8846,61 @@ impl<W: io::Write> TuiScreen<W> {
         }
     }
 
+    /// Open one text of a draft in the external editor. What it returns arrives as the input that
+    /// `returned` makes of it, unless the editor cannot start: that is the answer here.
+    fn edit_draft_text(
+        &mut self,
+        noun: &'static str,
+        text: String,
+        returned: impl FnOnce(RawEdit) -> ScreenInput + Send + 'static,
+    ) -> Option<RawEdit> {
+        use talaria_app::hivecode_plan::{EDITOR_FILE, MAX_BYTES};
+        let argv = match editor::resolve_editor(
+            Some(&self.config.editor.command),
+            &|key| std::env::var(key).ok(),
+            &executable_on_path,
+        ) {
+            Ok(argv) => argv,
+            Err(editor::EditorError::Parse(reason)) => {
+                return Some(RawEdit::Failed(editor::parse_notice(&reason)));
+            }
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some(RawEdit::Failed(format!(
+                "Could not release the terminal ({:?}).",
+                error.kind()
+            )));
+        }
+        let sender = self.sender.clone();
+        // The file always has the same name inside a new private folder: nothing from the
+        // draft, such as an assignment's ID or title, ever reaches a path.
+        let edited =
+            tokio::task::spawn_blocking(move || match private_editor_dir("talaria-plan-") {
+                Ok(directory) => talaria_app::profiles_editor::edit_text_raw_named(
+                    &argv,
+                    &text,
+                    directory.path(),
+                    directory.path(),
+                    EDITOR_FILE,
+                    noun,
+                    usize::try_from(MAX_BYTES).unwrap_or(usize::MAX),
+                ),
+                Err(_) => RawEdit::Failed(format!(
+                    "Could not create a private temporary directory; the {noun} is unchanged."
+                )),
+            });
+        tokio::spawn(async move {
+            let result = edited.await.unwrap_or_else(|_| {
+                RawEdit::Failed(format!(
+                    "The editor stopped unexpectedly; the {noun} is unchanged."
+                ))
+            });
+            let _ = sender.send(returned(result));
+        });
+        None
+    }
+
     fn release_terminal(&mut self) -> io::Result<()> {
         if let Some(input) = &self.input {
             input.pause()?;
@@ -9016,6 +9074,10 @@ fn finish_editor_return(
         | ScreenInput::HivecodePlanEdited {
             result: RawEdit::Changed(text),
             ..
+        }
+        | ScreenInput::SwarmCharterEdited {
+            result: RawEdit::Changed(text),
+            ..
         } = &input
         {
             let saved = save_recovery_edit(text, &std::env::temp_dir()).or_else(|error| {
@@ -9049,6 +9111,11 @@ fn finish_editor_return(
         ScreenInput::HivecodePlanEdited { target, result } => {
             vec![UserAction::HivecodePlan(
                 talaria_app::hivecode_plan::Input::EditorReturned { target, result },
+            )]
+        }
+        ScreenInput::SwarmCharterEdited { target, result } => {
+            vec![UserAction::SwarmCharter(
+                swarm_charter::Input::EditorReturned { target, result },
             )]
         }
         ScreenInput::Edited(result, policy) => apply_editor_result(composer, result, policy),
@@ -17704,6 +17771,143 @@ mod tests {
         screen.draw(&view);
         assert!(to_planner(press(&mut screen, &view, KeyCode::Esc)));
         assert!(screen.overlay == super::Overlay::HivecodePlan);
+    }
+
+    fn charter(goal: &str) -> talaria_app::swarm_charter::Page {
+        use talaria_app::swarm_charter::{Editor, Page, Session, Snapshot};
+        use talaria_workflow::swarm::charter::draft::{Draft, DraftRoute};
+
+        let route = DraftRoute::default();
+        let session = Session {
+            owner: charter_target().owner,
+            folder: "/work".into(),
+            home: None,
+            route: route.clone(),
+        };
+        let file = Snapshot {
+            path: "/drafts/why.charter.json".into(),
+            revision: "0".repeat(64),
+        };
+        let file = (!goal.is_empty()).then_some(file);
+        let editor = Editor::new(Draft::new(goal, &route, None), file, session);
+        Page::Draft(Box::new(editor))
+    }
+
+    fn charter_target() -> talaria_app::swarm_charter::EditorTarget {
+        talaria_app::swarm_charter::EditorTarget {
+            owner: plan_editor_target().owner,
+            sheet: 1,
+            spot: talaria_app::swarm_charter::Spot::Criterion(0),
+            original: "One".into(),
+        }
+    }
+
+    #[test]
+    fn a_swarm_charter_has_the_keyboard_and_its_own_key_sheet() {
+        use talaria_app::{app::Screen, swarm_charter::Input};
+
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let press = |screen: &mut TuiScreen<Vec<u8>>, page: &_, event| {
+            let mut view = state.view();
+            view.hivecode_plan = Some(super::PlanSurface::Charter(page));
+            screen.draw(&view);
+            let input = super::ScreenInput::Terminal(event);
+            let actions = screen.input(input, &view, Instant::now());
+            screen.draw(&view);
+            actions
+        };
+        let key = |code| crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let is_key =
+            |actions: &[UserAction]| matches!(actions, [UserAction::SwarmCharter(Input::Key(_))]);
+
+        // Not typing: `?` asks for the keys, as the footer says.
+        let page = charter("Find out why");
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        for code in [KeyCode::Down, KeyCode::Char('s'), KeyCode::Esc] {
+            let actions = press(&mut screen, &page, key(code));
+            assert!(is_key(&actions), "{code:?}");
+        }
+        assert!(key_sheet_rows(&screen)[0].contains("Swarm charter · find-out-why"));
+        for code in [KeyCode::Char('?'), KeyCode::F(3)] {
+            assert!(press(&mut screen, &page, key(code)).is_empty());
+            let rows = key_sheet_rows(&screen);
+            assert_eq!(rows[1], "Swarm charter keys", "{rows:#?}");
+            press(&mut screen, &page, key(KeyCode::Esc));
+            assert!(key_sheet_rows(&screen)[0].contains("Swarm charter · find-out-why"));
+        }
+
+        // The goal is open: a `?` is a part of it, and so is what is pasted.
+        let page = charter("");
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        assert!(is_key(&press(&mut screen, &page, key(KeyCode::Char('?')))));
+        let pasted = press(
+            &mut screen,
+            &page,
+            crossterm::event::Event::Paste("Why?".into()),
+        );
+        assert!(matches!(
+            pasted.as_slice(),
+            [UserAction::SwarmCharter(Input::Paste(text))] if text == "Why?"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_text_of_a_swarm_charter_comes_back_from_the_editor() {
+        use super::{RawEdit, ScreenInput};
+        use std::os::unix::fs::PermissionsExt;
+        use talaria_app::{
+            app::Screen,
+            swarm_charter::{EditorRequest, Input},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("editor");
+        std::fs::write(&script, "#!/bin/sh\nprintf 'Two\\n' > \"$1\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = AppState::new("status");
+        let mut screen = test_screen(Vec::new(), &dir, KeyMap::defaults());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        screen.sender = tx;
+        let request = || EditorRequest {
+            target: charter_target(),
+            noun: "criterion",
+            text: "One".into(),
+        };
+        screen.config.editor.command = "vim 'unterminated".into();
+        let refused = screen.edit_swarm_charter(request());
+        assert!(
+            matches!(refused, Some((target, RawEdit::Failed(_))) if target == charter_target())
+        );
+        screen.config.editor.command = script.to_str().unwrap().to_owned();
+        assert!(screen.edit_swarm_charter(request()).is_none());
+        let input = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let actions = screen.input(input, &state.view(), Instant::now());
+        let [UserAction::SwarmCharter(Input::EditorReturned { target, result })] =
+            actions.as_slice()
+        else {
+            panic!("the text returns to the charter")
+        };
+        assert_eq!(*target, charter_target());
+        assert_eq!(*result, RawEdit::Changed("Two\n".into()));
+
+        // The terminal does not come back: the text is kept in a file.
+        let failure = super::finish_editor_return(
+            ScreenInput::SwarmCharterEdited {
+                target: charter_target(),
+                result: result.clone(),
+            },
+            Err(std::io::ErrorKind::BrokenPipe.into()),
+            &mut Composer::new(KeyMap::defaults()),
+        );
+        let text = failure.err().unwrap().stderr;
+        let path = text.lines().last().unwrap();
+        let path = path.strip_prefix("Recover the edit from ").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "Two\n");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

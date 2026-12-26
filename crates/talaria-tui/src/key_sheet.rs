@@ -168,6 +168,29 @@ pub fn hivecode_plan_focus_note() -> FocusNote {
     }
 }
 
+pub fn swarm_charter_focus_note() -> FocusNote {
+    FocusNote {
+        title: "Swarm charter keys".to_owned(),
+        lines: [
+            "Up / Down move between rows",
+            "Enter change the row, open a role, or copy a command",
+            "Left / Right less or more of a number or of an effort",
+            "Left / Right on a model, when a role has several: an earlier or later place",
+            "0-9 type a number",
+            "Ctrl+N add a criterion; in the list of drafts, a new draft",
+            "Ctrl+D remove a criterion or a model; Enter confirms",
+            "Ctrl+E open a text in your editor",
+            "Tab apply a goal; in the list of models, choose one role or both",
+            "Space take or leave a tool",
+            "S go to the command that starts the swarm",
+            "Esc cancel, go back, and at last return to chat",
+            "Every change is saved at once",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    }
+}
+
 /// What a row of the sheet is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {

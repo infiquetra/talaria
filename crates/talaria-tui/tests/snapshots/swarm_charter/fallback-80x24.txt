@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                  ● 1 row needs you │
+│┌ Coordinator ───────────────────────────────────────────────────────────────┐│
+││  Model        strong-model-2                                               ││
+││               on provider-one                                              ││
+││  Effort        low  medium [high] xhigh                                    ││
+││>              + Add a model                                                ││
+││               ● When a model fails, Hermes goes on by itself with          ││
+││                 small-model-1.1 on provider-two. Add it to this role, or   ││
+││                 take it out of the fallbacks in /models.                   ││
+││  Tools        file                                                         ││
+││                                                                            ││
+││  At a limit   waits for the provider                                       ││
+││                                                                            ││
+││  Every turn gets the goal, all results and its last plan, not this chat.   ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│                                                                              │
+│ ↑↓ Move · Enter Choose a model                                               │
+│ ? All keys · Esc Charter                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘

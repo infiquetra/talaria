@@ -1,0 +1,12 @@
+┌ Swarm charter · approvals-twice ─────┐
+│ ○ Draft · saved, 3f9a2c41            │
+│ > Goal         This folder is the    │
+│                source of Talaria, a  │
+│                Rust terminal …       │
+│   Done means   1 The exact order of  │
+│                  events that leads   │
+│                  to two requests     │
+│                  right after each    │
+│ All that the swarm knows of what yo… │
+│ ↑↓ Move · Enter Change · Esc Chat    │
+└──────────────────────────────────────┘

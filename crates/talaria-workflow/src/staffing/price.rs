@@ -51,7 +51,7 @@ impl Price {
     pub(crate) fn known(&self) -> bool {
         self.input.dollars().is_some() && self.output.dollars().is_some()
     }
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         if !self.known() {
             "unknown".into()
         } else if self.input == PriceValue::Free && self.output == PriceValue::Free {

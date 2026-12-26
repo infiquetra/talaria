@@ -12,7 +12,7 @@ use ratatui::{
 use talaria_app::hivecode_plan::{
     BatchScope, Checklist, Confirmation, Editor, Field, Mode, PlanGraph, Surface, View,
 };
-use talaria_core::text::sanitize;
+use talaria_core::{models::PickerView, text::sanitize};
 use talaria_workflow::hivecode_plan::{HivecodePlan, SharedFile, shown_command};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -146,7 +146,20 @@ fn inner(area: Rect) -> Rect {
     body(Block::bordered().inner(area))
 }
 
-fn body(area: Rect) -> Rect {
+/// The border around the whole screen of an editor.
+pub(crate) fn draw_frame(title: &str, area: Rect, buf: &mut Buffer, styles: &ViewStyles) {
+    let title = cut_to_width(&sanitize(title), area.width - 4);
+    Block::bordered()
+        .border_set(styles.border_set())
+        .border_style(styles.inline(tokens::DIALOG_BORDER, Style::new()))
+        .title_top(Line::styled(
+            format!(" {title} "),
+            styles.inline(tokens::DIALOG_TITLE, Style::new()).bold(),
+        ))
+        .render(area, buf);
+}
+
+pub(crate) fn body(area: Rect) -> Rect {
     Rect::new(area.x + 1, area.y, area.width - 2, area.height)
 }
 
@@ -209,6 +222,7 @@ pub fn draw(
     styles: &ViewStyles,
 ) -> Option<(u16, u16)> {
     let view = match surface {
+        Surface::Charter(page) => return crate::swarm_charter::draw(page, area, buf, styles),
         Surface::Choose { plan, selected } => {
             Chooser {
                 plan,
@@ -291,18 +305,8 @@ fn draw_planner(
     styles: &ViewStyles,
 ) -> Option<(u16, u16)> {
     let editor = view.editor;
-    let title = cut_to_width(
-        &sanitize(&format!("Hyper planner · {}", editor.plan().name)),
-        area.width - 4,
-    );
-    let frame = Block::bordered()
-        .border_set(styles.border_set())
-        .border_style(styles.inline(tokens::DIALOG_BORDER, Style::new()))
-        .title_top(Line::styled(
-            format!(" {title} "),
-            styles.inline(tokens::DIALOG_TITLE, Style::new()).bold(),
-        ));
-    frame.render(area, buf);
+    let title = format!("Hyper planner · {}", editor.plan().name);
+    draw_frame(&title, area, buf, styles);
     let inner = inner(area);
 
     if let Some(confirmation) = editor.confirmation() {
@@ -648,7 +652,7 @@ fn draw_edit(
 }
 
 /// The first candidate that fits the width, or the shortest one.
-fn fit<'a>(candidates: &[&'a str], width: u16) -> &'a str {
+pub(crate) fn fit<'a>(candidates: &[&'a str], width: u16) -> &'a str {
     candidates
         .iter()
         .copied()
@@ -725,7 +729,7 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
 
 /// One row of keys. Each key takes the dialog's key colour and the words stay muted; the
 /// planner fills its own background, so the tokens' backgrounds are dropped.
-fn put_hints(
+pub(crate) fn put_hints(
     area: Rect,
     row: u16,
     text: &str,
@@ -879,8 +883,10 @@ fn draw_detail(
         area
     };
 
-    if editor.route_picker_view().is_some() {
-        return draw_typed_route(editor, area, buf, theme);
+    if let Some(picker) = editor.route_picker_view() {
+        let note = editor.route_scope_note().unwrap_or_default();
+        let scope = format!("{} · {note}", editor.batch_scope().label());
+        return draw_typed_route(&picker, &scope, area, buf, theme);
     }
     let width = usize::from(area.width);
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1073,13 +1079,13 @@ fn checklist_rows(
 
 /// The Route control without a catalogue: the reason, any staffing tiers, the scope, and one
 /// line that takes the route as typed.
-fn draw_typed_route(
-    editor: &Editor,
+pub(crate) fn draw_typed_route(
+    picker: &PickerView<'_>,
+    scope: &str,
     area: Rect,
     buf: &mut Buffer,
     theme: &WorkflowTheme,
 ) -> Option<(u16, u16)> {
-    let picker = editor.route_picker_view()?;
     let mut row = 0;
     let wide = usize::from(area.width);
     let height = usize::from(area.height);
@@ -1115,17 +1121,7 @@ fn draw_typed_route(
         row += 1;
     }
     if height >= 2 {
-        put(
-            area,
-            row,
-            &format!(
-                "Apply to: {} · {}",
-                editor.batch_scope().label(),
-                editor.route_scope_note().unwrap_or_default()
-            ),
-            theme.muted,
-            buf,
-        );
+        put(area, row, &format!("Apply to: {scope}"), theme.muted, buf);
         row += 1;
     }
     if row >= area.height {
@@ -1210,7 +1206,7 @@ fn option(
     put(area, row, &format!("{prefix}{text}"), style, buf);
 }
 
-fn put(area: Rect, row: u16, text: &str, style: Style, buf: &mut Buffer) {
+pub(crate) fn put(area: Rect, row: u16, text: &str, style: Style, buf: &mut Buffer) {
     if row < area.height && area.width > 0 {
         let line = sanitize(text);
         buf.set_stringn(
@@ -1223,7 +1219,13 @@ fn put(area: Rect, row: u16, text: &str, style: Style, buf: &mut Buffer) {
     }
 }
 
-fn draw_text(text: &str, caret: usize, area: Rect, buf: &mut Buffer, style: Style) -> (u16, u16) {
+pub(crate) fn draw_text(
+    text: &str,
+    caret: usize,
+    area: Rect,
+    buf: &mut Buffer,
+    style: Style,
+) -> (u16, u16) {
     let rows = wrap(text, usize::from(area.width - 1));
     let selected = rows
         .partition_point(|row| row.start <= caret)
