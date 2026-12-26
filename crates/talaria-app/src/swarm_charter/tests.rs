@@ -1281,6 +1281,34 @@ async fn nothing_is_approved_that_is_not_whole_or_not_written() {
     );
 }
 
+/// The approval opens at once. Its commit and its price come later, and Enter is for all of it.
+#[tokio::test]
+async fn enter_waits_for_the_commit_and_the_price() {
+    let mut desk = ready().await;
+    let git = desk.press("^a");
+    desk.keys("enter").await;
+    assert!(desk.launches.is_empty() && !desk.editor().is_starting());
+    desk.finish(git).await;
+    desk.keys("enter").await;
+    assert_eq!(desk.launches.len(), 1);
+
+    let mut desk = Desk::new();
+    let action = UserAction::Submit(format!("/swarm {GOAL}"));
+    let mut gateway = Vec::new();
+    for effect in update(&mut desk.state, AppMessage::User(action)) {
+        if let AppEffect::SwarmCharter(job) = effect {
+            let done = job.run(None, PathBuf::new(), no_start).await;
+            gateway.extend(update(&mut desk.state, AppMessage::SwarmCharter(done)));
+        }
+    }
+    desk.keys("^a enter").await;
+    assert!(approval(&desk).contains(&"Cost|…".into()));
+    assert!(desk.launches.is_empty() && !desk.editor().is_starting());
+    desk.finish(gateway).await;
+    desk.keys("enter").await;
+    assert_eq!(desk.launches.len(), 1);
+}
+
 #[tokio::test]
 async fn a_file_that_changed_after_the_approval_is_not_started() {
     let mut desk = ready().await;

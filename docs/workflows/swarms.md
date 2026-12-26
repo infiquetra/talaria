@@ -97,9 +97,10 @@ Enter works when you have reached the end.
   says that the cost is not known.
 - Talaria starts exactly the file that you approved. If the file or the commit has changed since, nothing starts, and
   the screen says so. If the gateway cannot use one of the models, the reason is at the row of that role.
-- The swarm runs by itself, also when you close Talaria. If you close it while the swarm starts, Talaria first waits for
-  the answer and prints it. Its [screen](#watch-it) opens. Esc goes back to the chat, and
-  Alt+W to the swarm. `/swarm` alone has it on top of the list while it runs.
+- The swarm's [screen](#watch-it) opens. Esc goes back to the chat, and Alt+W to the swarm. `/swarm` alone has it on top
+  of the list while it runs.
+- The swarm runs by itself, also when you close Talaria. If you close Talaria while the swarm starts, Talaria waits for
+  the answer, up to 30 seconds, and prints it.
 - The charter stays. Start it again and you get a new run.
 
 Do you want to start it from a shell? Press T for the two commands that check the charter and start it. The second has

@@ -246,10 +246,6 @@ impl Editor {
         self.problems = self.draft.problems(&self.gateway);
         if self.draft != self.saved {
             self.refused.clear();
-            // What was read is not what would start.
-            if let Some(Control::Approve(..)) = self.control {
-                self.control = None;
-            }
         }
     }
 

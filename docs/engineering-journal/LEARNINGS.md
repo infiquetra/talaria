@@ -14,6 +14,18 @@ short answer is right: a person sees what they set up.
 **Generalizable rule.** Before a screen says that something will be refused, look at what the refusing code asks, and
 use its question and its rule. An answer that is good enough to choose from can be too short to forbid with.
 
+## 2026-12-26 — A process of its own is a part of the program until it runs
+
+**Evidence.** The approval said that a swarm keeps running when Talaria is closed. That was true of a swarm that ran.
+Whoever quit in the seconds before lost the start, and nothing said so. `a_start_outlives_the_program_that_began_it` in
+the [tests of the program](../../crates/talaria-cli/tests/integration/swarm_charter_screen.rs) fails without the wait.
+
+**Mechanism.** The run is checked before its process exists: the gateway is asked for models, and a folder is made. That
+is a task of the program, and the program gave its tasks one second when it ended.
+
+**Generalizable rule.** If something is said to outlive the program, end the program only when it has begun or has
+failed, and say which of the two it was.
+
 ## 2026-12-26 — Rules that hear the time only from other events stand still between them
 
 **Evidence.** A swarm learned the time from the ends of its turns. A piece whose limit was over after ten minutes started
