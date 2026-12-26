@@ -443,7 +443,11 @@ fn check_rows(editor: &Editor, area: Rect) -> Option<Vec<String>> {
     let rows = usize::from(area.height).saturating_sub(2);
     let wrapped = |brief| {
         let notice = editor.plan().check_notice(brief);
-        let mut lines = word_wrapped(notice.before, area.width);
+        let mut lines = Vec::new();
+        if !notice.starts.is_empty() {
+            lines.extend(word_wrapped(notice.starts, area.width));
+        }
+        lines.extend(word_wrapped(notice.before, area.width));
         if let Some(command) = &notice.command {
             let command = exact_rows(command, usize::from(area.width - 2))?;
             lines.extend(command.iter().map(|part| format!("  {part}")));
@@ -1569,9 +1573,9 @@ mod tests {
                 " │                                               │ │ Provider   p             │",
                 " │ ┌─ docs ───────────┐    ┌─ > sum ──────────┐  │ │ Effort     medium        │",
                 " │ │ Update docs      ├────┤ ↗ Reference      │  │ │ Tools      file          │",
-                " │ └──────────────────┘    └──────────────────┘  │ │ Depends on test, docs    │",
+                " │ └──────────────────┘    └──────────────────┘  │ │ Depends on  test, docs · │",
+                " │                                               │ │ starts from their work   │",
                 " │                                               │ │ Prompt  Prompt for       │",
-                " │                                               │ │ Summarise                │",
                 " │                                               │ │ Expected result  Result  │",
                 " │← parent levels                                │ │ for Summarise            │",
                 " └───────────────────────────────────────────────┘ └──────────────────────────┘",
@@ -1847,12 +1851,16 @@ mod tests {
                 ..node(id, id, ("m", "p"), &[])
             })
             .collect();
-        let mut editor = Editor::new(HivecodePlan {
+        approval_of(HivecodePlan {
             name: "routes".into(),
             description: "Add routes".into(),
             check: check.map(str::to_owned),
             nodes,
-        });
+        })
+    }
+
+    fn approval_of(plan: HivecodePlan) -> Editor {
+        let mut editor = Editor::new(plan);
         editor.key(InputKey {
             code: InputCode::Char('a'),
             ctrl: true,
@@ -1977,6 +1985,29 @@ mod tests {
             shown.contains(&"make ‹U+202E›tset‹U+200B› # ‹U+0441›heck".to_owned()),
             "{shown:?}"
         );
+    }
+
+    #[test]
+    fn the_approval_says_that_assignments_start_from_the_work_of_others() {
+        let mut plan = approval_with(Some("make test"), &["none"]).plan().clone();
+        plan.nodes[1].depends_on = vec!["login".into()];
+        plan.nodes[1].toolsets = vec!["file".into()];
+        plan.nodes[0].toolsets = vec!["file".into()];
+        let editor = approval_of(plan);
+        assert_eq!(
+            approval_rows(&editor, 80, 24)[2..7],
+            [
+                "Approve this saved revision for one run?",
+                "An assignment starts from the committed work of those it depends on.",
+                "After the last assignment, this command runs on the joined work, at the top",
+                "of the repository, as you, on this computer:",
+                "make test",
+            ]
+        );
+        // In a small window the command stays, and this sentence goes.
+        let small = approval_rows(&editor, 32, 8).join("\n");
+        assert!(small.contains("make test\n"), "{small}");
+        assert!(!small.contains("committed work"), "{small}");
     }
 
     #[test]

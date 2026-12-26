@@ -7,9 +7,10 @@ assignments with verifiable results. Identify the input each assignment needs, t
 and which assignments can proceed independently. Choose a model, provider and reasoning effort
 for each subagent from the available roster. Use the least expensive suitable assignment.
 Include implementation, tests or independent review when the objective calls for them.
-Give file readers explicit read-only instructions. Workers that change files must return their
-commit and branch. A dependent worker needs the predecessor's commit in its own worktree.
-Put that instruction in its prompt. Keep all work within the operator's request.
+Give file readers explicit read-only instructions. Workers that change files must commit, and return
+their commit and branch. The worktree of a dependent worker starts with the committed work of those
+it depends on, and its first message names what is missing. So do not tell it to fetch or merge that
+work. Keep all work within the operator's request.
 
 Every assignment works in a worktree of its own, so two that change the same file clash only when
 their branches are joined. Never let two assignments change one file unless one depends on the

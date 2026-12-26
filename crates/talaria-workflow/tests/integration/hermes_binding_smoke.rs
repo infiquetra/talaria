@@ -45,6 +45,7 @@ fn request() -> AgentRequest {
         toolsets: Some(vec![]),
         skills: None,
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path: vec![],
     }
@@ -59,6 +60,7 @@ fn launch() -> ResolvedLaunch {
         skills: vec![],
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: Some(
             std::env::current_dir()
                 .unwrap()

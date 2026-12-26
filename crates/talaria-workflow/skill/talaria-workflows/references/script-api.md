@@ -32,6 +32,7 @@ Every execution option:
 | `opts.toolsets` | Nonempty array of distinct toolset names. |
 | `opts.skills` | Nonempty array of distinct skill names. |
 | `opts.isolation` | Exactly 'worktree'. |
+| `opts.startFrom` | Nonempty array of distinct labels of agents with worktrees whose replies you awaited. The worktree starts from their committed work, joined by Talaria, instead of HEAD. Requires isolation. |
 | `opts.reportFile` | Relative path to a JSON report, with a schema and worktree isolation. See "Recovering a report". |
 | `opts.maxTurns` | Integer 1 through 10,000. Omitted means the agent has no step cap; the profile's own `agent.max_turns` does not apply to workflow agents. Leave it out (see "Step caps"). |
 | `opts.stallMs` | Positive integer, accepted as a logged no-op. |
@@ -87,6 +88,6 @@ A stop that ends an agent's turn gives a reason starting "agent stopped: ", whic
 
 A worktree is a separate checkout, not a sandbox. Workers commit on their own branches; report their commits for integration. Start independent phases together, such as a playtest that does not need the reviewers' output.
 
-Worktrees: a new worktree starts at the source checkout's committed HEAD when that agent starts; uncommitted files are not copied. Tell each isolated worker to work in its own folder with relative paths, create named branches there with `git switch -c` (branches are shared across worktrees, so the integrator merges them by name), and never `cd` or `git -C` into the source checkout or switch branches there. Never paste the source checkout's absolute path into a prompt; workers must not commit absolute checkout paths.
+Worktrees: a new worktree starts at the source checkout's committed HEAD when that agent starts, or from the work of the agents in `startFrom`; uncommitted files are not copied. Tell each isolated worker to work in its own folder with relative paths, create named branches there with `git switch -c` (branches are shared across worktrees, so the integrator merges them by name), and never `cd` or `git -C` into the source checkout or switch branches there. Never paste the source checkout's absolute path into a prompt; workers must not commit absolute checkout paths.
 
 New project: worktree isolation fails outside a git repository. When the target folder is not inside one, create the empty folder, run with `--cwd <that folder>`, and make the script's first agent unisolated (no `isolation`). It does only `git init` and an initial commit (`--allow-empty` without a scaffold), or the shared scaffold. Every later agent uses isolation: 'worktree'.

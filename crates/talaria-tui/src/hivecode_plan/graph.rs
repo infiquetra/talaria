@@ -213,17 +213,20 @@ fn inspector(
     let deps = if node.depends_on.is_empty() {
         "None".into()
     } else {
-        node.depends_on.join(", ")
+        plan.dependencies(node)
     };
     let tools = node.toolsets.join(", ");
-    let fields = [
+    let mut fields = vec![
         ("Model", node.model.as_str()),
         ("Provider", &node.provider),
         ("Effort", &node.effort),
         ("Tools", &tools),
-        ("Depends on", &deps),
     ];
-    let mut y = if inner.height >= 12 { 3 } else { 2 };
+    let roomy = inner.height >= 12;
+    if !roomy {
+        fields.push(("Depends on", &deps));
+    }
+    let mut y = if roomy { 3 } else { 2 };
     for (label, value) in fields {
         put(inner, y, label, theme.muted, buf);
         put(
@@ -234,6 +237,10 @@ fn inspector(
             buf,
         );
         y += 1;
+    }
+    if roomy {
+        let area = Rect::new(inner.x, inner.y + y, inner.width, 4);
+        y += paragraph("Depends on", &deps, area, theme, buf);
     }
     let remaining = inner.height.saturating_sub(y);
     let prompt_height = remaining / 2;

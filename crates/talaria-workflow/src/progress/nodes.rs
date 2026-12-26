@@ -151,6 +151,8 @@ impl RunNode {
 pub struct PhaseNode {
     pub title: String,
     pub assignment: Option<crate::hivecode_plan::PlanNode>,
+    /// What the assignment waits for, and whose work it starts from.
+    pub dependencies: String,
     pub workflow_path: Vec<String>,
     pub agents: Vec<String>,
     pub counts: Counts,
@@ -172,6 +174,8 @@ pub struct AgentNode {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub effort: Option<String>,
+    /// What its folder started with of the work of others, and what is not in it.
+    pub start: Option<String>,
     pub state: AgentState,
     pub attempt: u32,
     pub turn: u32,
@@ -245,6 +249,7 @@ impl AgentNode {
             model: None,
             provider: None,
             effort: None,
+            start: None,
             state: AgentState::Queued,
             attempt: 0,
             turn: 0,

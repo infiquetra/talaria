@@ -40,9 +40,9 @@ pub(super) async fn execute(args: &JoinArgs, dir: &Path, plan: &JoinPlan) -> u8 
 async fn join(args: &JoinArgs, dir: &Path, seen: &JoinPlan) -> Result<u8, Refusal> {
     let run = seen.run_id.as_str();
     let before = ready(args, dir, seen)?;
-    if let Progress::Unread(number) = before.slot.progress {
+    if let Progress::Unusable(number) = before.slot.progress {
         tell(&format!(
-            "Talaria cannot read the record of join {number}, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n"
+            "Talaria cannot use the record of join {number}, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n"
         ));
     }
     if !args.yes && before.slot.progress != Progress::Finished {
@@ -181,7 +181,7 @@ fn question(args: &JoinArgs, plan: &JoinPlan, ready: &Ready<'_>) -> String {
     match ready.slot.progress {
         Progress::CutShort => text.push_str("This goes on with a join that was cut short.\n"),
         Progress::CheckFailed => text.push_str("This goes on with the join whose check failed.\n"),
-        Progress::New | Progress::Unread(_) | Progress::Finished => {}
+        Progress::New | Progress::Unusable(_) | Progress::Finished => {}
     }
     let _ = writeln!(
         text,

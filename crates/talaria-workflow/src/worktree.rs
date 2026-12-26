@@ -7,10 +7,11 @@ mod report;
 pub(crate) use git::safe_command as safe_git_command;
 pub(crate) use git::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
 pub(crate) use git::{
-    Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
-    different, different_since, independent, merge_program, tree_of,
+    Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
+    different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
+pub use provenance::{Start, Without};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
 
@@ -28,6 +29,9 @@ use std::path::{Path, PathBuf};
 
 impl WorktreeProvider for GitWorktrees {
     fn worktree_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
+        if request.start_from.is_some() {
+            return Err("this run cannot join work for an agent to start from".into());
+        }
         self.for_call(&request.call_id.digest, request.call_id.occurrence)
     }
     fn remove_untouched(&self, call: &CallId) -> Result<(), String> {

@@ -1,3 +1,4 @@
+use crate::engine::Before;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -13,6 +14,9 @@ pub(super) struct Sidecar {
     pub occurrence: u32,
     pub branch: String,
     pub base_commit: String,
+    /// Set when `base_commit` has the work of other agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
     pub repo_root: PathBuf,
     pub base_dirty: bool,
     /// Git is still making the folder, so no agent has worked in it.
@@ -20,7 +24,79 @@ pub(super) struct Sidecar {
     pub making: bool,
 }
 
+/// What a worktree starts with when its agent goes on from the work of others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Start {
+    /// The commit that work began at. What came since then is work of the run.
+    pub original: String,
+    /// The agents it depends on, and those that they stand on themselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stands_on: Vec<Before>,
+    /// Those whose commits are in it.
+    pub from: Vec<String>,
+    /// The commits Talaria made to join them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<String>,
+    /// What is not in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<Without>,
+}
+
+/// Work of an agent that another one starts without. What it says stays true when somebody took
+/// that work in and changed it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Without {
+    pub agent: String,
+    /// What the start does not have of it, as "does not have commits of".
+    pub lacks: String,
+    pub why: String,
+    /// The branches it is on.
+    pub branches: Vec<String>,
+}
+impl Without {
+    /// Why, and where it is.
+    pub fn reason(&self) -> String {
+        let why = &self.why;
+        match self.branches.as_slice() {
+            [] => why.clone(),
+            [one] => format!("{why}, on branch {one}"),
+            many => format!("{why}, on branches {}", many.join(", ")),
+        }
+    }
+
+    /// What an agent is told of it.
+    pub fn told(&self) -> String {
+        let (agent, lacks, why) = (&self.agent, &self.lacks, self.reason());
+        format!("The folder's history {lacks} \"{agent}\": {why}.")
+    }
+}
+
+impl Start {
+    /// What the agent and the person at the run are told, a sentence on each line.
+    pub fn told(&self) -> Option<String> {
+        let names: Vec<String> = self.from.iter().map(|name| format!("\"{name}\"")).collect();
+        let names = match names.as_slice() {
+            [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+            one => one.concat(),
+        };
+        let has = format!("The folder starts from the committed work of {names}.");
+        let not = self.without.iter().map(Without::told);
+        let has = (!self.from.is_empty()).then_some(has);
+        let all: Vec<String> = has.into_iter().chain(not).collect();
+        (!all.is_empty()).then(|| all.join("\n"))
+    }
+
+    fn valid(&self) -> bool {
+        let mut commits = self.merges.iter().chain([&self.original]);
+        commits.all(|id| valid_commit(id))
+    }
+}
+
 impl Sidecar {
+    pub fn valid_commits(&self) -> bool {
+        valid_commit(&self.base_commit) && self.start.as_ref().is_none_or(Start::valid)
+    }
+
     pub fn call(&self) -> String {
         format!("{}-{}", self.call_digest, self.occurrence)
     }

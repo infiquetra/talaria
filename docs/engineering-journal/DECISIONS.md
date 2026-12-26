@@ -197,6 +197,44 @@ the merges and the check from the record.
 **Revisit when.** A plan can say how many checks its run may take. Then the run can search by itself: that is
 `find_failing` in the request.
 
+### An assignment starts from the joined work of those it depends on
+
+**Decision.** The worktree of a dependent assignment starts at one commit with the committed work of its prerequisites,
+through a new option of `agent()`, `startFrom`. Several are joined first, with the library of `talaria workflow join`.
+Work that conflicts, that an agent cut short left, or that nobody committed stays out, and the agent is told of it.
+
+**Rationale.** Before, the lead had to write into each prompt how to fetch the work of the others, and an agent that
+got it wrong worked on the wrong files without anybody noticing. Talaria knows the branches. The option is one of the
+engine, not of Hyper, because the approved script has to say what an agent starts from.
+
+**The worktree's record keeps the start** and is written before Git makes the folder. Joining again on a resume could
+give another commit, because branches move.
+
+**A start says what Git finds in its commit**, for everybody it stands on. At first each start took over what the one
+before it had said by name. That was wrong as soon as an agent merged what was missing, or built on work of others
+without a commit of its own.
+
+**A line names commits that are not in the history, or files that nobody committed**, and never speaks of missing work.
+An agent can take work in with a squash merge and change it afterwards, and nobody can then say how much of it is still
+there. Before Talaria writes such a line, it asks Git whether merging the commits would change a file. A commit on no
+branch counts as an older version, which nobody needs, when the work its agent ended with changes all of the same files.
+In doubt the line is written: when a merge program is configured, or when a file has the same content and another mode.
+
+**A start whose commit is gone is joined again.** Nothing holds that commit until Git has made the worktree, so
+`git gc --prune=now` can remove it. A ref would hold it, and would be one more thing to clean up after a kill.
+
+**Git that fails is not a refusal.** A second failure keeps the assignment from starting. Going on with the work of one
+prerequisite would last, because the record keeps the start.
+
+**The end merges what stands on others first.** In the order of finishing, work that conflicts with a prerequisite could
+land before it and then keep out everything that is built on it.
+
+**Rejected.** The newer `HEAD` of the checkout as the base: two assignments of one run would start from different code.
+Stopping the run at a conflict: the assignment can often settle it, and the join at the end names it in any case.
+Joining the work that a run with `--from-node` took over: it waits until somebody needs it, and is named until then.
+
+**Revisit when.** Agents settle such conflicts badly, or people ask for the work of an older run in a new one.
+
 ### The team of a swarm takes the place of the list of agents
 
 **Decision.** A run with a swarm has the tabs Swarm, Map, Team and Board. The list of agents, which every other run
@@ -311,7 +349,8 @@ machine that is short of memory sends `SIGKILL`, and that says nothing about the
 
 **What happens to dependent work.** A piece built on one that was set aside is merged and judged like any
 other. Most of its trees are known by then, so that costs few checks, and a piece that mends what it is built
-on lands with it.
+on lands with it. Work that holds that of others is joined first, so it is mostly blamed before what it is built
+on. That is why the report works out at the end what each piece is built on, and the record does not have it.
 
 **A new folder for each check.** The check runs code that agents wrote and can leave anything behind, also a
 `.git` file that names another repository. `git reset --hard` there would change the person's checkout. So the
@@ -348,6 +387,10 @@ alone, on top of all that landed. It stays when the check passes there with a le
 commit. One failure is enough to leave it out, because that agrees with what the search found. The pieces are tried
 in the order of the join and round again, until none of the rest passes. There are at most twice as many checks as
 pieces set aside. The steps are lines of the record like all others, so a join that was killed goes on there.
+
+**Work that is built on other work** is tried before it, because the join has it first. When it comes back it brings
+that work along, and the report names only the one that was tried. When it fails there too, what it is built on is
+tried by itself.
 
 **No answer ends the tries, not the join.** The check has already passed on what landed. If it is killed or wants
 to ask something now, nothing comes back for that, and the branch is made. The report says that not all was tried.

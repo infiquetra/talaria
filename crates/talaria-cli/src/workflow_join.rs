@@ -517,6 +517,7 @@ mod tests {
             call: format!("{}-3", digest.to_string().repeat(64)),
             ending: Some(CallEnding::Completed),
             starting_commit: "a".repeat(40),
+            start: None,
             sources: vec![Source {
                 purpose: Purpose::Join,
                 saved_because: None,
@@ -538,6 +539,7 @@ mod tests {
                 exists: true,
                 ..FolderContents::default()
             },
+            span: None,
             problem: None,
         }
     }

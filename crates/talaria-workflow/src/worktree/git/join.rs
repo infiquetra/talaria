@@ -56,7 +56,12 @@ pub struct FolderContents {
 #[derive(Debug, Default)]
 pub(crate) struct AgentTree {
     pub call: String,
+    /// The commit the work in its folder began at, its own and what others made for it.
     pub starting_commit: String,
+    /// The commit its folder was made from. It can hold work of others.
+    pub base: String,
+    /// What its folder started with of the work of others.
+    pub start: Option<Start>,
     /// What the log of its folder's HEAD tells, oldest first.
     pub steps: Vec<(Step, String)>,
     /// Whether the log tells of every commit the folder was at.
@@ -380,6 +385,7 @@ impl Trail {
 /// What the worktrees of a run have in common.
 struct Shared {
     repo: PathBuf,
+    common: PathBuf,
     /// Where Git keeps the data of the repository's worktrees.
     kept: PathBuf,
     /// The worktree folders Git knows, each with the name of its data there.
@@ -396,13 +402,15 @@ struct Read {
 }
 
 impl GitWorktrees {
-    /// Read what every worktree of this run holds. A worktree that cannot be read says so in its
-    /// own `problems`; the error is for what makes the whole run unreadable.
-    pub(crate) fn survey(&self) -> Result<Survey, String> {
+    /// Read what the worktrees of this run hold, those of the calls that `wanted` names. A worktree
+    /// that cannot be read says so in its own `problems`; the error is for what makes the whole run
+    /// unreadable.
+    pub(crate) fn survey_of(&self, wanted: impl Fn(&str) -> bool) -> Result<Survey, String> {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
-        let kept = Self::common(&repo)?.join("worktrees");
+        let common = Self::common(&repo)?;
+        let kept = common.join("worktrees");
         let format = "--format=%(objectname) %(refname)";
         let listed = told(&repo, &["for-each-ref", format, "refs/heads", "refs/stash"])?;
         let refs = || listed.lines().filter_map(|line| line.split_once(" refs/"));
@@ -414,6 +422,7 @@ impl GitWorktrees {
                 })
                 .collect(),
             repo,
+            common,
             kept,
         };
         let owned = self.owned(&shared.repo);
@@ -433,6 +442,7 @@ impl GitWorktrees {
         let mut read = Read::default();
         let trees = owned
             .iter()
+            .filter(|(_, side)| wanted(&side.call()))
             .map(|(_, side)| self.agent_tree(&shared, &root.join(side.call()), side, &mut read))
             .collect();
         Ok(Survey {
@@ -458,7 +468,12 @@ impl GitWorktrees {
     ) -> AgentTree {
         let mut tree = AgentTree {
             call: side.call(),
-            starting_commit: side.base_commit.clone(),
+            starting_commit: match &side.start {
+                Some(start) => start.original.clone(),
+                None => side.base_commit.clone(),
+            },
+            base: side.base_commit.clone(),
+            start: side.start.clone(),
             folder: FolderContents {
                 path: folder.display().to_string(),
                 exists: present(folder),
@@ -469,7 +484,7 @@ impl GitWorktrees {
         // A path that leaves the run's worktrees folder is never examined with git.
         let contained = self.path(&tree.call).as_deref() == Ok(folder);
         let readable =
-            tree.folder.exists && contained && Self::is_repo_worktree(folder, &shared.repo);
+            tree.folder.exists && contained && Self::is_worktree_of(&shared.common, folder);
         let name = shared
             .registered
             .iter()

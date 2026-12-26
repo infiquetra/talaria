@@ -617,6 +617,7 @@ mod tests {
                 skills: Vec::new(),
                 max_turns: None,
                 isolation: None,
+                start: None,
                 cwd: None,
             },
             request_id: format!("request-{n}"),

@@ -802,6 +802,7 @@ mod tests {
             toolsets: None,
             skills: None,
             isolation: None,
+            start_from: None,
             max_turns: None,
             workflow_path: vec![],
         };
@@ -814,6 +815,7 @@ mod tests {
             skills: vec![],
             max_turns: None,
             isolation: None,
+            start: None,
             cwd: None,
         };
         let turn = SettledTurn {
@@ -857,6 +859,7 @@ mod tests {
             toolsets: None,
             skills: None,
             isolation: None,
+            start_from: None,
             max_turns: None,
             workflow_path: vec![],
         };
@@ -869,6 +872,7 @@ mod tests {
             skills: vec![],
             max_turns: None,
             isolation: None,
+            start: None,
             cwd: None,
         };
         let run = tempfile::tempdir().unwrap();
@@ -1527,6 +1531,7 @@ mod resume_order_tests {
             toolsets: None,
             skills: None,
             isolation: None,
+            start_from: None,
             max_turns: None,
             workflow_path: vec![],
         };
@@ -1539,6 +1544,7 @@ mod resume_order_tests {
             skills: vec![],
             max_turns: None,
             isolation: None,
+            start: None,
             cwd: None,
         };
         gate.acquire(&request, &launch, GateReason::Fresh)

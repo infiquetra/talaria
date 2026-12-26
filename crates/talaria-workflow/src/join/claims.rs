@@ -116,6 +116,8 @@ pub(super) struct Claims<'a> {
     saved: Vec<&'a str>,
     /// Every other ref, as `rev-list` takes them.
     refs: Vec<String>,
+    /// What Talaria made to join work for an agent to start from. It is nobody's work.
+    merges: BTreeSet<&'a str>,
     /// The commits that have a place in the plan.
     listed: BTreeSet<String>,
     pub counts: CommitCounts,
@@ -138,8 +140,11 @@ impl<'a> Claims<'a> {
             .iter()
             .flat_map(|agent| &agent.tree.saved)
             .map(|(_, tip)| tip);
+        let starts_made = agents.iter().filter_map(|agent| agent.tree.start.as_ref());
+        let merges = starts_made.flat_map(|start| &start.merges);
         Self {
             repo,
+            merges: merges.map(String::as_str).collect(),
             refs: without.chain(ALL_REFS.map(str::to_owned)).collect(),
             made: made.chain(tips).map(String::as_str).collect(),
             agents,
@@ -218,7 +223,9 @@ impl<'a> Claims<'a> {
             rev_list(self.repo, &tips, &holders)
         };
         let (made, unclear) = (gone_by(Step::Made)?, gone_by(Step::Unclear)?);
-        let at_end = match &tree.tip {
+        // Only what the folder took over asks for that.
+        let took = tree.steps.iter().any(|(step, _)| *step == Step::Taken);
+        let at_end = match tree.tip.as_deref().filter(|_| took) {
             Some(tip) => rev_list(self.repo, &[tip], &[start])?,
             None => Vec::new(),
         };
@@ -328,6 +335,7 @@ impl<'a> Claims<'a> {
         share: &mut Share,
     ) {
         let mut commits = line.commits.clone();
+        commits.retain(|commit| !self.merges.contains(commit.id.as_str()));
         if line.gone {
             commits.retain(|commit| self.listed.insert(commit.id.clone()));
             self.counts.on_no_branch += commits.len();
@@ -448,6 +456,7 @@ impl<'a> Claims<'a> {
         let start = [tree.starting_commit.as_str()];
         let all = rev_list(self.repo, &seen, &start)?;
         let missing = ids(&all).filter(|id| !self.listed.contains(*id));
+        let missing = missing.filter(|id| !self.merges.contains(id));
         let mut missing: BTreeSet<String> = missing.map(str::to_owned).collect();
         let mut looked = Vec::new();
         for id in seen {

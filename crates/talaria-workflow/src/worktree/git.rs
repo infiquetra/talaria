@@ -1,4 +1,4 @@
-use super::provenance::{Sidecar, canonical, legacy_paths, valid_commit, valid_digest};
+use super::provenance::{Sidecar, Start, canonical, legacy_paths, valid_commit, valid_digest};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -23,8 +23,8 @@ pub use manage::{
     IgnoredEntry, IgnoredKind, SavedBranch, WorktreeReport,
 };
 pub(crate) use merge::{
-    Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
-    different, different_since, independent, merge_program, tree_of,
+    Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
+    different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
@@ -392,7 +392,8 @@ impl GitWorktrees {
         Ok(repo)
     }
 
-    fn branch(&self, call: &str) -> String {
+    /// The branch the worktree of `call` gets.
+    pub(crate) fn branch(&self, call: &str) -> String {
         format!("talaria/wf/{}/{call}", self.run_id)
     }
     fn directory(&self) -> PathBuf {
@@ -407,7 +408,7 @@ impl GitWorktrees {
 
     fn valid_sidecar(&self, side: &Sidecar, file: &Path, repo: &Path) -> bool {
         valid_digest(&side.call_digest)
-            && valid_commit(&side.base_commit)
+            && side.valid_commits()
             && side.branch == self.branch(&side.call())
             && file == self.sidecar(&side.call())
             && side.repo_root.is_absolute()
@@ -517,6 +518,49 @@ impl GitWorktrees {
 
     /// Resolve only stable call identity; labels, prompts and launch options never name a tree.
     pub fn for_call(&self, digest: &str, occurrence: u32) -> Result<PathBuf, String> {
+        self.for_call_from(digest, occurrence, None)
+    }
+
+    /// What the record of this call says of its start, or `None` when it has no record.
+    pub(crate) fn start_of(&self, digest: &str, occurrence: u32) -> Option<Option<Start>> {
+        let file = self.sidecar(&format!("{digest}-{occurrence}"));
+        let side = present(&file).then(|| Sidecar::read(&file));
+        side.map(|side| side.ok()?.start)
+    }
+
+    /// Remove the record of a folder that Git had not finished when its commit is gone. Until then
+    /// nothing held the commit, and no agent has worked in the folder.
+    pub(crate) fn forget_a_lost_start(&self, digest: &str, occurrence: u32) -> Result<(), String> {
+        let call = format!("{digest}-{occurrence}");
+        let file = self.sidecar(&call);
+        let side = Sidecar::read(&file).ok().filter(|side| side.making);
+        let Some(side) = side else {
+            return Ok(());
+        };
+        let repo = self.repo(&mut self.lock())?;
+        if no_commit(&repo, &[&side.base_commit])?.is_none() {
+            return Ok(());
+        }
+        // Git can have made the branch as well. While it leads nowhere, Git cannot tell what
+        // others left.
+        let branch = format!("refs/heads/{}", self.branch(&call));
+        let delete = ["update-ref", "-d", &branch, &side.base_commit];
+        let _ = run(&repo, &delete.map(OsStr::new));
+        fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))
+    }
+
+    /// The folder of the run, as Git names it.
+    pub(crate) fn run_dir(&self) -> &Path {
+        &self.run_dir
+    }
+
+    /// [`Self::for_call`], with the commit a new worktree starts from.
+    pub(crate) fn for_call_from(
+        &self,
+        digest: &str,
+        occurrence: u32,
+        from: Option<(String, Start)>,
+    ) -> Result<PathBuf, String> {
         if !valid_digest(digest) {
             return Err(
                 "invalid call identity: digest must be 64 lower-case hexadecimal characters".into(),
@@ -593,6 +637,7 @@ impl GitWorktrees {
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
                     making: false,
+                    start: from.map(|(_, start)| start),
                 })?,
             }
         } else {
@@ -604,28 +649,39 @@ impl GitWorktrees {
                 ));
             }
             fs::create_dir_all(self.directory()).map_err(|e| e.to_string())?;
-            let mut side = match existing {
-                Some(side) => side,
-                None => Sidecar {
+            let mut side = if let Some(side) = existing {
+                side
+            } else {
+                let head = if branch_exists {
+                    branch.as_str()
+                } else {
+                    "HEAD"
+                };
+                let head = || text(&repo, &["rev-parse".as_ref(), head.as_ref()]);
+                let (base_commit, start) = match from {
+                    // Commits on it are not Talaria's, and the branch stays where it is.
+                    Some((commit, _)) if branch_exists && head()? != commit => {
+                        return Err(format!(
+                            "branch {branch} exists already, and not at {commit}"
+                        ));
+                    }
+                    Some((commit, start)) => (commit, Some(start)),
+                    None => (head()?, None),
+                };
+                Sidecar {
                     call_digest: digest.into(),
                     occurrence,
                     branch: branch.clone(),
-                    base_commit: text(
-                        &repo,
-                        &[
-                            "rev-parse".as_ref(),
-                            if branch_exists {
-                                branch.as_ref()
-                            } else {
-                                "HEAD".as_ref()
-                            },
-                        ],
-                    )?,
+                    base_commit,
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
-                    making: !branch_exists,
-                },
+                    making: !branch_exists || start.is_some(),
+                    start,
+                }
             };
+            if side.making {
+                side.publish(&file)?;
+            }
             let result = if branch_exists {
                 Self::prune_if_registered(&repo, &folder)?;
                 let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
@@ -636,7 +692,6 @@ impl GitWorktrees {
                 args.extend::<[&OsStr; 2]>([folder.as_os_str(), branch.as_ref()]);
                 checked(&repo, &args)
             } else {
-                side.publish(&file)?;
                 checked(
                     &repo,
                     &[
@@ -650,7 +705,9 @@ impl GitWorktrees {
                 )
             };
             if let Err(error) = result {
-                if !branch_exists && !present(&folder) {
+                // Git can have made the branch all the same. With the record of a start the next
+                // try goes on with it.
+                if !branch_exists && !present(&folder) && side.start.is_none() {
                     fs::remove_file(&file).map_err(|e| {
                         format!("cannot remove provisional provenance: {e}; git: {error}")
                     })?;

@@ -54,6 +54,7 @@ fn failure_reason_and_retry_finish() {
         toolsets: None,
         skills: None,
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path: vec![],
     };
@@ -66,6 +67,7 @@ fn failure_reason_and_retry_finish() {
         skills: vec![],
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: None,
     };
     let settled = SettledTurn {

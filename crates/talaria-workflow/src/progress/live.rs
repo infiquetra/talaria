@@ -310,16 +310,14 @@ impl ProgressState {
             _ => None,
         }
     }
-    pub fn selected_assignment(&self) -> Option<&crate::hivecode_plan::PlanNode> {
+    /// The assignment that is selected and has not started, and what it depends on.
+    pub fn selected_assignment(&self) -> Option<(&crate::hivecode_plan::PlanNode, &str)> {
         let NodeKey::Phase { path, title } = &self.selection else {
             return None;
         };
-        self.progress
-            .phases
-            .iter()
-            .find(|p| &p.title == title && &p.workflow_path == path)?
-            .assignment
-            .as_ref()
+        let mut phases = self.progress.phases.iter();
+        let phase = phases.find(|p| &p.title == title && &p.workflow_path == path)?;
+        Some((phase.assignment.as_ref()?, &phase.dependencies))
     }
     /// Agents that need an answer or ended with work that may require intervention.
     pub fn agent_needs_attention(agent: &super::AgentNode) -> bool {

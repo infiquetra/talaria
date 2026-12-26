@@ -64,9 +64,13 @@ impl ApprovedPlan {
             .map_err(|e| format!("invalid reused node outputs: {e}"))?
             .unwrap_or_default();
         // Only the generated script is authoritative. The manifest's copy of the
-        // plan and any inherited results must reproduce those exact bytes.
-        let source = plan.script_with_reused(&reused)?;
-        if keys::sha(source.as_bytes()) != manifest.workflow.script_sha256 {
+        // plan and any inherited results must reproduce those exact bytes, as this
+        // version writes them or as those before `startFrom` did.
+        let approved = |start_from| {
+            let source = plan.script_with_reused(&reused, start_from)?;
+            Ok::<_, String>(keys::sha(source.as_bytes()) == manifest.workflow.script_sha256)
+        };
+        if !approved(true)? && !approved(false)? {
             return Err("cannot verify the prior plan against its approved script digest".into());
         }
         Ok(Self { plan, reused })

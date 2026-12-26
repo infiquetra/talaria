@@ -37,9 +37,13 @@ impl TurnPolicy for SchemaTurnPolicy {
             ));
         }
         match (&launch.isolation, &launch.cwd) {
-            (Some(Isolation::Worktree), Some(cwd)) => format!(
-                "Your working folder is {cwd}. Do all your work there, using relative paths, and do not change to the source checkout.\n\n{text}"
-            ),
+            (Some(Isolation::Worktree), Some(cwd)) => {
+                let start = launch.start.as_ref();
+                let start = start.map_or_else(String::new, |start| format!("\n{start}"));
+                format!(
+                    "Your working folder is {cwd}. Do all your work there, using relative paths, and do not change to the source checkout.{start}\n\n{text}"
+                )
+            }
             _ => text,
         }
     }

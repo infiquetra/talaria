@@ -57,6 +57,7 @@ fn request(n: u32) -> AgentRequest {
         toolsets: Some(vec!["file".into()]),
         skills: None,
         isolation: None,
+        start_from: None,
         max_turns: None,
         workflow_path: vec![],
     }
@@ -71,6 +72,7 @@ fn launch(profile: &str, provider: &str) -> ResolvedLaunch {
         skills: vec![],
         max_turns: None,
         isolation: None,
+        start: None,
         cwd: None,
     }
 }
