@@ -175,7 +175,7 @@ fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     for (ladder, told) in [
         (
             json!([[route], [route]]),
-            "more than one step in `roles.worker.ladder`",
+            "`roles.worker.ladder` names m-1 on p, effort high on two steps",
         ),
         (
             json!([[route, route]]),

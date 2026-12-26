@@ -35,7 +35,8 @@ fn run(home: &Path, args: &[&str]) -> Output {
     std::thread::spawn(move || {
         let _ = sender.send(child.wait_with_output());
     });
-    match receiver.recv_timeout(Duration::from_secs(5)) {
+    // Only against a hang. A busy machine can take more than five seconds.
+    match receiver.recv_timeout(Duration::from_secs(30)) {
         Ok(result) => result.expect("the talaria binary could not be read"),
         Err(_) => {
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();

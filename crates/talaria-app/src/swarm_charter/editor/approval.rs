@@ -4,7 +4,7 @@ use talaria_core::{text::grouped, workspace::display_path};
 use talaria_workflow::{
     runner::{Refusal, RunStatus},
     staffing::{Price, PriceValue},
-    swarm::charter::rows::{Line, OTHERWISE, Setting},
+    swarm::charter::rows::{Line, OTHERWISE, Setting, TOOLS},
 };
 
 use super::{Control, Editor, Item, List, MISSING, Spot, Step, WorksOn, line};
@@ -238,9 +238,10 @@ impl Editor {
     }
 }
 
-/// The models of a role with numbers, if it has several. The tools come last.
+/// The models of a role with numbers, if it has several.
 fn in_order(mut lines: Vec<Line>) -> Vec<Line> {
-    let models = lines.len().saturating_sub(1);
+    let tools = lines.iter().rposition(|line| line.text.starts_with(TOOLS));
+    let models = tools.unwrap_or_default();
     if models > 1 {
         for (at, line) in lines[..models].iter_mut().enumerate() {
             let text = line.text.strip_prefix(OTHERWISE).unwrap_or(&line.text);

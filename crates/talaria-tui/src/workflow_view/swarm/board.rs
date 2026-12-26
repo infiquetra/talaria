@@ -20,7 +20,7 @@ use talaria_workflow::{
         Decision, SwarmOutcome,
         board::{self, Post},
         land::{Answer, Checked, End, Says},
-        route::because,
+        route::{Move, because},
         state::PieceOutcome,
     },
 };
@@ -303,6 +303,24 @@ impl Told {
                     false => Tone::Warning,
                 };
                 ("Talaria".into(), "joins", Some(tone), about.join("; "))
+            }
+            Post::Route {
+                kind: Move::Up,
+                piece,
+                role,
+                from,
+                to,
+                reason,
+                ..
+            } => {
+                let what = subject(facts, piece.as_deref(), role.as_deref());
+                let (from, to, why) = (from.named(), to.named(), because(reason));
+                let about = format!("{what}: {to} instead of {from}, because: {why}");
+                let who = match line.by.as_str() {
+                    "coordinator" => coordinator(),
+                    _ => "Talaria".into(),
+                };
+                (who, "moves up", Some(Tone::Warning), about)
             }
             Post::Route {
                 piece,

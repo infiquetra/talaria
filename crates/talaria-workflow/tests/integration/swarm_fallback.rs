@@ -639,10 +639,10 @@ fn a_model_that_the_charter_does_not_list_is_shown() {
     );
 }
 
-/// A line that says `up` will come with stronger models. This version passes over it.
+/// A later version can move work in a way that this one does not know.
 #[test]
 fn a_move_of_a_later_version_can_be_read() {
-    let line = json!({"type": "route", "kind": "up", "piece": "p", "from": route("one", "a"), "to": "strong", "reason": "failed"});
+    let line = json!({"type": "route", "kind": "down", "piece": "p", "from": route("one", "a"), "to": "strong", "reason": "failed"});
     let post: Post = serde_json::from_value(line).unwrap();
     assert!(matches!(post, Post::Route { piece: Some(piece), .. } if piece == "p"));
 }

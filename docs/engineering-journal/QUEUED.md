@@ -420,6 +420,7 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 ### Edit the files of a swarm on the charter screen
 
 - The screen shows "May change" and "Off limits" but cannot change them. A person sets them in the file of the draft.
+- It shows the steps of a ladder, but a new model always goes to the last step. A person adds a step in the file.
 - **Worth it when:** a swarm that changes files is started from the app.
 
 ### Folders of a swarm with uncommitted files that have landed

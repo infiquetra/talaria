@@ -4,7 +4,7 @@
 use talaria_core::text::grouped;
 
 use super::{
-    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_PATHS, MOST_ROUTES,
+    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_PATHS, MOST_ROUTES, MOST_STEPS,
     draft::{Draft, DraftRole, DraftRoute},
     rows::Setting,
 };
@@ -99,9 +99,10 @@ fn each(draft: &Draft, gateway: &Gateway) -> impl Iterator<Item = (Setting, Part
 
 /// A run is refused when it can use none of the models of a role. One of several is passed over.
 fn refused(role: &DraftRole, gateway: &Gateway) -> Option<String> {
-    let routes: Vec<_> = role.ladder.iter().flatten().collect();
-    let whys = routes.iter().map(|route| gateway.refuses(route));
-    let whys = whys.collect::<Option<Vec<_>>>()?;
+    let (routes, whys) = role.ladder.iter().find_map(|routes| {
+        let whys = routes.iter().map(|route| gateway.refuses(route));
+        Some((routes, whys.collect::<Option<Vec<_>>>()?))
+    })?;
     match (&routes[..], &whys[..]) {
         ([], _) => None,
         ([route], [why]) => Some(format!(
@@ -187,11 +188,11 @@ fn plain(draft: &Draft, key: &str, problem: &str) -> Option<(Setting, String)> {
         ("roles", rest) => {
             let (name, rest) = rest.split_once('.')?;
             let roles = &draft.roles;
-            let (setting, role) = match name {
-                "coordinator" => (Setting::Coordinator, &roles.coordinator),
-                _ => (Setting::Workers, &roles.worker),
+            let (setting, role, most) = match name {
+                "coordinator" => (Setting::Coordinator, &roles.coordinator, 1),
+                _ => (Setting::Workers, &roles.worker, MOST_STEPS),
             };
-            (setting, in_role(role, rest).into())
+            (setting, in_role(role, rest, most).into())
         }
         ("budget", name) => {
             let setting = match name {
@@ -234,29 +235,40 @@ fn criteria(criteria: &[String]) -> String {
     format!("Criterion {number} is too long: at most {most} characters.")
 }
 
-fn in_role(role: &DraftRole, key: &str) -> &'static str {
+fn in_role(role: &DraftRole, key: &str, most: usize) -> &'static str {
     match key {
         "tools" if role.tools.is_empty() => "Choose at least one tool.",
         "tools" => "A tool is there twice or is no tool. Choose them again.",
         "ladder.effort" => "Choose an effort.",
-        _ => models(role),
+        _ => models(role, most),
     }
 }
 
-fn models(role: &DraftRole) -> &'static str {
-    let models: Vec<_> = role.ladder.iter().flatten().collect();
-    let is_there = |at: usize| {
-        fn names(route: &DraftRoute) -> (&str, &str) {
-            (&route.model, &route.provider)
-        }
-        let is_same = |other: &&DraftRoute| same_model(names(other), names(models[at]));
-        models[..at].iter().any(is_same)
+fn models(role: &DraftRole, most: usize) -> &'static str {
+    fn names(route: &DraftRoute) -> (&str, &str) {
+        (&route.model, &route.provider)
+    }
+    let has_twice = |models: &Vec<DraftRoute>| {
+        let is_same = |at: usize| {
+            let mut others = models[..at].iter();
+            others.any(|other| same_model(names(other), names(&models[at])))
+        };
+        (1..models.len()).any(is_same)
     };
-    if role.ladder.len() > 1 {
-        "A model for a second try is not possible yet. Take it out."
-    } else if models.len() > MOST_ROUTES {
+    let all: Vec<_> = role.ladder.iter().flatten().collect();
+    let is_there = |at: usize| {
+        let effort = |route: &DraftRoute| route.effort;
+        let mut others = all[..at].iter();
+        others.any(|other| (names(other), effort(other)) == (names(all[at]), effort(all[at])))
+    };
+    if role.ladder.len() > most {
+        match most {
+            1 => "Only the workers can have a stronger model for later. Take it out.",
+            _ => "Too many steps. Take some models out.",
+        }
+    } else if role.ladder.iter().any(|routes| routes.len() > MOST_ROUTES) {
         "Too many models. Take some out."
-    } else if (1..models.len()).any(is_there) {
+    } else if role.ladder.iter().any(has_twice) || (1..all.len()).any(is_there) {
         "A model is there twice. Take one out."
     } else {
         "Choose a model."
