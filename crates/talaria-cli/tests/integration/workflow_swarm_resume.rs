@@ -66,7 +66,7 @@ struct Ended {
     delivered: Vec<String>,
 }
 /// Stops the detached runner of a test that failed.
-struct Runner(PathBuf);
+pub(crate) struct Runner(pub(crate) PathBuf);
 impl Drop for Runner {
     fn drop(&mut self) {
         if let Some(pid) = pid(&self.0) {
@@ -249,9 +249,12 @@ impl Place {
         let folder = self.start_script(&file);
         let runner = Runner(folder.clone());
         self.end_turns(&folder, turns);
+        self.kill(runner);
+        folder
+    }
+    pub(crate) fn kill(&self, runner: Runner) {
         drop(runner);
         wait_for("the end of the runner", || self.status() == "interrupted");
-        folder
     }
     fn resume(&self, folder: &Path) -> Output {
         let mut command = self.workflow(&["resume"]);

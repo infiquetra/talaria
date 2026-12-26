@@ -5,7 +5,7 @@ mod provenance;
 mod report;
 
 pub(crate) use git::safe_command as safe_git_command;
-pub(crate) use git::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
+pub(crate) use git::{ALL_REFS, AgentTree, Step, Survey, commit_of, holder, older_than, rev_list};
 pub(crate) use git::{
     Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
     different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,

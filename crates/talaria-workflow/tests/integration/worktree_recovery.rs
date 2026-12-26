@@ -43,6 +43,45 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, GitWorktrees) {
 }
 
 #[test]
+fn a_new_worktree_starts_from_the_commit_that_was_set_or_from_none() {
+    let (temp, repo, _) = fixture();
+    let set = git(&repo, &["rev-parse", "HEAD"]);
+    let provider = GitWorktrees::new(temp.path().join("run"), repo.clone(), "run1".into())
+        .starting_from(Some(set.clone()));
+    let who = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+    ];
+    git(
+        &repo,
+        &[&who[..], &["commit", "-q", "--amend", "-m", "other"]].concat(),
+    );
+    let first = provider.for_call(&"a".repeat(64), 0).unwrap();
+    assert_eq!(git(&first, &["rev-parse", "HEAD"]), set);
+
+    // Amended away, and nothing holds it any more.
+    provider.remove(&first, true).unwrap();
+    git(&repo, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&repo, &["gc", "-q", "--prune=now"]);
+    let digest = "b".repeat(64);
+    assert_eq!(
+        provider.for_call(&digest, 0).unwrap_err(),
+        format!(
+            "this run works on commit {set}, and {} does not have it any more, so no agent can start from it. Git removes a commit after a while when it was amended or rebased away. Fetch it from another clone and resume, or start a new run to work on the commit that is there now",
+            repo.display()
+        )
+    );
+    assert!(provider.list().is_empty());
+    let made = temp
+        .path()
+        .join("run/worktrees")
+        .join(format!("{digest}-0"));
+    assert!(!made.exists());
+}
+
+#[test]
 fn dirty_base_uses_only_committed_content_and_records_dirtiness() {
     let (temp, repo, provider) = fixture();
     fs::write(repo.join("tracked"), "uncommitted").unwrap();
