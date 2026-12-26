@@ -404,3 +404,15 @@ one to take first, because it leaves access open that a person believes is close
 
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
 - The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
+
+### A join that was killed and then met `git gc --prune=now`
+
+**Priority.** P3. No work is lost: every commit of an agent is on its branch.
+
+**Evidence.** While a search checks a part of the join, only the record names the merge commits behind that part, and
+Git does not know the record. An ordinary `git gc` keeps new objects for two weeks. `git gc --prune=now` between a kill
+and the next start removes them. The same command then refuses and says to remove the join's folder, so the checks that
+have run are lost (`join/pieces.rs`, `run`).
+
+**Worth it when.** Somebody meets it. The merges are dated by the record and come out with the same ids, so the next
+start could make them again from the record. The other way is a ref of the join's own while it works.

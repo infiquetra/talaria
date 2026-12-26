@@ -176,8 +176,13 @@ stop ends it.
 
 **Costs.** Older versions refuse a plan with a `check`, and cannot read a journal with the new `work_join` event.
 
-**Revisit when.** A failed check should find the work that breaks it. The place is marked in
-`runner/joined_work.rs`.
+**After a failed check.** The run checks once. [The search](#a-join-finds-the-work-that-fails-by-halving) takes
+about ten checks with thirty assignments, and the operator approved one. The end of the run names the command
+that goes on with the search. It makes the same request as the run did, with the same start, so it takes over
+the merges and the check from the record.
+
+**Revisit when.** A plan can say how many checks its run may take. Then the run can search by itself: that is
+`find_failing` in the request.
 
 ### The team of a swarm takes the place of the list of agents
 
@@ -237,7 +242,7 @@ costs money for a hint.
 
 **Decision.** `talaria_workflow::join::join_pieces` joins ordered pieces and knows nothing of runs; the
 command makes pieces out of a run's plan. Each piece is one or more real merge commits in a worktree that
-belongs to the join. A piece that conflicts is set aside whole. The check runs once, on the result, and the
+belongs to the join. A piece that conflicts is set aside whole. The check runs on the result, and the
 branch is created last and never moved. Each finished step is a line in the join's record, and the time in
 its first line dates the merges, so a step that a kill cut off gives the same commit when it is done again.
 A join of an incomplete plan needs `--accept-incomplete`, and its exit code is never 0.
@@ -264,11 +269,65 @@ question, so it has a flag of its own.
 
 **Rejected.** `git merge-tree`: the oldest supported Git, 2.31, cannot merge with it. The branch under
 `talaria/wf/<run>/`: a later plan would miss its worktree record and call itself incomplete. Trying a piece
-that was set aside again at the end: nothing has changed for it. A terminal session of its own for the
+that was set aside again at the end: nothing has changed for it, unless its rival is
+[set aside for the check](#a-join-finds-the-work-that-fails-by-halving). A terminal session of its own for the
 check, so that a question on the terminal fails at once: the standard library cannot start one without
 unsafe code. The join notices that the system stopped the check, and ends it.
 
-**Revisit when.** A failed check should find the piece that broke it.
+**Revisit when.** The oldest supported Git can merge without a worktree.
+
+### A join finds the work that fails by halving
+
+**Decision.** When the check fails, `join_pieces` can look for the pieces that make it fail. That is a field
+of the request, `find_failing`, because the callers besides the command have nobody to ask. The command asks
+the person. `join/search.rs` says what comes next out of the answers for each tree so far, and nothing else:
+check the start, halve between the longest beginning that passes and the next one that fails, repeat the
+failing and the passing tree until one answer leads by two, set the piece aside, merge the later ones again,
+check the whole. A record whose check failed goes on with the search when a request asks for it.
+
+**Answers belong to files, a branch to a commit.** The same files are asked for once, also when an empty commit
+makes another commit of them. A check can read the history too, so a branch is only made of a commit on which the
+check itself has passed. When the files passed on another commit it runs once more, and if it fails there, the
+search ends without a branch: it has blamed work by files, and they do not decide.
+
+**What is no answer.** Exit codes 126 and 127, the end by a signal that is no crash, a check that wants the
+terminal, and the exit codes a shell makes of such a signal: 129, 130, 131, 137 and 143. The line is in the record, the search stops there, and the same request repeats that check. Ctrl+C
+leaves no line. If the first check ends like that, there is no search. `SIGSEGV`, `SIGABRT`, `SIGBUS`,
+`SIGILL`, `SIGFPE`, `SIGTRAP` and `SIGSYS` are what a program does to itself, so they count as a failure. A
+machine that is short of memory sends `SIGKILL`, and that says nothing about the files.
+
+**What happens to dependent work.** A piece built on one that was set aside is merged and judged like any
+other. Most of its trees are known by then, so that costs few checks, and a piece that mends what it is built
+on lands with it.
+
+**A new folder for each check.** The check runs code that agents wrote and can leave anything behind, also a
+`.git` file that names another repository. `git reset --hard` there would change the person's checkout. So the
+join never cleans a folder a check has run in. It proves that the folder is its own, removes it and makes it
+new. That also gives every check the conditions of the first one.
+
+**Rationale.** Counted on the record's rules without a repository, with 30 pieces and the first check:
+
+| Pieces that fail | Checks on average | At most |
+| --- | --- | --- |
+| 1 | 9.9 | 10 |
+| 2 that fail only together | 9.9 | 10 |
+| 2 | 17 | 18 |
+| 3 | 24 | 26 |
+| 5 | 36 | 42 |
+
+Checking one by one takes 30. Halving needs no assumption that failures are independent, which is why it
+also finds a pair, and names the later piece.
+
+**Rejected.** Checking a named piece alone, to say whether it fails by itself: one more check for each, and the
+report can say that it is not known. Skipping a tree without an answer, as `git bisect skip` does: it is
+almost always the machine, and then the next tree has the same trouble. Calling an answer certain after two
+runs in every case: see [the learning](LEARNINGS.md#2026-12-25--count-what-a-stopping-rule-does-with-answers-at-random).
+
+**What it costs.** Work that needs later work is judged without it, and set aside when a check falls between the
+two. The report says that this can be so, and `--skip` joins it.
+
+**Revisit when.** People have five or more failing pieces in one join, want to know which two fail together, or
+lose work that only needed other work.
 
 ### The macOS suite runs in five parts
 

@@ -13,6 +13,7 @@ mod join;
 mod manage;
 mod merge;
 mod save;
+mod unseen;
 pub(crate) use join::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
 pub use join::{Commit, FolderContents};
 pub use manage::{
@@ -21,7 +22,7 @@ pub use manage::{
 };
 pub(crate) use merge::{
     Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
-    different, different_since, independent, merge_program,
+    different, different_since, independent, merge_program, tree_of,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
@@ -303,6 +304,12 @@ fn path_output(bytes: &[u8]) -> Result<PathBuf, String> {
     #[cfg(not(unix))]
     let path = PathBuf::from(String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?);
     canonical(&path)
+}
+
+/// Where Git keeps its own data of this folder: its index, HEAD and logs.
+fn git_data(folder: &Path) -> Result<PathBuf, String> {
+    let args = ["rev-parse", "--absolute-git-dir"].map(OsStr::new);
+    path_output(&checked(folder, &args)?)
 }
 
 /// The path of a `git ls-files --stage` entry (`<mode> <id> <stage>`, a tab and the path) when its

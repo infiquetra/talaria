@@ -134,6 +134,8 @@ mod workflow_join_check;
 mod workflow_join_cli;
 #[path = "integration/workflow_join_safety.rs"]
 mod workflow_join_safety;
+#[path = "integration/workflow_join_search.rs"]
+mod workflow_join_search;
 #[path = "integration/workflow_lessons_cli.rs"]
 mod workflow_lessons_cli;
 #[path = "integration/workflow_live.rs"]

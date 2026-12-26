@@ -65,7 +65,7 @@ fn killed_in_its_check(run: &Run, then: &str) -> String {
     check
 }
 /// Start a join on a terminal.
-fn on_terminal(run: &Run, extra: &[&str]) -> Terminal {
+pub(crate) fn on_terminal(run: &Run, extra: &[&str]) -> Terminal {
     let home = run.temp.path().join("home");
     let runs = run.dir.parent().unwrap().to_str().unwrap();
     let args = [&["workflow", "join", RUN, "--runs-dir", runs][..], extra].concat();
@@ -484,6 +484,7 @@ fn a_commit_a_join_claims_and_does_not_have_is_missing() {
         pieces: vec![Place::Landed],
         commit: run.base.clone(),
         check: None,
+        search: None,
         branch: Some(branch(1)),
         folder: None,
         left_alone: None,

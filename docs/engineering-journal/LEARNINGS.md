@@ -25,6 +25,74 @@ attributes of their own: 5 is blink, and 7 is inverse.
 **Generalizable rule.** Do not conclude anything about colours or inverse text from this emulator before you have looked
 at the bytes. For a picture, take `ESC[58;…m` out first.
 
+## 2026-12-25 — A missing folder does not mean that there is nothing left to lose
+
+**Evidence.** An agent committed on no branch, and its folder was then deleted or moved with `mv`. `workflow
+worktrees prune --apply` and `remove` found no folder, asked nothing, and ran `git worktree remove` on its path.
+After that nothing named the commit any more.
+`what_only_git_still_has_of_a_missing_folder_is_named_and_keeps_it` in the
+[commands' tests](../../crates/talaria-workflow/src/worktree/git/manage.rs) failed on that code.
+
+**Mechanism.** Every question was put to the folder, and without a folder each check was left out. HEAD, its log,
+the index and the refs of a worktree are not in the folder but in `.git/worktrees`, and Git can read them with
+`--git-dir` alone.
+
+**Generalizable rule.** When a check cannot be made because something is missing, find out where else the answer
+is before you treat it as passed.
+
+## 2026-12-25 — `git status` says nothing of much that the removal of a worktree deletes
+
+**Evidence.** With Git 2.43, each of these left `git status` empty, and `workflow worktrees prune` and `remove`
+deleted it without a word: a file in the folder of a submodule that is not set up, a change to a file marked
+`--assume-unchanged`, the changes `git merge --autostash` had set aside, a commit that only a ref under
+`refs/worktree/` held, a worktree in `target/`, and a repository made around tracked files. For a folder it may
+not open, `git status` only warns on standard error and ends with 0. `git worktree remove` then deletes one
+half and stops. `work_that_git_status_does_not_show_keeps_a_folder_and_force_names_it` and
+`a_warning_of_git_status_keeps_a_folder` in the
+[commands' tests](../../crates/talaria-workflow/src/worktree/git/manage.rs) failed on that code.
+
+**Mechanism.** `git worktree remove` without `--force` asks the same status. For Git a submodule is one entry,
+its commit, and without a repository in the folder there is nothing to compare that commit with. Refs, logs and
+set-aside changes of a worktree are in its own data in `.git/worktrees`, which goes with the folder.
+
+**Generalizable rule.** Git's refusal to delete protects only what `git status` can see. Look yourself for what
+it cannot see before you delete, and read its standard error too. Keep what nothing brings back, and name what
+can still be restored.
+
+## 2026-12-25 — A command that was cleaned for the terminal is another command
+
+**Evidence.** The end of a Hyper run cleaned every line it printed, also the one with a command to copy. A check
+with a no-break space came out with `‹U+00A0›` in it, inside the quotes. Pasted with `--yes`, that ran another check,
+started a second join and made a branch. No error said so.
+`a_command_that_cannot_be_shown_as_it_is_is_not_printed` in the
+[tests of the run's end](../../crates/talaria-workflow/tests/integration/hyper_joined_work.rs) holds the rule.
+
+**Mechanism.** Cleaning is made for reading. A shell takes the stand-ins for part of the text.
+
+**Generalizable rule.** Print a command only when cleaning it changes nothing. Otherwise say why it is missing and
+where the exact one is.
+
+## 2026-12-25 — Count what a stopping rule does with answers at random
+
+**Evidence.** A join sets work aside for a failing check when each answer leads the other one by two, and was to
+give up after five runs of the same files. Written out, the fifth run can never help: after two passes and two
+failures the lead is one at most. A check that passes or fails by chance, on 30 pieces that are all fine, gave
+these results in 4,000 joins each. `wrong_answers_end_the_search_and_no_answer_counts_without_a_lead` in
+`crates/talaria-workflow/src/join/record.rs` holds the rule itself.
+
+| Wrong answers | Searches | Fine work set aside | Stopped without a name |
+| --- | --- | --- | --- |
+| 1 of 2 | 2,001 | 507 (25%) | 1,630 |
+| 1 of 5 | 781 | 202 (26%) | 430 |
+| 1 of 10 | 393 | 61 (16%) | 118 |
+| 1 of 20 | 212 | 10 (5%) | 33 |
+
+**Mechanism.** Two equal answers in a row are common by chance, and a search asks many times. The lead of two
+stops most mistakes and not all of them.
+
+**Generalizable rule.** Before you promise what a rule for unsteady answers does, run it on answers at random
+and write down how often it is wrong. Say in the report how many answers there were.
+
 ## 2026-12-25 — A summary that passes on only what it knows how to count hides the rest
 
 **Evidence.** The end of a Hyper run read two numbers from the plan of the join and dropped its notes. An agent
