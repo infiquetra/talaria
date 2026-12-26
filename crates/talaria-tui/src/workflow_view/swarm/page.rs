@@ -20,7 +20,12 @@ use talaria_workflow::{
         swarm::Piece,
         swarm_view::{Focus, SwarmKey, pages},
     },
-    swarm::{board::Post, files::names, route::because, state::PieceOutcome},
+    swarm::{
+        board::Post,
+        files::names,
+        route::{Move, because},
+        state::PieceOutcome,
+    },
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -293,6 +298,14 @@ fn route(facts: &Facts<'_>, text: &mut Text<'_>) {
     if let Some(effort) = agent.effort.as_deref().filter(|e| !e.is_empty()) {
         text.plain(&format!("{effort} effort"));
     }
+    let posts = facts.state.swarm.posts();
+    let step = posts.filter_map(|line| match &line.post {
+        Post::Started { piece, step, .. } if *focus == Focus::Piece(piece.clone()) => *step,
+        _ => None,
+    });
+    if let Some([step, steps]) = step.max() {
+        text.plain(&format!("step {step} of {steps}"));
+    }
     text.section("Spend");
     let spend = facts.spend_of(focus);
     text.plain(&spend_line(&spend));
@@ -381,6 +394,18 @@ fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
             Post::Piece { .. } => "added".to_owned(),
             Post::Started { attempt: 1, .. } => "started".to_owned(),
             Post::Started { attempt, .. } => format!("started, try {attempt}"),
+            Post::Route {
+                kind: Move::Up,
+                from,
+                to,
+                reason,
+                ..
+            } => format!(
+                "moved up from {} to {}, because: {}",
+                from.named(),
+                to.named(),
+                because(reason)
+            ),
             Post::Route {
                 from, to, reason, ..
             } => format!(

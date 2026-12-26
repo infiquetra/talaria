@@ -595,8 +595,8 @@ async fn a_role_takes_what_the_gateway_and_the_staffing_table_have() {
     );
 }
 
-/// The best model comes first. A file may have more steps than there is a runner for: each model
-/// can be seen, moved and taken out.
+/// The best model of a step comes first. Each can be seen, moved and taken out, also where a
+/// role has more steps than it may have.
 #[tokio::test]
 async fn the_models_of_a_role_can_be_moved_and_taken_out() {
     let mut desk = Desk::new();
@@ -611,7 +611,7 @@ async fn the_models_of_a_role_can_be_moved_and_taken_out() {
     desk.submit("/swarm ~/talaria/drafts/several.charter.json")
         .await;
     assert_eq!(desk.files(), ["several.charter.json"]);
-    assert_eq!(desk.editor().problems(), 2);
+    assert_eq!(desk.editor().problems(), 1);
     desk.keys("enter").await;
     let models = |desk: &Desk| {
         let page = desk.editor().page().unwrap();
@@ -645,9 +645,9 @@ async fn the_models_of_a_role_can_be_moved_and_taken_out() {
         desk.keys("enter").await;
         assert_eq!(models(&desk).last(), Some(&format!("or|{model}")));
         // It has no effort yet, and the row says so.
-        assert_eq!(desk.editor().problems(), 2, "{model}");
-        desk.keys("down right up").await;
         assert_eq!(desk.editor().problems(), 1, "{model}");
+        desk.keys("down right up").await;
+        assert_eq!(desk.editor().problems(), 0, "{model}");
     }
     assert_eq!(models(&desk).len(), 8);
     assert!(!is_offered(&desk));
