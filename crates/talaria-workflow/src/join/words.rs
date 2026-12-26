@@ -119,7 +119,7 @@ pub fn more_checks(pieces: usize) -> String {
 }
 
 /// `time` as a person would say it.
-fn about(time: Duration) -> String {
+pub(crate) fn about(time: Duration) -> String {
     match time.as_secs() {
         0 => "less than a second".into(),
         1 => "about 1 second".into(),
@@ -135,10 +135,8 @@ pub fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
         SavedBecause::UncommittedWork => "saved uncommitted work",
         SavedBecause::AgentDidNotComplete => incomplete_ending(agent.ending),
         SavedBecause::OnlyInvestigated => "only investigated",
-        SavedBecause::OutsideItsFiles => "changed more than its own files",
-        SavedBecause::ChangesUnknown => "nobody could tell what it changed",
-        SavedBecause::InDoubt => "has files that an earlier piece left in doubt",
-        SavedBecause::NotCheckedOut => "not checked out when its last piece was done",
+        SavedBecause::JoinedByItsSwarm => "joined by its swarm already",
+        SavedBecause::NotLanded => "its swarm did not join it",
     }
 }
 

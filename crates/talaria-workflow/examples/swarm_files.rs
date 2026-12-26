@@ -1,8 +1,8 @@
 //! A whole swarm that changes files, with scripted agents: no gateway, no key and no tokens.
 //!
 //! Three workers: `@parser` and `@polish` share a file, and `@tests` also changes one that it may
-//! not change. The run is killed in the middle and goes on. Then you see the board, and what
-//! `talaria workflow join` would take.
+//! not change. The run is killed in the middle and goes on. Then you see the board and the branch
+//! with the joined work.
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{
@@ -15,10 +15,12 @@ use std::{
 };
 use talaria_workflow::{
     engine::*,
-    hermes::{ExplicitLaunch, LaunchDefaults},
-    join,
+    hermes::{ExplicitLaunch, LaunchDefaults, WorktreeProvider},
     journal::{fake_gateway::*, *},
-    swarm::board::{FILE, Post, read_from},
+    swarm::{
+        board::{FILE, Post, read_from},
+        land::Landed,
+    },
     worktree::GitWorktrees,
 };
 
@@ -86,6 +88,9 @@ impl LaunchResolver for Launch {
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
         let model = request.tier.clone().unwrap_or_default();
         self.0.complete(request, model, "scripted".into(), None)
+    }
+    fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
+        self.0.worktrees()
     }
 }
 struct Policy(Launch);
@@ -242,6 +247,7 @@ fn begin(root: &Path) -> Done<PathBuf> {
 }
 
 fn show(run: &Path) -> Done<()> {
+    let mut last: Option<Landed> = None;
     println!("\nThe board:");
     for line in read_from(&run.join(FILE), 0)?.0 {
         let says = match line.post {
@@ -264,21 +270,31 @@ fn show(run: &Path) -> Done<()> {
                 )
             }
             Post::Result { piece, .. } => format!("is done with {piece}"),
+            Post::Landed(landed) => {
+                let pieces: Vec<&str> = landed.pieces.iter().map(|one| &*one.piece).collect();
+                let says = format!("joins the work of {}", pieces.join(" and "));
+                last = Some(*landed);
+                says
+            }
             Post::Closed { answer, .. } => format!("ends the swarm: {answer}"),
             _ => continue,
         };
         println!("  {:>12}  {says}", line.by);
     }
-    println!("\nWhat `talaria workflow join` takes, and what it only keeps:");
-    let plan = join::plan(run).map_err(|error| format!("{error:?}"))?;
-    for agent in &plan.agents {
-        for source in &agent.sources {
-            let note = source.saved_because.map(|why| join::saved_note(agent, why));
-            for commit in &source.commits {
-                println!("  {:<36}  {}", commit.subject, note.unwrap_or("joined"));
-            }
-        }
-    }
+    let last = last.ok_or("nothing was joined")?;
+    let branch = last.branch.unwrap_or_default();
+    println!("\nThe joined work is on {branch}:");
+    let project = run.parent().ok_or("no root")?.join("project");
+    let log = git(
+        &project,
+        &[
+            "log",
+            "--stat",
+            "--format=%n  %s",
+            &format!("main..{branch}"),
+        ],
+    )?;
+    println!("{log}");
     Ok(())
 }
 

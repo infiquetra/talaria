@@ -1,84 +1,71 @@
-//! What a swarm says of the work in its folders: what only investigated, what changed files that it
-//! may not change, and which commit is joined.
+//! What a run's journal says of the work of its swarms: which of it a swarm joined itself, and where.
 
 use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    engine::{EngineEvent, OutcomeKind},
-    join::{Looked, SavedBecause},
+    engine::EngineEvent,
+    join::SavedBecause,
     journal::{RecordLine, blobs},
-    swarm::board::{FILE, Post, read_from},
-    worktree::folder_call,
+    swarm::land::{End, Landed},
+    worktree::{LandedWork, folder_call},
 };
 
-/// By the name of the folder. The last piece that was done in it decides, because everything there
-/// was compared then.
-pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<String, Looked> {
-    let (lines, _) = read_from(&run_dir.join(FILE), 0).unwrap_or_default();
-    let (mut piece_of, mut kept_by) = (BTreeMap::new(), BTreeMap::new());
-    for line in lines {
-        match line.post {
-            Post::Started { piece, call, .. } => {
-                piece_of.insert(call, (line.swarm, piece));
+fn events<'a>(run_dir: &'a Path, records: &'a [RecordLine]) -> impl Iterator<Item = EngineEvent> {
+    let event = |record: &RecordLine| blobs::event(run_dir, &record.record, record.seq);
+    records.iter().filter_map(move |record| event(record).ok()?)
+}
+
+/// What landed of the folders of the run.
+pub(crate) fn landed(run_dir: &Path, records: &[RecordLine]) -> LandedWork {
+    let mut landed = LandedWork::new();
+    for event in events(run_dir, records) {
+        let EngineEvent::SwarmLanded { landed: one, .. } = event else {
+            continue;
+        };
+        for piece in one.pieces {
+            if let End::Landed { commit } = piece.end {
+                landed.insert(piece.folder, (piece.all, commit));
             }
-            Post::Result {
-                piece,
-                outside,
-                in_doubt,
-                unknown,
-                ..
-            } => {
-                let kept = if !outside.is_empty() {
-                    Some(SavedBecause::OutsideItsFiles)
-                } else if unknown.is_some() {
-                    Some(SavedBecause::ChangesUnknown)
-                } else {
-                    (!in_doubt.is_empty()).then_some(SavedBecause::InDoubt)
-                };
-                kept_by.insert((line.swarm, piece), kept);
-            }
-            _ => {}
         }
     }
-    let (mut folders, mut looked) = (BTreeMap::new(), BTreeMap::new());
-    for record in records {
-        match blobs::event(run_dir, &record.record, record.seq) {
-            Ok(Some(EngineEvent::AgentStarted { request, .. })) => {
+    landed
+}
+
+/// Why a join of the run leaves the work in the folders of a swarm alone, by the name of the
+/// folder, and what each swarm joined itself.
+pub(crate) fn of_swarms(
+    run_dir: &Path,
+    records: &[RecordLine],
+) -> (BTreeMap<String, SavedBecause>, BTreeMap<u32, Landed>) {
+    let mut why = BTreeMap::new();
+    let mut last = BTreeMap::new();
+    for event in events(run_dir, records) {
+        match event {
+            // One without a start was recorded before swarms joined their work. A person does that.
+            EngineEvent::AgentStarted { request, .. } => {
                 let Some(turn) = &request.swarm else { continue };
+                let because = match turn.home {
+                    None => SavedBecause::OnlyInvestigated,
+                    Some(_) if turn.start.is_none() => continue,
+                    Some(_) => SavedBecause::NotLanded,
+                };
                 let call = folder_call(&request);
                 let folder = format!("{}-{}", call.digest, call.occurrence);
-                let kept = match turn.home {
-                    None => SavedBecause::OnlyInvestigated,
-                    // Until a piece is done there.
-                    Some(_) => SavedBecause::ChangesUnknown,
-                };
-                looked.entry(folder.clone()).or_insert_with(|| Looked {
-                    kept: Some(kept),
-                    ..Looked::default()
-                });
-                folders.insert(request.call_id, folder);
+                why.entry(folder).or_insert(because);
             }
-            Ok(Some(EngineEvent::AgentFinished {
-                call_id,
-                outcome: OutcomeKind::Completed,
-                end: Some(end),
-                ..
-            })) => {
-                let (Some(folder), Some(changed)) = (folders.get(&call_id), end.changed) else {
-                    continue;
-                };
-                // A board that says nothing of it is no proof that all is well.
-                let piece = piece_of.get(&call_id.digest);
-                let kept = match piece.and_then(|piece| kept_by.get(piece)) {
-                    Some(None) if changed.unknown.is_none() => None,
-                    Some(Some(why)) => Some(*why),
-                    _ => Some(SavedBecause::ChangesUnknown),
-                };
-                let tip = changed.end.map(|end| end.head);
-                looked.insert(folder.clone(), Looked { kept, tip });
+            EngineEvent::SwarmLanded { swarm, landed } => {
+                for piece in &landed.pieces {
+                    if matches!(piece.end, End::Landed { .. }) {
+                        why.insert(
+                            format!("{}-0", piece.folder),
+                            SavedBecause::JoinedByItsSwarm,
+                        );
+                    }
+                }
+                last.insert(swarm, landed);
             }
             _ => {}
         }
     }
-    looked
+    (why, last)
 }

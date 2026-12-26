@@ -422,11 +422,22 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - The screen shows "May change" and "Off limits" but cannot change them. A person sets them in the file of the draft.
 - **Worth it when:** a swarm that changes files is started from the app.
 
+### Folders of a swarm with uncommitted files that have landed
+
+- `worktrees prune` keeps such a folder and says that `--force` loses nothing. It could remove the folder by itself.
+- **Worth it when:** workers often leave work uncommitted and the folders pile up.
+
+### The joined work of a swarm after `git gc --prune=now`
+
+- If somebody deletes the branch of a swarm, and its reflog expires and Git's store is cleaned up while an older piece
+  works, every landing fails. A ref outside `refs/heads` could hold the newest joined commit.
+- **Worth it when:** somebody meets it.
+
 ### The work an assignment starts from
 
 - A conflict can name an agent that never touched the file, beside those that did. The agent stands on Talaria's merge
   of their changes, so its commit differs from the commit of each (`join/pieces.rs`, `own_changes`).
-- After `talaria worktrees remove` took the merged worktrees of prerequisites, `workflow join` lists their commits under
+- After `talaria workflow worktrees remove` took the merged worktrees of prerequisites, `workflow join` lists their commits under
   the agent that stands on them, as made by nobody known. The start in the record of that agent has their names.
 - A commit that a prerequisite made in a submodule is only in its folder. The next agent reads that the submodule was
   not examined, and cannot fetch the commit.

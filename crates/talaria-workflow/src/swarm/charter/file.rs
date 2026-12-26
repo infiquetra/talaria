@@ -62,8 +62,9 @@ pub fn parse(text: &str, staffing: Option<&StaffingTable>) -> Result<CharterFile
             "files",
             "roles",
             "budget",
+            "verifier",
         ],
-        &["verifier"],
+        &[],
     );
     let text_of = |key: &str| top.get(key).and_then(Value::as_str);
     let name = text_of("name").filter(|name| hivecode_plan::identifier(name));
@@ -89,7 +90,11 @@ pub fn parse(text: &str, staffing: Option<&StaffingTable>) -> Result<CharterFile
     // A charter has no command line to take its token budget from.
     let budget = top.get("budget").cloned().unwrap_or_else(|| json!({}));
     let tokens = budget["tokens"].as_u64().filter(|tokens| *tokens > 0);
-    for (key, value) in [("roles", top.get("roles")), ("budget", Some(&budget))] {
+    for (key, value) in [
+        ("roles", top.get("roles")),
+        ("budget", Some(&budget)),
+        ("verifier", top.get("verifier")),
+    ] {
         if let Some(value) = value {
             options.insert(key.into(), value.clone());
         }

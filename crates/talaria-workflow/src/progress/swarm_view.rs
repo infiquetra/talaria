@@ -806,6 +806,7 @@ fn about(post: &Post) -> Focus {
             piece: Some(piece), ..
         } => Focus::Piece(piece.clone()),
         Post::Planned { .. }
+        | Post::Landed(_)
         | Post::Asked(_)
         | Post::Answered { .. }
         | Post::Closed { .. }

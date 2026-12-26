@@ -14,12 +14,13 @@ use talaria_workflow::{
     journal::AttentionCause,
     progress::{
         AgentNode, RunState,
-        swarm::{Piece, Round, Standing},
+        swarm::{Piece, Report, Round, Standing},
         swarm_view::Focus,
     },
     swarm::{
         Asked, Decision, SwarmOutcome,
         files::names,
+        land::{Checked, End, Failure, Landed, Says},
         state::{PieceOutcome, Question},
     },
 };
@@ -136,6 +137,9 @@ pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
     text.section("Done means");
     for criterion in &charter.criteria {
         text.hang("· ", criterion, text.paint.theme.normal);
+    }
+    if let Some(landed) = &facts.board.landed {
+        line_of_work(landed, text);
     }
 }
 
@@ -281,35 +285,89 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     }
 }
 
-/// Files that a piece did not finish or may not change, and that nobody has finished since.
-pub(super) fn in_doubt(files: &[String], text: &mut Text<'_>) {
-    if !files.is_empty() {
-        text.section("In doubt, so not joined");
-        text.plain(&names(files));
-    }
-}
+/// How many of the last lines of a failed check are shown.
+const LOG_LINES: usize = 20;
 
-/// Branches with commits that were not checked out at the end.
-pub(super) fn elsewhere(branches: &[String], text: &mut Text<'_>) {
-    if !branches.is_empty() {
-        text.section("Commits that were not checked out, so not joined");
-        text.plain(&names(branches));
-    }
-}
-
-/// Why the work of a piece is not joined: it changed what it may not change, or nobody knows.
-pub(super) fn not_allowed(outside: &[String], unknown: Option<&str>, text: &mut Text<'_>) {
-    if outside.is_empty() {
-        if let Some(why) = unknown {
-            text.section("Nobody could tell what it changed, so not joined");
-            text.quiet(why);
+/// Where the joined work of the swarm is, and what a landing did.
+pub(super) fn joined(landed: &Landed, facts: &Facts<'_>, text: &mut Text<'_>) {
+    for answer in &landed.pieces {
+        let piece = facts.board.piece(&answer.piece);
+        let title = piece.map_or(&answer.piece, |piece| &piece.title);
+        match &answer.end {
+            End::Landed { commit } => {
+                text.hang(
+                    "· ",
+                    &format!("{title}: commit {commit}"),
+                    text.paint.theme.normal,
+                );
+            }
+            End::NotLanded { why } => {
+                text.hang(
+                    "· ",
+                    &format!("{title}: not joined, {why}"),
+                    text.paint.theme.warning,
+                );
+            }
+            End::Broke { failure, .. } => {
+                let why = "not joined, the check fails with it and passes without it";
+                text.hang("· ", &format!("{title}: {why}"), text.paint.theme.warning);
+                failed(failure, text);
+            }
         }
-        return;
     }
-    text.section("Changed more than its own files, so not joined");
-    text.plain(&names(outside));
-    if let Some(why) = unknown {
-        text.quiet(&format!("There can be more: {why}"));
+    if let Some(Checked {
+        says: Says::Failed(failure),
+        ..
+    }) = &landed.check
+    {
+        text.section("The check failed on the joined work");
+        failed(failure, text);
+    }
+    line_of_work(landed, text);
+}
+
+/// How a check failed: where all of its words are, and the last of them.
+fn failed(failure: &Failure, text: &mut Text<'_>) {
+    let exit = failure
+        .exit
+        .map_or_else(|| "a crash".into(), |code| format!("exit code {code}"));
+    text.quiet(&format!(
+        "It ended with {exit}. All that it printed is in {}, in the folder of the run.",
+        failure.log
+    ));
+    let lines: Vec<&str> = failure.tail.lines().collect();
+    for line in &lines[lines.len().saturating_sub(LOG_LINES)..] {
+        text.plain(line);
+    }
+}
+
+/// The branch with all joined work.
+pub(super) fn line_of_work(landed: &Landed, text: &mut Text<'_>) {
+    if let Some(branch) = &landed.branch {
+        text.section("Joined work");
+        text.plain(&format!(
+            "Branch {branch}, at commit {}; {}.",
+            landed.tip,
+            landed.checks()
+        ));
+    }
+}
+
+/// What became of the work of a piece that changed files.
+pub(super) fn landed(report: &Report, text: &mut Text<'_>) {
+    if let Some(commit) = &report.landed {
+        text.section("Joined");
+        text.plain(&format!("as commit {commit}"));
+    }
+    if let Some(why) = &report.not_landed {
+        text.section("Not joined");
+        text.plain(why);
+        if !report.outside.is_empty() {
+            text.plain(&names(&report.outside));
+        }
+        if let Some(work) = &report.work {
+            text.quiet(&format!("Commit {work} has it."));
+        }
     }
 }
 

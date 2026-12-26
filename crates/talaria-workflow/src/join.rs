@@ -8,13 +8,8 @@ use crate::{
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
-    swarm::files::{Changed, Home, Stand, fitting},
-    worktree::{
-        AgentTree, GitWorktrees, Start, Survey, UNTOUCHED, branch_tip, has_changes_of,
-        names_between, names_since, new_names, older_than,
-    },
+    worktree::{AgentTree, GitWorktrees, Start, Survey, UNTOUCHED, has_changes_of, older_than},
 };
-pub(crate) use claims::Looked;
 use claims::{Claimant, Claims};
 use serde::Serialize;
 use std::{
@@ -23,12 +18,12 @@ use std::{
     time::SystemTime,
 };
 
-mod check;
+pub(crate) mod check;
 mod claims;
 mod pieces;
 mod record;
 mod run;
-mod search;
+pub(crate) mod search;
 mod select;
 mod words;
 
@@ -42,6 +37,7 @@ pub use run::{HeldRun, Progress, Slot, at_work, slot};
 pub(crate) use run::{new_slot, start_slot};
 pub use search::{Answers, checks_to_find_one};
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
+pub(crate) use words::about;
 pub use words::{check_failed, more_checks, quoted, saved_note, search_takes, why_aside, why_back};
 
 /// Why there is no plan.
@@ -72,15 +68,10 @@ pub enum SavedBecause {
     UncommittedWork,
     /// Its piece of a swarm was to find something out and not to change files.
     OnlyInvestigated,
-    /// It changed files that its piece of a swarm may not change.
-    OutsideItsFiles,
-    /// Nobody could tell what its piece of a swarm changed.
-    ChangesUnknown,
-    /// The folder has files that an earlier piece of the swarm did not finish or may not change.
-    InDoubt,
-    /// They are not in the commit that was checked out when the last piece of a swarm was done there.
-    /// Only that one is joined.
-    NotCheckedOut,
+    /// The swarm has joined it itself.
+    JoinedByItsSwarm,
+    /// It is of a piece of a swarm, and the swarm did not join it.
+    NotLanded,
 }
 
 /// The part of a source that a starting commit holds already.
@@ -233,83 +224,6 @@ fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
     }
 }
 
-/// What differs in `folder`, a worktree of the run, from where it started: in the files there, and in
-/// the commit that is checked out, which is the one that a plan takes. `saved` is the branch with
-/// what was not committed, or why it could not be saved.
-pub(crate) fn changed(
-    run_dir: &Path,
-    folder: &Path,
-    home: &Home,
-    saved: Result<Option<String>, String>,
-    off_limits: &[String],
-) -> Result<Changed, String> {
-    let (repo, tree, is_again) = GitWorktrees::of_run(run_dir)?.survey_one(folder)?;
-    let start = tree.starting_commit.as_str();
-    let head = tree.tip.clone().ok_or("nothing is checked out there")?;
-    let mut files = names_between(folder, &[start])?;
-    files.extend(new_names(folder)?);
-    files.extend(names_between(folder, &[start, &head])?);
-    let mut problem =
-        is_again.then(|| "it deleted its folder, which was made again from its branch".to_owned());
-    let all = match saved {
-        Ok(Some(branch)) => branch_tip(&repo, &branch)?,
-        Ok(None) => Some(head.clone()),
-        Err(why) => {
-            problem = Some(format!("what it had not committed is not saved: {why}"));
-            None
-        }
-    };
-    let (mut since, mut left) = (None, BTreeSet::new());
-    if let Some(all) = &all {
-        left = names_between(folder, &[&head, all])?;
-        // What was found can be gone. Then the next one still has this end to be compared with.
-        let compared = (home.from.as_ref()).map(|from| names_since(folder, from, all, &head));
-        match compared.transpose() {
-            Ok(names) => since = names,
-            Err(why) => problem = Some(why),
-        }
-    }
-    let looked = Looked {
-        kept: None,
-        tip: Some(head.clone()),
-    };
-    let agent = Claimant {
-        tree: &tree,
-        label: None,
-        ending: Some(CallEnding::Completed),
-        looked: Some(&looked),
-    };
-    let shares = Claims::new(&repo, vec![start], vec![agent]).settle();
-    let elsewhere = shares.into_iter().flat_map(|share| share.sources);
-    let elsewhere = elsewhere.filter(|one| one.saved_because == Some(SavedBecause::NotCheckedOut));
-    let name = |one: Source| one.branch.unwrap_or(format!("commit {}", &one.tip[..12]));
-    let mut are_all = true;
-    let mut fit = |names| {
-        let (names, is_whole) = fitting(names, &home.files, off_limits);
-        are_all &= is_whole;
-        names
-    };
-    let (files, left, since) = (fit(files), fit(left), since.map(&mut fit));
-    if !are_all {
-        problem = problem.or(Some("too much differs".into()));
-    }
-    if is_again {
-        problem = Some("it deleted its folder, which was made again from its branch".into());
-    }
-    Ok(Changed {
-        files,
-        since,
-        left,
-        end: all.map(|all| Stand { head, all }),
-        elsewhere: elsewhere.map(name).take(MOST_BRANCHES).collect(),
-        unknown: problem,
-        gone: false,
-    })
-}
-
-/// How many branches a journal line names.
-const MOST_BRANCHES: usize = 100;
-
 /// The plan for a run whose agents are done. Its own runner asks for it before the run is closed.
 pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan, JoinError> {
     plan_of_calls(run_dir, summary, |_| true).map_err(JoinError::Unreadable)
@@ -331,14 +245,12 @@ pub(crate) fn plan_of_calls(
     let mut known: BTreeMap<String, Call<'_>> = BTreeMap::new();
     for call in calls(&records) {
         let name = call.folder();
-        // A call that ran again under another key counts by its last start. Pieces of a swarm can
-        // share a folder, and there the last one that was done counts.
-        let is_done = |call: &Call<'_>| call.ending == CallEnding::Completed;
-        let goes_first = |other: &Call<'_>| match other.call_id == call.call_id {
-            true => other.started < call.started,
-            false => (is_done(other), other.started) < (is_done(&call), call.started),
-        };
-        if known.get(&name).is_none_or(goes_first) {
+        // A call that ran again under another key counts by its last start, and so does a piece of a
+        // swarm that another model went on with.
+        if known
+            .get(&name)
+            .is_none_or(|other| other.started < call.started)
+        {
             known.insert(name, call);
         }
     }
@@ -350,11 +262,20 @@ pub(crate) fn plan_of_calls(
     known.retain(|name, _| !untouched(name));
     let forgotten = may_be_forgotten(&survey, summary.started_at_ms);
     let began = summary.started_at_ms / 1000;
-    let looked = crate::runner::swarm_work::looked_at(run_dir, &records);
-    let mut plan = sort(run_id, summary.status, survey, &known, &looked, began);
+    let (of_swarms, landed) = crate::runner::swarm_work::of_swarms(run_dir, &records);
+    let mut plan = sort(run_id, summary.status, survey, &known, &of_swarms, began);
     plan.complete &= forgotten.is_none();
     plan.notes.splice(0..0, forgotten);
     plan.notes.extend(untracked_work(&records));
+    for (swarm, landed) in landed {
+        if let Some(branch) = &landed.branch {
+            plan.notes.push(format!(
+                "swarm {swarm} joined its finished work itself, into branch {branch} at {}; {}",
+                &landed.tip[..12.min(landed.tip.len())],
+                landed.checks()
+            ));
+        }
+    }
     Ok(plan)
 }
 
@@ -404,7 +325,7 @@ fn sort(
     run_status: RunStatus,
     survey: Survey,
     known: &BTreeMap<String, Call<'_>>,
-    looked: &BTreeMap<String, Looked>,
+    of_swarms: &BTreeMap<String, SavedBecause>,
     began_at: i64,
 ) -> JoinPlan {
     let Survey {
@@ -419,7 +340,12 @@ fn sort(
     let call_of = |tree: &AgentTree| known.get(&tree.call);
     trees.sort_by_key(|tree| call_of(tree).map_or(u64::MAX, |call| call.started));
     let mut starting_commits: Vec<String> = Vec::new();
-    for tree in &trees {
+    // A swarm goes on from its own joined work, which is no place for anybody else to start.
+    let is_own = |tree: &&AgentTree| !of_swarms.contains_key(&tree.call);
+    let first_of_all = trees
+        .first()
+        .filter(|_| !trees.iter().any(|tree| is_own(&tree)));
+    for tree in trees.iter().filter(is_own).chain(first_of_all) {
         if !starting_commits.contains(&tree.starting_commit) {
             starting_commits.push(tree.starting_commit.clone());
         }
@@ -448,10 +374,13 @@ fn sort(
                 .map(|call| call.label)
                 .filter(|label| !label.is_empty()),
             ending: call.map(|call| call.ending),
-            looked: looked.get(&tree.call),
+            of_swarm: of_swarms.get(&tree.call).copied(),
         }
     });
-    let starts = starting_commits.iter().map(String::as_str).collect();
+    let starts = trees
+        .iter()
+        .map(|tree| tree.starting_commit.as_str())
+        .collect();
     let mut claims = Claims::new(&repo, starts, agents.collect());
     let shares = claims.settle();
     unrecorded_branches.retain(|(_, tip)| !claims.has(tip));

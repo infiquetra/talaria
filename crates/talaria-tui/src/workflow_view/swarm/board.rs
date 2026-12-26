@@ -19,6 +19,7 @@ use talaria_workflow::{
     swarm::{
         Decision, SwarmOutcome,
         board::{self, Post},
+        land::{Answer, Checked, End, Says},
         route::because,
         state::PieceOutcome,
     },
@@ -162,6 +163,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::NewWork => "new work",
             Kind::Start => "starts",
             Kind::Result => "results",
+            Kind::Joined => "joined work",
             Kind::Route => "changes of model",
             Kind::Outside => "models outside the charter",
             Kind::Question => "questions to you",
@@ -282,6 +284,26 @@ impl Told {
                 answer,
                 ..
             } => (coordinator(), "answer", Some(Tone::Success), answer.clone()),
+            Post::Landed(landed) => {
+                let one = |answer: &Answer| {
+                    let what = match answer.end {
+                        End::Landed { .. } => "joined",
+                        End::NotLanded { .. } => "not joined",
+                        End::Broke { .. } => "the check failed with it",
+                    };
+                    format!("{}: {what}", title(&answer.piece))
+                };
+                let mut about: Vec<String> = landed.pieces.iter().map(one).collect();
+                about.extend(landed.check.is_some().then(|| landed.checks()));
+                let is_whole = |answer: &Answer| matches!(answer.end, End::Landed { .. });
+                let is_good = |check: &Checked| check.says == Says::Passed;
+                let is_checked = landed.check.as_ref().is_none_or(is_good);
+                let tone = match is_checked && landed.pieces.iter().all(is_whole) {
+                    true => Tone::Success,
+                    false => Tone::Warning,
+                };
+                ("Talaria".into(), "joins", Some(tone), about.join("; "))
+            }
             Post::Route {
                 piece,
                 role,
@@ -425,6 +447,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             sections::gave(*outcome, summary, text);
             sections::left_over(not_done, saved_branch.as_deref(), text);
         }
+        Post::Landed(landed) => sections::joined(landed, facts, text),
         Post::Closed {
             outcome: SwarmOutcome::Done,
             answer,

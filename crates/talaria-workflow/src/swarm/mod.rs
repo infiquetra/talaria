@@ -9,6 +9,7 @@ mod brief;
 pub mod charter;
 pub mod files;
 mod funds;
+pub mod land;
 mod progress;
 pub mod route;
 pub mod state;
@@ -41,6 +42,10 @@ pub struct SwarmTurn {
     /// it counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<files::Home>,
+    /// The commit that its folder starts from. A swarm that changes no files has none, and starts
+    /// where the run does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

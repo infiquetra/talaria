@@ -198,8 +198,8 @@ fn no_agent_starts_from_another_commit_when_the_recorded_one_is_gone() {
     assert!(outcome.to_string().contains(&told), "{outcome:#}");
 }
 
-/// A piece with new files starts from the approved commit, and one on the files of another goes on
-/// from the work of that one. What somebody commits meanwhile counts as the change of neither.
+/// The first piece starts from the approved commit, and the others from that with the joined work of
+/// the first. What somebody commits meanwhile counts as the change of neither.
 #[test]
 fn a_swarm_that_changes_files_stays_on_the_commit_of_the_start() {
     let (h, mut request) = swarm_harness("return 'unused';");
@@ -249,8 +249,16 @@ fn a_swarm_that_changes_files_stays_on_the_commit_of_the_start() {
     assert_eq!(exit.code, 0, "{:?}", exit.problems);
     let begun = begun.lock().unwrap();
     assert_eq!(begun["You are @one"].0, start);
-    assert_eq!(begun["You are @two"].0, start);
-    assert_eq!(begun["You are @three"].0, begun["You are @one"].1);
+    let result = outcome_file(&folder)["result"].clone();
+    let joined = result["pieces"][0]["landed"].as_str().unwrap();
+    for who in ["You are @two", "You are @three"] {
+        let from = &begun[who].0;
+        git(&repo, &["merge-base", "--is-ancestor", joined, from]);
+    }
+    assert_eq!(
+        git(&repo, &["rev-parse", &format!("{joined}^")]).trim(),
+        start
+    );
     assert_ne!(head(&repo), start);
     let pieces = outcome_file(&folder)["result"]["pieces"].clone();
     for piece in pieces.as_array().unwrap() {

@@ -205,6 +205,9 @@ impl AgentBackend for StandInBackend {
         }
         Ok(())
     }
+    fn swarm_start(&self) -> Result<String, String> {
+        Ok(STAND_IN.into())
+    }
 }
 
 /// What a trial run shows of the swarms a script opens.

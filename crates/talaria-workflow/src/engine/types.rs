@@ -13,7 +13,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     journal::ResolutionSource,
     schedule::BudgetKind,
-    swarm::{Asked, Decision, SwarmOutcome, SwarmTurn, charter::Charter, route::TurnEnd},
+    swarm::{
+        Asked, Decision, SwarmOutcome, SwarmTurn,
+        charter::Charter,
+        land::{Landed, Landing, Running},
+        route::TurnEnd,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,7 +124,7 @@ pub struct SwarmReplay {
     pub known: HashSet<CallId>,
 }
 /// What a swarm is told that is no end of a turn.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Told {
     Budget(BudgetSnapshot),
     Answer(Decision, ResolutionSource),
@@ -127,6 +132,8 @@ pub enum Told {
     Resumed,
     /// It is this time by now, and a route opened that work waits for.
     Time(i64),
+    /// How a landing ended.
+    Landed(Landed),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -135,6 +142,7 @@ pub struct RecordedSwarm {
     pub charter: Charter,
     pub budget: BudgetReadings,
     pub left: Option<BudgetSnapshot>,
+    pub tip: Option<String>,
 }
 
 pub trait AgentBackend: Send + Sync + 'static {
@@ -155,6 +163,15 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
         Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
     }
+    /// The commit that a swarm changes files from.
+    fn swarm_start(&self) -> Result<String, String> {
+        Err("this run cannot give an agent a folder of its own".into())
+    }
+    /// Join the work of pieces that are done. `Err` says why that could not even be tried. Then
+    /// nothing has happened, and a resume tries it again.
+    fn land(&self, _landing: Landing) -> BoxFuture<'static, Result<Landed, String>> {
+        Box::pin(async { Err("this run cannot join work".into()) })
+    }
     /// Wait until this time, in milliseconds since 1970, and say what time it is then.
     fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
         Box::pin(async move { at_ms })
@@ -171,6 +188,8 @@ pub(crate) fn needs_budget(budget: &BudgetSnapshot) -> Result<(), String> {
     }
 }
 
+/// How a run says that a swarm ended because finished work could not be joined.
+pub(crate) const NOT_JOINED: &str = "WorkNotJoinedError";
 /// How a run says that a swarm ended because one of its turns never got to an agent.
 pub(crate) const NOT_STARTED: &str = "AgentNotStartedError";
 pub(crate) fn not_started(label: &str, reason: &str) -> String {
@@ -514,6 +533,9 @@ pub enum EngineEvent {
         /// What the swarm starts with.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<BudgetSnapshot>,
+        /// The commit that it changes files from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip: Option<String>,
     },
     /// The run has another budget than the open swarm last knew, because a resume was given one.
     SwarmBudget {
@@ -529,6 +551,18 @@ pub enum EngineEvent {
         swarm: u32,
         at_ms: i64,
     },
+    /// The work of pieces that were done was joined, or could not be.
+    SwarmLanded {
+        swarm: u32,
+        #[serde(flatten)]
+        landed: Landed,
+    },
+    /// A check of the joined work runs. The swarm does not go by this.
+    SwarmChecking {
+        swarm: u32,
+        #[serde(flatten)]
+        check: Running,
+    },
     /// The open swarm was told what the person decided.
     SwarmAnswered {
         swarm: u32,
@@ -541,6 +575,11 @@ pub enum EngineEvent {
         reason: String,
         /// What it has so far, as [`EngineEvent::SwarmClosed`] would have given it to the script.
         result: Value,
+    },
+    /// Finished work could not be joined, so the swarm ended. A resume tries it again.
+    SwarmNotJoined {
+        swarm: u32,
+        reason: String,
     },
     /// The swarm ended and the script got its result.
     SwarmClosed {
@@ -560,10 +599,39 @@ pub enum EngineEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkJoin {
-    Joining { assignments: usize },
+    Joining {
+        assignments: usize,
+    },
     Checking,
+    /// A swarm checks its joined work. A view makes this out of the event of the swarm.
+    SwarmCheck {
+        command: String,
+        since_ms: i64,
+        usual_ms: Option<u64>,
+    },
 }
+/// A check that takes this long, and ten times as long as the first one took, may hang.
+const LONG_CHECK_MS: u64 = 600_000;
 impl WorkJoin {
+    /// The check of a swarm that began at this time.
+    pub(crate) fn of_swarm(check: Running, since_ms: i64) -> Self {
+        Self::SwarmCheck {
+            command: check.command,
+            since_ms,
+            usual_ms: check.usual_ms,
+        }
+    }
+    /// Whether a person should look at it. Nothing ends it by itself.
+    pub fn may_hang(&self, now_ms: i64) -> bool {
+        let Self::SwarmCheck {
+            since_ms, usual_ms, ..
+        } = self
+        else {
+            return false;
+        };
+        let took = u64::try_from(now_ms.saturating_sub(*since_ms)).unwrap_or(0);
+        took > LONG_CHECK_MS && took > usual_ms.unwrap_or(0).saturating_mul(10)
+    }
     /// What a view says in the place of "running".
     pub fn describe(&self) -> String {
         match self {
@@ -572,6 +640,21 @@ impl WorkJoin {
                 format!("joining the work of {assignments} assignments")
             }
             Self::Checking => "running the check".into(),
+            Self::SwarmCheck {
+                command, since_ms, ..
+            } => {
+                let now = crate::runner::files::now_ms();
+                let took = u64::try_from(now.saturating_sub(*since_ms)).unwrap_or(0);
+                let took = crate::join::about(std::time::Duration::from_millis(took));
+                let command =
+                    talaria_core::text::sanitize(command.lines().next().unwrap_or_default());
+                match self.may_hang(now) {
+                    true => format!(
+                        "needs you: the check `{command}` has been running for {took} and may hang"
+                    ),
+                    false => format!("running the check `{command}`, for {took}"),
+                }
+            }
         }
     }
 }

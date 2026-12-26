@@ -305,29 +305,16 @@ fn a_page_says_why_the_work_is_not_joined() {
         seat.press(Enter);
         seat.text()
     };
-    let more = "Changed more than its own files, so not joined";
-    let nobody = "Nobody could tell what it changed, so not joined";
-    let seen = page(json!({"outside": ["src/b"]}));
-    assert!(seen.contains(more) && seen.contains("src/b"), "{seen}");
-    assert!(!seen.contains("There can be more"), "{seen}");
-    let unknown = page(json!({"unknown": "Git failed"}));
-    assert!(unknown.contains(nobody), "{unknown}");
-    assert!(unknown.contains("Git failed"), "{unknown}");
-    for other in [more, "There can be more"] {
-        assert!(!unknown.contains(other), "{unknown}");
+    let seen = page(json!({
+        "outside": ["src/b"], "work": "0f1e2d",
+        "not_landed": "it changed files that it may not change",
+    }));
+    for part in ["Not joined", "that it may not change", "src/b", "0f1e2d"] {
+        assert!(seen.contains(part), "{part}\n{seen}");
     }
-    let rest = page(json!({"in_doubt": ["src/c"], "elsewhere": ["side"]}));
-    for part in [
-        "In doubt, so not joined",
-        "src/c",
-        "that were not checked out",
-        "side",
-    ] {
-        assert!(rest.contains(part), "{part}\n{rest}");
-    }
-    let both = page(json!({"outside": ["src/b"], "unknown": "Git failed"}));
-    assert!(both.contains(more) && !both.contains(nobody), "{both}");
-    assert!(both.contains("There can be more: Git failed"), "{both}");
+    let joined = page(json!({"landed": "c0ffee"}));
+    assert!(joined.contains("as commit c0ffee"), "{joined}");
+    assert!(!joined.contains("Not joined"), "{joined}");
 }
 
 /// Like `assert_eq!`, and prints both screens as they look.

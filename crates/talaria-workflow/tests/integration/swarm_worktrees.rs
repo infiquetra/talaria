@@ -17,6 +17,7 @@ use talaria_workflow::{
         SettledTurn,
         fake_gateway::{FakeGateway, ScriptRule},
     },
+    swarm::land::{Landed, Landing, Tell},
     worktree::GitWorktrees,
 };
 
@@ -54,6 +55,17 @@ impl WorktreeProvider for Folders {
     }
     fn has_branch(&self, call: &CallId) -> bool {
         self.git.has_branch(call)
+    }
+    fn base(&self) -> Result<String, String> {
+        WorktreeProvider::base(&self.git)
+    }
+    fn land(
+        &self,
+        landing: &Landing,
+        stop: &tokio_util::sync::CancellationToken,
+        running: Tell<'_>,
+    ) -> Result<Landed, String> {
+        WorktreeProvider::land(&self.git, landing, stop, running)
     }
 }
 

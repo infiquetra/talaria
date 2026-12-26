@@ -7,10 +7,13 @@ use talaria_core::text::grouped;
 
 use super::{
     MOST_AT_ONCE, MOST_HELD_BACK, MOST_STALL, MOST_TURNS,
-    draft::{self, Draft, DraftBudget, DraftRole, DraftRoles, DraftRoute},
+    draft::{self, Draft, DraftBudget, DraftRole, DraftRoles, DraftRoute, DraftVerifier},
 };
 
 const NOT_SET: &str = "not set";
+const EVERY_CHECK: &str = "Runs on your computer, as you, with code that agents wrote: once at the start, after every join, and up to 8 more times to be sure whose work broke it.";
+const LAST_CHECK: &str =
+    "Runs in the same way, each time the coordinator says that the work is done.";
 /// Stands before a model that is only for when the ones above it cannot go on.
 pub const OTHERWISE: &str = "or, if that cannot go on, ";
 
@@ -21,6 +24,8 @@ pub enum Setting {
     DoneMeans,
     MayChange,
     OffLimits,
+    EveryCheck,
+    LastCheck,
     Coordinator,
     Workers,
     AtOnce,
@@ -39,6 +44,8 @@ impl Setting {
             Self::DoneMeans => "Done means",
             Self::MayChange => "May change",
             Self::OffLimits => "Off limits",
+            Self::EveryCheck => "Check, always",
+            Self::LastCheck => "Check, at end",
             Self::Coordinator => "Coordinator",
             Self::Workers => "Workers",
             Self::AtOnce => "At once",
@@ -100,6 +107,7 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
         goal,
         criteria,
         files,
+        verifier,
         roles: DraftRoles {
             coordinator,
             worker,
@@ -132,6 +140,19 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
         rows.push(written(Setting::MayChange, &files.allowed.join("\n")));
         if !files.off_limits.is_empty() {
             rows.push(written(Setting::OffLimits, &files.off_limits.join("\n")));
+        }
+    }
+    // A person approves what runs on their computer, so it is there word for word, with how often.
+    if let Some(DraftVerifier { checks }) = verifier {
+        for (setting, command, when) in [
+            (Setting::EveryCheck, &checks.quick, EVERY_CHECK),
+            (Setting::LastCheck, &checks.all, LAST_CHECK),
+        ] {
+            if let Some(command) = command {
+                let mut row = written(setting, command);
+                row.lines.extend(lines(when));
+                rows.push(row);
+            }
         }
     }
     rows.extend([

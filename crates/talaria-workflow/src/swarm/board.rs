@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     charter::{Charter, Route},
+    land::Landed,
     route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
 };
@@ -40,7 +41,7 @@ pub struct Line {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Post {
     Opened {
-        charter: Charter,
+        charter: Box<Charter>,
     },
     /// A coordinator turn ended.
     Planned {
@@ -93,19 +94,18 @@ pub enum Post {
         /// What it changed and was not allowed to. Its work is then not joined.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outside: Vec<String>,
-        /// The files there that a piece did not finish or may not change, or of which nobody
-        /// can tell what it did, and that no piece that has them has finished since. The work is not
-        /// joined as long as there are any.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        in_doubt: Vec<String>,
-        /// The branches where it left commits that are not joined, because only the commit is that is
-        /// checked out at the end.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        elsewhere: Vec<String>,
-        /// Why nobody knows all that it changed.
+        /// The commit that its work landed as.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        unknown: Option<String>,
+        landed: Option<String>,
+        /// Why its work did not land.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        not_landed: Option<String>,
+        /// The commit that has the work which did not land.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<String>,
     },
+    /// The work of these pieces was joined, or not. Their results follow.
+    Landed(Box<Landed>),
     /// Work goes on with another route: the next try of a piece, or from now on all new work of
     /// a role.
     Route {
@@ -171,6 +171,9 @@ fn unreadable(error: serde_json::Error) -> JournalError {
     ))
 }
 
+/// Why a swarm that a Talaria between two releases recorded does not go on.
+const EARLIER_RULES: &str = "this swarm changes files by the rules of an earlier Talaria, which did not join its work while it went on, so it cannot go on here. Nothing was started or removed, and its work is on the branches of its agents: talaria workflow join lists them. Start a new run to go on from there";
+
 /// What one journal delivery adds to the board.
 #[derive(Debug, Default)]
 pub(crate) struct Written {
@@ -195,8 +198,12 @@ impl Ledger {
         workflow_path: Vec<String>,
         charter: Charter,
         left: Option<BudgetSnapshot>,
+        tip: Option<String>,
     ) -> Result<Written, JournalError> {
-        let (swarm, actions) = Swarm::open_with(number, workflow_path, charter, left);
+        if charter.files.is_some() && tip.is_none() {
+            return Err(JournalError::Swarm(EARLIER_RULES.into()));
+        }
+        let (swarm, actions) = Swarm::open_at(number, workflow_path, charter, left, tip);
         self.swarm = Some((number, swarm));
         self.last = None;
         self.write(number, actions)
@@ -236,6 +243,22 @@ impl Ledger {
             ));
         };
         let (number, actions) = (*number, swarm.passed(at_ms));
+        self.write(number, actions)
+    }
+
+    /// Work landed, or did not.
+    pub fn landed(&mut self, landed: Landed) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal joins the work of a swarm, and none is open".into(),
+            ));
+        };
+        let actions = swarm.landed(landed).map_err(|what| {
+            JournalError::Swarm(format!(
+                "the journal has {what}, and the swarm does not wait for it"
+            ))
+        })?;
+        let number = *number;
         self.write(number, actions)
     }
 

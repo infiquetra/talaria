@@ -180,6 +180,28 @@ impl JoinFolder {
             .map_err(|e| format!("cannot make the join's folder: {e}").into())
     }
 
+    /// Bring the folder to `commit`, and leave what Git ignores there, so that a build goes on from
+    /// the last one. It is made new when it is not there, or when anything else in it would not be
+    /// exactly as in the commit. `index` is the place of a temporary file.
+    pub fn move_to(&self, commit: &str, index: &Path) -> Result<(), Unchanged> {
+        self.own()?;
+        let moves = || {
+            for args in [
+                &["checkout", "--quiet", "--detach", "--force", commit][..],
+                &["clean", "-ffdq"],
+            ] {
+                let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+                Self::done(self.change_here(&args).map_err(|_| String::new())?)?;
+            }
+            Ok::<_, String>(())
+        };
+        let is_there = GitWorktrees::is_repo_worktree(&self.folder, &self.repo);
+        match is_there && moves().is_ok() && holds_exactly(&self.folder, commit, index) {
+            true => Ok(()),
+            false => self.make(commit),
+        }
+    }
+
     /// Remove the folder and what Git keeps for it, in whatever state a kill left them. Nothing
     /// is removed when something else is there.
     pub fn remove(&self) -> Result<(), Unchanged> {
@@ -403,6 +425,27 @@ impl JoinFolder {
             None => Err(complaint(&made)),
         }
     }
+}
+
+/// Whether the files in `folder` are those of `commit`, and none is new except those that Git ignores.
+/// The index of the folder does not count: somebody can have told it to overlook changes.
+pub(super) fn holds_exactly(folder: &Path, commit: &str, index: &Path) -> bool {
+    let git = |args: &[&str]| {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        run_with(folder, &args, &[("GIT_INDEX_FILE", index.as_os_str())]).and_then(success)
+    };
+    let looks = [
+        "diff",
+        "--quiet",
+        "--no-ext-diff",
+        "--ignore-submodules=dirty",
+    ];
+    let is_same = git(&["read-tree", commit])
+        .and_then(|_| git(&looks))
+        .and_then(|_| git(&["ls-files", "--others", "--exclude-standard", "-z"]))
+        .is_ok_and(|others| others.is_empty());
+    let _ = fs::remove_file(index);
+    is_same
 }
 
 /// What still counts of the variables Talaria inherited for Git: the person's settings, which the

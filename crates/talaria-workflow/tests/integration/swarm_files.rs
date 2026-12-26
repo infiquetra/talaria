@@ -15,7 +15,8 @@ use talaria_workflow::{
     swarm::{
         Decision,
         charter::Charter,
-        files::{Changed, Stand},
+        files::Changed,
+        land::{Answer, Checked, Checks, End, Failure, Kind, Landed, Landing, Says},
         route::TurnEnd,
         state::Action,
     },
@@ -46,8 +47,12 @@ fn writes(id: &str, files: &[&str]) -> Value {
 fn hands_out(play: &mut Play, label: &str, pieces: &[Value]) {
     play.says(label, json!({"plan": "Change it.", "pieces": pieces}), 1);
 }
-/// A worker is done, and its folder differs in these files.
+/// A worker is done, its folder differs in these files, and what can land has landed.
 fn changes(play: &mut Play, label: &str, files: &[&str]) {
+    ends(play, label, files);
+    lands(play);
+}
+fn ends(play: &mut Play, label: &str, files: &[&str]) {
     let end = TurnEnd {
         changed: Some(changed(files)),
         ..at(2)
@@ -58,8 +63,46 @@ fn changes(play: &mut Play, label: &str, files: &[&str]) {
 fn changed(files: &[&str]) -> Changed {
     Changed {
         files: files.iter().map(|&file| file.into()).collect(),
-        ..Changed::default()
+        all: Some("work".into()),
+        unknown: None,
     }
+}
+/// The waiting landing ends, and each of its pieces lands as a commit with its name.
+fn lands(play: &mut Play) {
+    if let Some(landing) = play.swarm.landing().cloned() {
+        let landed = landed(&landing, |piece| End::Landed {
+            commit: format!("commit-{piece}"),
+        });
+        tells(play, landed);
+    }
+}
+fn landed(landing: &Landing, end: impl Fn(&str) -> End) -> Landed {
+    let pieces = landing.pieces.iter().map(|work| Answer {
+        piece: work.piece.clone(),
+        folder: work.folder.clone(),
+        all: work.all.clone(),
+        end: end(&work.piece),
+    });
+    Landed {
+        nth: landing.nth,
+        tip: format!("tip-{}", landing.nth),
+        branch: (!landing.pieces.is_empty()).then(|| "joined".into()),
+        pieces: pieces.collect(),
+        check: None,
+    }
+}
+/// The swarm hears how the landing went. What it said before stays readable.
+fn tells(play: &mut Play, landed: Landed) {
+    let mut actions = std::mem::take(&mut play.actions);
+    let new = play.swarm.landed(landed).unwrap();
+    play.take(new.clone());
+    actions.extend(new);
+    play.actions = actions;
+}
+/// The commit that this turn starts at.
+fn start<'a>(play: &'a Play, label: &str) -> &'a str {
+    let turn = play.running(label).swarm.as_ref().unwrap();
+    turn.start.as_deref().unwrap()
 }
 fn workers(play: &Play) -> Vec<&str> {
     let on = play.on().into_iter().map(|(label, _)| label);
@@ -97,11 +140,308 @@ fn disjoint_write_globs_admit_concurrently_while_overlapping_globs_queue_or_reje
     let theirs = folder(&play, "@p p");
     changes(&mut play, "@p p", &["src/a.rs"]);
     assert_eq!(workers(&play), ["@q q", "@look look", "@r r"]);
-    // The work of `p` is not joined with anything yet, so `r` goes on where it is.
-    assert_eq!(folder(&play, "@r r"), theirs);
+    assert_ne!(folder(&play, "@r r"), theirs);
+    assert_eq!(start(&play, "@q q"), "start");
     let brief = &play.running("@r r").prompt;
     assert!(brief.contains("`src/A.rs`"), "{brief}");
-    assert!(brief.contains("piece p by @p"), "{brief}");
+}
+
+/// Everybody who starts after a landing has it: the next piece, an investigation, the coordinator.
+#[test]
+fn a_worker_starts_from_work_that_has_landed() {
+    let mut play = play();
+    let pieces = [
+        writes("p", &["src/a.rs"]),
+        writes("q", &["src/b.rs"]),
+        writes("next", &["src/a.rs"]),
+    ];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    ends(&mut play, "@p p", &["src/a.rs"]);
+    // Until it has landed, nobody has its files, and nobody hears that it is done.
+    assert_eq!(play.on().len(), 1, "{:?}", play.on());
+    ends(&mut play, "@q q", &["src/b.rs"]);
+    let first = play.swarm.landing().unwrap().clone();
+    assert_eq!((&*first.tip, first.pieces.len()), ("start", 1));
+    lands(&mut play);
+    let second = play.swarm.landing().unwrap();
+    assert_eq!((&*second.tip, &*second.pieces[0].base), ("tip-1", "start"));
+    assert_eq!(start(&play, "@next next"), "tip-1");
+    lands(&mut play);
+    let turn = coordinator(&play);
+    assert!(["tip-1", "tip-2"].contains(&start(&play, &turn)));
+    // One that has the files of two others is no problem any more.
+    let look = piece("look", "@look", &[]);
+    hands_out(&mut play, &turn, &[writes("both", &["src/"]), look]);
+    assert_eq!(start(&play, "@look look"), "tip-2");
+    changes(&mut play, "@next next", &["src/a.rs"]);
+    assert_eq!(start(&play, "@both both"), "tip-3");
+}
+
+/// What is done while a landing goes on lands together after it.
+#[test]
+fn all_work_that_waits_lands_at_once() {
+    let mut play = play();
+    let ids = ["a", "b", "c"];
+    let pieces = ids.map(|id| writes(id, &[&format!("src/{id}")]));
+    hands_out(&mut play, "coordinator #1", &pieces);
+    for id in ["c", "a", "b"] {
+        ends(&mut play, &format!("@{id} {id}"), &[&format!("src/{id}")]);
+    }
+    lands(&mut play);
+    let landing = &play.swarm.landing().unwrap().clone();
+    let order: Vec<_> = landing.pieces.iter().map(|work| &*work.piece).collect();
+    assert_eq!(order, ["a", "b"]);
+    // Another answer than the one that it waits for is refused.
+    let mut other = landed(landing, |_| End::NotLanded { why: "x".into() });
+    other.pieces.pop();
+    assert!(play.swarm.landed(other).is_err());
+    let landed = landed(landing, |piece| match piece {
+        "a" => End::Landed {
+            commit: "commit-a".into(),
+        },
+        _ => End::NotLanded {
+            why: "It clashes.".into(),
+        },
+    });
+    tells(&mut play, landed);
+    let (a, b) = (posted(&play, "a").unwrap(), posted(&play, "b").unwrap());
+    assert_eq!(
+        (&a["landed"], a.get("not_landed")),
+        (&json!("commit-a"), None)
+    );
+    assert_eq!(b["not_landed"], json!("It clashes."));
+    assert_eq!(b["work"], json!("work"));
+}
+
+/// A swarm with checks. Every landing asks for the quick one, also the first, before anybody works.
+fn play_with_checks(quick: Option<&str>, all: Option<&str>) -> Play {
+    let mut charter = charter(json!({"allowed": ["src/"]}));
+    charter.checks = Some(Checks {
+        quick: quick.map(str::to_owned),
+        all: all.map(str::to_owned),
+    });
+    Play::with(charter, None)
+}
+/// The waiting landing ends with this answer of its check, and with all its work on the tip.
+fn check_says(play: &mut Play, says: Says) {
+    let landing = play.swarm.landing().unwrap().clone();
+    let check = landing.check.as_ref().unwrap();
+    let commit = |piece: &str| End::Landed {
+        commit: format!("commit-{piece}"),
+    };
+    let landed = Landed {
+        check: Some(Checked {
+            kind: check.kind,
+            runs: 1,
+            took_ms: 1_000,
+            says,
+        }),
+        ..landed(&landing, commit)
+    };
+    tells(play, landed);
+}
+fn failure() -> Failure {
+    Failure {
+        exit: Some(1),
+        log: "checks/1.log".into(),
+        tail: "it is red".into(),
+    }
+}
+fn asked(play: &Play) -> Option<(Kind, bool, Option<u64>)> {
+    let check = play.swarm.landing()?.check.as_ref()?;
+    Some((check.kind, check.has_passed, check.usual_ms))
+}
+
+#[test]
+fn nobody_starts_before_the_first_check_has_run() {
+    let mut play = play_with_checks(Some("quick"), None);
+    assert!(play.on().is_empty());
+    assert_eq!(asked(&play), Some((Kind::Quick, false, None)));
+    check_says(&mut play, Says::Failed(failure()));
+    assert_eq!(play.on().len(), 1, "a swarm can mend what is broken");
+    let brief = told(&play);
+    assert!(
+        brief.contains("red from the start") && brief.contains("> it is red"),
+        "{brief}"
+    );
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    ends(&mut play, "@p p", &["src/a"]);
+    assert_eq!(asked(&play), Some((Kind::Quick, false, Some(1_000))));
+    check_says(&mut play, Says::Passed);
+    // It has passed on this very work, so it need not run again at the end.
+    let turn = coordinator(&play);
+    play.says(&turn, json!({"done": true, "answer": "Fixed."}), 4);
+    assert_eq!(play.result()["checks"], "passed");
+    let why = Says::Nothing {
+        why: "could not run".into(),
+    };
+    let mut play = play_with_checks(Some("quick"), None);
+    check_says(&mut play, why);
+    assert_eq!(play.result()["status"], "stuck");
+}
+
+#[test]
+fn an_answer_counts_when_the_last_check_passes() {
+    let done = || json!({"done": true, "answer": "Fixed."});
+    let mut play = play_with_checks(None, Some("all"));
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    changes(&mut play, "@p p", &["src/a"]);
+    let turn = coordinator(&play);
+    play.says(&turn, done(), 3);
+    assert!(play.on().is_empty());
+    assert_eq!(asked(&play), Some((Kind::All, false, None)));
+    check_says(&mut play, Says::Failed(failure()));
+    let told = told(&play).to_owned();
+    for part in [
+        "the last check failed",
+        "> all",
+        "> it is red",
+        "at the start: p.",
+    ] {
+        assert!(
+            told.contains(&part.replace("at the start", "since the start")),
+            "{part}: {told}"
+        );
+    }
+    let turn = coordinator(&play);
+    play.says(&turn, done(), 5);
+    check_says(&mut play, Says::Passed);
+    let result = play.result();
+    assert_eq!(
+        (&result["status"], &result["checks"]),
+        (&json!("done"), &json!("passed"))
+    );
+}
+
+/// Both the first and the second failure count for this piece only, and its files stay its own
+/// until it is over.
+#[test]
+fn a_piece_that_broke_the_check_keeps_its_files_until_it_is_over() {
+    let mut play = play_with_checks(Some("quick"), None);
+    check_says(&mut play, Says::Passed);
+    let pieces = [writes("p", &["src/a"]), writes("next", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    for (label, number) in [("@p p", 1), ("@p p (try 2)", 2)] {
+        assert_eq!(workers(&play), [label]);
+        ends(&mut play, label, &["src/a"]);
+        let landing = play.swarm.landing().unwrap().clone();
+        assert_eq!(
+            landing.pieces[0].base,
+            if number == 1 { "tip-1" } else { "before" }
+        );
+        let broke = |_: &str| End::Broke {
+            commit: "failed".into(),
+            base: "before".into(),
+            failure: failure(),
+        };
+        tells(&mut play, landed(&landing, broke));
+    }
+    assert_eq!(workers(&play), ["@next next"]);
+    let result = posted(&play, "p").unwrap();
+    assert!(
+        result["not_landed"]
+            .as_str()
+            .unwrap()
+            .contains("after 2 tries"),
+        "{result}"
+    );
+}
+
+/// The answer waits for the last landing, and says where the work is and that nothing checked it.
+#[test]
+fn a_swarm_ends_after_its_last_landing() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a.rs"]), writes("q", &["src/b.rs"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    changes(&mut play, "@q q", &["src/b.rs"]);
+    ends(&mut play, "@p p", &["src/a.rs"]);
+    let done = json!({"done": true, "answer": "Fixed."});
+    let turn = coordinator(&play);
+    play.says(&turn, done.clone(), 3);
+    assert!(!matches!(play.actions.last(), Some(Action::Close(_))));
+    lands(&mut play);
+    let turn = coordinator(&play);
+    play.says(&turn, done, 4);
+    let result = play.result();
+    assert_eq!(result["commit"], json!("tip-2"));
+    assert_eq!(result["branch"], json!("joined"));
+    assert_eq!(result["checks"], json!("not checked"));
+    assert_eq!(result["pieces"][0]["landed"], json!("commit-p"));
+}
+
+/// Work that is not finished stays out, is named, and holds no files.
+#[test]
+fn only_finished_work_of_its_own_lands() {
+    let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let failed = AgentOutcome::Failed {
+        reason: "It broke.".into(),
+    };
+    let unknown = Changed {
+        unknown: Some("Git failed".into()),
+        ..changed(&["src/a"])
+    };
+    for (outcome, changed, why) in [
+        (
+            &done,
+            changed(&["src/a", "src/b"]),
+            "it changed files that it may not change",
+        ),
+        (
+            &done,
+            changed(&["src/a", "src/golden/x"]),
+            "it changed files that it may not change",
+        ),
+        (
+            &done,
+            unknown,
+            "nobody knows all that it changed: Git failed",
+        ),
+        (&cut_short(), changed(&["src/a"]), "it is not finished"),
+        (&failed, changed(&["src/a"]), "it is not finished"),
+    ] {
+        let mut play = play();
+        hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+        let end = TurnEnd {
+            changed: Some(changed),
+            ..at(2)
+        };
+        play.end_as("@p p", outcome, end);
+        assert_eq!(play.swarm.landing(), None);
+        let result = posted(&play, "p").unwrap();
+        assert_eq!(result["not_landed"], json!(why));
+        assert_eq!(result["work"], json!("work"));
+        let told = told(&play);
+        assert!(
+            told.contains(why) && told.contains("git merge work"),
+            "{told}"
+        );
+        let turn = coordinator(&play);
+        hands_out(&mut play, &turn, &[writes("q", &["src/a"])]);
+        assert_eq!(start(&play, "@q q"), "start");
+    }
+}
+
+/// It is done, and there is nothing that could land.
+#[test]
+fn a_piece_that_changed_nothing_is_done_at_once() {
+    let mut play = play();
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    let end = TurnEnd {
+        changed: Some(changed(&[])),
+        branch: Some("talaria/wf/r/x-0".into()),
+        ..at(2)
+    };
+    let says = AgentOutcome::Completed(json!({"summary": "Changed."}));
+    play.end_as("@p p", &says, end);
+    assert_eq!(play.swarm.landing(), None);
+    let told = told(&play);
+    for part in [
+        "held no change when it ended",
+        "on another branch, in the stash of its folder or in a file that Git ignores",
+        "is talaria/wf/r/x-0.",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
 }
 
 #[test]
@@ -123,26 +463,6 @@ fn a_reply_that_hands_out_other_files_is_refused_with_the_reason() {
     }
 }
 
-/// Without a join there is no code that has the work of both.
-#[test]
-fn a_piece_for_the_files_of_two_others_is_refused_with_a_way_out() {
-    let mut play = play();
-    let pieces = [writes("p", &["src/a.rs"]), writes("q", &["src/b.rs"])];
-    hands_out(&mut play, "coordinator #1", &pieces);
-    changes(&mut play, "@p p", &["src/a.rs"]);
-    let turn = coordinator(&play);
-    hands_out(&mut play, &turn, &[writes("both", &["src/"])]);
-    let told = told(&play);
-    for part in ["p and q", "the files of only one of them"] {
-        assert!(told.contains(part), "{part}: {told}");
-    }
-    // One that failed has no work to go on with.
-    play.fails("@q q", stopped(3, "context_overflow"));
-    let turn = coordinator(&play);
-    hands_out(&mut play, &turn, &[writes("both", &["src/"])]);
-    assert_eq!(workers(&play), ["@both both"]);
-}
-
 #[test]
 fn a_failed_worker_frees_its_files() {
     let mut play = play();
@@ -157,26 +477,6 @@ fn a_failed_worker_frees_its_files() {
     play.fails("@p p", end);
     assert!(workers(&play).contains(&"@q q"));
     assert_ne!(folder(&play, "@q q"), theirs, "it starts afresh");
-}
-
-/// The same for one that is done and has changed nothing.
-#[test]
-fn a_worker_that_changed_nothing_leaves_nothing_to_go_on_with() {
-    let mut play = play();
-    let pieces = [
-        writes("p", &["src/a.rs"]),
-        writes("q", &["src/b.rs"]),
-        writes("r", &["src/c.rs"]),
-    ];
-    hands_out(&mut play, "coordinator #1", &pieces);
-    changes(&mut play, "@p p", &[]);
-    changes(&mut play, "@q q", &["src/b.rs"]);
-    let turn = coordinator(&play);
-    let theirs = folder(&play, "@r r");
-    changes(&mut play, "@r r", &[]);
-    hands_out(&mut play, &turn, &[writes("s", &["src/a.rs", "src/c.rs"])]);
-    assert!(workers(&play).contains(&"@s s"));
-    assert_ne!(folder(&play, "@s s"), theirs);
 }
 
 #[test]
@@ -194,6 +494,7 @@ fn a_second_try_finds_the_first_ones_files() {
     assert_eq!(folder(&play, "@p p (try 2)"), first);
     let brief = &play.running("@p p (try 2)").prompt;
     assert!(brief.contains("as the try before left it"), "{brief}");
+    assert_eq!(start(&play, "@p p (try 2)"), "start");
     assert!(!brief.contains("Your folder is a new copy"), "{brief}");
 }
 
@@ -201,7 +502,6 @@ fn a_second_try_finds_the_first_ones_files() {
 fn post_turn_diff_outside_awarded_lease_creates_git_rescue_branch_and_rejects_merge() {
     let mut play = play();
     hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a.rs"])]);
-    let theirs = folder(&play, "@p p");
     changes(&mut play, "@p p", &["src/a.rs", "src/b.rs", "Cargo.toml"]);
     let result = play.actions.iter().find_map(|action| match action {
         Action::Post { post, .. } => Some(json!(post)).filter(|post| post["type"] == "result"),
@@ -212,10 +512,9 @@ fn post_turn_diff_outside_awarded_lease_creates_git_rescue_branch_and_rejects_me
     let told = told(&play);
     assert!(told.contains("`src/b.rs`, `Cargo.toml`"), "{told}");
     assert!(told.contains("is not joined"), "{told}");
-    // A piece that may have the other file goes on there and puts it right.
+    // A piece that may have the other file takes the work over.
     let turn = coordinator(&play);
     hands_out(&mut play, &turn, &[writes("q", &["src/a.rs", "src/b.rs"])]);
-    assert_eq!(folder(&play, "@q q"), theirs);
     changes(&mut play, "@q q", &["src/a.rs", "src/b.rs"]);
     let turn = coordinator(&play);
     play.says(&turn, json!({"done": true, "answer": "Fixed."}), 5);
@@ -241,7 +540,7 @@ fn an_unknown_change_is_not_taken_for_none() {
     let says = json!({"summary": "Changed."});
     play.end_as("@p p", &AgentOutcome::Completed(says), end);
     assert!(told(&play).contains("git is missing"));
-    assert_eq!(folder(&play, "@q q"), theirs);
+    assert_ne!(folder(&play, "@q q"), theirs);
 }
 
 #[test]
@@ -269,7 +568,7 @@ proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, cases: 2_000, ..ProptestConfig::default() })]
 
     /// Whatever is handed out and however it ends: no file and no folder has two writers at once,
-    /// finished work is never left behind in another folder, and nothing stands still.
+    /// and nothing stands still.
     #[test]
     fn a_file_has_one_writer(
         steps in prop::collection::vec((any::<u8>(), 0u8..10, prop::collection::vec(0usize..7, 0..3), any::<bool>()), 200),
@@ -277,13 +576,17 @@ proptest! {
         const PATHS: [&str; 7] = ["src/a", "src/b", "src/ui/", "src/ui/c", "src/ui/d", "src/e", "src/"];
         let mut play = play();
         let mut files: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-        // Which folder has finished work on which files.
-        let mut left: Vec<(String, Vec<&str>)> = Vec::new();
         let mut steps = steps.into_iter();
         let mut now = 1;
         while !matches!(play.actions.last(), Some(Action::Close(_))) {
             let Some((pick, how, some, flag)) = steps.next() else { break };
             now += 1;
+            while play.swarm.landing().is_some() && (pick % 3 == 0 || play.running.is_empty()) {
+                lands(&mut play);
+            }
+            if matches!(play.actions.last(), Some(Action::Close(_))) {
+                break;
+            }
             prop_assert!(!play.running.is_empty() || play.swarm.asking().is_some());
             if play.running.is_empty() {
                 let actions = play.swarm.answered(Decision::Rerun, ResolutionSource::Operator);
@@ -299,10 +602,6 @@ proptest! {
                 for (other, theirs) in &writers[..at] {
                     prop_assert_ne!(home, other);
                     prop_assert!(!own.iter().any(|a| theirs.iter().any(|b| overlap(a, b))));
-                }
-                for (other, theirs) in &left {
-                    let shares = own.iter().any(|a| theirs.iter().any(|b| overlap(a, b)));
-                    prop_assert!(!shares || home == other, "{own:?} leaves {theirs:?} behind");
                 }
             }
             let turn = play.running[pick as usize % play.running.len()].clone();
@@ -325,13 +624,24 @@ proptest! {
                 0 => play.fails(&turn.label, TurnEnd { changed: end.changed, ..stopped(now, "context_overflow") }),
                 1..4 => play.fails(&turn.label, TurnEnd { changed: end.changed, ..stopped(now, "rate_limit") }),
                 _ => {
-                    if let (true, Some(home)) = (flag && !own.is_empty(), folder(&play, &turn.label)) {
-                        left.push((home, own));
-                    }
                     play.end_as(&turn.label, &AgentOutcome::Completed(done), end);
                 }
             }
         }
+    }
+}
+
+/// Says where a swarm begins, and makes no folders.
+struct NoFolders;
+impl talaria_workflow::hermes::WorktreeProvider for NoFolders {
+    fn worktree_for(
+        &self,
+        _: &talaria_workflow::engine::AgentRequest,
+    ) -> Result<std::path::PathBuf, String> {
+        Ok("nowhere".into())
+    }
+    fn base(&self) -> Result<String, String> {
+        Ok("start".into())
     }
 }
 
@@ -353,17 +663,24 @@ async fn a_run_with_files_can_be_killed_at_any_line() {
             rule("coordinator #3", &done("Fixed."), 0, None),
         ]
     };
-    let whole = swarm_run(&script, rules());
+    let started = || {
+        let mut harness = swarm_run(&script, rules());
+        harness.resolver.worktrees = Some(std::sync::Arc::new(NoFolders));
+        harness
+    };
+    let whole = started();
     let end = result(whole.run_with(&script, Purse).await.outcome);
     assert_eq!(end["status"], "done");
     // This fake makes no folders, so nobody can tell what was changed.
-    assert!(end["pieces"][1]["changes_unknown"].is_string(), "{end}");
+    let why = "nobody knows all that it changed: ";
+    let told = end["pieces"][1]["not_landed"].as_str().unwrap();
+    assert!(told.starts_with(why), "{end}");
     let board = |harness: &Harness| {
         let board = std::fs::read_to_string(harness.path().join("board.jsonl"));
         board.unwrap().lines().count()
     };
     for kill in 1..whole.records().len() {
-        let harness = swarm_run(&script, rules());
+        let harness = started();
         let outcome = match drive(&harness, &script, kill).await {
             Some(outcome) => outcome,
             None => harness.run_with(&script, Purse).await.outcome,
@@ -434,6 +751,12 @@ proptest! {
                 break;
             }
             now += 1;
+            while play.swarm.landing().is_some() && (pick % 3 == 0 || play.running.is_empty()) {
+                lands(&mut play);
+            }
+            if matches!(play.actions.last(), Some(Action::Close(_))) {
+                break;
+            }
             prop_assert!(!play.running.is_empty() || play.swarm.asking().is_some() || play.swarm.opens_at().is_some());
             if play.running.is_empty() {
                 let actions = match play.swarm.asking() {
@@ -496,155 +819,6 @@ fn an_off_limits_folder_without_a_slash_is_still_off_limits() {
     assert!(workers(&play).is_empty());
 }
 
-/// It went on on finished work, left a commit there and was given up. Who goes on there has to know.
-#[test]
-fn a_piece_given_up_on_finished_work_says_so() {
-    let route = |model: &str| json!({"model": model, "provider": model, "effort": "high"});
-    let role = |ladder: Value| json!({"tools": ["file"], "ladder": [ladder]});
-    let charter = Charter::parse(&json!({
-        "charter": {"goal": "Fix it.", "criteria": ["It is fixed."], "files": {"allowed": ["src/"]}},
-        "roles": {"coordinator": role(json!([route("lead")])), "worker": role(json!([route("one"), route("two")]))},
-        "budget": {"at_once": 4},
-    }))
-    .unwrap();
-    let mut play = Play::with(charter, None);
-    let pieces = [writes("p", &["src/a"]), writes("q", &["src/a"])];
-    hands_out(&mut play, "coordinator #1", &pieces);
-    let ends = |files: &[&str], since: Option<&[&str]>, commit: &str| Changed {
-        since: since.map(|s| s.iter().map(|&f| f.into()).collect()),
-        end: Some(Stand {
-            head: commit.into(),
-            all: commit.into(),
-        }),
-        ..changed(files)
-    };
-    let end = TurnEnd {
-        changed: Some(ends(&["src/a"], None, "c1")),
-        ..at(2)
-    };
-    play.end_as(
-        "@p p",
-        &AgentOutcome::Completed(json!({"summary": "s"})),
-        end,
-    );
-    let half = |now| TurnEnd {
-        changed: Some(ends(&["src/a"], Some(&["src/a"]), "c2")),
-        ..stopped(now, "billing")
-    };
-    play.fails("@q q", half(3));
-    if let Some(label) = workers(&play).first().map(|l| l.to_string()) {
-        play.fails(&label, half(4));
-    }
-    let turn = coordinator(&play);
-    play.says(&turn, json!({"plan": "x"}), 5);
-    let turn = coordinator(&play);
-    play.says(
-        &turn,
-        json!({"plan": "x", "done": true, "answer": "All done.", "drop": ["q"]}),
-        6,
-    );
-    let given_up = posted(&play, "q").unwrap();
-    assert_eq!(given_up["in_doubt"], json!(["src/a"]), "{given_up}");
-}
-
-/// Its folder is gone, so the second try works in a new one and must not be told of the old.
-#[test]
-fn a_second_try_in_a_new_folder_is_told_so() {
-    let mut play = play();
-    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
-    let first = folder(&play, "@p p");
-    let end = TurnEnd {
-        branch: Some("talaria/wf/r/x-0".into()),
-        changed: Some(Changed {
-            unknown: Some("the folder is gone".into()),
-            gone: true,
-            ..Changed::default()
-        }),
-        ..stopped(2, "rate_limit")
-    };
-    play.fails("@p p", end);
-    assert_ne!(folder(&play, "@p p (try 2)"), first);
-    let brief = &play.running("@p p (try 2)").prompt;
-    assert!(!brief.contains("as the try before left it"), "{brief}");
-}
-
-/// A second try is compared with what its piece found, so it can put back what the first one did.
-/// If nobody knows what it did, the overwrite is still there.
-#[test]
-fn a_second_try_puts_back_what_the_first_one_overwrote() {
-    let stand = |commit: &str| Stand {
-        head: commit.into(),
-        all: commit.into(),
-    };
-    let overwritten = || Some(json!(["src/b"]));
-    for (since, still) in [
-        (Some(vec![]), None),
-        (Some(vec!["src/b"]), overwritten()),
-        (None, overwritten()),
-    ] {
-        let mut play = play();
-        let pieces = [
-            writes("p", &["src/a", "src/b"]),
-            writes("q", &["src/a"]),
-            writes("r", &["src/a"]),
-        ];
-        hands_out(&mut play, "coordinator #1", &pieces);
-        let there = |since: &[&str]| Changed {
-            since: Some(changed(since).files),
-            end: Some(stand("c")),
-            ..changed(&["src/a", "src/b"])
-        };
-        let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
-        let ends = |since: &[&str]| TurnEnd {
-            changed: Some(there(since)),
-            ..at(2)
-        };
-        play.end_as("@p p", &done, ends(&[]));
-        let limit = TurnEnd {
-            changed: Some(there(&["src/b"])),
-            ..stopped(3, "rate_limit")
-        };
-        play.fails("@q q", limit);
-        let second = match since {
-            Some(since) => ends(&since),
-            None => TurnEnd {
-                changed: Some(Changed {
-                    unknown: Some("Git failed".into()),
-                    ..Changed::default()
-                }),
-                ..at(2)
-            },
-        };
-        play.end_as("@q q (try 2)", &done, second);
-        play.end_as("@r r", &done, ends(&[]));
-        let turn = coordinator(&play);
-        play.says(&turn, json!({"done": true, "answer": "Fixed."}), 5);
-        let turn = play.on().first().map(|(label, _)| (*label).to_owned());
-        if let Some(turn) = turn {
-            play.says(&turn, json!({"done": true, "answer": "Fixed."}), 6);
-        }
-        let last = &play.result()["pieces"][2];
-        assert_eq!(last.get("in_doubt"), still.as_ref(), "{last}");
-    }
-}
-
-/// How a turn ends whose folder has these `files` changed, and these `since` its piece began. `at`
-/// is what is there then, and `unknown` why not all is known.
-fn looked(files: &[&str], since: &[&str], at: Option<&str>, unknown: bool) -> TurnEnd {
-    let stand = |commit: &str| Stand {
-        head: commit.into(),
-        all: commit.into(),
-    };
-    TurnEnd {
-        changed: Some(Changed {
-            since: at.map(|_| changed(since).files),
-            end: at.map(stand),
-            unknown: unknown.then(|| "Git failed".into()),
-            ..changed(files)
-        }),
-        ..super::swarm_fallback::at(2)
-    }
-}
 fn cut_short() -> AgentOutcome {
     AgentOutcome::CutShort {
         value: json!({"summary": "Not yet."}),
@@ -653,114 +827,6 @@ fn cut_short() -> AgentOutcome {
             limit: Some(60),
             saved_branch: None,
         },
-    }
-}
-
-/// `next` never has `src/b` and does not touch it. `last` has it and finishes.
-#[test]
-fn a_doubt_stays_until_somebody_who_has_the_file_is_done() {
-    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
-    let failed = || AgentOutcome::Failed {
-        reason: "It broke.".into(),
-    };
-    let (a, b, both) = (&["src/a"][..], &["src/b"][..], &["src/a", "src/b"][..]);
-    let known = |since| looked(both, since, Some("c"), false);
-    let first = || (both, done(), looked(both, &[], Some("c"), false));
-    let cases = [
-        ("cut short", vec![(both, cut_short(), known(&[]))]),
-        ("failed", vec![first(), (both, failed(), known(b))]),
-        ("overwritten", vec![first(), (a, done(), known(b))]),
-        (
-            "not put right",
-            vec![first(), (a, done(), known(b)), (b, cut_short(), known(&[]))],
-        ),
-        (
-            "unknown",
-            vec![first(), (b, done(), looked(both, b, Some("c"), true))],
-        ),
-        (
-            "unknown, and not saved",
-            vec![first(), (a, done(), looked(both, &[], None, true))],
-        ),
-        (
-            "nobody had it, then its owner was cut short",
-            vec![(a, done(), known(&[])), (both, cut_short(), known(&[]))],
-        ),
-    ];
-    for (name, turns) in cases {
-        let mut play = play();
-        let ids = ["p", "q", "r"];
-        let mut pieces: Vec<Value> = ids
-            .iter()
-            .zip(&turns)
-            .map(|(id, t)| writes(id, t.0))
-            .collect();
-        pieces.extend([writes("next", a), writes("last", both)]);
-        hands_out(&mut play, "coordinator #1", &pieces);
-        for (id, (_, outcome, mut end)) in ids.iter().zip(turns) {
-            if *id == "p" {
-                // Nobody was there before.
-                end.changed.as_mut().unwrap().since = None;
-            }
-            play.end_as(&format!("@{id} {id}"), &outcome, end);
-        }
-        play.end_as("@next next", &done(), known(a));
-        let next = posted(&play, "next").unwrap();
-        play.end_as("@last last", &done(), known(&[]));
-        let last = posted(&play, "last").unwrap();
-        assert_eq!(next["in_doubt"], json!(["src/b"]), "{name}: {next}");
-        assert_eq!(next.get("outside"), None, "{name}: {next}");
-        for key in ["outside", "in_doubt", "unknown"] {
-            assert_eq!(last.get(key), None, "{name}: {last}");
-        }
-    }
-}
-/// Nobody knows what a piece with a whole folder did, and it failed. Then only the files that differ
-/// are in doubt, because nobody may be able to have the folder any more.
-#[test]
-fn a_folder_in_doubt_becomes_the_files_that_differ() {
-    let mut play = play();
-    let pieces = [
-        writes("p", &["src/a"]),
-        writes("q", &["src/"]),
-        writes("r", &["src/a"]),
-    ];
-    hands_out(&mut play, "coordinator #1", &pieces);
-    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
-    let mut end = looked(&["src/a"], &[], Some("c"), false);
-    end.changed.as_mut().unwrap().since = None;
-    play.end_as("@p p", &done(), end);
-    let broke = AgentOutcome::Failed {
-        reason: "It broke.".into(),
-    };
-    play.end_as("@q q", &broke, looked(&[], &[], None, true));
-    play.end_as("@r r", &done(), looked(&["src/a"], &[], Some("c"), false));
-    let result = posted(&play, "r").unwrap();
-    assert_eq!(result.get("in_doubt"), None, "{result}");
-}
-
-/// The coordinator is told only of a way out that it can take, and the worker that it may take it.
-#[test]
-fn a_file_that_no_piece_can_have_is_to_be_put_back() {
-    for (file, can_have) in [("src/b", true), ("src/golden/x", false), ("docs/x", false)] {
-        let mut play = play();
-        hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
-        let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
-        let mut end = looked(&["src/a", file], &[], Some("b"), false);
-        end.changed.as_mut().unwrap().since = None;
-        play.end_as("@p p", &done, end);
-        let (hand_out, put_back) = ("Hand out a piece that has these", "No piece can have these");
-        assert_eq!(told(&play).contains(hand_out), can_have, "{file}");
-        assert_eq!(told(&play).contains(put_back), !can_have, "{file}");
-        let turn = coordinator(&play);
-        hands_out(&mut play, &turn, &[writes("q", &["src/a"])]);
-        let brief = &play.running("@q q").prompt;
-        assert!(brief.contains("may be put back as it was when the swarm began"));
-        play.end_as("@q q", &done, looked(&["src/a"], &[file], Some("c"), false));
-        let result = posted(&play, "q").unwrap();
-        for key in ["outside", "in_doubt", "unknown"] {
-            assert_eq!(result.get(key), None, "{result}");
-        }
     }
 }
 
@@ -774,21 +840,14 @@ fn posted(play: &Play, id: &str) -> Option<Value> {
     results.next()
 }
 
-/// A folder in the random plays: the version of each file there and in its commit, those that
-/// somebody stands for, and whether nobody has done anything wrong there.
-#[derive(Clone)]
-struct Work {
-    now: [u32; 4],
-    head: [u32; 4],
-    finished: [BTreeSet<u32>; 4],
-    is_clean: bool,
-    log: Vec<String>,
-}
+/// The version of each file in a commit. Zero is how it was at the start of the swarm.
+type Files = [u32; 5];
+const FILES: [&str; 5] = ["src/a", "src/b", "src/ui/c", "src/ui/d", "src/golden/x"];
 
-/// Pieces end in every way and do anything to four files. If a join would take the work of one, each
-/// file is as somebody who has it finished it. If nobody did anything wrong, a join takes it.
-fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8, u8)>) -> Result<(), TestCaseError> {
-    const FILES: [&str; 4] = ["src/a", "src/b", "src/ui/c", "src/ui/d"];
+/// Pieces end in every way and do anything to five files, and landings take their time. Everybody
+/// starts at the tip, no landing ever finds a file changed by somebody else, and what lands is all
+/// that a finished piece did and nothing but its own.
+fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseError> {
     const OWNED: [&[&str]; 9] = [
         &["src/a"],
         &["src/b"],
@@ -796,7 +855,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8, u8)>) -> Result<(), TestCas
         &["src/ui/"],
         &["src/ui/c", "src/a"],
         &["src/ui/d"],
-        &["src/"],
+        &["src/a", "src/b", "src/ui/"],
         &["src/a", "src/ui/"],
         &["src/b", "src/ui/d"],
     ];
@@ -806,157 +865,155 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8, u8)>) -> Result<(), TestCas
     };
     let mut play = play();
     let mut pieces: BTreeMap<String, &[&str]> = BTreeMap::new();
-    let mut folders: BTreeMap<String, Work> = BTreeMap::new();
-    let mut seen: Vec<[[u32; 4]; 2]> = Vec::new();
+    // Every commit, by its number.
+    let mut commits: Vec<Files> = vec![[0; 5]];
+    let state = |commits: &[Files], name: &str| match name {
+        "start" => commits[0],
+        name => commits[name.parse::<usize>().unwrap()],
+    };
+    let mut folders: BTreeMap<String, Files> = BTreeMap::new();
+    let mut tip = "start".to_owned();
+    // The pieces that ended well and stayed within their files.
+    let mut good: BTreeSet<String> = BTreeSet::new();
     let (mut now, mut fresh) = (1, 0);
-    for (pick, end, own, acts, look, commits) in steps {
+    for (pick, end, own, acts, land) in steps {
         if matches!(play.actions.last(), Some(Action::Close(_))) {
             break;
         }
         now += 1;
-        if play.running.is_empty() {
+        if let Some(landing) =
+            (play.swarm.landing().cloned()).filter(|_| land % 3 == 0 || play.running.is_empty())
+        {
+            prop_assert_eq!(&landing.tip, &tip);
+            let mut answers = Vec::new();
+            for work in &landing.pieces {
+                let base = state(&commits, &work.base);
+                let all = state(&commits, &work.all);
+                let mut new = state(&commits, &tip);
+                for n in (0..5).filter(|&n| all[n] != base[n]) {
+                    prop_assert!(
+                        has(pieces[&work.piece], FILES[n]),
+                        "{} of {}",
+                        FILES[n],
+                        work.piece
+                    );
+                    prop_assert_eq!(new[n], base[n], "{} was changed by others", FILES[n]);
+                    new[n] = all[n];
+                }
+                prop_assert!(good.remove(&work.piece), "{} landed", work.piece);
+                commits.push(new);
+                tip = (commits.len() - 1).to_string();
+                answers.push(Answer {
+                    piece: work.piece.clone(),
+                    folder: work.folder.clone(),
+                    all: work.all.clone(),
+                    end: End::Landed {
+                        commit: tip.clone(),
+                    },
+                });
+            }
+            let landed = Landed {
+                nth: landing.nth,
+                tip: tip.clone(),
+                branch: Some("joined".into()),
+                pieces: answers,
+                check: None,
+            };
+            play.actions.clear();
+            tells(&mut play, landed);
+        } else if play.running.is_empty() {
             let actions = match (play.swarm.asking(), play.swarm.opens_at()) {
                 (Some(_), _) => (play.swarm).answered(Decision::Rerun, ResolutionSource::Operator),
                 (None, Some(at)) => play.swarm.passed(at),
-                (None, None) => break,
+                (None, None) => return Err(TestCaseError::fail("it stands still")),
             };
             play.take(actions);
-            continue;
-        }
-        let turn = play.running[pick as usize % play.running.len()].clone();
-        let Some(piece) = turn.swarm.as_ref().unwrap().piece.clone() else {
-            let id = format!("p{}", pieces.len());
-            let own = OWNED[own as usize % OWNED.len()];
-            pieces.insert(id.clone(), own);
-            let plan = json!({"plan": "x", "pieces": [writes(&id, own)]});
-            play.says(&turn.label, plan, now);
-            continue;
-        };
-        let own = pieces[&piece];
-        let home = folder(&play, &turn.label).unwrap();
-        let from = turn.swarm.as_ref().unwrap().home.as_ref();
-        let from = from.unwrap().from.as_ref();
-        let found = from.map(|stand| seen[stand.all.parse::<usize>().unwrap()]);
-        let work = folders.entry(home).or_insert_with(|| Work {
-            now: [0; 4],
-            head: [0; 4],
-            finished: std::array::from_fn(|_| [0].into()),
-            is_clean: true,
-            log: Vec::new(),
-        });
-        let head_before = work.head;
-        for (n, file) in FILES.iter().enumerate() {
-            let before = work.now[n];
-            let new = |fresh: &mut u32| {
-                *fresh += 1;
-                *fresh
+        } else {
+            let turn = play.running[pick as usize % play.running.len()].clone();
+            let place = turn.swarm.as_ref().unwrap();
+            let Some(piece) = place.piece.clone() else {
+                let id = format!("p{}", pieces.len());
+                let own = OWNED[own as usize % OWNED.len()];
+                pieces.insert(id.clone(), own);
+                let plan = json!({"plan": "x", "pieces": [writes(&id, own)]});
+                play.says(&turn.label, plan, now);
+                check_starts(&play, &tip)?;
+                continue;
             };
-            work.now[n] = match (acts >> (4 * n)) & 15 {
-                0 | 1 => new(&mut fresh),
-                2 => 0,
-                3 => found.map_or(0, |[_, all]| all[n]),
-                4 => *work.finished[n].last().unwrap(),
-                _ if has(own, file) && acts % 3 != 0 => new(&mut fresh),
-                _ => before,
-            };
-            work.is_clean &= work.now[n] == before || has(own, file);
-            // Most of it is committed, and now and then something that is not in the folder.
-            if commits >> n & 1 == 1 || commits & 0xf0 != 0 {
-                work.head[n] = work.now[n];
-            }
-            if commits == 0x20 + n as u8 {
-                work.head[n] = new(&mut fresh);
-                work.is_clean &= has(own, file);
-            }
-        }
-        let names = |differs: &dyn Fn(usize) -> bool| {
-            let differs = (0..4).filter(|&n| differs(n));
-            differs.map(|n| FILES[n].to_owned()).collect::<Vec<_>>()
-        };
-        let (head, all) = (work.head, work.now);
-        let since = |[found_head, found]: [[u32; 4]; 2]| {
-            let is_new = |n: usize| found_head[n] != head[n] && found[n] != head[n];
-            names(&|n| found[n] != all[n] || is_new(n))
-        };
-        let at = seen.len().to_string();
-        seen.push([head, all]);
-        let mut looked = Changed {
-            files: names(&|n| all[n] != 0 || head[n] != 0),
-            since: found.map(since),
-            left: names(&|n| all[n] != head[n]),
-            end: Some(Stand {
-                head: at.clone(),
-                all: at.clone(),
-            }),
-            ..Changed::default()
-        };
-        let is_first_try = !turn.label.contains("(try");
-        match look % 12 {
-            0 => looked.unknown = Some("the folder was made again".into()),
-            1 if is_first_try => {
-                looked = Changed {
-                    files: looked.files,
-                    unknown: Some("not saved".into()),
-                    ..Changed::default()
+            let own = pieces[&piece];
+            let home = folder(&play, &turn.label).unwrap();
+            let base = state(&commits, place.start.as_ref().unwrap());
+            let files = folders.entry(home).or_insert(base);
+            for (n, file) in FILES.iter().enumerate() {
+                files[n] = match (acts >> (3 * n)) & 7 {
+                    0 => base[n],
+                    1 | 2 if has(own, file) => {
+                        fresh += 1;
+                        fresh
+                    }
+                    3 if acts >> 15 == 1 => {
+                        fresh += 1;
+                        fresh
+                    }
+                    _ => files[n],
                 };
             }
-            2 if is_first_try => {
-                looked = Changed {
-                    unknown: Some("Git failed".into()),
-                    ..Changed::default()
-                };
+            commits.push(*files);
+            let differs = (0..5).filter(|&n| files[n] != base[n]);
+            let differs: Vec<&str> = differs.map(|n| FILES[n]).collect();
+            let is_unknown = end % 16 == 15;
+            let changed = Changed {
+                all: Some((commits.len() - 1).to_string()),
+                unknown: is_unknown.then(|| "Git failed".into()),
+                ..changed(&differs)
+            };
+            let stops = |why| TurnEnd {
+                changed: Some(changed.clone()),
+                ..stopped(now, why)
+            };
+            let is_done = !matches!(end % 16, 0..=3);
+            let is_good = is_done && !is_unknown && differs.iter().all(|file| has(own, file));
+            if is_good && !differs.is_empty() {
+                good.insert(piece.clone());
             }
-            _ => {}
-        }
-        let how = ["fails", "waits", "waits", "is cut short"];
-        let how = how.get(usize::from(end) % 12).copied();
-        work.log.push(format!(
-            "{} {own:?} {} {:?} {looked:?}",
-            turn.label,
-            how.unwrap_or("is done"),
-            (work.head, work.now)
-        ));
-        work.is_clean &= how.is_none() && looked.unknown.is_none();
-        if how.is_none() {
-            for n in (0..4).filter(|&n| has(own, FILES[n])) {
-                // It stands for what it committed, and for what is there.
-                if work.head[n] == work.now[n] || work.head[n] != head_before[n] {
-                    work.finished[n] = [work.head[n]].into();
+            match end % 16 {
+                0 => play.fails(&turn.label, stops("context_overflow")),
+                1 | 2 => play.fails(&turn.label, stops("rate_limit")),
+                how => {
+                    let says = AgentOutcome::Completed(json!({"summary": "s"}));
+                    let says = if how == 3 { cut_short() } else { says };
+                    let end = TurnEnd {
+                        changed: Some(changed),
+                        ..at(now)
+                    };
+                    play.end_as(&turn.label, &says, end);
                 }
-                work.finished[n].insert(work.now[n]);
             }
         }
-        let work = work.clone();
-        let changed = Some(looked);
-        let stops = |why| TurnEnd {
-            changed: changed.clone(),
-            ..stopped(now, why)
-        };
-        let end = TurnEnd {
-            changed: changed.clone(),
-            ..super::swarm_fallback::at(now)
-        };
-        match how {
-            Some("fails") => play.fails(&turn.label, stops("context_overflow")),
-            Some("waits") => play.fails(&turn.label, stops("rate_limit")),
-            Some(_) => play.end_as(&turn.label, &cut_short(), end),
-            None => {
-                let says = AgentOutcome::Completed(json!({"summary": "s"}));
-                play.end_as(&turn.label, &says, end);
-            }
-        }
-        let Some(result) = posted(&play, &piece).filter(|_| how.is_none()) else {
-            continue;
-        };
-        let is_joined = ["outside", "in_doubt", "unknown"]
-            .iter()
-            .all(|key| result.get(*key).is_none());
-        let log = work.log.join("\n");
+        check_starts(&play, &tip)?;
+        let waits = play
+            .swarm
+            .landing()
+            .map_or(0, |landing| landing.pieces.len());
         prop_assert!(
-            !is_joined || (0..4).all(|n| work.finished[n].contains(&work.head[n])),
-            "taken: {result}\n{log}"
+            good.len() >= waits && (good.is_empty() || waits > 0),
+            "{good:?}"
         );
-        prop_assert!(is_joined || !work.is_clean, "left out: {result}\n{log}");
+    }
+    Ok(())
+}
+/// What starts now starts at the tip, unless it takes over a try.
+fn check_starts(play: &Play, tip: &str) -> Result<(), TestCaseError> {
+    let new = play.actions.iter().filter_map(|action| match action {
+        Action::Start(turn) => turn.swarm.as_ref(),
+        _ => None,
+    });
+    for turn in new {
+        let takes_over = turn.home.as_ref().is_some_and(|home| home.call.is_some());
+        prop_assert!(
+            takes_over || turn.start.as_deref() == Some(tip),
+            "{turn:?} {tip}"
+        );
     }
     Ok(())
 }
@@ -964,8 +1021,8 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8, u8)>) -> Result<(), TestCas
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, cases: 1_000, ..ProptestConfig::default() })]
     #[test]
-    fn a_join_takes_only_what_somebody_who_has_it_finished(
-        steps in prop::collection::vec(any::<(u8, u8, u8, u16, u8, u8)>(), 60),
+    fn only_finished_work_lands_and_everybody_starts_from_it(
+        steps in prop::collection::vec(any::<(u8, u8, u8, u16, u8)>(), 120),
     ) {
         plays_with_files(steps)?;
     }

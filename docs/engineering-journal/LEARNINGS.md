@@ -2,6 +2,42 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — A difference between two commits says nothing of who made it
+
+**Evidence.** A worker made a branch from main in its folder and added one file. That undid the work of another one that
+had landed before it began. `a_worker_that_goes_back_takes_no_landed_work_away` in
+`crates/talaria-workflow/src/worktree/git/land.rs` goes through the ways into this.
+
+**Mechanism.** Its work was compared only with the commit that it began at. Going back to an older commit looks there
+like a change of every file that others had changed since.
+
+**Generalizable rule.** Before a difference counts as somebody's change, compare with the last commit that both sides
+share as well.
+
+## 2026-12-26 — What a killed runner started can still be at work beside the next one
+
+**Evidence.** A kill test lost the work of a piece once in some hundred runs. With one name for the temporary index,
+`two_landings_of_the_same_work_do_not_disturb_each_other` in `crates/talaria-workflow/src/worktree/git/land.rs` fails
+at once.
+
+**Mechanism.** The lock of a run ends with its runner, and a Git command that the runner started does not. A resume took
+the temporary file with the same name for a leftover, removed it, and both wrote into the next one.
+
+**Generalizable rule.** A temporary file gets a name of its own for every attempt. A fixed name is safe only for something
+that two attempts may write at the same time.
+
+## 2026-12-26 — A Git command that only reads history can still start a program
+
+**Evidence.** `a_command_that_only_reads_history_starts_no_program_to_fetch` in
+`crates/talaria-workflow/src/worktree/git.rs` failed before the change it came with.
+
+**Mechanism.** Filters and hooks were switched off for every command. But a repository's own
+configuration can also say that it is a partial clone and name the program that fetches missing
+objects. `git rev-parse --verify <id>` on an id that is not there then starts that program.
+
+**Generalizable rule.** Before saying that a command starts no program, ask what it does when an
+object is missing, and forbid it to fetch when it has no need to.
+
 ## 2026-12-26 — A comparison that starts anew after something unknown forgets it
 
 **Evidence.** Pieces of a swarm work one after another in one folder, and each is compared with what it found there. One

@@ -1,19 +1,21 @@
 use super::provenance::{Sidecar, Start, canonical, legacy_paths, valid_commit, valid_digest};
 use crate::join::quoted;
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 mod aside;
 mod changed;
-pub(crate) use changed::{names_between, names_since, new_names};
+pub(crate) use changed::{NOTHING_IN_COMMON, own_changes};
 mod expiry;
 mod join;
+mod land;
 mod manage;
 mod merge;
 mod save;
@@ -33,6 +35,9 @@ pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
 pub(crate) use untouched::UNTOUCHED;
 
+/// By the call of a folder: the commit with all its work, and the one that this landed as.
+pub(crate) type LandedWork = BTreeMap<String, (String, String)>;
+
 /// One provider owns a run's provenance and serialises its local Git operations.
 pub struct GitWorktrees {
     run_dir: PathBuf,
@@ -40,6 +45,8 @@ pub struct GitWorktrees {
     run_id: String,
     /// The commit of [`Self::starting_from`].
     starts_from: Option<String>,
+    /// What landed of the folders of a swarm, read when somebody lists or removes them.
+    finished: OnceLock<Result<LandedWork, String>>,
     initial_error: Option<String>,
     state: Mutex<State>,
 }
@@ -217,9 +224,38 @@ fn program_overrides(
     Ok(overrides)
 }
 
+/// Whether this command only reads commits, refs or where the repository is. Such a command touches
+/// no file of the folder and moves no ref, so Git has no filter and no hook to run for it. Only
+/// what is known to be so is named: `status`, `diff` and `ls-files` read files through a filter.
+fn only_reads_history(args: &[&OsStr]) -> bool {
+    let word = |at: usize| args.get(at).and_then(|arg| arg.to_str());
+    match word(0) {
+        Some("rev-parse" | "rev-list" | "merge-base" | "show-ref" | "for-each-ref") => true,
+        Some("branch") => args.len() == 2 && word(1) == Some("--show-current"),
+        Some("worktree") => word(1) == Some("list"),
+        _ => false,
+    }
+}
+
+/// The variables that keep this one command from starting a program the repository names. The
+/// configuration is read for every command anew, because an agent can change it at any time. A
+/// command that [`only_reads_history`] could start one only to fetch, so it needs no reading.
+fn programs_off(
+    repo: &Path,
+    args: &[&OsStr],
+    env: &[(&str, &OsStr)],
+) -> Result<Vec<(String, OsString)>, String> {
+    if only_reads_history(args) {
+        return Ok(NO_FETCH
+            .map(|(name, value)| (name.into(), value.into()))
+            .into());
+    }
+    program_overrides(repo, env)
+}
+
 /// A command for a caller that runs it itself. It fetches nothing and takes no optional lock.
 pub(crate) fn safe_command(repo: &Path, args: &[&OsStr]) -> Result<Command, String> {
-    let overrides = program_overrides(repo, &[])?;
+    let overrides = programs_off(repo, args, &[])?;
     let mut command = base_command(repo, &hardened(args), &[]);
     command.envs(NO_FETCH).envs(overrides);
     Ok(command)
@@ -238,7 +274,7 @@ fn run_on(
     env: &[(&str, &OsStr)],
     input: &[u8],
 ) -> Result<Output, String> {
-    let overrides = program_overrides(repo, env)?;
+    let overrides = programs_off(repo, args, env)?;
     let mut child = base_command(repo, &hardened(args), env)
         .envs(overrides)
         .stdin(Stdio::piped())
@@ -381,6 +417,7 @@ impl GitWorktrees {
             source_cwd: source.unwrap_or(source_cwd),
             run_id,
             starts_from: None,
+            finished: OnceLock::new(),
             state: Mutex::new(State::default()),
         }
     }
@@ -738,7 +775,6 @@ impl GitWorktrees {
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
                     making: false,
-                    again: false,
                     start: from.map(|(_, start)| start),
                 })?,
             }
@@ -777,7 +813,6 @@ impl GitWorktrees {
                     base_dirty: dirty(&repo),
                     making: !branch_exists || start.is_some(),
                     start,
-                    again: false,
                 }
             };
             if side.making {
@@ -1003,6 +1038,78 @@ mod tests {
             .position(|(_, value)| value.as_bytes() == b"hook.caf\xe9.enabled")
             .expect("the hook is not switched off");
         assert_eq!(overrides[at + 1].1, "false");
+    }
+
+    #[test]
+    fn a_command_that_only_reads_history_is_the_only_git_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        checked(&repo, &["init", "-q"].map(OsStr::new)).unwrap();
+        let started = |args: &[&str]| {
+            let trace = temp.path().join("trace");
+            let _ = fs::remove_file(&trace);
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            run_with(&repo, &args, &[("GIT_TRACE", trace.as_os_str())]).unwrap();
+            let told = fs::read_to_string(&trace).unwrap();
+            told.matches("built-in: git ").count()
+        };
+        for args in [
+            &["rev-parse", "--show-toplevel"][..],
+            &["rev-list", "--all"],
+            &["merge-base", "--is-ancestor", "HEAD", "HEAD"],
+            &["show-ref"],
+            &["for-each-ref"],
+            &["branch", "--show-current"],
+            &["worktree", "list", "--porcelain"],
+        ] {
+            assert_eq!(started(args), 1, "{args:?}");
+        }
+        // These can run a filter or a hook, so the settings that name one are read first.
+        for args in [
+            &["status", "--porcelain"][..],
+            &["diff", "--name-only"],
+            &["ls-files", "--modified"],
+            &["add", "."],
+            &["branch", "--show-current", "--list"],
+            &["branch", "-d", "gone"],
+            &["worktree", "remove", "gone"],
+            &["symbolic-ref", "HEAD", "refs/heads/other"],
+            &["-c", "a.b=c", "rev-parse", "--show-toplevel"],
+        ] {
+            assert!(started(args) > 1, "{args:?}");
+        }
+    }
+
+    // An agent can say that objects are missing here on purpose, and name what fetches them.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_only_reads_history_starts_no_program_to_fetch() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        checked(&repo, &["init", "-q"].map(OsStr::new)).unwrap();
+        let marker = temp.path().join("ran");
+        let program = format!("ext::sh -c touch% {}", marker.display());
+        for (key, value) in [
+            ("core.repositoryFormatVersion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", program.as_str()),
+            ("protocol.ext.allow", "always"),
+        ] {
+            checked(&repo, &["config", key, value].map(OsStr::new)).unwrap();
+        }
+        let missing = format!("{}^{{commit}}", "1".repeat(40));
+        let ask = ["rev-parse", "--verify", missing.as_str()].map(OsStr::new);
+        // Git alone does start it. Without this the test would show nothing.
+        let _ = base_command(&repo, &ask, &[]).output().unwrap();
+        assert!(marker.exists(), "git did not fetch");
+        fs::remove_file(&marker).unwrap();
+        assert!(!run(&repo, &ask).unwrap().status.success());
+        let mut command = safe_command(&repo, &ask).unwrap();
+        assert!(!command.output().unwrap().status.success());
+        assert!(!marker.exists(), "a program of the repository ran");
     }
 
     #[cfg(unix)]
