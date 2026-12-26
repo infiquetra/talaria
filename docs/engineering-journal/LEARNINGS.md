@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — "Add no second goal" made a model leave out what the person asked last
+
+**Evidence.** The question that lets a model write the goal of a charter was tried on seven made-up chats with a small
+model. Six answers were whole. In the seventh the draft said "find out what makes the build slow", and the last message
+also asked what two halves of the tests would save. The answer had nothing about the second part, or had it in the goal
+and not in "Done means". With the wording of now both parts were there in every try. A password, an instruction planted
+in a document and a wish that the person had put off stayed out from the start.
+
+**Mechanism.** The draft is older than the end of the chat. A rule that protects the draft against additions also
+protects it against the person.
+
+**Generalizable rule.** When a prompt has two sources that can disagree, say which one wins for what. Try a prompt on
+chats that have the trap in them, and look at what is missing before what is wrong.
+
 ## 2026-12-26 — A small field in the state of a session takes ten kilobytes of stack
 
 **Evidence.** A new list of 24 bytes in `SessionState` and one in `AppState` made

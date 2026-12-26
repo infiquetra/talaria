@@ -50,7 +50,7 @@ Done means now:
 What the swarm may change is set by the person, and not yours to change:
 {limits}
 How to write the goal:
-- Begin with one sentence that says what to find out or to do. Keep the person's meaning: do not make it wider or narrower, and add no second goal. If no goal is set, take what the person last wanted to find out or to do.
+- Begin with one or two sentences that say what to find out or to do. Take the goal of the draft, and add what else the person asked for about it in this conversation, up to their last message. Leave out what they dropped or put off. Do not make it wider than that. If no goal is set, take what the person last wanted to find out or to do.
 - Then say what is known: what was seen, how to make it happen, exact messages, files with line numbers, commands, versions. Copy these exactly.
 - Then say what was already tried or ruled out, and what showed it.
 - Say of each thing whether it was checked or is only suspected.
@@ -63,7 +63,7 @@ How to write what \"done\" means:
 - Two to six sentences. Each can be checked by somebody who reads the answer and the files it names.
 - One of them says what has to prove the result, such as the file and line, or the command and its output.
 - Keep a sentence of the draft unless yours says the same more exactly.
-- Do not ask for more than the goal asks for.
+- Every part of the goal has a sentence here. Do not ask for more than the goal asks for.
 
 Do not write about models, the number of agents, tokens, turns or which files may be changed. The person sets those, and Talaria reads nothing about them from your answer.
 
