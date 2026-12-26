@@ -1,6 +1,7 @@
 //! One draft on the screen: its rows, the page of a role, and what is being typed.
 
 mod approval;
+mod steps;
 mod wish;
 
 use std::path::{Path, PathBuf};
@@ -13,12 +14,13 @@ use talaria_workflow::{
     staffing::{PriceBook, Roster},
     swarm::{
         charter::{
-            CRITERION_LIMIT, GOAL_LIMIT, MOST_ROUTES,
-            draft::{Draft, DraftRole, DraftRoute},
+            CRITERION_LIMIT, GOAL_LIMIT,
+            draft::{Draft, DraftRole, DraftRoute, DraftVerifier},
             goal,
             problems::{Fallback, Gateway, Part},
-            rows::{Line, Setting},
+            rows::{EVERY_CHECK, Line, ONLY_LAST_CHECK, Row, Setting},
         },
+        files::Files,
         route::Used,
     },
 };
@@ -50,9 +52,13 @@ pub enum Spot {
     /// The two commands for a shell.
     Check,
     Start,
-    /// On the page of a role: one of its models, or the one after the last.
+    /// On the page of a role: one of its models, counted over all of its steps.
     Model(usize),
     Effort(usize),
+    /// One more model for this step.
+    Another(usize),
+    /// One more step.
+    Stronger,
     Tools,
 }
 
@@ -62,6 +68,8 @@ impl Spot {
             Self::Criterion(_) => "criterion",
             Self::Row(Setting::Name) => "name",
             Self::Row(Setting::Description) => "description",
+            Self::Row(Setting::MayChange | Setting::OffLimits) => "list of files",
+            Self::Row(Setting::EveryCheck | Setting::LastCheck) => "command",
             _ => "goal",
         }
     }
@@ -75,13 +83,21 @@ impl Spot {
         }
     }
 
-    /// Whether it is a text, and whether that may have several lines.
+    /// Whether it is a text, and whether Enter starts a new line in it.
     fn text(self) -> Option<bool> {
         match self {
-            Self::Row(Setting::Goal) => Some(true),
+            Self::Row(Setting::Goal | Setting::MayChange | Setting::OffLimits) => Some(true),
             Self::Row(Setting::Name | Setting::Description) | Self::Criterion(_) => Some(false),
+            Self::Row(Setting::EveryCheck | Setting::LastCheck) => Some(false),
             _ => None,
         }
+    }
+
+    /// Whether it can have several lines. A command can, for example from a file, and one line of
+    /// them would be another command.
+    fn has_lines(self) -> bool {
+        let is_command = matches!(self, Self::Row(Setting::EveryCheck | Setting::LastCheck));
+        is_command || self.text() == Some(true)
     }
 
     /// The most characters that it may have.
@@ -188,6 +204,8 @@ pub struct Editor {
     /// Esc was pressed once in a goal that is nowhere else yet.
     is_asked: bool,
     wish: Wish,
+    /// What was off limits when the last file that may change was taken out.
+    off_limits: Vec<String>,
 }
 
 impl Editor {
@@ -213,6 +231,7 @@ impl Editor {
             control: None,
             is_asked: false,
             wish: Wish::None,
+            off_limits: Vec::new(),
             draft,
             problems,
         };
@@ -380,8 +399,20 @@ impl Editor {
             (_, Some(Control::Look(_)), _) => (self.ask_to_take().into(), true),
             (_, Some(Control::Approve(..)), _) => (self.about_start().into(), false),
             _ if self.is_asked => ("Esc again throws this goal away.".into(), true),
-            (.., Spot::Model(_) | Spot::Effort(_) | Spot::Tools) => (String::new(), false),
-            _ => (self.about(), false),
+            _ if self.is_in_role() => (String::new(), false),
+            _ => match self.warning() {
+                Some(text) => (text.into(), true),
+                None => (self.about(), false),
+            },
+        }
+    }
+
+    /// What to know of a command while it is written.
+    pub fn warning(&self) -> Option<&'static str> {
+        match self.control {
+            Some(Control::Text(Spot::Row(Setting::EveryCheck), _)) => Some(EVERY_CHECK),
+            Some(Control::Text(Spot::Row(Setting::LastCheck), _)) => Some(ONLY_LAST_CHECK),
+            _ => None,
         }
     }
 
@@ -394,16 +425,14 @@ impl Editor {
                 }
                 Setting::DoneMeans => "The coordinator goes by these to say when it is done.",
                 Setting::MayChange => {
-                    "The swarm may change nothing else. You set this in the file of the charter."
+                    "One file or folder/ on each line. The swarm may change nothing else."
                 }
                 Setting::OffLimits => {
-                    "The swarm may not change these. You set this in the file of the charter."
+                    "One file or folder/ on each line. The swarm may not change these."
                 }
-                Setting::EveryCheck => {
-                    "Has to pass on the joined work. You set this in the file of the charter."
-                }
+                Setting::EveryCheck => "A command for the shell. The joined work has to pass it.",
                 Setting::LastCheck => {
-                    "The swarm is done only when this passes. You set this in the file of the charter."
+                    "A command for the shell. The swarm is done only when it passes."
                 }
                 Setting::Coordinator => {
                     "Plans, hands out pieces, reads what comes back, says when it is done."
@@ -424,12 +453,28 @@ impl Editor {
             Spot::Criterion(_) => "The coordinator goes by these to say when it is done.",
             Spot::Check => "Shows all of this again and starts nothing.",
             Spot::Start => "Starts the same swarm without this screen. It costs tokens.",
-            Spot::Model(_) | Spot::Effort(_) | Spot::Tools => "",
+            _ => "",
         };
         match self.number().and_then(Setting::range) {
             Some(range) => format!("{range}. {text}"),
             None => text.into(),
         }
+    }
+
+    /// What the selected row is called in the file.
+    pub fn key_in_file(&self) -> Option<String> {
+        if let Some(Control::Ask | Control::Look(_)) = self.control {
+            return None;
+        }
+        let role = self.role_name().key();
+        Some(match self.selected() {
+            Spot::Row(setting) => setting.key().into(),
+            Spot::Criterion(_) => Setting::DoneMeans.key().into(),
+            Spot::Check | Spot::Start => return None,
+            Spot::Model(_) | Spot::Another(_) | Spot::Stronger => format!("{role}.ladder"),
+            Spot::Effort(_) => format!("{role}.ladder.effort"),
+            Spot::Tools => format!("{role}.tools"),
+        })
     }
 
     fn number(&self) -> Option<Setting> {
@@ -449,7 +494,7 @@ impl Editor {
             ..Item::default()
         };
         let mut items: Vec<Item> = reasons.map(reason).collect();
-        for row in self.draft.rows() {
+        for row in self.rows() {
             let setting = row.setting;
             let first = items.len();
             for line in row.lines {
@@ -499,6 +544,47 @@ impl Editor {
         }
     }
 
+    /// Those of the draft, and those where a person can say what it does not say yet.
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = self.draft.rows();
+        let Draft {
+            files, verifier, ..
+        } = &self.draft;
+        let checks = verifier.as_ref().map(|verifier| &verifier.checks);
+        let nothing = "none: nothing tests the joined work";
+        let [always, last] = match checks {
+            Some(checks) if checks.quick.is_some() => {
+                [nothing, "none: the one above decides at the end too"]
+            }
+            Some(_) => ["none: the joined work is tested only at the end", nothing],
+            None => [nothing, nothing],
+        };
+        // A swarm that changes nothing has nothing to check either.
+        let has_checks = files.is_some() || checks.is_some();
+        let row = |setting, text| Row {
+            setting,
+            lines: vec![line(text)],
+            is_missing: false,
+        };
+        let none = "none: this swarm only investigates";
+        for (is_there, row) in [
+            (true, row(Setting::MayChange, none)),
+            (files.is_some(), row(Setting::OffLimits, "none")),
+            (has_checks, row(Setting::EveryCheck, always)),
+            (has_checks, row(Setting::LastCheck, last)),
+        ] {
+            let at = rows.partition_point(|other| other.setting < row.setting);
+            if is_there
+                && rows
+                    .get(at)
+                    .is_none_or(|other| other.setting != row.setting)
+            {
+                rows.insert(at, row);
+            }
+        }
+        rows
+    }
+
     /// What stands beside the rows when there is room.
     pub fn inspector(&self) -> List {
         let mut items = vec![Item {
@@ -508,6 +594,12 @@ impl Editor {
         if let Spot::Row(Setting::Coordinator | Setting::Workers) = self.at {
             items.extend(self.about_role());
         }
+        items.extend(self.warning().map(|text| Item {
+            lines: vec![line(text)],
+            is_warning: true,
+            is_apart: true,
+            ..Item::default()
+        }));
         List {
             title: self.at.title(),
             items,
@@ -625,54 +717,7 @@ impl Editor {
                 selected,
             });
         }
-        let empty = DraftRoute::default();
-        let mut routes = Vec::new();
-        for (step, places) in role.ladder.iter().enumerate() {
-            for (place, route) in places.iter().enumerate() {
-                let label = match (step, place) {
-                    (0, 0) => "Model",
-                    (_, 0) => "then",
-                    _ => "or",
-                };
-                routes.push((label, route));
-            }
-        }
-        let models = routes.len();
-        if routes.is_empty() {
-            routes.push(("Model", &empty));
-        }
-        for (at, (label, route)) in routes.into_iter().enumerate() {
-            let is_set = !route.model.is_empty() && !route.provider.is_empty();
-            // With several, the swarm passes over this one.
-            let refused = self.gateway.refuses(route).filter(|_| models > 1);
-            let refused = refused.map(|why| format!(" · {why}")).unwrap_or_default();
-            items.push(Item {
-                spot: Some(Spot::Model(at)),
-                label,
-                lines: if is_set {
-                    vec![
-                        line(&route.model),
-                        line(format!("on {}{refused}", route.provider)),
-                    ]
-                } else {
-                    vec![line("not set")]
-                },
-                ..Item::default()
-            });
-            items.push(Item {
-                spot: Some(Spot::Effort(at)),
-                label: "Effort",
-                lines: vec![line(self.efforts(route))],
-                ..Item::default()
-            });
-        }
-        if (1..MOST_ROUTES).contains(&models) {
-            items.push(Item {
-                spot: Some(Spot::Model(models)),
-                lines: vec![line("+ Add a model")],
-                ..Item::default()
-            });
-        }
+        items.extend(self.models());
         items.push(Item {
             spot: Some(Spot::Tools),
             label: "Tools",
@@ -680,6 +725,7 @@ impl Editor {
                 true => "not set".into(),
                 false => role.tools.join(", "),
             })],
+            is_apart: role.ladder.len() > 1,
             ..Item::default()
         });
         // Each problem goes to the first entry that can have it.
@@ -688,7 +734,7 @@ impl Editor {
                 .route(at)
                 .is_some_and(|route| route.model.is_empty() || route.provider.is_empty()),
             // Where one can be added.
-            (Part::Another, Some(Spot::Model(at))) => at == models,
+            (Part::Another, Some(Spot::Another(_))) => true,
             (Part::Effort, Some(Spot::Effort(at))) => {
                 self.route(at).is_none_or(|route| route.effort.is_none())
             }
@@ -697,6 +743,8 @@ impl Editor {
         };
         for (part, text) in self.draft.role_problems(name, &self.gateway) {
             let gap = items.iter().position(|item| is_gap(part, item.spot));
+            // A heading has none.
+            let gap = gap.or_else(|| items.iter().position(|item| item.spot.is_some()));
             let problem = &mut items[gap.unwrap_or(0)].problem;
             *problem = Some(match problem.take() {
                 Some(said) => format!("{said} {text}"),
@@ -713,10 +761,8 @@ impl Editor {
 
     /// What there is to know about the selected role and cannot be changed.
     fn about_role(&self) -> Vec<Item> {
-        let at = match self.page {
-            Some(Spot::Model(at) | Spot::Effort(at)) => at,
-            _ => 0,
-        };
+        let (step, place) = self.place();
+        let routes = self.role().ladder.get(step).map_or(&[][..], Vec::as_slice);
         let mut items = Vec::new();
         let mut fact = |label, text: String| {
             items.push(Item {
@@ -726,22 +772,18 @@ impl Editor {
                 ..Item::default()
             });
         };
-        if let Some(route) = self.route(at).filter(|route| !route.model.is_empty()) {
-            let profile = &self.session.owner.profile;
-            let prices = self.prices.as_ref();
-            let price = prices.and_then(|all| all.price(profile, &route.provider, &route.model));
-            let price = price.map(|price| price.text());
+        if let Some(route) = routes.get(place).filter(|route| !route.model.is_empty()) {
             fact(
                 "Price",
-                match price.filter(|text| text != "unknown") {
+                match self.price(route) {
                     Some(price) => format!("{price} per million tokens, in/out"),
                     None => "not listed".into(),
                 },
             );
         }
-        let goes_on = match self.route(1) {
-            Some(_) => "goes on with the next model",
-            None => "waits for the provider",
+        let goes_on = match routes.len() > 1 {
+            true => "goes on with the next model",
+            false => "waits for the provider",
         };
         fact("At a limit", goes_on.into());
         items.push(Item {
@@ -783,10 +825,20 @@ impl Editor {
     /// The text at `spot` as it is in the draft.
     pub(super) fn text(&self, spot: Spot) -> String {
         let draft = &self.draft;
+        let files = draft.files.as_ref();
+        let checks = draft.verifier.as_ref().map(|verifier| &verifier.checks);
         let text = match spot {
             Spot::Criterion(at) => draft.criteria.get(at),
             Spot::Row(Setting::Name) => Some(&draft.name),
             Spot::Row(Setting::Description) => Some(&draft.description),
+            Spot::Row(Setting::MayChange) => {
+                return files.map_or_else(String::new, |files| files.allowed.join("\n"));
+            }
+            Spot::Row(Setting::OffLimits) => {
+                return files.map_or_else(String::new, |files| files.off_limits.join("\n"));
+            }
+            Spot::Row(Setting::EveryCheck) => checks.and_then(|checks| checks.quick.as_ref()),
+            Spot::Row(Setting::LastCheck) => checks.and_then(|checks| checks.all.as_ref()),
             _ => Some(&draft.goal),
         };
         text.cloned().unwrap_or_default()
@@ -794,9 +846,9 @@ impl Editor {
 
     fn set_text(&mut self, spot: Spot, text: &str) {
         let draft = &mut self.draft;
-        let text = match spot.text() {
-            Some(true) => clean_text(text, true),
-            _ => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        let text = match spot.has_lines() {
+            true => clean_text(text, true),
+            false => text.split_whitespace().collect::<Vec<_>>().join(" "),
         };
         match spot {
             Spot::Criterion(at) if at < draft.criteria.len() => draft.criteria[at] = text,
@@ -804,9 +856,56 @@ impl Editor {
             Spot::Criterion(_) => draft.criteria.push(text),
             Spot::Row(Setting::Name) => draft.name = text,
             Spot::Row(Setting::Description) => draft.description = text,
+            Spot::Row(setting @ (Setting::MayChange | Setting::OffLimits)) => {
+                self.set_files(setting, &text);
+            }
+            Spot::Row(setting @ (Setting::EveryCheck | Setting::LastCheck)) => {
+                self.set_check(setting, text.trim());
+            }
             _ => draft.set_goal(&text),
         }
         self.at = spot;
+        // Without a file that may change, the row can be gone.
+        if let Spot::Row(setting) = spot
+            && self.rows().iter().all(|row| row.setting != setting)
+        {
+            self.at = Spot::Row(Setting::MayChange);
+        }
+    }
+
+    /// One path on each line. Without any that may change, the swarm only investigates.
+    fn set_files(&mut self, setting: Setting, text: &str) {
+        let paths = text.lines().map(str::trim).filter(|path| !path.is_empty());
+        let paths = paths.map(str::to_owned).collect();
+        let mut files = self.draft.files.take().unwrap_or_else(|| Files {
+            allowed: Vec::new(),
+            off_limits: std::mem::take(&mut self.off_limits),
+        });
+        match setting {
+            Setting::OffLimits => files.off_limits = paths,
+            _ => files.allowed = paths,
+        }
+        if !files.allowed.is_empty() {
+            self.draft.files = Some(files);
+            return;
+        }
+        self.off_limits = files.off_limits;
+        let checks = match self.draft.verifier {
+            Some(_) => ", so the checks have nothing to check",
+            None => "",
+        };
+        self.notice = Some(format!("The swarm only investigates now{checks}."));
+    }
+
+    fn set_check(&mut self, setting: Setting, command: &str) {
+        let command = Some(command.to_owned()).filter(|command| !command.is_empty());
+        let mut verifier = self.draft.verifier.take().unwrap_or_default();
+        match setting {
+            Setting::EveryCheck => verifier.checks.quick = command,
+            _ => verifier.checks.all = command,
+        }
+        let is_set = verifier != DraftVerifier::default();
+        self.draft.verifier = is_set.then_some(verifier);
     }
 
     /// What an external editor gave back for the text that was `original`.
@@ -825,7 +924,7 @@ impl Editor {
     pub fn paste(&mut self, text: &str) {
         self.is_asked = false;
         match &mut self.control {
-            Some(Control::Text(spot, edit)) if spot.text() == Some(true) => edit.insert(text, true),
+            Some(Control::Text(spot, edit)) if spot.has_lines() => edit.insert(text, true),
             Some(Control::Text(_, edit)) => edit.insert(&text.replace(['\r', '\n'], " "), false),
             Some(Control::Model(picker)) => picker.insert(&self.routes, text),
             Some(Control::Number(typed)) => {
@@ -909,6 +1008,11 @@ impl Editor {
         self.command(self.selected()).is_some()
     }
 
+    /// Whether the selected row is on the page of a role.
+    fn is_in_role(&self) -> bool {
+        !matches!(self.page, None | Some(Spot::Check | Spot::Start))
+    }
+
     pub fn can_remove(&self) -> bool {
         match self.selected() {
             Spot::Criterion(_) => true,
@@ -932,15 +1036,13 @@ impl Editor {
                 self.page = gap.and_then(|item| item.spot).or(self.page);
                 None
             }
-            Spot::Model(at) => {
-                let route = self.route(at).cloned().unwrap_or_default();
-                let scopes = [("This role", "1 role"), ("Both roles", "2 roles")];
-                let scopes = scopes.map(|(label, reach)| Scope {
-                    label,
-                    reach: reach.into(),
-                });
+            Spot::Model(_) | Spot::Another(_) | Spot::Stronger => {
+                let route = match spot {
+                    Spot::Model(at) => self.route(at).cloned().unwrap_or_default(),
+                    _ => DraftRoute::default(),
+                };
                 let route = (route.model.as_str(), route.provider.as_str());
-                let picker = RoutePicker::new(&self.routes, "charter", route, scopes.into());
+                let picker = RoutePicker::new(&self.routes, "charter", route, self.scopes());
                 Some(Control::Model(Box::new(picker)))
             }
             Spot::Tools => {
@@ -956,13 +1058,7 @@ impl Editor {
     /// selected model.
     fn step(&mut self, is_up: bool) {
         if let Some(Spot::Model(at)) = self.page {
-            let next = if is_up { at + 1 } else { at.wrapping_sub(1) };
-            let routes = self.role_mut().ladder.iter_mut().flatten();
-            let mut routes: Vec<&mut DraftRoute> = routes.collect();
-            if let Ok([from, to]) = routes.get_disjoint_mut([at, next]) {
-                std::mem::swap(*from, *to);
-                self.page = Some(Spot::Model(next));
-            }
+            self.move_model(at, is_up);
         }
         if let Some(Spot::Effort(at)) = self.page {
             let route = self.route(at).cloned().unwrap_or_default();
@@ -1039,7 +1135,7 @@ impl Editor {
                     self.set_text(spot, &edit.text);
                     None
                 } else {
-                    edit.key(key, is_long);
+                    edit.key(key, spot.has_lines());
                     Some(Control::Text(spot, edit))
                 }
             }
@@ -1126,27 +1222,13 @@ impl Editor {
                     left => Spot::Criterion(at.min(left - 1)),
                 };
             }
-            Spot::Model(at) => {
-                let ladder = &mut self.role_mut().ladder;
-                let mut before = 0;
-                for routes in ladder.iter_mut() {
-                    if (before..before + routes.len()).contains(&at) {
-                        routes.remove(at - before);
-                        break;
-                    }
-                    before += routes.len();
-                }
-                ladder.retain(|routes| !routes.is_empty());
-                self.page = Some(Spot::Model(at.saturating_sub(1)));
-            }
+            Spot::Model(at) => self.remove_model(at),
             _ => {}
         }
     }
 
     fn set_model(&mut self, chosen: Chosen) {
-        let Some(Spot::Model(at)) = self.page else {
-            return;
-        };
+        let (step, place) = self.place();
         let levels = self.routes.effort_levels(&chosen.provider, &chosen.model);
         let tier = self.routes.tiers.iter().find(|tier| {
             chosen.effort.is_some()
@@ -1163,7 +1245,9 @@ impl Editor {
         };
         for role in roles {
             self.at = role;
-            let effort = self.route(at).and_then(|route| route.effort);
+            let ladder = &self.role().ladder;
+            let route = ladder.get(step).and_then(|routes| routes.get(place));
+            let effort = route.and_then(|route| route.effort);
             let effort = match &levels {
                 None => "none".into(),
                 Some(levels) => effort_on_route(Some(levels), chosen.effort, &effort_text(effort)),
@@ -1175,15 +1259,18 @@ impl Editor {
                 tier: tier.clone(),
             };
             let ladder = &mut self.role_mut().ladder;
-            match ladder.iter_mut().flatten().nth(at) {
-                Some(old) => *old = route,
-                None => match ladder.last_mut() {
-                    Some(routes) => routes.push(route),
-                    None => ladder.push(vec![route]),
+            // The other role may have fewer models.
+            match ladder.get_mut(step) {
+                None => ladder.push(vec![route]),
+                Some(routes) => match routes.get_mut(place) {
+                    Some(old) => *old = route,
+                    None => routes.push(route),
                 },
             }
         }
         self.at = selected;
+        let before: usize = self.role().ladder[..step].iter().map(Vec::len).sum();
+        self.page = Some(Spot::Model(before + place));
     }
 }
 

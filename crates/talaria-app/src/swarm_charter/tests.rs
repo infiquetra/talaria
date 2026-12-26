@@ -1,5 +1,7 @@
 //! The screen is driven as a person does it: a command, keys, and the files that come of them.
+mod files;
 mod goal;
+mod steps;
 
 use super::*;
 use crate::{
@@ -220,6 +222,23 @@ impl Desk {
         seen
     }
 
+    /// With the arrow keys.
+    async fn go(&mut self, spot: Spot) {
+        for key in ["up", "down"] {
+            loop {
+                let before = self.editor().selected();
+                if before == spot {
+                    return;
+                }
+                self.keys(key).await;
+                if self.editor().selected() == before {
+                    break;
+                }
+            }
+        }
+        panic!("{spot:?} is not there");
+    }
+
     async fn paste(&mut self, text: &str) {
         self.act(UserAction::SwarmCharter(Input::Paste(text.into())))
             .await;
@@ -309,6 +328,8 @@ impl Desk {
 }
 
 const ADD: &str = "|+ Add a model";
+const AT_ONCE: Spot = Spot::Row(Setting::AtOnce);
+const COORDINATOR: Spot = Spot::Row(Setting::Coordinator);
 
 fn options() -> serde_json::Value {
     json!({"providers": [
@@ -440,8 +461,8 @@ async fn every_change_is_in_the_file_at_once() {
     desk.keys("^n enter").await;
     assert_eq!(read(&desk).criteria.len(), 3);
 
-    // Three rows down, over the two roles, are the numbers.
-    desk.keys("down down down right").await;
+    desk.go(AT_ONCE).await;
+    desk.keys("right").await;
     assert_eq!(read(&desk).budget.at_once, 5);
     desk.keys("1 2 enter down left").await;
     assert_eq!(read(&desk).budget.at_once, 12);
@@ -459,7 +480,8 @@ async fn every_change_is_in_the_file_at_once() {
 async fn a_number_outside_its_limits_is_not_taken() {
     let mut desk = Desk::new();
     desk.submit(&format!("/swarm {GOAL}")).await;
-    desk.keys("down down down down down down 4 0 enter").await;
+    desk.go(AT_ONCE).await;
+    desk.keys("4 0 enter").await;
     assert_eq!(
         desk.editor().message(),
         ("Choose 1 to 16.".to_owned(), true)
@@ -535,7 +557,8 @@ async fn a_role_takes_what_the_gateway_and_the_staffing_table_have() {
     let mut desk = Desk::new();
     desk.submit(&format!("/swarm {GOAL}")).await;
     desk.learn();
-    desk.keys("down down down down enter").await;
+    desk.go(COORDINATOR).await;
+    desk.keys("enter").await;
     let page = |desk: &Desk| rows(&desk.editor().page().unwrap());
     assert_eq!(
         page(&desk),
@@ -621,15 +644,17 @@ async fn the_models_of_a_role_can_be_moved_and_taken_out() {
         let model = |item: &Item| format!("{}|{}", item.label, item.lines[0].text);
         models.map(model).collect::<Vec<_>>()
     };
-    assert_eq!(models(&desk), ["Model|a", "or|b", "then|c"]);
+    assert_eq!(models(&desk), ["Model|a", "or|b", "Model|c"]);
     // The one in the middle becomes the first and then the last, and stays selected.
     desk.keys("down down left").await;
-    assert_eq!(models(&desk), ["Model|b", "or|a", "then|c"]);
+    assert_eq!(models(&desk), ["Model|b", "or|a", "Model|c"]);
     assert_eq!(desk.editor().selected(), Spot::Model(0));
     desk.keys("left right right right").await;
-    assert_eq!(models(&desk), ["Model|a", "or|c", "then|b"]);
+    assert_eq!(models(&desk), ["Model|a", "Model|c", "or|b"]);
     assert_eq!(desk.editor().selected(), Spot::Model(2));
-    desk.keys("^d enter up up ^d enter").await;
+    desk.keys("^d enter").await;
+    desk.go(Spot::Model(0)).await;
+    desk.keys("^d enter").await;
     assert_eq!(models(&desk)[0], "Model|c");
     assert!(!desk.editor().can_remove());
     assert_eq!(desk.row("Coordinator"), "Coordinator|c on p, effort low");
@@ -682,8 +707,9 @@ async fn a_role_is_told_which_model_hermes_goes_on_with() {
     assert_eq!(told(&desk), 2);
     assert_eq!(desk.command("Start it"), "when no row needs you any more");
     // The page says it where the model can be added, and opens there.
-    desk.keys("down down down down enter").await;
-    assert_eq!(desk.editor().selected(), Spot::Model(1));
+    desk.go(COORDINATOR).await;
+    desk.keys("enter").await;
+    assert_eq!(desk.editor().selected(), Spot::Another(0));
     let page = rows(&desk.editor().page().unwrap());
     let add = page.iter().position(|row| row == ADD).unwrap();
     assert_eq!(page[add + 1], format!("!{text}"));
@@ -795,29 +821,52 @@ async fn a_charter_from_elsewhere_is_copied_byte_for_byte() {
     assert!(desk.is_closed());
 }
 
+/// A draft with everything that a file can say, and more than this screen would write.
+fn from_another_hand() -> Draft {
+    let route =
+        |model: &str, tier| json!({"model": model, "provider": "p", "effort": "low", "tier": tier});
+    let steps = ["a", "b", "c", "d", "e"].map(|model| json!([route(model, "mine")]));
+    serde_json::from_value(json!({
+        "name": "whole", "description": "Why.", "session_id": "from-elsewhere", "goal": GOAL,
+        "criteria": ["It is\nnamed."],
+        "files": {"allowed": ["src/", "README.md"], "off_limits": ["src/gen/"]},
+        "verifier": {"checks": {"quick": "set -e\n\tcargo  test", "all": "make check"}},
+        "roles": {
+            "coordinator": {"tools": ["mine"], "ladder": [[route("a", "mine")]]},
+            "worker": {"tools": ["file"], "ladder": steps},
+        },
+        "budget": {"tokens": 7, "held_back": 0.123, "at_once": 4},
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
-async fn the_files_of_a_charter_are_shown_and_stay_as_they_are() {
+async fn a_change_loses_nothing_that_somebody_else_wrote() {
     let mut desk = Desk::new();
-    let mut draft = Draft::new(GOAL, &DraftRoute::default(), None);
-    let files = json!({ "allowed": ["src/", "README.md"], "off_limits": ["src/gen/"] });
-    draft.files = Some(serde_json::from_value(files).unwrap());
+    let mut draft = from_another_hand();
     let source = desk.root.path().join("the project/mine.charter.json");
     std::fs::write(&source, draft.text()).unwrap();
     desk.submit("/swarm mine.charter.json").await;
     assert_eq!(desk.row("May change"), "May change|src/");
     assert_eq!(desk.row("Off limits"), "Off limits|src/gen/");
-    // It opens on the coordinator, which has no model.
-    desk.keys("up").await;
-    assert_eq!(desk.editor().selected(), Spot::Row(Setting::OffLimits));
-    let (about, _) = desk.editor().message();
-    assert!(about.contains("in the file of the charter"), "{about}");
-    desk.keys("enter up enter ^e right ^d").await;
-    assert_eq!(desk.editor().selected(), Spot::Row(Setting::MayChange));
-    assert!(desk.editor().control().is_none() && desk.request.is_none());
-    desk.keys("down down down down right").await;
-    let read = |text: &str| serde_json::from_str::<Draft>(text).unwrap();
-    let kept = read(&desk.file("find-out-why-two-approval.charter.json"));
-    assert_eq!((kept.files, kept.budget.at_once), (draft.files, 5));
+    let read = |desk: &Desk| Draft::parse(&desk.file("whole.charter.json")).unwrap();
+    desk.go(AT_ONCE).await;
+    desk.keys("right").await;
+    draft.budget.at_once = 5;
+    assert_eq!(read(&desk), draft);
+    // Looked at and applied, a text is the same as before.
+    for setting in [Setting::MayChange, Setting::OffLimits, Setting::EveryCheck] {
+        desk.go(Spot::Row(setting)).await;
+        desk.keys("enter tab").await;
+        assert_eq!(read(&desk), draft, "{setting:?}");
+    }
+    desk.go(Spot::Row(Setting::Workers)).await;
+    desk.keys("enter").await;
+    desk.go(Spot::Model(4)).await;
+    desk.keys("left").await;
+    let last = draft.roles.worker.ladder.pop().unwrap();
+    draft.roles.worker.ladder[3].extend(last);
+    assert_eq!(read(&desk), draft);
 }
 
 /// What has a space in it is a path only if the file is there.
@@ -941,7 +990,7 @@ async fn an_external_edit_comes_back_to_its_text_or_not_at_all() {
 async fn a_change_during_a_save_is_saved_after_it() {
     let mut desk = Desk::new();
     desk.submit("/swarm One").await;
-    desk.keys("down down down down down down").await;
+    desk.go(AT_ONCE).await;
     let mut effects = desk.press("right");
     effects.extend(desk.press("right"));
     let jobs = effects
@@ -992,7 +1041,8 @@ async fn a_model_that_the_gateway_does_not_offer_is_said_at_its_role() {
 async fn what_is_typed_stays_when_the_gateway_answers() {
     let mut desk = Desk::new();
     desk.submit(&format!("/swarm {GOAL}")).await;
-    desk.keys("down down down down enter enter tab").await;
+    desk.go(COORDINATOR).await;
+    desk.keys("enter enter tab").await;
     desk.paste("plain on o").await;
     desk.learn();
     desk.keys("n e enter").await;
@@ -1056,7 +1106,7 @@ fn a_shell_reads_a_folder_name_as_it_is() {
 async fn nothing_is_lost_when_the_program_ends() {
     let mut desk = Desk::new();
     desk.submit("/swarm One").await;
-    desk.keys("down down down down down down").await;
+    desk.go(AT_ONCE).await;
     let effects = desk.press("right");
     desk.press("right");
     let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
@@ -1128,6 +1178,8 @@ async fn walk(seed: u64) {
         .collect();
     let mut desk = Desk::new();
     let (here, away) = (desk.drafts(), desk.root.path().join("away"));
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::write(here.join("whole.charter.json"), from_another_hand().text()).unwrap();
     let mut jobs: Vec<Job> = Vec::new();
     let mut log = Vec::new();
     for _ in 0..STEPS {
@@ -1152,7 +1204,12 @@ async fn walk(seed: u64) {
                 ("a job ends".into(), update(&mut desk.state, done))
             }
             18 if desk.is_closed() => {
-                let text = ["/swarm", "/swarm One", "/swarm Two"][any(3)];
+                let text = [
+                    "/swarm",
+                    "/swarm One",
+                    "/swarm Two",
+                    "/swarm ~/talaria/drafts/whole.charter.json",
+                ][any(4)];
                 let action = UserAction::Submit(text.into());
                 (
                     text.into(),
@@ -1184,6 +1241,10 @@ async fn walk(seed: u64) {
             .into_iter()
             .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
             .collect();
+        for text in &files {
+            let read = Draft::parse(text).map(|draft| draft.text());
+            assert_eq!(read.as_ref(), Some(text), "seed {seed}\n{log:#?}");
+        }
         let now = shown(&desk).map(std::ptr::from_ref);
         if let Some((at, Some(text))) = before
             && now != Some(at)
@@ -1191,6 +1252,16 @@ async fn walk(seed: u64) {
             assert!(files.contains(&text), "seed {seed} lost {text}\n{log:#?}");
         }
         let Some(editor) = shown(&desk) else { continue };
+        // What the keys are for is on the screen.
+        let list = editor.page().unwrap_or_else(|| editor.charter());
+        let is_there = list
+            .items
+            .iter()
+            .any(|item| item.spot == Some(list.selected));
+        assert!(
+            is_there || editor.control().is_some(),
+            "seed {seed}\n{log:#?}"
+        );
         let commands = rows(&editor.commands(Spot::Check));
         let start = commands
             .iter()
@@ -1337,8 +1408,7 @@ async fn nothing_is_approved_that_is_not_whole_or_not_written() {
 
     // Right and left again: the draft is as it was, and another one is on its way to the file.
     let mut desk = ready().await;
-    desk.keys("down down down down down down").await;
-    assert_eq!(desk.editor().selected(), Spot::Row(Setting::AtOnce));
+    desk.go(AT_ONCE).await;
     let mut effects = desk.press("right");
     effects.extend(desk.press("left"));
     effects.extend(desk.press("^a"));

@@ -417,12 +417,6 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
 - The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
 
-### Edit the files of a swarm on the charter screen
-
-- The screen shows "May change" and "Off limits" but cannot change them. A person sets them in the file of the draft.
-- It shows the steps of a ladder, but a new model always goes to the last step. A person adds a step in the file.
-- **Worth it when:** a swarm that changes files is started from the app.
-
 ### The board of a swarm has no times of its own
 
 **Evidence.** A line of the board happened when the call in its `after` ended. A view knows when a check ran only from the

@@ -1,14 +1,15 @@
 ┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
 │ ○ Draft · saved, 3f9a2c41                                     ready to start │
 │┌ Workers ───────────────────────────────────────────────────────────────────┐│
-││  Model        small-model-1.1                                              ││
-││               on provider-two                                              ││
-││> Effort        low [medium] high                                           ││
-││               + Add a model                                                ││
-││  Tools        file, terminal                                               ││
+││  Model         small-model-1.1                                             ││
+││                on provider-two                                             ││
+││> Effort         low [medium] high                                          ││
+││                + Add a model                                               ││
+││                + Add a stronger step                                       ││
+││  Tools         file, terminal                                              ││
 ││                                                                            ││
-││  Price        $0.20/$0.80 per million tokens, in/out                       ││
-││  At a limit   waits for the provider                                       ││
+││  Price         $0.20/$0.80 per million tokens, in/out                      ││
+││  At a limit    waits for the provider                                      ││
 ││                                                                            ││
 ││  Gets its piece, the results it needs and its own earlier reports, not     ││
 ││  this chat.                                                                ││
@@ -16,8 +17,7 @@
 ││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││
-││                                                                            ││
-│└────────────────────────────────────────────────────────────────────────────┘│
+│└─ roles.worker.ladder.effort ───────────────────────────────────────────────┘│
 │                                                                              │
 │ ↑↓ Move · ←→ Less or more effort                                             │
 │ ? All keys · Esc Charter                                                     │
