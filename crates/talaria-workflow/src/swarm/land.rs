@@ -66,7 +66,7 @@ pub struct Checked {
     /// It was the answer of a new folder, with nothing in it that an earlier build left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_new: bool,
-    /// Why it did not run in its usual folder.
+    /// Why it did not run in its usual folder, or not on top of the last build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(flatten)]

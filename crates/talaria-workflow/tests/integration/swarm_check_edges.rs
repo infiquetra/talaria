@@ -988,3 +988,65 @@ fn a_branch_holds_the_work_that_the_result_names() {
         "the result says {piece}; branches that hold {work}: {holders:?}; there after a clean up: {is_there}"
     );
 }
+
+/// A Git command was killed together with the runner while it looked at the folder.
+#[test]
+fn a_build_goes_on_from_the_last_one_also_after_a_kill() {
+    let mark = tempfile::tempdir().unwrap();
+    let place = mark.path().display().to_string();
+    let quick =
+        format!("test -e src/p || exit 0; echo x >> {place}/runs; test -e {place}/go || sleep 100");
+    let pieces = ["p", "q", "r", "s"];
+    let plans: Vec<Value> = (pieces.iter())
+        .map(|id| json!([one(id, &format!("src/{id}"))]))
+        .collect();
+    let (h, request) = checked(
+        json!({"quick": quick}),
+        &plans,
+        vec![
+            ("You are @p,", Box::new(|f| put(f, "src/p"))),
+            ("You are @q,", Box::new(|f| put(f, "src/q"))),
+            ("You are @r,", Box::new(|f| put(f, "src/r"))),
+            ("You are @s,", Box::new(|f| put(f, "src/s"))),
+        ],
+    );
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| mark.path().join("runs").exists());
+    worker.kill();
+    fs::write(mark.path().join("go"), "").unwrap();
+    // What `git read-tree` leaves when it is killed.
+    fs::write(folder.join("checks/quick.index.lock"), "").unwrap();
+    let resume = Start::Resume(h.resume(&id_of(&folder)));
+    let (exit, _) = Worker::start(resume, services(&h.wire, true)).finish();
+    let new: Vec<bool> = (2..=5)
+        .map(|at| nth(&folder, at)["check"]["is_new"] == true)
+        .collect();
+    assert_eq!(
+        new,
+        [true, false, false, false],
+        "exit {}: whether each check after the kill built from nothing",
+        exit.code
+    );
+}
+
+/// The check spoiled what Git needs there. The next one is right all the same, and says why it took
+/// so long.
+#[test]
+fn a_build_that_begins_from_nothing_again_says_why() {
+    let ended = runs(checked(
+        json!({"quick": "rm .git/index"}),
+        &[json!([one("p", "src/p")])],
+        vec![("You are @p,", Box::new(|f| put(f, "src/p")))],
+    ));
+    let check = nth(&ended.folder, 2)["check"].clone();
+    let note = check["note"].as_str().unwrap_or_default();
+    assert!(
+        note.starts_with("it builds from nothing, because its index cannot be used again"),
+        "{check}"
+    );
+    assert_eq!(
+        (&check["says"], &check["is_new"]),
+        (&json!("passed"), &json!(true))
+    );
+}

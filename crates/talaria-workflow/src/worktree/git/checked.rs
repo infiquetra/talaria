@@ -121,16 +121,23 @@ impl<'a> CheckFolder<'a> {
     /// exactly as in the commit. The answer is whether it was made new.
     pub fn move_to(&mut self, commit: &str) -> Result<bool, Unchanged> {
         self.let_go();
+        let mut why = None;
         if self.is_noted()
             && let Ok(held) = self.take()
         {
             self.held = Some(held);
             let index = self.beside("index");
-            if self.goes_to(commit).is_ok() && holds_exactly(&self.path, commit, &index) {
-                return Ok(false);
-            }
+            why = match self.goes_to(commit) {
+                Ok(()) if holds_exactly(&self.path, commit, &index) => return Ok(false),
+                Ok(()) => Some("its files were not those of the commit".into()),
+                Err(Unchanged::InTheWay(found)) => Some(found.to_string()),
+                Err(Unchanged::Failed(why)) => Some(why),
+            };
         }
-        self.make(commit).map(|()| true)
+        self.make(commit)?;
+        let why = why.map(|why| format!("it builds from nothing, because {why}"));
+        self.note = self.note.take().or(why);
+        Ok(true)
     }
 
     /// The branches can have moved and a check can have changed the repository, so that is made
@@ -142,7 +149,8 @@ impl<'a> CheckFolder<'a> {
         if let Some(found) = in_the_way(&git, true).map_err(failed)? {
             return Err(Unchanged::InTheWay(found));
         }
-        fs::rename(git.join("index"), &index).map_err(failed)?;
+        fs::rename(git.join("index"), &index)
+            .map_err(|e| format!("its index cannot be used again: {e}"))?;
         fs::remove_dir_all(&git).map_err(failed)?;
         self.init()?;
         fs::rename(&index, git.join("index")).map_err(failed)?;
