@@ -96,6 +96,7 @@ fn failing(f: &Fixture, after: usize, log: usize, built_on: &[&str]) -> Place {
         after,
         built_on: built_on.iter().map(|&name| name.to_owned()).collect(),
         log: f.records().join(format!("check-{log}.log")),
+        conflicts: vec![],
     }))
 }
 /// Every piece is in the branch or set aside, the branch holds nothing else, and it is what the
@@ -658,9 +659,14 @@ async fn work_that_did_not_fit_is_tried_again_when_its_rival_is_gone() {
     ];
     let request = searching(&f, pieces(&f, &all), NONE_BAD);
     let joined = f.join(&request).await.unwrap();
+    // On the second try the first of them does not fit any more.
+    let mut rival = failing(&f, 1, 4, &[]);
+    if let Place::SetAside(SetAside::FailsCheck(why)) = &mut rival {
+        why.conflicts = vec![clash("same.txt", &["second"])];
+    }
     let places = [
         Place::Landed,
-        failing(&f, 1, 4, &[]),
+        rival,
         Place::Landed,
         conflict(&[clash("same.txt", &["second"])]),
     ];

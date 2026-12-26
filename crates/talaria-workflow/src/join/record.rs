@@ -669,6 +669,7 @@ mod tests {
                                 after: 0,
                                 built_on: vec![],
                                 log: "log".into(),
+                                conflicts: vec![],
                             }),
                         }
                     }

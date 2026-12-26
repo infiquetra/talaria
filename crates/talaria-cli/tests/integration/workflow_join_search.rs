@@ -14,6 +14,7 @@ use std::{fs, path::PathBuf, process::Stdio};
 const NONE_BAD: &str = "! grep -sx bad *.rs";
 const SEARCH: [&str; 3] = ["--check", NONE_BAD, "--find-failing"];
 const MAY_BE_FINE: &str = "Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined, or only because work that it needs is set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.\n";
+const CONFLICTED: &str = "Work that conflicted on the second try may only have needed work that came later. To try it without the conflict, give the command again with --skip for the work that it conflicts with.\n";
 const TAKES: &str = "up to 6 more checks, and more if the work of several agents fails. The one that failed took less than a second; one that passes can take longer.";
 
 fn three() -> (Run, Vec<String>) {
@@ -352,6 +353,77 @@ fn the_report_says_what_came_back_and_what_it_needed() {
 }
 
 #[test]
+fn a_conflict_on_the_second_try_is_the_reason_that_is_given() {
+    let mut run = Run::new();
+    let mut ids = Vec::new();
+    let works = [
+        ("docs", vec![("docs.rs", "good\n")]),
+        (
+            "tests",
+            vec![("tests.rs", "good\n"), ("shared.rs", "tests\n")],
+        ),
+        ("broken", vec![("broken.rs", "bad\n")]),
+        ("code", vec![("code.rs", "good\n")]),
+        ("other", vec![("shared.rs", "other\n")]),
+    ];
+    let agents: Vec<_> = works.iter().map(|(name, _)| run.agent(name)).collect();
+    for (agent, (_, files)) in agents.iter().zip(&works) {
+        for (file, text) in files {
+            fs::write(agent.tree.join(file), text).unwrap();
+        }
+        git(&agent.tree, &["add", "-A"]);
+        git(&agent.tree, &["commit", "-q", "-m", "work"]);
+        ids.push(git(&agent.tree, &["rev-parse", "HEAD"]));
+        run.complete(agent);
+    }
+    run.end("completed");
+    let check = format!("{NONE_BAD} && {{ [ ! -e tests.rs ] || [ -e code.rs ]; }}");
+    let search = ["--check", &check, "--find-failing"];
+    let text = join(&run, &search, 5);
+    let line = "\n  tests (1 commit): the check passed without it and failed with it (2 of 2 each), after 1 other; on the second try it conflicts in shared.rs (also changed by other), so it was not checked there\n";
+    assert!(text.contains(line), "{text}");
+    // What can be wrong with the other work is not said of this.
+    let other = MAY_BE_FINE.replacen("Work", "Other work", 1);
+    assert!(
+        text.ends_with(&format!("\n\n{CONFLICTED}{other}")),
+        "{text}"
+    );
+    adds_up(&text, 5);
+    assert_eq!(join(&run, &search, 5), text);
+
+    // Doing what it says joins that work.
+    let text = join(&run, &[&search[..], &["--skip", "other"]].concat(), 5);
+    let back = "\n  tests: needed code, and the check failed before that was there\n";
+    assert!(text.contains(back) && !text.contains("conflict"), "{text}");
+    let held = holds(&run, &branch(2));
+    let held: Vec<bool> = ids.iter().map(|id| held.contains(id)).collect();
+    assert_eq!(held, [true, true, false, true, false]);
+}
+
+#[test]
+fn a_finished_join_whose_record_another_version_made_is_not_repeated_without_a_word() {
+    let (run, _) = three();
+    join(&run, &SEARCH, 5);
+    let said = "Talaria cannot read the record of join 1, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n";
+    let again = || err(&run.join_run(RUN, &[&SEARCH[..], &["--yes"]].concat()));
+    assert_eq!(again(), "");
+    // Before there was a second try, the branch came right after the search.
+    let file = run.dir.join("joins/1/join.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let tried = lines.len() - 3..lines.len() - 1;
+    let named = |line: &&str| line.contains("fixer");
+    assert!(lines[tried.clone()].iter().all(named), "{text}");
+    lines.drain(tried);
+    fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let first = git(&run.repo, &["rev-parse", &branch(1)]);
+    assert!(again().starts_with(said));
+    assert_eq!(git(&run.repo, &["rev-parse", &branch(1)]), first);
+    assert_eq!(again(), "");
+    assert!(run.dir.join("joins/2").exists() && !run.dir.join("joins/3").exists());
+}
+
+#[test]
 fn a_check_that_reads_more_than_the_files_makes_no_branch_that_it_failed_on() {
     let mut run = Run::new();
     let (first, wip, last) = (run.agent("first"), run.agent("wip"), run.agent("last"));
@@ -431,8 +503,14 @@ fn work_built_on_work_that_fails_is_set_aside_with_it_and_counted_once() {
     // The second one's work conflicted with the first one's, and fits without it.
     let first =
         "\n  parser (1 commit): the check passed without it and failed with it (2 of 2 each)\n";
-    let built = "\n  docs: conflicts in same.rs (also changed by rival)\n";
-    assert!(text.contains(first) && text.contains(built), "{text}");
+    let clash = "conflicts in same.rs (also changed by rival)";
+    let again = format!("; on the second try it {clash}, so it was not checked there\n");
+    let built = format!("\n  docs: {clash}\n");
+    assert!(text.contains(&first.replace('\n', "")) && text.contains(&again));
+    assert!(
+        text.contains(&built) && text.ends_with(CONFLICTED),
+        "{text}"
+    );
     adds_up(&text, 3);
 
     let only = [&search[..], &["--skip", "rival"]].concat();

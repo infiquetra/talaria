@@ -157,12 +157,14 @@ Set aside:
   ```
 
   It can name what was needed only when that is the one thing that was joined in between. Else it says that
-  the check passes with it now that the others are there.
+  the check passes with it now that the others are there. Work can also conflict on the second try, with
+  something that was joined in between. It stays out then, the check does not run on it, and the report names
+  the files and the other agent. To try it without the conflict, say `--skip` for that agent.
 - **How long it takes.** One failing piece of work among 30 takes 10 checks with the first one, and three of
   them take up to 28. The same files are checked again only before work is set aside for them or comes back.
   The second try takes at most two checks for each piece of work that was set aside, and none if it is only
   one. Talaria says which check runs, such as `Check 3, up to 10`. The second number grows when more work
-  fails.
+  fails, and can fall when the second try begins.
 - **Work that is set aside may be fine by itself.** The check does not run on it alone, but on top of other
   work. So it can fail only together with that work: then the later of the two is named. It can also fail
   only because work that it needs is set aside too, such as the other half of one change. The report says so.

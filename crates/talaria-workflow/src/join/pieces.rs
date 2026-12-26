@@ -106,6 +106,9 @@ pub struct Failing {
     pub built_on: Vec<String>,
     /// What the check printed when it failed with it. In the record it is a name in that folder.
     pub log: PathBuf,
+    /// Why the check did not run on it when it was tried again. The record has that apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<Clash>,
 }
 
 /// Where a piece is.
@@ -611,6 +614,7 @@ fn set_aside(state: &State, at: usize) -> Result<Line, String> {
             after: before.filter(|done| done.place == Place::Landed).count(),
             built_on,
             log: log_name(log.unwrap_or_default()).into(),
+            conflicts: Vec::new(),
         }),
     })
 }
@@ -693,6 +697,12 @@ fn places(state: &State, records: &Path) -> Result<Vec<Place>, String> {
             }
             if let Place::SetAside(SetAside::FailsCheck(why)) = &mut place {
                 why.log = records.join(&why.log);
+                let last = state.pieces.iter().rfind(|other| other.piece == done.piece);
+                if let Some(Place::SetAside(SetAside::Conflict(clashes))) =
+                    last.map(|tried| &tried.place)
+                {
+                    why.conflicts.clone_from(clashes);
+                }
             }
             Ok(place)
         })
