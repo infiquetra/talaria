@@ -19,7 +19,7 @@ use crate::{
     runner::files::{now_ms, private_dir},
     untrusted_file::{InTheWay, in_the_way, open_own},
     worktree::{
-        Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, different,
+        CheckFolder, Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, different,
         different_since, merge_program, no_commit, rev_list, tree_of,
     },
 };
@@ -191,6 +191,8 @@ pub struct Checking<'a> {
     pub log: &'a Path,
     /// Its number in a search, and that of the last one if no more work fails than is known.
     pub search: Option<(usize, usize)>,
+    /// Why it does not run in the usual folder.
+    pub note: Option<&'a str>,
 }
 
 /// How a join ended.
@@ -277,7 +279,9 @@ fn cancelled_soon(stop: &CancellationToken) -> bool {
 
 /// The names a join uses in its record folder, beside the record.
 const LOCK: &str = "join.lock";
+/// The folder that the check runs in, and the one where the work is merged before that.
 const CHECKOUT: &str = "checkout";
+const MERGING: &str = "merging";
 /// The log of the check with this number, counted from zero.
 fn log_name(number: usize) -> String {
     match number {
@@ -289,7 +293,11 @@ fn log_name(number: usize) -> String {
 /// Refuse when something in the folder `records` is not what a join makes there. The check runs
 /// code that agents wrote, and people move folders and leave links. `checks` have ended.
 pub(super) fn look(records: &Path, checks: usize) -> Result<(), NotJoined> {
-    let folders = [records.to_owned(), records.join(CHECKOUT)];
+    let folders = [
+        records.to_owned(),
+        records.join(CHECKOUT),
+        records.join(MERGING),
+    ];
     let files = [LOCK, record::FILE, &log_name(checks)].map(|name| records.join(name));
     let folders = folders.iter().map(|path| (path, true));
     for (path, folder) in folders.chain(files.iter().map(|path| (path, false))) {
@@ -303,7 +311,7 @@ pub(super) fn look(records: &Path, checks: usize) -> Result<(), NotJoined> {
     Ok(())
 }
 
-/// The lock on a join's folder. Git and the check inherit it, so closing it would not be enough.
+/// The lock on a join's folder. Git inherits it, so closing it would not be enough.
 struct Lock(File);
 impl Lock {
     fn take(records: &Path) -> Result<Self, NotJoined> {
@@ -319,17 +327,10 @@ impl Lock {
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::Error(e)) => Err(failed(e)),
-            Err(TryLockError::WouldBlock) => {
-                let left = record::read(records).ok().flatten();
-                let left = left.and_then(|(state, _)| state.check_process);
-                Err(NotJoined::Refused(format!(
-                    "another join is at work in {}, or something a killed join started still runs there{}",
-                    records.display(),
-                    left.map_or_else(String::new, |group| format!(
-                        " (its check is process group {group})"
-                    ))
-                )))
-            }
+            Err(TryLockError::WouldBlock) => Err(NotJoined::Refused(format!(
+                "another join is at work in {}, or a Git command of a killed join still runs there",
+                records.display(),
+            ))),
         }
     }
 }
@@ -339,8 +340,8 @@ impl Drop for Lock {
     }
 }
 
-/// What still works on the join in `records`, if anything does: another join, or the check of one
-/// that was killed.
+/// What still works on the join in `records`, if anything does: another join, or a Git command of
+/// one that was killed. A check that was left behind is ended by whoever goes on.
 pub(crate) fn busy(records: &Path) -> Option<String> {
     match records.is_dir().then(|| Lock::take(records)) {
         Some(Err(NotJoined::Refused(why))) => Some(why),
@@ -388,7 +389,8 @@ fn run(
     let now = (now_ms() / 1000).unsigned_abs();
     let at = state.map_or(now, |state| state.at);
     let folder =
-        JoinFolder::new(&request.repo, &records.join(CHECKOUT), &lock.0, at).map_err(failed)?;
+        JoinFolder::new(&request.repo, &records.join(MERGING), &lock.0, at).map_err(failed)?;
+    let mut checked = CheckFolder::new(&request.repo, records, CHECKOUT, &lock.0);
     let mut record = Record::open(records, found, request, now).map_err(cannot)?;
     // The commit whose files are in the folder, with nothing else there.
     let mut holds = None;
@@ -407,7 +409,12 @@ fn run(
             Next::Check(pieces) => Some(record.state.commit_with(pieces)),
             _ => None,
         };
-        if let Some(commit) = commit
+        if let (Next::Check(_), Some(commit)) = (next, commit) {
+            // There is no need for two copies of the project at once.
+            folder.remove()?;
+            holds = None;
+            checked.make(commit)?;
+        } else if let Some(commit) = commit
             && holds.as_deref() != Some(commit)
         {
             folder.make(commit)?;
@@ -422,19 +429,26 @@ fn run(
                 line
             }
             (Next::Check(pieces), Some(check)) => {
-                // A check can leave anything in the folder, so the next one gets a new folder.
-                holds = None;
                 let commit = record.state.commit_with(pieces).to_owned();
                 let tree = record.state.tree_with(pieces).to_owned();
                 let search = record.state.search.as_ref();
                 let search = search.map(|_| record.state.most_checks().max(number + 1));
                 let search = search.map(|most| (number + 1, most));
                 let (log, started) = (records.join(log_name(number)), Instant::now());
-                let ended = check::run(check, folder.path(), &log, &lock.0, stop, |process| {
+                let started_in = |process| {
+                    checked.began(process)?;
                     record.add(Line::CheckStarted { process })?;
-                    checking(Checking { log: &log, search });
+                    let note = checked.note();
+                    checking(Checking {
+                        log: &log,
+                        search,
+                        note,
+                    });
                     Ok(())
-                });
+                };
+                let (place, held, mark) = (checked.path(), checked.held(), checked.mark());
+                let ended = check::run(check, place, &log, held, mark, stop, started_in);
+                checked.let_go();
                 let status = match ended.map_err(failed)? {
                     Ended::Itself(status) => Some(status),
                     Ended::Asking => None,
@@ -466,14 +480,15 @@ fn run(
         };
         record.add(line).map_err(failed)?;
     }
-    result(&record.state, &folder, records, worked)
+    let _ = folder.remove();
+    result(&record.state, &mut checked, records, worked)
 }
 
 /// How the join ended. Its folder is removed unless a check that failed decided that. `worked` says
 /// whether anything was done in it now.
 fn result(
     state: &State,
-    folder: &JoinFolder,
+    folder: &mut CheckFolder<'_>,
     records: &Path,
     worked: bool,
 ) -> Result<Joined, NotJoined> {

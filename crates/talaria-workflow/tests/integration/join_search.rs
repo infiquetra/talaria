@@ -710,14 +710,9 @@ async fn a_check_that_makes_its_folder_another_checkout_costs_nobody_a_file() {
     let request = searching(&f, two(&f), &elsewhere);
     fs::write(f.repo.join("README.md"), "being edited\n").unwrap();
     let before = f.theirs();
-    // The next check would need a new folder in its place.
-    let refused = f.join(&request).await.unwrap_err();
-    let why = "is not the folder this join made, or its .git was changed";
-    assert!(
-        matches!(&refused, NotJoined::Refused(text) if text.contains(why)),
-        "{refused:?}"
-    );
-    // The join's own worktree is still in Git's list.
+    // The next check gets a new folder, and that one goes as a folder of the join.
+    let joined = f.join(&request).await.unwrap();
+    assert_eq!(joined.search.unwrap().checks, 2);
     let after = f.theirs();
     assert_eq!((after.0, after.2), (before.0, before.2));
     for (path, bytes) in before.3 {

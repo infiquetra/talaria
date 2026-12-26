@@ -555,12 +555,11 @@ fn a_join_killed_during_its_check_runs_only_the_check_again() {
         ("second", "second.txt", "second\n"),
     ]);
     let root = run.temp.path().canonicalize().unwrap();
-    let (ran, go) = (root.join("ran"), root.join("go"));
-    // Its patience ends, so that a check started by mistake fails this test instead of hanging it.
+    let ran = root.join("ran");
+    // The first one waits. Its patience ends, so that it can say that nobody ended it.
     let check = format!(
-        "echo x >> '{}'; for i in $(seq 1500); do [ -e '{}' ] && break; sleep 0.02; done",
-        ran.display(),
-        go.display()
+        "echo x >> '{0}'; [ $(wc -l < '{0}') -gt 1 ] || {{ sleep 20; echo y >> '{0}'; }}",
+        ran.display()
     );
     let mut command = run.command(RUN, &["--check", &check, "--yes"]);
     command
@@ -580,14 +579,8 @@ fn a_join_killed_during_its_check_runs_only_the_check_again() {
     assert!(err(&refused).contains("still running"), "{}", err(&refused));
     kill(child);
     let lines = record(&run, 1);
-    let group = lines.last().unwrap()["process"].as_u64().unwrap();
-    let refused = run.join_run(RUN, &["--check", &check, "--yes"]);
-    assert!(
-        err(&refused).contains(&format!("process group {group}")),
-        "{}",
-        err(&refused)
-    );
-    go_on(&run, &["--check", &check, "--yes"], &go);
+    // Nobody waits for the old check. It is ended.
+    join(&run, &["--check", &check], 0);
     assert_eq!(record(&run, 1)[..lines.len()], lines);
     assert_eq!(fs::read_to_string(&ran).unwrap(), "x\nx\n");
     assert_eq!(joined_branches(&run), branch(1));

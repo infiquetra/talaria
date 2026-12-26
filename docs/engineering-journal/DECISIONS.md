@@ -4,6 +4,26 @@
 
 ## 2026-12-26
 
+### A check runs in a repository of its own, and everything it started ends with it
+
+**Decision.** `join --check`, the end of a Hyper plan and later the checks of a swarm run in a new repository that borrows
+the objects of the project through `objects/info/alternates`
+([`checked.rs`](../../crates/talaria-workflow/src/worktree/git/checked.rs)). It has the same branches, tags and remote
+branches without the stash, and it includes the project's configuration. The work is merged in a linked worktree beside
+it as before, and only one of the two is there at a time. The check and all that it starts carry `TALARIA_CHECK`
+([`mark.rs`](../../crates/talaria-workflow/src/join/mark.rs)). A join that goes on after a kill ends what still has it.
+
+**Rationale.** The command is written by a person and runs code that agents wrote. Neither knows that the folder shares a
+stash and a configuration with the project.
+
+**Consequence.** A check that relied on changing the project's branches or settings no longer does that. The command that
+Talaria names to remove the files after a failed check is `rm -rf` and no longer `git worktree remove`.
+
+**Rejected.** `git clone --shared`: it takes the branches as remote ones, so `git diff main` fails. Waiting for the check
+of a killed join: nothing ends it, and nobody is told.
+
+**Revisit when.** Somebody needs a check that writes to the project.
+
 ### A piece of a swarm answers for all that differs from where it began
 
 **Decision.** A charter lists what may be changed, as files and folders without patterns, and a file has one writer. When

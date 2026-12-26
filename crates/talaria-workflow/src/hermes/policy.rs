@@ -41,7 +41,7 @@ impl TurnPolicy for SchemaTurnPolicy {
                 let start = launch.start.as_ref();
                 let start = start.map_or_else(String::new, |start| format!("\n{start}"));
                 format!(
-                    "Your working folder is {cwd}. Do all your work there, using relative paths, and do not change to the source checkout.{start}\n\n{text}"
+                    "Your working folder is {cwd}. Do all your work there, using relative paths, and do not change to the source checkout. Do not use `git stash`: all copies of the project share one stash, also with the person who works on it.{start}\n\n{text}"
                 )
             }
             _ => text,

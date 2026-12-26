@@ -183,8 +183,7 @@ checks, the run counts as running, no agent starts, and no tokens are used.
 `talaria workflow stop` ends the check with everything it started, and
 `talaria workflow resume <run-id>` goes on with the same join. When an assignment had failed before,
 the resume first tries that assignment again. When the runner itself was killed, its check goes on
-alone, and neither a stop nor a resume ends it: the resumed run waits for it and names its process
-group, so that you can end it yourself.
+alone until a resume ends it and runs it again.
 
 The agents have the same rights as you, and the run's folder is not protected from them. So the
 report and the check are only as good as the agents are: one that wants to can change the run's

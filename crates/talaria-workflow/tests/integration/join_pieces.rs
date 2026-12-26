@@ -510,8 +510,7 @@ async fn a_failing_check_makes_no_branch_and_keeps_its_log_and_folder() {
     assert_eq!(git(&folder, &["rev-parse", "HEAD"]), joined.commit);
     assert_eq!(f.join(&request).await.unwrap(), joined);
     // It does not name a folder the person has removed.
-    let remove = ["worktree", "remove", "--force", folder.to_str().unwrap()];
-    git(&f.repo, &remove);
+    fs::remove_dir_all(&folder).unwrap();
     assert_eq!(f.join(&request).await.unwrap().folder, None);
 }
 
@@ -873,25 +872,174 @@ async fn what_a_check_leaves_running_is_ended_with_it() {
     until("the helper is left", || !alive(pid.trim())).await;
 }
 
+/// A server of a test is often in a group of its own, and so is everything below `timeout`.
 // Other systems have no `setsid` command.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn what_left_the_group_of_a_check_keeps_no_lock() {
+async fn what_left_the_group_of_a_check_ends_with_it() {
     let f = Fixture::new();
     let pid = f.root.join("pid");
     let check = format!(
-        "exec 3<&0; setsid sh -c 'echo $$ > \"{0}\"; exec sleep 1000' & while [ ! -s '{0}' ]; do sleep 0.02; done",
+        "setsid sh -c 'echo $$ > \"{0}\"; exec sleep 1000' & while [ ! -s '{0}' ]; do sleep 0.02; done",
         pid.display()
     );
     let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(&check));
     let joined = f.join(&request).await.unwrap();
-    let pid = fs::read_to_string(&pid).unwrap();
-    assert!(alive(pid.trim()));
-    // It still has the check's input open, which is the lock's file. That holds nobody up.
-    let again = f.join(&request).await;
-    let killed = Command::new("kill").arg(pid.trim()).status();
-    assert!(killed.unwrap().success());
-    assert_eq!(again.unwrap(), joined);
+    assert_eq!(joined.branch.as_deref(), Some("joined/one"));
+    assert!(!alive(fs::read_to_string(&pid).unwrap().trim()));
+    // The same when the join is stopped.
+    fs::remove_file(&pid).unwrap();
+    git(&f.repo, &["branch", "-q", "-D", "joined/one"]);
+    let check = format!(
+        "timeout 500 sh -c 'echo $$ > \"{}\"; exec sleep 1000'",
+        pid.display()
+    );
+    let request = f.request(vec![f.piece("other", "only.txt", "only\n")], Some(&check));
+    let stop = CancellationToken::new();
+    let records = f.root.join("stopped");
+    let join = tokio::spawn(join_pieces(request, records, stop.clone(), |_| {}));
+    let is_written = || fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
+    until("the check never started", is_written).await;
+    stop.cancel();
+    assert_eq!(join.await.unwrap(), Err(NotJoined::Stopped));
+    assert!(!alive(fs::read_to_string(&pid).unwrap().trim()));
+}
+
+/// Somebody took the mark away, so nobody finds this one. It holds nobody up, and the next check
+/// does not run beside it in the same folder.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_cannot_be_found_keeps_its_folder_and_the_next_check_gets_another() {
+    let f = Fixture::new();
+    let request = f.request(
+        vec![f.piece("only", "only.txt", "only\n")],
+        Some("pwd; false"),
+    );
+    let first = f.join(&request).await.unwrap();
+    // As a check that outlived its Talaria has it.
+    let lock = fs::File::open(f.records().join("checkout.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let kept = f.record();
+    let before = kept.iter().position(|line| line.contains("check_started"));
+    fs::write(
+        f.records().join("join.jsonl"),
+        kept[..before.unwrap()].join("\n") + "\n",
+    )
+    .unwrap();
+    let notes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let told = notes.clone();
+    let again = join_pieces(
+        request.clone(),
+        f.records(),
+        CancellationToken::new(),
+        move |check| {
+            told.lock()
+                .unwrap()
+                .push(check.note.unwrap_or_default().to_owned())
+        },
+    );
+    let again = again.await.unwrap();
+    assert_eq!(first.folder.unwrap(), f.records().join("checkout"));
+    assert_eq!(again.folder.unwrap(), f.records().join("checkout-2"));
+    let notes = notes.lock().unwrap();
+    assert!(
+        notes[0].contains("checkout-2") && notes[0].contains("still at work"),
+        "{notes:?}"
+    );
+}
+
+/// A check finds what it would find in a clone of the project, and nothing it does with Git reaches
+/// the project.
+#[tokio::test]
+async fn a_check_has_a_repository_of_its_own() {
+    let f = Fixture::new();
+    git(&f.repo, &["config", "user.name", "Person"]);
+    git(&f.repo, &["config", "user.email", "p@example.invalid"]);
+    git(
+        &f.repo,
+        &["config", "alias.greet", "!echo hello from the project"],
+    );
+    git(&f.repo, &["tag", "v1"]);
+    git(&f.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(
+        &f.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    fs::create_dir_all(f.repo.join(".git/info")).unwrap();
+    fs::write(f.repo.join(".git/info/exclude"), "private\n").unwrap();
+    let piece = f.piece("only", "docs/only.txt", "only\n");
+    // The person has only a part checked out, and has put something away.
+    fs::write(f.repo.join("shared.txt"), "the work of a day\n").unwrap();
+    git(&f.repo, &["stash", "push", "-q", "-m", "mine"]);
+    git(&f.repo, &["sparse-checkout", "set", "docs"]);
+    let before = f.theirs();
+    let check = r#"set -e
+        git stash list
+        git greet
+        git describe --tags
+        git diff --name-only main
+        git diff --name-only origin/HEAD
+        ls shared.txt docs/only.txt
+        touch private; git status --short
+        git config user.name CI
+        echo changed >> shared.txt
+        git stash -q; git stash pop -q
+        git commit -qam "by the check"
+        git branch -D main -q
+        git tag -d v1 >/dev/null
+        git log -1 --format="%an %s""#;
+    let request = f.request(vec![piece], Some(check));
+    let joined = f.join(&request).await.unwrap();
+    let log = fs::read_to_string(&joined.check.as_ref().unwrap().log).unwrap();
+    let told: Vec<&str> = log.lines().collect();
+    assert_eq!(told[0], "hello from the project", "{log}");
+    assert!(told[1].starts_with("v1-"), "{log}");
+    let rest = [
+        "docs/only.txt",
+        "docs/only.txt",
+        "docs/only.txt",
+        "shared.txt",
+        "CI by the check",
+    ];
+    assert_eq!(told[2..], rest, "{log}");
+    assert!(joined.branch.is_some(), "{log}");
+    assert_eq!(f.theirs(), before);
+    let stash = git(&f.repo, &["stash", "list", "--format=%gs"]);
+    assert_eq!(stash, "On main: mine");
+}
+
+/// The object format, the end of a shallow history and a path that Git writes in quotes.
+#[tokio::test]
+async fn a_check_runs_in_any_kind_of_repository() {
+    for is_other_format in [false, true] {
+        let mut f = Fixture::new();
+        let source = f.root.join("with \"quotes\" and # é");
+        if is_other_format {
+            fs::create_dir(&source).unwrap();
+            git(
+                &source,
+                &["init", "-q", "-b", "main", "--object-format=sha256"],
+            );
+            commit(&source, &[("README.md", "start\n")], "start");
+        } else {
+            commit(&f.repo, &[("README.md", "more\n")], "more");
+            let from = format!("file://{}", f.repo.display());
+            let to = source.to_str().unwrap();
+            git(&f.root, &["clone", "-q", "--depth=1", &from, to]);
+        }
+        f.repo = source;
+        f.start = git(&f.repo, &["rev-parse", "HEAD"]);
+        let piece = f.piece("only", "only.txt", "only\n");
+        let check = "git log --format=%s && git fsck --no-dangling";
+        let joined = f.join(&f.request(vec![piece], Some(check))).await.unwrap();
+        let log = fs::read_to_string(&joined.check.as_ref().unwrap().log).unwrap();
+        assert!(joined.branch.is_some(), "{log}");
+        assert!(log.contains("only work"), "{log}");
+    }
 }
 
 #[cfg(unix)]
