@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     charter::{Charter, Route},
-    route::{Move, TurnEnd},
+    route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
 };
 use crate::{
@@ -103,6 +103,15 @@ pub enum Post {
         /// When the limit of the route ends that was left, in milliseconds since 1970.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until_ms: Option<i64>,
+    },
+    /// Hermes used a model that the role does not list.
+    Outside {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        piece: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(flatten)]
+        used: Used,
     },
     /// The swarm waits for the person.
     Asked(Asked),

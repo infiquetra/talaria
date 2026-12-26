@@ -285,6 +285,11 @@ impl Swarm {
         roles.coordinator.routes().len() > 1 || roles.worker.routes().len() > 1
     }
 
+    /// A call for each route of each role, to ask about. None is ever started.
+    pub(crate) fn routes(&self) -> Vec<AgentRequest> {
+        self.charter.routes()
+    }
+
     /// Whether a route is closed that only a person can open. A resume tells the swarm with
     /// [`Swarm::resumed`], so that it is tried again.
     pub fn waits_for_a_person(&self) -> bool {
@@ -384,6 +389,11 @@ impl Swarm {
         self.ended += 1;
         let end = self.end.take().unwrap_or_default();
         self.unpaid += u32::from(end.unpaid);
+        if let Some(used) = &end.outside {
+            let (piece, role) = self.whose(seat);
+            let used = used.clone();
+            actions.push(post(RUNNER, Post::Outside { piece, role, used }));
+        }
         if !self.falls_back(seat, route, outcome, &end) {
             match seat {
                 Seat::Coordinator => self.coordinator_ended(outcome, &mut actions),
