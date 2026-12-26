@@ -370,7 +370,7 @@ pub(super) fn draw_inspector(
                     .phases
                     .iter()
                     .find(|p| &p.workflow_path == path && &p.title == title);
-                if let Some(node) = phase.and_then(|p| p.assignment.as_ref()) {
+                if let Some((node, dependencies)) = state.selected_assignment() {
                     fields.push(("Model", node.model.clone()));
                     fields.push(("Provider", node.provider.clone()));
                     fields.push(("Effort", node.effort.clone()));
@@ -379,7 +379,7 @@ pub(super) fn draw_inspector(
                         if node.depends_on.is_empty() {
                             "None".into()
                         } else {
-                            node.depends_on.join(", ")
+                            dependencies.to_owned()
                         },
                     ));
                     fields.push(("Expected", node.expected_result.clone()));

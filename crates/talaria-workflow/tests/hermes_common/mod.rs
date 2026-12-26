@@ -37,6 +37,7 @@ pub fn request(prompt: &str) -> AgentRequest {
         toolsets: Some(vec!["file".into()]),
         skills: Some(vec!["skill".into()]),
         isolation: None,
+        start_from: None,
         max_turns: Some(4),
         workflow_path: Vec::new(),
     }
@@ -52,6 +53,7 @@ pub fn launch() -> ResolvedLaunch {
         skills: vec!["skill".into()],
         max_turns: Some(4),
         isolation: None,
+        start: None,
         cwd: Some("/work/proj".into()),
     }
 }

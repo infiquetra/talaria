@@ -144,6 +144,7 @@ impl Role {
             toolsets: Some(self.tools.clone()),
             skills: None,
             isolation: None,
+            start_from: None,
             max_turns: None,
             workflow_path: Vec::new(),
         }

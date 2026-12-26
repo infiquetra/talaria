@@ -224,8 +224,12 @@ fn canonical(value: &Value) -> String {
 fn identity(request: &AgentRequest) -> String {
     let mut value = json!({"v":1,"workflow_path":request.workflow_path,"prompt":request.prompt});
     let opts = json!({"schema":request.schema,"tier":request.tier,"model":request.model,"provider":request.provider,
-        "effort":request.effort,"profile":request.profile,"toolsets":request.toolsets,"skills":request.skills,
-        "isolation":request.isolation,"max_turns":request.max_turns,"report_file":request.report_file});
+    "effort":request.effort,"profile":request.profile,"toolsets":request.toolsets,"skills":request.skills,
+    "isolation":request.isolation,"max_turns":request.max_turns,"report_file":request.report_file,
+    // An agent that is run again after it failed may leave other work to start from.
+    "start_from":request.start_from.as_ref().map(|all| {
+        all.iter().map(|one| json!([one.call_id, one.incomplete])).collect::<Vec<_>>()
+    })});
     if let (Some(dst), Some(src)) = (value.as_object_mut(), opts.as_object()) {
         for (key, value) in src {
             if !value.is_null() {
@@ -277,6 +281,9 @@ struct OpenSwarm {
     /// Why no more of its turns can start. What runs is still delivered, then the call rejects.
     broke: Option<Refusal>,
 }
+/// The agents with worktrees whose answers the script has, by their workflow and label.
+type Ended = HashMap<(Vec<String>, String), Vec<Before>>;
+
 struct State<'a> {
     config: &'a EngineConfig,
     backend: Backend,
@@ -286,6 +293,7 @@ struct State<'a> {
     /// Answers for the script that belong to no agent call.
     replies: VecDeque<Value>,
     occurrences: HashMap<String, u32>,
+    ended: Ended,
     replay: HashMap<CallId, AgentOutcome>,
     replay_index: usize,
     ordered_replay: bool,
@@ -375,6 +383,16 @@ impl<'a> State<'a> {
     fn agent(&mut self, id: u64, mut value: Value) {
         let stalled = value.get("stallMs").is_some();
         if let Some(object) = value.as_object_mut() {
+            if let Some(labels) = object.remove("start_from") {
+                let path = strings(&object["workflow_path"]);
+                match self.before(&path, strings(&labels)) {
+                    Ok(before) => object.insert("start_from".into(), json!(before)),
+                    Err(why) => {
+                        let why = format!("agent(): startFrom: {why}");
+                        return self.reject(id, "WorkflowOptionError", why);
+                    }
+                };
+            }
             object.remove("stallMs");
             object.insert("call_id".into(), json!({"digest":"","occurrence":0}));
         }
@@ -408,6 +426,23 @@ impl<'a> State<'a> {
             }
             Err((name, message)) => self.reject(id, name, message),
         }
+    }
+    /// The agents a script means by `labels`.
+    fn before(&self, path: &[String], labels: Vec<String>) -> Result<Vec<Before>, String> {
+        let find = |label: String| {
+            let found = self.ended.get(&(path.to_vec(), label.clone()));
+            match found.map(Vec::as_slice).unwrap_or_default() {
+                [one] => Ok(one.clone()),
+                [] => Err(format!(
+                    "no agent called '{label}' that has a worktree of its own has ended; await it first"
+                )),
+                many => Err(format!(
+                    "{} agents that ended are called '{label}'; give each a label of its own",
+                    many.len()
+                )),
+            }
+        };
+        labels.into_iter().map(find).collect()
     }
     /// Start a call, or hand out its recorded outcome, unless the run may start no more agents.
     fn start(&mut self, id: u64, request: AgentRequest) -> Result<(), Refusal> {
@@ -1022,7 +1057,22 @@ impl<'a> State<'a> {
         if let OutcomeKind::Stopped { reason } = &kind {
             self.over_budget.get_or_insert_with(|| reason.clone());
         }
-        let call_id = pending.request.call_id;
+        let AgentRequest {
+            call_id,
+            label,
+            workflow_path,
+            isolation,
+            ..
+        } = pending.request;
+        if isolation.is_some() && taken.is_none() {
+            let one = Before {
+                label: label.clone(),
+                call_id: call_id.clone(),
+                incomplete: kind.incomplete().map(str::to_owned),
+            };
+            let same = self.ended.entry((workflow_path, label)).or_default();
+            same.push(one);
+        }
         self.emit(EngineEvent::AgentFinished {
             call_id: call_id.clone(),
             completion_seq: Some(self.completion_seq),
@@ -1218,6 +1268,7 @@ pub async fn run(
         arrivals: VecDeque::new(),
         replies: VecDeque::new(),
         occurrences: HashMap::new(),
+        ended: HashMap::new(),
         replay: config
             .replay
             .as_ref()

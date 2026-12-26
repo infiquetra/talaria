@@ -9,13 +9,13 @@ use super::{
 };
 use crate::{
     engine::{EngineEvent, WorkJoin},
-    hivecode_plan::{HivecodePlan, shown_command},
+    hivecode_plan::{HivecodePlan, PlanNode, shown_command},
     join::{
         self, Choice, JoinError, JoinPlan, JoinRequest, Joined, NotJoined, Place, Progress,
         Purpose, Selection, Source, Whereabouts,
     },
     journal::{Manifest, Record, RecordLine, RunId},
-    worktree::rev_list,
+    worktree::{GitWorktrees, rev_list},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -236,7 +236,11 @@ impl JoinedWork {
                 ([one], _) => format!(", on branch {one}"),
                 (many, _) => format!(", on branches {}", many.join(", ")),
             };
-            format!("Not in it: {}: {}{at}", one.assignment, one.why)
+            let lead = match one.commits.as_slice() {
+                [] => "May not be in it",
+                _ => "Not in it",
+            };
+            format!("{lead}: {}: {}{at}", one.assignment, one.why)
         }));
         lines.extend(self.notes.iter().cloned());
         // Cleaned for the terminal it would be another command.
@@ -507,7 +511,10 @@ impl End<'_> {
         let names = join::agent_names(plan);
         let pieces = || selection.pieces.iter().zip(&joined.pieces);
         let landed = pieces().filter(|(_, place)| **place == Place::Landed);
-        result.assignments = landed.map(|(piece, _)| piece.name.clone()).collect();
+        let landed: Vec<&String> = landed.map(|(piece, _)| &piece.name).collect();
+        // In the order the assignments finished, and not as they were merged.
+        let finished = names.iter().filter(|name| landed.contains(name));
+        result.assignments = finished.cloned().collect();
         let ledger = selection.ledger(plan, &joined);
         let found = ledger.as_ref().map_or(&[][..], |ledger| &ledger.found);
         // A place here for each piece also when Git cannot say where the commits are.
@@ -569,6 +576,13 @@ impl End<'_> {
 
     /// What of the plan has no place in the lists.
     fn note(&self, plan: &JoinPlan, result: &mut JoinedWork) {
+        for (agent, name) in plan.agents.iter().zip(join::agent_names(plan)) {
+            let without = agent.start.iter().flat_map(|start| &start.without);
+            result.notes.extend(without.map(|one| {
+                let (lacks, of, why) = (&one.lacks, &one.agent, one.reason());
+                format!("The start of {name} {lacks} {of}: {why}")
+            }));
+        }
         let look = self.command("");
         let look = |what| match sanitize(&look) == look {
             true => format!(" To see {what}: {look}"),
@@ -631,60 +645,98 @@ impl End<'_> {
         format!("talaria workflow join {run}{runs}{options}")
     }
 
-    /// Assignments whose answers were taken from an older run, with work that is not in `commit`.
+    /// Assignments whose answers were taken from an older run, with work that is not in `commit`,
+    /// or else in the checkout.
     fn kept_elsewhere(&self, commit: Option<&str>) -> Vec<NotInIt> {
         let manifest = files::read_json::<Manifest>(&self.run_dir.join("manifest.json"));
-        let Some(args) = manifest.ok().and_then(|manifest| manifest.args) else {
+        let args = manifest.ok().and_then(|manifest| manifest.args);
+        let Some(kept) = Kept::of(self.run_dir, args.as_ref()) else {
             return Vec::new();
         };
-        let kept: BTreeMap<String, String> = of(&args, KEPT_FROM).unwrap_or_default();
-        let Some(plan) = of::<HivecodePlan>(&args, "hivecode_plan") else {
-            return Vec::new();
-        };
+        let repo = GitWorktrees::of_run(self.run_dir).and_then(|run| run.source_root());
+        let repo = repo.unwrap_or_else(|_| self.run_dir.to_owned());
+        kept.outside(kept.plan.nodes.iter(), &repo, commit.unwrap_or("HEAD"))
+    }
+}
+
+/// The assignments whose answers a run took from older runs.
+pub(super) struct Kept {
+    runs: PathBuf,
+    plan: HivecodePlan,
+    /// The run that made the work of each, by the id of the assignment.
+    from: BTreeMap<String, String>,
+}
+
+impl Kept {
+    /// Those of the run in `run_dir`, which `args` are the inputs of.
+    pub fn of(run_dir: &Path, args: Option<&Value>) -> Option<Self> {
+        Some(Self {
+            runs: run_dir.parent()?.to_owned(),
+            plan: of(args?, "hivecode_plan")?,
+            from: of(args?, KEPT_FROM)?,
+        })
+    }
+
+    /// Those that the assignment called `title` stands on.
+    pub fn before(&self, title: &str) -> Vec<&PlanNode> {
+        let node = self.plan.nodes.iter().find(|node| node.title == title);
+        let kept = |one: &PlanNode| self.from.contains_key(&one.id);
+        node.map_or_else(Vec::new, |node| self.plan.before(node, kept, true))
+    }
+
+    /// The work of `nodes`, as far as it is not in `commit`.
+    pub fn outside<'n>(
+        &self,
+        nodes: impl IntoIterator<Item = &'n PlanNode>,
+        repo: &Path,
+        commit: &str,
+    ) -> Vec<NotInIt> {
         let mut plans: BTreeMap<&str, Result<JoinPlan, String>> = BTreeMap::new();
         let mut found = Vec::new();
-        for node in &plan.nodes {
-            let (Some(run), true) = (kept.get(&node.id), node.has_worktree()) else {
+        for node in nodes.into_iter().filter(|node| node.has_worktree()) {
+            let Some(run) = self.from.get(&node.id) else {
                 continue;
             };
-            let old = plans.entry(run).or_insert_with(|| self.older_plan(run));
-            let not_in_it = match old {
+            let old = plans.entry(run);
+            let old = old.or_insert_with(|| older_plan(&self.runs, run));
+            let (work, unread) = match old {
                 Ok(old) => {
                     let agents = old.agents.iter();
                     let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
-                    let repo = Path::new(&old.source_checkout);
+                    let own: Vec<_> = own.collect();
+                    // Without a folder and a branch there is nothing to look for.
+                    let none = own.iter().all(|a| a.sources.is_empty());
+                    let unread = own.iter().filter(|_| none).find_map(|a| a.problem.as_ref());
                     let outside = |source: &&Source| {
-                        let has = [commit.unwrap_or("HEAD")];
-                        let more = rev_list(repo, &[&source.tip], &has);
-                        more.map_or(true, |more| !more.is_empty())
+                        let more = rev_list(repo, &[&source.tip], &[commit]);
+                        more.map_or(true, |more| !more.is_empty()) && !source.is_in(repo, commit)
                     };
-                    let work = own.flat_map(|a| &a.sources).filter(outside);
-                    NotInIt::new(&node.title, format!("kept from run {run}"), work)
+                    let work = own.iter().flat_map(|a| &a.sources).filter(outside);
+                    (work.collect(), unread)
                 }
-                Err(why) => {
-                    let why = format!("kept from run {run}, whose work cannot be read ({why})");
-                    NotInIt::new(&node.title, why, [])
-                }
+                Err(why) => (Vec::new(), Some(&*why)),
             };
-            if old.is_err() || !not_in_it.commits.is_empty() {
-                found.push(NotInIt {
-                    run_id: Some(run.clone()),
-                    ..not_in_it
-                });
+            let mut why = format!("kept from run {run}");
+            if let Some(unread) = unread {
+                why.push_str(&format!(", whose work cannot be read ({unread})"));
+            }
+            let mut not_in_it = NotInIt::new(&node.title, why, work);
+            if unread.is_some() || !not_in_it.commits.is_empty() {
+                not_in_it.run_id = Some(run.clone());
+                found.push(not_in_it);
             }
         }
         found
     }
+}
 
-    fn older_plan(&self, run: &str) -> Result<JoinPlan, String> {
-        let id = RunId::parse(run).map_err(|e| e.to_string())?;
-        let runs = self.run_dir.parent().ok_or("no runs folder")?;
-        join::plan(&runs.join(id.as_str())).map_err(|error| match error {
-            JoinError::Unreadable(why) => why,
-            JoinError::Running => "it is running".into(),
-            JoinError::NotFinished(status) => format!("it is {}", status.as_str()),
-        })
-    }
+fn older_plan(runs: &Path, run: &str) -> Result<JoinPlan, String> {
+    let id = RunId::parse(run).map_err(|e| e.to_string())?;
+    join::plan(&runs.join(id.as_str())).map_err(|error| match error {
+        JoinError::Unreadable(why) => why,
+        JoinError::Running => "it is running".into(),
+        JoinError::NotFinished(status) => format!("it is {}", status.as_str()),
+    })
 }
 
 fn of<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Option<T> {

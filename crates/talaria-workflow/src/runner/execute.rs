@@ -21,6 +21,7 @@ use crate::{
         AgentFeedItem, AgentFeedReceiver, ExplicitLaunch, HermesPort, LaunchDefaults,
         SchemaTurnPolicy, StopResult,
     },
+    hivecode_plan::STARTS_FROM,
     journal::{
         AdmissionGate, AdmissionState, GatewayPort, JournalNotice, JournaledBackend, NewManifest,
         OnUnknown, RetryPolicy, RunDir, RunJournal, StartLock,
@@ -45,10 +46,11 @@ pub use super::services::RunnerServices;
 use super::{
     control::{self, PausingGate},
     files::{self, AgentNote, FailureView, LaunchFile, OutcomeFile, RunnerFile},
-    joined_work::{self, JoinedWork, KEPT_FROM},
+    joined_work::{self, JoinedWork, KEPT_FROM, Kept},
     resolver::FilesystemResolver,
     runs::{self, Fold, LockProbe},
     services,
+    starts::{AnyFolder, Starts},
 };
 
 /// What the manifest's `approval_policy.mode` of `finite-only` means, in plain words.
@@ -431,11 +433,15 @@ fn request_script(
             2
         })?
         .unwrap_or_default();
-    let source = plan.script_with_reused(&reused).map_err(|e| {
+    let source = plan.script_with_reused(&reused, true).map_err(|e| {
         output.diagnostic(e);
         2
     })?;
     let mut inputs = plan.arguments();
+    let starts = plan.starts(&reused);
+    if !starts.is_empty() {
+        inputs[STARTS_FROM] = json!(starts);
+    }
     if !reused.is_empty() {
         inputs["hivecode_reused"] = json!(reused);
         inputs[KEPT_FROM] = json!(made_in(req, from, reused.keys()));
@@ -453,13 +459,13 @@ fn made_in<'a>(
     req: &RunRequest,
     from: Option<FromNode<'_>>,
     kept: impl Iterator<Item = &'a String>,
-) -> BTreeMap<String, Value> {
+) -> BTreeMap<String, String> {
     let prior_run = from.map_or("", |from| from.prior_run);
     let prior = req.runs_dir.join(prior_run).join("manifest.json");
     let prior = files::read_json::<Value>(&prior).unwrap_or_default();
     let origin = |id: &String| match &prior["args"][KEPT_FROM][id.as_str()] {
-        Value::String(run) => json!(run),
-        _ => json!(prior_run),
+        Value::String(run) => run.clone(),
+        _ => prior_run.to_owned(),
     };
     kept.map(|id| (id.clone(), origin(id))).collect()
 }
@@ -1856,15 +1862,20 @@ async fn execute_inner(
         original_cwd,
         dir.run_id().as_str().into(),
     ));
+    let approved = dir.manifest().approval_policy["hivecode_plan"] == true;
+    let kept = approved.then(|| Kept::of(dir.path(), dir.manifest().args.as_ref()));
     let defaults = LaunchDefaults {
         profile: dir.manifest().profile.clone(),
         cwd: launch.cwd.clone(),
         toolsets: Some(Vec::new()),
-        worktrees: Some(worktrees.clone()),
+        worktrees: Some(Arc::new(Starts::new(worktrees.clone(), kept.flatten()))),
     };
     let for_config = StaffedLaunch::new(
         StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone()),
-        ExplicitLaunch::new(defaults.clone()),
+        ExplicitLaunch::new(LaunchDefaults {
+            worktrees: Some(Arc::new(AnyFolder(dir.path().to_path_buf()))),
+            ..defaults.clone()
+        }),
     );
     let config = journal
         .engine_config(&for_config)

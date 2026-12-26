@@ -400,10 +400,53 @@ insufficient for switching terminal backends.
 **Worth it when.** Someone meets one of them, or remote gateways behind a sign-in become common. The sign-out is the
 one to take first, because it leaves access open that a person believes is closed.
 
+### A resize that comes together with a key can be lost
+
+**Priority.** P3. Found by reading, not seen live.
+
+**Evidence.** `crossterm` 0.29.0, `src/event/source/unix/mio.rs`, `UnixInternalEventSource::try_read`. One poll can
+report both the terminal and the signal of a changed window size. The loop returns with the first key it reads and
+does not look at the signal. The next call polls again, and `mio` reports a signal only when a new one comes. The
+size is then wrong until the window changes once more, and a part of the screen can stay cut off or empty.
+
+**Worth it when.** Someone sees a screen drawn for an old size, or `crossterm` is updated: look there first whether it
+is fixed. On our side it would be enough to compare the size of the terminal with the drawn one after a key.
+
 ### The view of a swarm
 
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
 - The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
+
+### The work an assignment starts from
+
+- A conflict can name an agent that never touched the file, beside those that did. The agent stands on Talaria's merge
+  of their changes, so its commit differs from the commit of each (`join/pieces.rs`, `own_changes`).
+- After `talaria worktrees remove` took the merged worktrees of prerequisites, `workflow join` lists their commits under
+  the agent that stands on them, as made by nobody known. The start in the record of that agent has their names.
+- A commit that a prerequisite made in a submodule is only in its folder. The next agent reads that the submodule was
+  not examined, and cannot fetch the commit.
+- A `workflow join` that an older version left half done starts afresh when the order of the agents is now another one.
+- Work that a prerequisite put on the stash is named at the end of the run and not to the next agent. The repository
+  has one stash for all worktrees, and only the message of an entry tells whose it is.
+- Small gaps in what a start says. When a cleanup of Git's removes the joined commit twice, the error has only Git's
+  words and not that a resume tries again. With `core.autocrlf=true` a file with CRLF that an agent took in stays named.
+  A file under `git update-index --assume-unchanged` is not named. With `--from-node`, neither is unmerged work whose
+  worktree `talaria workflow worktrees remove --force` took, because its record is gone too.
+- A long chain takes its time, because each start reads everybody it stands on again. A run of n assignments one after
+  the other took 13·n² + 77·n + 42 Git processes: 2,112 for 10, 6,782 for 20, 14,052 for 30 and 36,392 for 50. It takes
+  9·n² + 73·n + 42 since a start asks less for each of the others: 1,672, 5,102, 10,332 (35 s) and 26,192 (80 s).
+  Half of them are `git config`, the look for filters and hooks before each other command. Trials with 30 assignments,
+  before that change:
+
+  | Change | Processes | Time |
+  | --- | --- | --- |
+  | none | 14,052 | 68 s |
+  | `git config` read again only after 2 s | 7,775 | 45 s |
+  | the folder of each finished agent read once in a run | 7,962 | 44 s |
+  | both | 4,165 | 30 s |
+
+  The first would see a filter up to 2 s late that an agent writes into the configuration. The second must not miss a
+  commit that a person makes in a finished folder.
 
 ### A join that was killed and then met `git gc --prune=now`
 

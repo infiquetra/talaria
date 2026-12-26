@@ -49,6 +49,7 @@ fn request(digest: &str, occurrence: u32) -> AgentRequest {
         toolsets: None,
         skills: None,
         isolation: Some(Isolation::Worktree),
+        start_from: None,
         max_turns: None,
         workflow_path: vec![],
     }

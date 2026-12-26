@@ -3,6 +3,7 @@ use super::validate::check_schema;
 use crate::engine::{AgentRequest, CallId, Effort, Isolation};
 use crate::journal::LaunchResolver;
 pub use crate::journal::ResolvedLaunch;
+use futures::future::BoxFuture;
 use std::{path::PathBuf, sync::Arc};
 #[derive(Clone)]
 pub struct LaunchDefaults {
@@ -12,6 +13,10 @@ pub struct LaunchDefaults {
     pub worktrees: Option<Arc<dyn WorktreeProvider>>,
 }
 pub trait WorktreeProvider: Send + Sync + 'static {
+    /// Make what `worktree_for` gives, when that takes long. It stops when the future is dropped.
+    fn prepare(&self, _request: &AgentRequest) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     fn worktree_for(&self, request: &AgentRequest) -> Result<PathBuf, String>;
     /// Remove the worktree of a call that has just ended and will not run again, if nobody changed
     /// anything in it. The error says why it stays.
@@ -22,6 +27,10 @@ pub trait WorktreeProvider: Send + Sync + 'static {
     /// can tell.
     fn has_branch(&self, _call: &CallId) -> bool {
         true
+    }
+    /// What the folder holds and lacks of the work the agent goes on from, for its first message.
+    fn told_of_start(&self, _request: &AgentRequest) -> Option<String> {
+        None
     }
 }
 #[derive(Clone)]
@@ -45,14 +54,14 @@ impl ExplicitLaunch {
             .clone()
             .or_else(|| self.defaults.toolsets.clone())
             .ok_or("name toolsets for this agent, or set a run default")?;
-        let cwd = if request.isolation == Some(Isolation::Worktree) {
-            self.defaults
-                .worktrees
-                .as_ref()
-                .ok_or("worktree isolation needs a worktree provider (P5-07)")?
-                .worktree_for(request)?
+        let (cwd, start) = if request.isolation == Some(Isolation::Worktree) {
+            let worktrees = self.defaults.worktrees.as_ref();
+            let worktrees =
+                worktrees.ok_or("worktree isolation needs a worktree provider (P5-07)")?;
+            let folder = worktrees.worktree_for(request)?;
+            (folder, worktrees.told_of_start(request))
         } else {
-            self.defaults.cwd.clone()
+            (self.defaults.cwd.clone(), None)
         };
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err("cwd must be an absolute path to an existing directory".into());
@@ -72,6 +81,7 @@ impl ExplicitLaunch {
             skills: request.skills.clone().unwrap_or_default(),
             max_turns: request.max_turns,
             isolation: request.isolation,
+            start,
             cwd: Some(
                 cwd.to_str()
                     .ok_or("cwd must be an absolute path to an existing directory")?
@@ -83,6 +93,13 @@ impl ExplicitLaunch {
 impl LaunchResolver for ExplicitLaunch {
     fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
         self.defaults.worktrees.clone()
+    }
+    fn prepare(&self, request: &AgentRequest) -> BoxFuture<'static, Result<(), String>> {
+        let worktrees = self.defaults.worktrees.as_ref();
+        match worktrees.filter(|_| request.isolation == Some(Isolation::Worktree)) {
+            Some(worktrees) => worktrees.prepare(request),
+            None => Box::pin(async { Ok(()) }),
+        }
     }
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
         let model=request.model.clone().ok_or_else(||match &request.tier {Some(tier)=>format!("tier '{tier}' needs the staffing table; name model and provider, or run with staffing"),None=>"no model: name model and provider, or run with staffing".into()})?;

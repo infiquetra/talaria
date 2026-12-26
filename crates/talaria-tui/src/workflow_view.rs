@@ -975,7 +975,7 @@ fn agent_preview(state: &ProgressState, agent: &AgentNode) -> Vec<String> {
 }
 
 fn detail_lines(state: &ProgressState, width: u16) -> Vec<String> {
-    if let Some(node) = state.selected_assignment() {
+    if let Some((node, dependencies)) = state.selected_assignment() {
         return [
             node.title.clone(),
             format!("Node {}", node.id),
@@ -988,7 +988,7 @@ fn detail_lines(state: &ProgressState, width: u16) -> Vec<String> {
                 if node.depends_on.is_empty() {
                     "none".into()
                 } else {
-                    node.depends_on.join(", ")
+                    dependencies.to_owned()
                 }
             ),
             format!("Tools: {}", node.toolsets.join(", ")),
@@ -1005,6 +1005,9 @@ fn detail_lines(state: &ProgressState, width: u16) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(warning) = &agent.guardrail_halt {
         lines.push(warning.clone());
+    }
+    if let Some(start) = &agent.start {
+        lines.extend(start.lines().map(str::to_owned));
     }
     if let Some(child) = selected_subagent(state, agent) {
         lines.push(format!("Subagent {}", cut_to_width(&child.goal, 1024)));

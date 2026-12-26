@@ -565,7 +565,7 @@ async fn work_is_built_only_on_what_its_own_history_has() {
     let expected = [Some(vec![]), Some(parser.clone()), Some(parser), Some(both)];
     assert_eq!(built_on(&joined), expected);
 
-    // The one that took the bad work over finished first.
+    // The one that took the bad work over comes first, as in the join of a run.
     let f = Fixture::new();
     let all = [
         ("bad", None, "bad.txt", "bad"),
@@ -574,7 +574,7 @@ async fn work_is_built_only_on_what_its_own_history_has() {
     let mut turned = pieces(&f, &all);
     turned.reverse();
     let joined = f.join(&searching(&f, turned, NONE_BAD)).await.unwrap();
-    assert_eq!(built_on(&joined), [Some(vec![]), Some(vec![])]);
+    assert_eq!(built_on(&joined), [Some(vec!["bad"]), Some(vec![])]);
 }
 
 /// A piece with one commit that changes no file.

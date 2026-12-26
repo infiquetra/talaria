@@ -13,6 +13,21 @@ use crate::engine::Effort;
 mod shared_files;
 pub use shared_files::SharedFile;
 
+/// The input of a run that names those whose work its assignments start from, for the views.
+pub(crate) const STARTS_FROM: &str = "hivecode_starts_from";
+
+/// What an assignment waits for, and the work of which assignments its folder starts with.
+pub fn dependencies(node: &PlanNode, starts_from: &[String]) -> String {
+    let after = node.depends_on.join(", ");
+    let whose = match starts_from {
+        [] => return after,
+        same if same != node.depends_on => format!("the work of {}", same.join(", ")),
+        [_] => "its work".to_owned(),
+        _ => "their work".to_owned(),
+    };
+    format!("{after} · starts from {whose}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HivecodePlan {
@@ -94,13 +109,17 @@ pub struct CheckNotice {
     /// As [`shown_command`] writes it.
     pub command: Option<String>,
     pub after: &'static str,
+    /// What the agents of dependent assignments start from. Empty when there are none, and in brief.
+    pub starts: &'static str,
 }
 impl CheckNotice {
     pub fn lines(&self) -> Vec<String> {
         let command = self.command.iter().map(|command| format!("  {command}"));
         let after = (!self.after.is_empty()).then(|| self.after.to_owned());
-        [self.before.to_owned()]
+        let starts = (!self.starts.is_empty()).then(|| self.starts.to_owned());
+        starts
             .into_iter()
+            .chain([self.before.to_owned()])
             .chain(command)
             .chain(after)
             .collect()
@@ -128,10 +147,17 @@ impl HivecodePlan {
             (None, false) => ("No check: the work is joined, and nothing tests it.", ""),
             (None, true) => ("No check: nothing tests the joined work.", ""),
         };
+        let mut nodes = self.nodes.iter();
+        let starts = if !brief && nodes.any(|node| !self.starts_from(node).is_empty()) {
+            "An assignment starts from the committed work of those it depends on."
+        } else {
+            ""
+        };
         CheckNotice {
             before,
             command,
             after,
+            starts,
         }
     }
 
@@ -235,6 +261,59 @@ impl HivecodePlan {
         json!({"hivecode_plan": self})
     }
 
+    /// The assignments whose committed work the agent of `node` starts from. One that has no folder
+    /// passes on what it depends on.
+    pub fn starts_from(&self, node: &PlanNode) -> Vec<&PlanNode> {
+        self.before(node, PlanNode::has_worktree, false)
+    }
+
+    /// [`dependencies`] of a node, as its agent starts in a new run.
+    pub fn dependencies(&self, node: &PlanNode) -> String {
+        let from = self.starts_from(node).into_iter();
+        dependencies(node, &from.map(|one| one.id.clone()).collect::<Vec<_>>())
+    }
+
+    /// For each assignment that starts from work of this run the ids of those that made it.
+    pub(crate) fn starts(&self, reused: &BTreeMap<String, Value>) -> BTreeMap<&str, Vec<&str>> {
+        let new = |one: &&PlanNode| !reused.contains_key(&one.id);
+        let starts = self.nodes.iter().filter(new).map(|node| {
+            let from = self.starts_from(node).into_iter().filter(new);
+            (node.id.as_str(), from.map(|one| one.id.as_str()).collect())
+        });
+        starts
+            .filter(|(_, from): &(_, Vec<_>)| !from.is_empty())
+            .collect()
+    }
+
+    /// What `node` depends on, as far as it is `wanted`, and with `past` also what is before that.
+    pub(crate) fn before(
+        &self,
+        node: &PlanNode,
+        wanted: impl Fn(&PlanNode) -> bool,
+        past: bool,
+    ) -> Vec<&PlanNode> {
+        if !node.has_worktree() {
+            return Vec::new();
+        }
+        let nodes = self.nodes.iter().map(|one| (one.id.as_str(), one));
+        let nodes: HashMap<&str, &PlanNode> = nodes.collect();
+        let (mut seen, mut found) = (HashSet::new(), Vec::new());
+        let mut open: Vec<&String> = node.depends_on.iter().rev().collect();
+        while let Some(id) = open.pop() {
+            let Some(&one) = nodes.get(id.as_str()).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            if wanted(one) {
+                found.push(one);
+                if !past {
+                    continue;
+                }
+            }
+            open.extend(one.depends_on.iter().rev());
+        }
+        found
+    }
+
     /// Select everything outside the chosen assignment and its transitive dependents.
     pub(crate) fn reuse_ids(&self, from_node: &str) -> Result<BTreeSet<String>, String> {
         let order = self.execution_order()?;
@@ -252,12 +331,15 @@ impl HivecodePlan {
     }
 
     pub fn script(&self) -> Result<String, String> {
-        self.script_with_reused(&BTreeMap::new())
+        self.script_with_reused(&BTreeMap::new(), true)
     }
 
+    /// The script, with the answers in `reused` in place of their assignments. Without `start_from`
+    /// it is as older versions wrote it, where each assignment starts from the checkout.
     pub(crate) fn script_with_reused(
         &self,
         reused: &BTreeMap<String, Value>,
+        start_from: bool,
     ) -> Result<String, String> {
         let order = self.execution_order()?;
         let phases: Vec<_> = self
@@ -289,6 +371,12 @@ impl HivecodePlan {
             let mut options = json!({"label":node.title,"phase":node.title,"model":node.model,"provider":node.provider,"effort":node.effort,"toolsets":node.toolsets});
             if node.has_worktree() {
                 options["isolation"] = json!("worktree");
+            }
+            let before = self.starts_from(node).into_iter();
+            let before = before.filter(|one| start_from && !reused.contains_key(&one.id));
+            let before: Vec<&str> = before.map(|one| one.title.as_str()).collect();
+            if !before.is_empty() {
+                options["startFrom"] = json!(before);
             }
             // Rust emits only literal data and indices. The existing roster preflight
             // recognizes literal agent options and checks every route before any spend.

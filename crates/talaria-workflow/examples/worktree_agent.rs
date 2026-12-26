@@ -81,6 +81,7 @@ async fn demonstrate() -> Result<(), Box<dyn std::error::Error>> {
         toolsets: Some(vec!["file".into()]),
         skills: None,
         isolation: Some(Isolation::Worktree),
+        start_from: None,
         max_turns: Some(1),
         workflow_path: vec![],
     };

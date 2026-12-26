@@ -5,6 +5,7 @@ use super::{
 };
 use crate::worktree::{commit_named, independent, older_than, rev_list};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -35,8 +36,9 @@ enum Way {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Selection<'p> {
     pub start: String,
-    /// One for each agent, in the plan's order. Work that was only saved comes behind the work of
-    /// all agents that completed, so that it cannot get in their way.
+    /// One for each agent: first the work that holds that of others, then in the plan's order. Work
+    /// that was only saved comes behind the work of all agents that completed, so that it cannot
+    /// get in their way.
     pub pieces: Vec<Piece>,
     /// Every source of the plan with the place of its agent there.
     ways: Vec<(usize, &'p Source, Way)>,
@@ -125,11 +127,14 @@ impl<'p> Selection<'p> {
         }
 
         let mut groups: Vec<(usize, String, Vec<&Source>)> = Vec::new();
+        let mut done = 0;
         for (agent, name) in names.iter().enumerate() {
             let sources = plan.agents[agent].sources.iter();
             let own = sources.filter(|source| source.purpose == Purpose::Join);
             if !skip.contains(&agent) {
-                groups.push((agent, name.clone(), own.collect()));
+                let own: Vec<&Source> = own.collect();
+                done += usize::from(!own.is_empty());
+                groups.push((agent, name.clone(), own));
             }
         }
         for &agent in &include {
@@ -150,17 +155,23 @@ impl<'p> Selection<'p> {
             None => common_start(plan, groups.iter().map(|(agent, ..)| *agent))?,
         };
 
-        let mut pieces = Vec::new();
-        let mut taken: Vec<(&Source, Way)> = Vec::new();
+        let mut all = Vec::new();
         for (_, name, sources) in groups {
             let tips: Vec<&str> = sources.iter().map(|source| source.tip.as_str()).collect();
+            // How the plan divides an agent's work can change with the branches there are.
+            let tips = independent(repo, &tips).map_err(NotJoined::Failed)?;
+            all.push((Piece { name, tips }, sources));
+        }
+        by_what_they_hold(repo, &start, &mut all[..done]).map_err(NotJoined::Failed)?;
+        let mut pieces = Vec::new();
+        let mut taken: Vec<(&Source, Way)> = Vec::new();
+        for (piece, sources) in all {
+            let tips: Vec<&str> = piece.tips.iter().map(String::as_str).collect();
             let new = rev_list(repo, &tips, &[&start]).map_err(NotJoined::Failed)?;
             let way = if new.is_empty() {
                 Way::InStart
             } else {
-                // How the plan divides an agent's work can change with the branches there are.
-                let tips = independent(repo, &tips).map_err(NotJoined::Failed)?;
-                pieces.push(Piece { name, tips });
+                pieces.push(piece);
                 Way::Piece(pieces.len() - 1)
             };
             taken.extend(sources.into_iter().map(|source| (source, way)));
@@ -201,6 +212,7 @@ impl<'p> Selection<'p> {
             held.extend(commits.into_iter().map(|commit| commit.id));
         }
         let made = self.made(repo, plan)?;
+        let merges = merges(plan);
         let tips: Vec<&str> = self
             .ways
             .iter()
@@ -209,6 +221,7 @@ impl<'p> Selection<'p> {
         // The merges of the join itself are in no source.
         let brought = rev_list(repo, &tips, &[&self.start])?.into_iter();
         let along = brought.filter(|one| held.contains(&one.id) && !made.contains(&one.id));
+        let along = along.filter(|one| !merges.contains(one.id.as_str()));
         let brought_along = along.count();
         let mut unlisted = self.unlisted(repo, joined, &made)?;
         let mut all = Vec::new();
@@ -269,6 +282,8 @@ impl<'p> Selection<'p> {
             let came = ids(rev_list(repo, &all, &from)?);
             made.extend(came.filter(|commit| !old.contains(commit)));
         }
+        let merges = merges(plan);
+        made.retain(|commit| !merges.contains(commit.as_str()));
         Ok(made)
     }
 
@@ -302,6 +317,36 @@ impl<'p> Selection<'p> {
         };
         Ok(found.into_iter().map(own).collect())
     }
+}
+
+/// The commits Talaria made to join work for the plan's agents to start from.
+fn merges(plan: &JoinPlan) -> BTreeSet<&str> {
+    let starts = plan.agents.iter().filter_map(|agent| agent.start.as_ref());
+    starts
+        .flat_map(|start| &start.merges)
+        .map(String::as_str)
+        .collect()
+}
+
+/// The commits `tips` have and `start` does not.
+pub(super) fn added(repo: &Path, tips: &[&str], start: &str) -> Result<BTreeSet<String>, String> {
+    let new = rev_list(repo, tips, &[start])?;
+    Ok(new.into_iter().map(|commit| commit.id).collect())
+}
+
+/// Put the pieces that hold the work of others first, those with the most of it before the rest.
+/// Otherwise a piece that is in the way of that work would keep out all that stands on it too.
+fn by_what_they_hold<T>(repo: &Path, start: &str, pieces: &mut [(Piece, T)]) -> Result<(), String> {
+    let mut held = BTreeMap::new();
+    for (piece, _) in &*pieces {
+        let tips: Vec<&str> = piece.tips.iter().map(String::as_str).collect();
+        let new = added(repo, &tips, start)?;
+        let holds = |(other, _): &&(Piece, T)| other.tips.iter().all(|tip| new.contains(tip));
+        // Each holds itself.
+        held.insert(piece.name.clone(), pieces.iter().filter(holds).count());
+    }
+    pieces.sort_by_key(|(piece, _)| Reverse(held.get(&piece.name).copied()));
+    Ok(())
 }
 
 /// The place in the plan of the agent called `wanted`.

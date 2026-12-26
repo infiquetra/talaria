@@ -9,7 +9,8 @@ directly. A previous yes never authorizes another run.
 ## Review and run a plan
 
 A Hyper plan records each subagent's assignment, expected result, tools, model, provider
-and reasoning effort. A node's dependencies name the assignments whose results it will receive.
+and reasoning effort. A node's dependencies name the assignments whose results it will receive,
+and whose work it [starts from](#what-an-assignment-starts-from).
 Independent assignments can run concurrently within the runner's staffing limits.
 
 With a local gateway, Hyper prepares the assignments before the review choice opens.
@@ -118,6 +119,45 @@ each path: "add a flag to src/cli.rs" counts, "follow the pattern in src/cli.rs"
 finds only some of the clashes, and none in files that no prompt names, such as a lockfile. No
 warning does not mean no clash.
 
+### What an assignment starts from
+
+An assignment with `file` or `terminal` that depends on others starts with their committed work in
+its folder. With several prerequisites Talaria joins their work first. One that has no folder of its
+own, such as a web search, passes on the work of those it depends on. An assignment without
+prerequisites starts from the commit your checkout is at.
+
+Before you approve, the approval screen, the chat review and `talaria workflow check` say so in one
+line, which a small window leaves out. The chat review and the branch map say for each assignment
+whose work it starts from.
+Once it runs, its first message, its details in the map and the run's log say what its folder really
+has and what it does not have. Talaria asks Git for that and looks at everybody the assignment stands on,
+also further back. Work that an assignment took in after all is not named any more, also when it came
+with a squash merge or a cherry-pick, or as a copy of a file. When the assignment changed that work, the
+line stays. It is still true, because it names commits that are not in the history and files that nobody
+committed:
+
+- **Conflicts:** of two prerequisites that do not fit together, one is left out whole. The line
+  names the files, the other assignment, everybody whose work is missing and the branch.
+- **Not finished:** what a prerequisite that was cut short had committed is left out, and its branch is
+  named. An assignment whose prerequisite failed does not start at all.
+- **Not committed:** changes a prerequisite left in its folder are left out. The line names the files
+  and the folder, or the branch where Talaria saved them.
+- **On no branch:** a commit that a prerequisite left on no branch is named, unless the work it ended with
+  changes all of the same files: an amend or a rebase leaves such older versions, and a lost commit that
+  changes only files the prerequisite changed again later cannot be told from them.
+- **From an older run:** a run with `--from-node` does not start from the work of the assignments it
+  took over, unless your checkout has it. The line names their run and their branches. When a worktree
+  and its branch are gone, it says that work may be missing.
+
+When Git fails while the work is put together, Talaria tries once more. If that fails too, the assignment
+does not start, and a resumed run tries again.
+
+For each start Talaria looks at all assignments before it again, so a long chain takes its time: with 30
+assignments one after the other that is about half a minute in all, and with 100 about five minutes.
+
+The end of the run repeats what the start of each assignment does not have. [Worktrees](worktrees.md#start-from-the-work-of-others)
+has the details.
+
 ### The work at the end, on one branch
 
 Assignments with `file` or `terminal` commit on branches of their own. When the last assignment is
@@ -207,9 +247,10 @@ That goes on from this join. It takes up to 7 more checks, and more if the work 
 
 The command uses what the run has done: it merges nothing again and counts the check that failed as its
 first one. It asks before it starts, sets the work that fails aside and joins the rest into the branch
-([how it looks](joining.md#when-the-check-fails)). The run itself keeps its outcome. In `outcome.json` this
-is `find_failing`, with the `command` and what it `takes`. When only one assignment's work was joined, there
-is nothing to look for, and no command. When the check or the path of the runs folder has characters that a
+([how it looks](joining.md#when-the-check-fails)). An assignment that started from failing work is set aside
+with it, unless it mends the failure. The run itself keeps its outcome. In `outcome.json` this is
+`find_failing`, with the `command` and what it `takes`. When only one assignment's work was joined, there is
+nothing to look for, and no command. When the check or the path of the runs folder has characters that a
 terminal cannot show, the end says so and prints no command; `outcome.json` has it as it is.
 
 The command has to stay as it is. With another check, or with `--skip` or `--include`, Talaria joins again

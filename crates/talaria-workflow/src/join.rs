@@ -8,7 +8,7 @@ use crate::{
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
-    worktree::{AgentTree, GitWorktrees, Survey, UNTOUCHED, older_than},
+    worktree::{AgentTree, GitWorktrees, Start, Survey, UNTOUCHED, has_changes_of, older_than},
 };
 use claims::{Claimant, Claims};
 use serde::Serialize;
@@ -33,8 +33,8 @@ pub use pieces::{
     CameBack, CheckResult, Checking, Clash, Failing, JoinRequest, Joined, NotJoined, Piece, Place,
     Search, SearchEnd, SetAside, join_pieces,
 };
-pub(crate) use run::new_slot;
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
+pub(crate) use run::{new_slot, start_slot};
 pub use search::{Answers, checks_to_find_one};
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
 pub use words::{check_failed, more_checks, quoted, saved_note, search_takes, why_aside, why_back};
@@ -94,6 +94,15 @@ pub struct Source {
     pub counted_elsewhere: usize,
 }
 
+impl Source {
+    /// Whether `commit` has what this changed, by whatever commits.
+    pub(crate) fn is_in(&self, repo: &Path, commit: &str) -> bool {
+        // Changes that were saved are one commit on top of the agent's others.
+        let saved = self.saved_because == Some(SavedBecause::UncommittedWork);
+        has_changes_of(repo, commit, &self.tip, saved)
+    }
+}
+
 /// A commit of an agent that completed, made by one that did not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FromIncompleteAgent {
@@ -125,7 +134,11 @@ pub struct JoinAgent {
     pub call: String,
     /// `None` when the journal does not know the call.
     pub ending: Option<CallEnding>,
+    /// Where its work began. With a `start`, that is where the work it stands on began too.
     pub starting_commit: String,
+    /// What its worktree started with of the work of others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
     /// Only sources with commits since the starting commit.
     pub sources: Vec<Source>,
     /// The agent's other commits, which no ref and no agent's checkout holds. An amend, a rebase
@@ -138,6 +151,9 @@ pub struct JoinAgent {
     /// did: its own work is built on them, or it took them over.
     pub from_incomplete_agents: Vec<FromIncompleteAgent>,
     pub folder: FolderContents,
+    /// The commit its worktree was made from, and the one it is at.
+    #[serde(skip)]
+    pub span: Option<(String, String)>,
     /// What could not be read. The plan is incomplete when any agent has one.
     pub problem: Option<String>,
 }
@@ -203,12 +219,18 @@ fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
 
 /// The plan for a run whose agents are done. Its own runner asks for it before the run is closed.
 pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan, JoinError> {
-    let unreadable = JoinError::Unreadable;
+    plan_of_calls(run_dir, summary, |_| true).map_err(JoinError::Unreadable)
+}
+
+/// The same for the agents whose worktrees `wanted` names. The rest of the run can be at work.
+pub(crate) fn plan_of_calls(
+    run_dir: &Path,
+    summary: &RunSummary,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<JoinPlan, String> {
     let records = crate::runner::control::read_records(run_dir)
-        .map_err(|e| unreadable(format!("cannot read the journal: {e}")))?;
-    let survey = GitWorktrees::of_run(run_dir)
-        .and_then(|provider| provider.survey())
-        .map_err(unreadable)?;
+        .map_err(|e| format!("cannot read the journal: {e}"))?;
+    let survey = GitWorktrees::of_run(run_dir)?.survey_of(wanted)?;
     let run_id = run_dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -458,11 +480,13 @@ fn sort(
             call: tree.call.clone(),
             ending: call.map(|call| call.ending),
             starting_commit: tree.starting_commit.clone(),
+            start: tree.start.clone(),
             sources: share.sources,
             on_no_branch: share.on_no_branch,
             maker_unknown: share.maker_unknown,
             from_incomplete_agents: share.from_incomplete_agents,
             folder: tree.folder.clone(),
+            span: tree.tip.clone().map(|tip| (tree.base.clone(), tip)),
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
         });
     }
@@ -497,6 +521,11 @@ fn sort(
             "the repository has stash entries; this plan did not look at them, so check `git stash list` for work of this run"
                 .into(),
         );
+    }
+    for (tree, agent) in trees.iter().zip(&agents) {
+        let who = agent.agent.as_deref().unwrap_or(&tree.call);
+        let told = tree.start.as_ref().and_then(Start::told);
+        notes.extend(told.map(|told| format!("agent {who}: {}", told.replace('\n', " "))));
     }
     let commits = claims.counts;
     JoinPlan {

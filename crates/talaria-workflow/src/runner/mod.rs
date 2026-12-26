@@ -13,6 +13,7 @@ mod recording;
 pub mod resolver;
 pub mod runs;
 mod services;
+mod starts;
 pub mod worktrees;
 
 pub use control::{

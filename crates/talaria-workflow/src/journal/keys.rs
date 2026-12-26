@@ -29,6 +29,7 @@ pub fn journal_key(call: &CallId, launch: &ResolvedLaunch) -> String {
     let mut launch = json!(launch);
     if let Some(map) = launch.as_object_mut() {
         map.remove("cwd");
+        map.remove("start");
     }
     sha(canonical(&json!({"v":1,"call":call,"launch":launch})).as_bytes())[..32].into()
 }

@@ -216,6 +216,29 @@ place for, and when the check had not run.
 **Generalizable rule.** When silence means that all is well, list what has to be known for it, and speak in
 every other case. A promised check always reports, also when it did not run.
 
+## 2026-12-25 — Comparing commits says what is in the history, not what is in the files
+
+**Evidence.** The start of an assignment compared the ids of commits and said whose work it does not have. An agent that
+amended its own commit was named for the older version, although the newer one was there. Work that somebody had taken
+in with a squash merge, a cherry-pick or a copy was named as well. Of 86 random plans in which agents tidy up and take
+work in, 67 had a line of the first kind. The tests are
+`what_an_agent_left_behind_when_it_tidied_up_is_not_missing` and
+`work_that_an_agent_committed_as_its_own_is_not_missing_further_on`.
+
+**Mechanism.** The line said more than was looked at. An id stands for one way to a state of the files, and there are
+others. Whether merging a commit would change a file is a question about the files. It has to be asked of one commit
+alone when only that one was taken in.
+
+The first rules that kept such lines out hid lost work in turn. A commit left behind on a detached HEAD counted as an
+older version when its agent went on with another file. A merge program that keeps one side made every merge change
+nothing. A comparison of contents did not see `chmod +x`
+(`a_lost_commit_is_named_when_its_agent_went_on_with_other_files` and
+`an_uncommitted_change_of_what_a_file_is_stays_named`). Random plans had not found the first one, because their agents
+always changed the same file again.
+
+**Generalizable rule.** Say what you looked at and no more. Before you say that work is missing, ask whether adding it
+would change anything. A rule that keeps a warning quiet needs a test for each thing that it must not hide.
+
 ## 2026-12-25 — A key that agrees to something has to know whether it was shown
 
 **Evidence.** The approval screen of a Hyper plan cut what did not fit, and Enter approved all the same. That
@@ -245,6 +268,29 @@ end when a program somebody else wrote ran in between.
 **Generalizable rule.** Resolve once the part of a path that may lie anywhere, then look at every part below
 it. Do it again right before each deletion, and ask for proof that the folder is yours. A small gap between
 the look and the deletion stays, so end the other program first.
+
+## 2026-12-25 — A statement that is passed on by name stays when it stops being true
+
+**Evidence.** The start of an assignment took over from the starts before it whose work was there and whose was
+missing. An agent merged the missing work, and the next one was still told that it does not have it. An agent that
+committed nothing was named for work that others had made. Random plans in which agents merge what is missing found
+that within a few tries (`what_agents_are_told_of_a_random_plan_is_what_git_says`).
+
+**Mechanism.** The statement was right about one commit. The record passed on the statement, and the commit changed.
+
+**Generalizable rule.** Pass on who has to be looked at, and ask the source again what is true of them.
+
+## 2026-12-25 — Work that was cut off can report an ordinary error
+
+**Evidence.** When a run stops, the runtime ends the join of an agent's start in the middle, and the join says "the join
+broke off", as if it had failed. The start then took the way out for joins that cannot be done and recorded a folder
+with the work of one prerequisite only. The resumed run would have kept that record
+(`a_run_stopped_while_a_start_is_put_together_makes_the_whole_start_when_it_goes_on`).
+
+**Mechanism.** Whoever cancels knows it. The part that is cancelled only sees that a program ended or a task is gone.
+
+**Generalizable rule.** Before a failure leads to something that lasts, ask first whether the work was cancelled.
+Then record nothing.
 
 ## 2026-12-25 — After a failed merge, the index does not describe the folder
 

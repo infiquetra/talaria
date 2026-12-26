@@ -469,9 +469,83 @@ pub(crate) fn branch_tip(repo: &Path, name: &str) -> Result<Option<String>, Stri
 
 /// Whether git takes `name` as the name of a branch.
 pub(crate) fn branch_name(repo: &Path, name: &str) -> Result<bool, String> {
-    Ok(look(repo, &["check-ref-format", "--branch", name])?
-        .status
-        .success())
+    // With `--branch` a bad name and a Git that breaks give the same exit code. Without it, Git
+    // does not look at these two.
+    if name.starts_with('-') || name == "HEAD" {
+        return Ok(false);
+    }
+    let output = look(repo, &["check-ref-format", &format!("refs/heads/{name}")])?;
+    match output.status.code() {
+        Some(1) => Ok(false),
+        _ => success(output).map(|_| true),
+    }
+}
+
+/// Whether `commit` has all that `tip` did, by whatever commits: merging the two changes no file.
+/// With `alone` that is about the last commit of `tip` and not those it is built on. `false` also
+/// when Git cannot tell. It has a command for this since 2.38, and for one commit alone since 2.40.
+/// A merge program, whoever names it, can keep one side and call that a merge.
+pub(crate) fn has_changes_of(repo: &Path, commit: &str, tip: &str, alone: bool) -> bool {
+    let base = format!("--merge-base={tip}^");
+    let base: &[&str] = if alone { &[&base] } else { &[] };
+    let merge = [&["merge-tree", "--write-tree"], base, &[commit, tip]].concat();
+    let programs = look(repo, &["config", "--get-regexp", r"^merge\..*\.driver$"]);
+    programs.is_ok_and(|programs| programs.status.code() == Some(1))
+        && told(repo, &merge)
+            .is_ok_and(|merged| tree_of(repo, commit).as_deref() == Ok(merged.trim()))
+}
+
+/// Whether the file `name` is of the same kind in `commit` as `here`: a link, a program or neither.
+fn same_kind(commit: &str, folder: &Path, name: &str, here: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let place = format!(":(top,literal){name}");
+    let there = told(folder, &["ls-tree", "--full-tree", commit, "--", &place]);
+    let kinds: &[&str] = if here.is_symlink() {
+        &["120000"]
+    } else if told(folder, &["config", "--type=bool", "core.fileMode"]).as_deref() == Ok("false\n")
+    {
+        // Git does not go by what the file system says of programs.
+        &["100644", "100755"]
+    } else if here.mode() & 0o100 == 0 {
+        &["100644"]
+    } else {
+        &["100755"]
+    };
+    there.is_ok_and(|there| kinds.iter().any(|kind| there.starts_with(kind)))
+}
+
+/// Whether `commit` has the file or folder `name` as it is in `folder`, where it can also be gone.
+pub(crate) fn has_file(commit: &str, folder: &Path, name: &str) -> bool {
+    let place = folder.join(name);
+    let here = place.symlink_metadata();
+    if here.as_ref().is_ok_and(fs::Metadata::is_dir) {
+        let inside = |entry: std::io::Result<fs::DirEntry>| {
+            let entry = entry.ok()?.file_name().into_string().ok()?;
+            Some(format!("{}/{entry}", name.trim_end_matches('/')))
+        };
+        let has = |entry| inside(entry).is_some_and(|name| has_file(commit, folder, &name));
+        return fs::read_dir(&place).is_ok_and(|mut entries| entries.all(has));
+    }
+    let there = look(folder, &["cat-file", "blob", &format!("{commit}:{name}")]);
+    let there = there.and_then(success).ok();
+    match (here, there) {
+        (Ok(here), Some(_)) if !same_kind(commit, folder, name, &here) => false,
+        (Ok(here), Some(there)) if here.is_symlink() => {
+            fs::read_link(&place).is_ok_and(|to| to.as_os_str().as_encoded_bytes() == there)
+        }
+        (Ok(here), Some(there)) => {
+            let same_size = here.is_file() && here.len() == there.len() as u64;
+            same_size && fs::read(&place).is_ok_and(|here| here == there)
+        }
+        // A name that is not text is shown with this character in it.
+        (Err(e), None)
+            if e.kind() == std::io::ErrorKind::NotFound && !name.contains('\u{fffd}') =>
+        {
+            let named = names_in(folder, commit, &[name.as_bytes().to_vec()]);
+            named.is_ok_and(|named| named.is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// The commit that `name` stands for.
@@ -491,6 +565,9 @@ fn named(repo: &Path, name: &str) -> Result<String, String> {
 
 /// `tips` without those that another one is built on, in the order given.
 pub(crate) fn independent(repo: &Path, tips: &[&str]) -> Result<Vec<String>, String> {
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
     let args = [&["merge-base", "--independent"], tips].concat();
     let found = told(repo, &args)?;
     let mut left: Vec<&str> = found.lines().collect();
@@ -502,20 +579,16 @@ pub(crate) fn independent(repo: &Path, tips: &[&str]) -> Result<Vec<String>, Str
     Ok(kept.map(|tip| (*tip).to_owned()).collect())
 }
 
-/// Check that each of `ids` is the full id of a commit the repository has.
-pub(crate) fn all_commits(repo: &Path, ids: &[&str]) -> Result<(), String> {
+/// What is wrong when one of `ids` is not the full id of a commit the repository has.
+pub(crate) fn no_commit(repo: &Path, ids: &[&str]) -> Result<Option<String>, String> {
     if let Some(id) = ids.iter().find(|id| !valid_commit(id)) {
-        return Err(format!("{id} is not a full commit id"));
+        return Ok(Some(format!("{id} is not a full commit id")));
     }
-    let args = [&["rev-list", "--no-walk"], ids, &["--"]].concat();
+    let args = [&["rev-list", "--no-walk", "--ignore-missing"], ids, &["--"]].concat();
     let found = told(repo, &args)?;
-    match ids
-        .iter()
-        .find(|id| !found.lines().any(|line| line == **id))
-    {
-        Some(id) => Err(format!("{id} is not a commit")),
-        None => Ok(()),
-    }
+    let mut ids = ids.iter();
+    let wrong = ids.find(|id| !found.lines().any(|line| line == **id));
+    Ok(wrong.map(|id| format!("{id} is not a commit")))
 }
 
 /// The files and folders that are different in the two commits.
@@ -764,6 +837,21 @@ mod tests {
                 "{}",
                 names.len()
             );
+        }
+    }
+
+    #[test]
+    fn git_says_what_is_a_name_for_a_branch() {
+        let here = Path::new(".");
+        for (name, is_one) in [
+            ("talaria/joined/x-1", true),
+            ("a..b", false),
+            ("a b", false),
+            ("-x", false),
+            ("HEAD", false),
+            ("@{-1}", false),
+        ] {
+            assert_eq!(branch_name(here, name), Ok(is_one), "{name}");
         }
     }
 

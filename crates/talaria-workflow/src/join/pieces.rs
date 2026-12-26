@@ -11,15 +11,16 @@
 
 use super::{
     check::{self, Ended},
-    record::{self, CheckEnd, Line, Next, Record, State},
+    record::{self, CheckEnd, Done, Line, Next, Record, State},
     search::{Answers, Step},
+    select::added,
 };
 use crate::{
     runner::files::{now_ms, private_dir},
     untrusted_file::{InTheWay, in_the_way, open_own},
     worktree::{
-        Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, different,
-        different_since, merge_program, rev_list, tree_of,
+        Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, different,
+        different_since, merge_program, no_commit, rev_list, tree_of,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,8 @@ pub struct JoinRequest {
     pub pieces: Vec<Piece>,
     /// A shell command that has to succeed on the result. It runs code from the pieces.
     pub check: Option<String>,
-    /// The branch to create. One that exists is never moved.
+    /// The branch to create. One that exists is never moved. When it is empty, the join ends with
+    /// its commit, which no branch holds.
     pub branch: String,
     /// When the check fails, look for the pieces that make it fail, set them aside and join the
     /// rest. That runs the check many more times. A join whose check failed goes on with it.
@@ -69,6 +71,16 @@ impl JoinRequest {
                 find_failing,
                 ..self.clone()
             }
+    }
+
+    /// Whether that is so but for the order of the pieces.
+    pub(super) fn same_pieces(&self, other: &Self) -> bool {
+        let [one, other] = [self, other].map(|request| {
+            let mut request = request.clone();
+            request.pieces.sort_by(|a, b| a.name.cmp(&b.name));
+            request
+        });
+        one.same_work(&other)
     }
 }
 
@@ -102,7 +114,9 @@ pub struct Failing {
     pub with: Answers,
     /// How many pieces were joined before it.
     pub after: usize,
-    /// The pieces that were set aside before it and that it brings work of.
+    /// The pieces that were set aside too and that it brings work of. The record does not have them:
+    /// work that holds that of others is joined first, so only the end tells.
+    #[serde(skip)]
     pub built_on: Vec<String>,
     /// What the check printed when it failed with it. In the record it is a name in that folder.
     pub log: PathBuf,
@@ -362,12 +376,13 @@ fn run(
     if !fresh && state.is_none_or(|state| state.goes_on(request)) {
         possible(request, state)?;
         if let Some(state) = state {
-            all_commits(&request.repo, &[state.commit()]).map_err(|e| {
-                NotJoined::Refused(format!(
-                    "the last merge of this join is gone ({e}); remove {} to start over",
+            let gone = no_commit(&request.repo, &[state.commit()]).map_err(failed)?;
+            if let Some(why) = gone {
+                return Err(NotJoined::Refused(format!(
+                    "the last merge of this join is gone ({why}); remove {} to start over",
                     records.display()
-                ))
-            })?;
+                )));
+            }
         }
     }
     let now = (now_ms() / 1000).unsigned_abs();
@@ -440,7 +455,7 @@ fn run(
                 unanswered = looks && !end.answered();
                 Line::CheckFinished(end)
             }
-            (Next::SetAside(at), _) => set_aside(&record.state, at).map_err(failed)?,
+            (Next::SetAside(at), _) => set_aside(&record.state, at),
             (Next::Nothing, _) => Line::Searching {
                 tree: tree_of(&request.repo, &request.start).map_err(failed)?,
             },
@@ -518,7 +533,8 @@ fn result(
 
 /// Refuse what cannot be joined before anything is made.
 fn possible(request: &JoinRequest, state: Option<&State>) -> Result<(), NotJoined> {
-    let refused = NotJoined::Refused;
+    let (refused, failed) = (NotJoined::Refused, NotJoined::Failed);
+    let refuse = |why: Option<String>| why.map_or(Ok(()), |why| Err(refused(why)));
     let repo = request.repo.as_path();
     let tips = request.pieces.iter().flat_map(|piece| &piece.tips);
     let commits: Vec<&str> = [&request.start]
@@ -526,20 +542,18 @@ fn possible(request: &JoinRequest, state: Option<&State>) -> Result<(), NotJoine
         .chain(tips)
         .map(String::as_str)
         .collect();
-    all_commits(repo, &commits).map_err(refused)?;
+    refuse(no_commit(repo, &commits).map_err(failed)?)?;
     let branch = &request.branch;
-    if !branch_name(repo, branch).map_err(refused)? {
+    if !branch.is_empty() && !branch_name(repo, branch).map_err(failed)? {
         return Err(refused(format!("{branch} is not a name for a branch")));
     }
-    if let Some(tip) = branch_tip(repo, branch).map_err(refused)? {
+    if let Some(tip) = branch_tip(repo, branch).map_err(failed)? {
         // A kill can come between creating the branch and noting it.
         if !state.is_some_and(|state| state.next() == Next::Publish && state.commit() == tip) {
             return Err(refused(taken(branch, &tip)));
         }
     }
-    merge_program(repo)
-        .map_err(refused)?
-        .map_or(Ok(()), |why| Err(refused(why)))
+    refuse(merge_program(repo).map_err(failed)?)
 }
 
 fn taken(branch: &str, tip: &str) -> String {
@@ -548,7 +562,7 @@ fn taken(branch: &str, tip: &str) -> String {
     )
 }
 
-/// What each merge commit of a join changed, as far as a conflict made somebody ask.
+/// What each tip that was joined changed itself, as far as a conflict made somebody ask.
 type Changes = HashMap<String, HashSet<Vec<u8>>>;
 
 /// Merge every tip of a piece, or none.
@@ -575,7 +589,7 @@ fn merge(
             }
             Merge::Unrelated => SetAside::NoSharedHistory,
             Merge::Conflict(files) => {
-                SetAside::Conflict(clashes(state, changes, (&name, &merges), tip, files)?)
+                SetAside::Conflict(clashes(&state.request, changes, &at, tip, files)?)
             }
         };
         if !merges.is_empty() {
@@ -592,70 +606,72 @@ fn merge(
 }
 
 /// Set the piece aside that is at the place `at` of those that are done, for the check.
-fn set_aside(state: &State, at: usize) -> Result<Line, String> {
-    let JoinRequest { repo, pieces, .. } = &state.request;
-    let number = state.pieces[at].piece;
-    let tips: Vec<&str> = pieces[number].tips.iter().map(String::as_str).collect();
-    // Without the work that landed, or that other work brought in all the same.
-    let history = rev_list(repo, &tips, &[state.commit_with(at)])?;
-    let holds = |tip: &String| history.iter().any(|commit| commit.id == *tip);
-    let built_on = pieces[..number].iter();
-    let built_on = built_on.filter(|piece| piece.tips.iter().any(holds));
-    let built_on = built_on.map(|piece| piece.name.clone()).collect();
+fn set_aside(state: &State, at: usize) -> Line {
     let before = state.pieces[..at].iter();
     let with = state.tree_with(at + 1);
     // A search ends with an answer that leads by two, so the last run failed.
     let log = state.checks.iter().rposition(|check| check.tree == with);
-    Ok(Line::SetAside {
-        piece: pieces[number].name.clone(),
+    Line::SetAside {
+        piece: state.request.pieces[state.pieces[at].piece].name.clone(),
         why: SetAside::FailsCheck(Failing {
             without: state.answers(state.tree_with(at)),
             with: state.answers(with),
             after: before.filter(|done| done.place == Place::Landed).count(),
-            built_on,
+            built_on: Vec::new(),
             log: log_name(log.unwrap_or_default()).into(),
             conflicts: Vec::new(),
         }),
-    })
+    }
 }
 
-/// Say for each file which joined pieces changed it, and whether the start did. `own` is the piece
-/// itself, whose `tip` did not fit, with the merges of it so far.
+/// Say for each file which pieces changed it that are in the commit `at`, and whether the start did.
+/// `tip` did not fit there. Tips of its own piece can be in it.
 fn clashes(
-    state: &State,
+    request: &JoinRequest,
     changes: &mut Changes,
-    own: (&str, &[String]),
+    at: &str,
     tip: &str,
     files: Vec<Conflict>,
 ) -> Result<Vec<Clash>, String> {
-    let JoinRequest {
-        repo,
-        start,
-        pieces,
-        ..
-    } = &state.request;
-    let done = state.pieces.iter();
-    let done = done.map(|done| (pieces[done.piece].name.as_str(), done.merges.as_slice()));
-    let done: Vec<(&str, &[String])> = done.chain([own]).collect();
+    let (repo, start) = (request.repo.as_path(), request.start.as_str());
+    let there = added(repo, &[at], start)?;
+    let pieces = request.pieces.iter().map(|piece| {
+        let tips = piece.tips.iter().filter(|tip| there.contains(*tip));
+        (&piece.name, tips.collect::<Vec<_>>())
+    });
+    let pieces: Vec<(&String, Vec<&String>)> = pieces.collect();
     // The lists are read once and whole: there can be very many files.
-    for merge in done.iter().flat_map(|(_, merges)| *merges) {
-        if !changes.contains_key(merge) {
-            changes.insert(merge.clone(), different(repo, &format!("{merge}^"), merge)?);
+    for tip in pieces.iter().flat_map(|(_, tips)| tips) {
+        if !changes.contains_key(*tip) {
+            changes.insert((*tip).clone(), own_changes(request, tip)?);
         }
     }
     let at_start = different_since(repo, tip, start)?;
     let clash = |Conflict { file, names }: Conflict| {
         let in_one = |list: &HashSet<Vec<u8>>| names.iter().any(|name| list.contains(name));
-        let by = done
+        let by = pieces
             .iter()
-            .filter(|(_, merges)| merges.iter().any(|merge| in_one(&changes[merge])));
+            .filter(|(_, tips)| tips.iter().any(|tip| in_one(&changes[*tip])));
         Clash {
             file: String::from_utf8_lossy(&file).into_owned(),
-            also_changed_by: by.map(|(name, _)| (*name).to_owned()).collect(),
+            also_changed_by: by.map(|(name, _)| (*name).clone()).collect(),
             changed_at_start: in_one(&at_start),
         }
     };
     Ok(files.into_iter().map(clash).collect())
+}
+
+/// What `tip` changed since the start, without what it has from the pieces it is built on.
+fn own_changes(request: &JoinRequest, tip: &str) -> Result<HashSet<Vec<u8>>, String> {
+    let (repo, start) = (request.repo.as_path(), request.start.as_str());
+    let mut own = different_since(repo, start, tip)?;
+    let holds = added(repo, &[tip], start)?;
+    let tips = request.pieces.iter().flat_map(|piece| &piece.tips);
+    for below in tips.filter(|one| *one != tip && holds.contains(*one)) {
+        let since = different(repo, below, tip)?;
+        own.retain(|file| since.contains(file));
+    }
+    Ok(own)
 }
 
 /// Create the branch, once it is certain that everything that landed is part of it.
@@ -688,23 +704,28 @@ fn is_in(request: &JoinRequest, piece: &Piece, commit: &str) -> Result<bool, Str
 /// Where each piece is in the end. One that was set aside can have come in with another, or by
 /// itself later.
 fn places(state: &State, records: &Path) -> Result<Vec<Place>, String> {
-    let pieces = state.request.pieces.iter().zip(&state.pieces);
-    pieces
-        .map(|(piece, done)| {
-            let mut place = done.place.clone();
-            if place != Place::Landed && is_in(&state.request, piece, state.commit())? {
-                return Ok(Place::Landed);
+    let JoinRequest { repo, pieces, .. } = &state.request;
+    let place = |(piece, done): (&Piece, &Done)| {
+        let mut place = done.place.clone();
+        if place == Place::Landed || is_in(&state.request, piece, state.commit())? {
+            return Ok(Place::Landed);
+        }
+        if let Place::SetAside(SetAside::FailsCheck(why)) = &mut place {
+            why.log = records.join(&why.log);
+            // Without what is in the result, whoever brought it.
+            let tips: Vec<&str> = piece.tips.iter().map(String::as_str).collect();
+            let brings = added(repo, &tips, state.commit())?;
+            let holds = |tip: &String| brings.contains(tip) && !piece.tips.contains(tip);
+            let on = pieces.iter().filter(|other| other.tips.iter().any(holds));
+            why.built_on = on.map(|other| other.name.clone()).collect();
+            let last = state.pieces.iter().rfind(|tried| tried.piece == done.piece);
+            if let Some(Place::SetAside(SetAside::Conflict(clashes))) = last.map(|done| &done.place)
+            {
+                why.conflicts.clone_from(clashes);
             }
-            if let Place::SetAside(SetAside::FailsCheck(why)) = &mut place {
-                why.log = records.join(&why.log);
-                let last = state.pieces.iter().rfind(|other| other.piece == done.piece);
-                if let Some(Place::SetAside(SetAside::Conflict(clashes))) =
-                    last.map(|tried| &tried.place)
-                {
-                    why.conflicts.clone_from(clashes);
-                }
-            }
-            Ok(place)
-        })
-        .collect()
+        }
+        Ok(place)
+    };
+    // The first try of each is at its own number.
+    pieces.iter().zip(&state.pieces).map(place).collect()
 }

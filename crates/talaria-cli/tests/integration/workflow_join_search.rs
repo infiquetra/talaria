@@ -8,6 +8,7 @@ use crate::{
     workflow_join_cli::{RUN, Run, commit, err, git, out},
     workflow_join_safety::on_terminal,
 };
+use serde_json::Value;
 use std::{fs, path::PathBuf, process::Stdio};
 
 /// Passes when no file says that it is bad.
@@ -401,10 +402,59 @@ fn a_conflict_on_the_second_try_is_the_reason_that_is_given() {
 }
 
 #[test]
+fn work_built_on_work_that_comes_back_comes_back_too() {
+    for (docs, joined, back) in [("good\n", 3, "docs"), ("bad\n", 2, "parser")] {
+        let mut run = Run::new();
+        let work = [
+            ("parser", "good\n"),
+            ("docs", docs),
+            ("broken", "bad\n"),
+            ("code", "good\n"),
+        ];
+        let agents = work.map(|(name, _)| run.agent(name));
+        for (agent, (name, text)) in agents.iter().zip(work) {
+            if name == "docs" {
+                git(&agent.tree, &["merge", "-q", &agents[0].branch]);
+            }
+            fs::write(agent.tree.join(format!("{name}.rs")), text).unwrap();
+            git(&agent.tree, &["add", "-A"]);
+            git(&agent.tree, &["commit", "-q", "-m", "work"]);
+            run.complete(agent);
+        }
+        run.end("completed");
+        let check = format!("{NONE_BAD} && {{ [ ! -e parser.rs ] || [ -e code.rs ]; }}");
+        let search = ["--check", &check, "--find-failing"];
+        let text = join(&run, &search, 5);
+        let start = format!("Joined the work of {joined} of 4 agents. The check passed.\n");
+        assert!(text.starts_with(&start), "{text}");
+        // It is named once, whether the work it is built on came in with it or by itself.
+        let parts = format!(
+            "\n\nSet aside at first, and joined on the second try:\n  {back}: needed code, and the check failed before that was there\n\nSet aside:\n"
+        );
+        assert!(text.contains(&parts), "{text}");
+        assert!(!text.contains("built on"), "{text}");
+        adds_up(&text, 4);
+        assert_eq!(join(&run, &search, 5), text);
+
+        // A version that joined the same work in another order was cut short.
+        let file = run.dir.join("joins/1/join.jsonl");
+        let record = fs::read_to_string(&file).unwrap();
+        let mut first: Value = serde_json::from_str(record.lines().next().unwrap()).unwrap();
+        let pieces = first["request"]["pieces"].as_array_mut().unwrap();
+        pieces.swap(0, 1);
+        fs::write(&file, format!("{first}\n")).unwrap();
+        let output = run.join_run(RUN, &[&search[..], &["--yes"]].concat());
+        assert!(err(&output).starts_with("Talaria cannot use the record of join 1, "));
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{first}\n"));
+        assert!(run.dir.join("joins/2").exists());
+    }
+}
+
+#[test]
 fn a_finished_join_whose_record_another_version_made_is_not_repeated_without_a_word() {
     let (run, _) = three();
     join(&run, &SEARCH, 5);
-    let said = "Talaria cannot read the record of join 1, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n";
+    let said = "Talaria cannot use the record of join 1, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n";
     let again = || err(&run.join_run(RUN, &[&SEARCH[..], &["--yes"]].concat()));
     assert_eq!(again(), "");
     // Before there was a second try, the branch came right after the search.
@@ -483,6 +533,39 @@ fn a_search_killed_during_a_check_runs_only_that_check_again() {
     assert_eq!(joined_branches(&run), branch(1));
 }
 
+#[cfg(unix)]
+#[test]
+fn git_that_breaks_while_a_search_begins_says_nothing_about_the_work() {
+    let (run, _) = three();
+    join(&run, &SEARCH[..2], 1);
+    let before = record(&run, 1);
+    let fault = run.temp.path().join("fault");
+    // The next Git command with what is in the file fails.
+    let script = format!(
+        "what=$(cat '{0}' 2> /dev/null); case \" $* \" in *\"${{what:-no such}}\"*) rm '{0}'; echo 'fatal: no space left' >&2; exit 128;; esac",
+        fault.display()
+    );
+    let path = crate::hyper_joined_work::other_git(run.temp.path(), &script);
+    for what in [
+        "--no-walk",
+        " check-ref-format ",
+        "^{tree}",
+        " worktree add ",
+    ] {
+        fs::write(&fault, what).unwrap();
+        let mut command = run.command(RUN, &[&SEARCH[..], &["--yes"]].concat());
+        let output = command.env("PATH", &path).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{what}: {}", err(&output));
+        assert!(err(&output).contains("no space left"), "{}", err(&output));
+        assert!(!fault.exists(), "{what}");
+        assert_eq!(record(&run, 1)[..before.len()], before);
+        assert_eq!(checks(&run), 1, "{what}");
+    }
+    join(&run, &SEARCH, 5);
+    assert_eq!(checks(&run), 7);
+    assert!(!run.dir.join("joins/2").exists());
+}
+
 #[test]
 fn work_built_on_work_that_fails_is_set_aside_with_it_and_counted_once() {
     let mut run = Run::new();
@@ -500,17 +583,18 @@ fn work_built_on_work_that_fails_is_set_aside_with_it_and_counted_once() {
     let text = join(&run, &search, 5);
     let start = "Joined the work of 1 of 3 agents. The check passed.\n";
     assert!(text.starts_with(start), "{text}");
-    // The second one's work conflicted with the first one's, and fits without it.
-    let first =
-        "\n  parser (1 commit): the check passed without it and failed with it (2 of 2 each)\n";
-    let clash = "conflicts in same.rs (also changed by rival)";
-    let again = format!("; on the second try it {clash}, so it was not checked there\n");
-    let built = format!("\n  docs: {clash}\n");
-    assert!(text.contains(&first.replace('\n', "")) && text.contains(&again));
-    assert!(
-        text.contains(&built) && text.ends_with(CONFLICTED),
-        "{text}"
+    // The work that holds the first one's is checked before it. The second one's conflicted with
+    // both, and fits without them.
+    let failed = "(1 commit): the check passed without it and failed with it (2 of 2 each)";
+    let (first, built) = (
+        format!("\n  parser {failed}"),
+        format!("\n  docs {failed}; it is built on parser"),
     );
+    let again = "; on the second try it conflicts in same.rs (also changed by rival), so it was not checked there\n";
+    for work in [&first, &built] {
+        assert!(text.contains(&format!("{work}{again}")), "{text}");
+    }
+    assert!(text.ends_with(CONFLICTED), "{text}");
     adds_up(&text, 3);
 
     let only = [&search[..], &["--skip", "rival"]].concat();
@@ -519,8 +603,9 @@ fn work_built_on_work_that_fails_is_set_aside_with_it_and_counted_once() {
     assert_eq!(output.status.code(), Some(1), "{}", err(&output));
     let start = "No agent's work could be joined, so no branch was made.\n";
     assert!(text.starts_with(start), "{text}");
-    let built = "\n  docs (1 commit): the check passed without it and failed with it (2 of 2 each); it is built on parser\n";
-    assert!(text.contains(first) && text.contains(built), "{text}");
+    for work in [&first, &built] {
+        assert!(text.contains(&format!("{work}\n")), "{text}");
+    }
     adds_up(&text, 3);
     // Asked again, it tells the same and checks nothing.
     assert_eq!(join(&run, &only, 1), text);

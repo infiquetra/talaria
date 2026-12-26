@@ -99,7 +99,6 @@ pub(super) struct Done {
     /// Its number in the request.
     pub piece: usize,
     pub place: Place,
-    pub merges: Vec<String>,
     /// The commit the join had come to with it, and the files of that.
     pub commit: String,
     pub tree: String,
@@ -270,8 +269,8 @@ impl State {
     pub fn came_back(&self) -> Vec<CameBack> {
         let landed = |done: &&Done| done.place == Place::Landed;
         let tries = self.request.pieces.len()..self.pieces.len();
-        // One without a merge had come in with other work.
-        let came = |at: &usize| !self.pieces[*at].merges.is_empty();
+        // One that brought nothing had come in with other work.
+        let came = |at: &usize| self.commit_with(*at) != self.commit_with(at + 1);
         let back = tries.filter(came).map(|at| {
             let (before, piece) = (&self.pieces[..at], self.pieces[at].piece);
             let failed = |done: &Done| {
@@ -304,6 +303,19 @@ impl State {
     }
 
     pub fn next(&self) -> Next {
+        match self.next_for_a_branch() {
+            // Without a branch to make, the commit is the result.
+            Next::Publish if self.request.branch.is_empty() => Next::Nothing,
+            next => next,
+        }
+    }
+
+    /// Whether all is done for a branch, also for one that nobody asked for.
+    pub fn passed(&self) -> bool {
+        self.next_for_a_branch() == Next::Publish
+    }
+
+    fn next_for_a_branch(&self) -> Next {
         if self.pieces.len() < self.request.pieces.len() {
             return Next::Merge(self.pieces.len());
         }
@@ -348,7 +360,6 @@ impl State {
                 commit: merges
                     .last()
                     .map_or_else(|| self.commit().to_owned(), Clone::clone),
-                merges,
                 tree,
             }),
             (Next::Merge(_) | Next::SetAside(_), Line::SetAside { piece, why })
@@ -358,7 +369,6 @@ impl State {
                 self.pieces.push(Done {
                     piece: number,
                     place: Place::SetAside(why),
-                    merges: Vec::new(),
                     commit: self.commit().to_owned(),
                     tree: self.tree_with(at).to_owned(),
                 });
@@ -498,6 +508,7 @@ mod tests {
         empty: Work,
         told: Work,
         start_fails: bool,
+        no_branch: bool,
         /// One of so many answers is the wrong one, and one of so many checks has none. Zero is
         /// none.
         wrong: usize,
@@ -604,7 +615,7 @@ mod tests {
                     start: "[]".into(),
                     pieces: (0..self.pieces).map(piece).collect(),
                     check: Some("check".into()),
-                    branch: "joined".into(),
+                    branch: if self.no_branch { "" } else { "joined" }.into(),
                     find_failing: true,
                 },
             );
@@ -772,6 +783,23 @@ mod tests {
     }
 
     #[test]
+    fn a_join_without_a_branch_ends_where_another_makes_it() {
+        let (mut any, mut published) = (Any(4), 0);
+        for _ in 0..300 {
+            let mut world = World::any(&mut any);
+            let with = world.join(&mut any);
+            world.no_branch = true;
+            let without = world.join(&mut any);
+            assert_eq!(without.commit(), with.commit(), "{world:?}");
+            assert_eq!(without.checks.len(), with.checks.len(), "{world:?}");
+            let done = without.landed() && without.passed();
+            assert_eq!((done, without.published), (with.published, false));
+            published += usize::from(with.published);
+        }
+        assert!(published > 100, "{published}");
+    }
+
+    #[test]
     fn one_bad_piece_takes_at_most_what_was_said() {
         for pieces in [1, 2, 3, 4, 5, 16, 17, 30] {
             let mut most = 0;
@@ -909,6 +937,33 @@ mod tests {
             let state = world.join(&mut Any(0));
             assert_eq!(state.came_back(), back, "{world:?}");
             assert_eq!(looks(&state).1.len(), checks, "{world:?}");
+        }
+    }
+
+    #[test]
+    fn work_built_on_work_that_comes_back_comes_back_too() {
+        // The first piece holds the second one, and that needs the last one.
+        for (bad, piece, checks) in [
+            // They come in together, which is told once.
+            (vec![2], 0, 2),
+            // The first one is bad too. It has another try when the second one is in.
+            (vec![0, 2], 1, 3),
+        ] {
+            let world = World {
+                pieces: 4,
+                bad: bad.into_iter().collect(),
+                built_on: vec![(1, 0)],
+                needs: vec![(1, 3)],
+                ..World::default()
+            };
+            let state = world.join(&mut Any(0));
+            assert_eq!(places(&state), ['f', 'f', 'f', 'l'], "{world:?}");
+            let needed = Some(3);
+            assert_eq!(state.came_back(), [CameBack { piece, needed }]);
+            assert_eq!(looks(&state).1.len(), checks, "{world:?}");
+            let whole = (piece..4).filter(|&landed| landed != 2);
+            assert_eq!(held(state.commit()), whole.collect(), "{world:?}");
+            assert!(state.published && state.all_tried());
         }
     }
 

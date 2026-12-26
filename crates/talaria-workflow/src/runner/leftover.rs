@@ -397,6 +397,7 @@ mod tests {
                     skills: vec![],
                     max_turns: None,
                     isolation,
+                    start: None,
                     cwd: Some(cwd.to_string_lossy().into_owned()),
                 },
                 request_id: "r".into(),
