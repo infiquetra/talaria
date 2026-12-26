@@ -26,6 +26,9 @@ pub struct ScriptRule {
     pub duration: Duration,
     pub hold: Option<String>,
     pub settlement_lost: bool,
+    /// More fields of Hermes' result, such as `failure_reason`.
+    #[serde(default)]
+    pub meta: Value,
 }
 impl Default for ScriptRule {
     fn default() -> Self {
@@ -39,6 +42,7 @@ impl Default for ScriptRule {
             duration: Duration::from_secs(1),
             hold: None,
             settlement_lost: false,
+            meta: Value::Null,
         }
     }
 }
@@ -406,7 +410,11 @@ fn outcome(rule: &ScriptRule) -> &'static str {
     }
 }
 fn result(rule: &ScriptRule) -> Value {
-    json!({"final_response":rule.final_text,"completed":rule.outcome==FakeOutcome::Completed,"failed":rule.outcome==FakeOutcome::Failed,"interrupted":rule.outcome==FakeOutcome::Interrupted,"turn_exit_reason":outcome(rule)})
+    let mut result = json!({"final_response":rule.final_text,"completed":rule.outcome==FakeOutcome::Completed,"failed":rule.outcome==FakeOutcome::Failed,"interrupted":rule.outcome==FakeOutcome::Interrupted,"turn_exit_reason":outcome(rule)});
+    if let (Some(result), Some(meta)) = (result.as_object_mut(), rule.meta.as_object()) {
+        result.extend(meta.clone());
+    }
+    result
 }
 fn receipt(session: &str, a: &Admission, include: bool) -> Receipt {
     Receipt {

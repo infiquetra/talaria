@@ -189,7 +189,8 @@ fn every_setting_has_a_row() {
 #[test]
 fn a_charter_is_shown_as_it_runs() {
     let route = json!({"model": "m", "provider": "p", "effort": "high", "tier": "strong"});
-    let role = |tools: Value| json!({"tools": tools, "ladder": [[route]]});
+    let second = json!({"model": "n", "provider": "q", "effort": "low"});
+    let role = |tools: Value| json!({"tools": tools, "ladder": [[route, second]]});
     let short = json!({
         "name": "footer", "description": "Why.", "session_id": "a-chat", "goal": "One\n\n  two\r\nthree",
         "criteria": ["a\nb"], "budget": {"tokens": 1000},
@@ -206,8 +207,10 @@ fn a_charter_is_shown_as_it_runs() {
         "Done means|1 a",
         "|  b",
         "Coordinator|m on p, effort high",
+        "|or, if that cannot go on, n on q, effort low",
         "|tools file",
         "Workers|m on p, effort high",
+        "|or, if that cannot go on, n on q, effort low",
         "|tools web",
         "At once|4 agents at the same time",
         "Tokens|1,000 tokens",

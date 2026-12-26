@@ -568,6 +568,7 @@ impl RunProgress {
                 }
                 if let Some(i) = self.calls.get(&id) {
                     let a = &mut self.agents[*i];
+                    a.unpaid = event["end"]["unpaid"] == true;
                     if matches!(
                         event["outcome"]["kind"].as_str(),
                         Some("aborted" | "abandoned")

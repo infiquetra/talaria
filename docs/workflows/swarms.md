@@ -36,18 +36,19 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | --- | --- |
 | `charter.goal` | What to find out. At most 20,000 characters |
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
-| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step with one route: a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
+| `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds one step: the 1 to 8 models that the role may use, [the best one first](#when-a-model-cannot-go-on). Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
 | `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
 | `budget.stall` | After how many [rounds without progress](#when-it-goes-in-circles) the swarm asks you: 1 to 50, 4 if you leave it out |
 
-Any other setting is refused by name. So are a second step and a fallback in a ladder.
+Any other setting is refused by name. So is a second step in a ladder.
 
 A swarm needs a token budget for the run, because nobody knows beforehand how many turns it takes. The budget stops a
 swarm as it stops every other agent. It is the only token budget: `swarm()` has none of its own. `talaria workflow run`
-checks the settings, the budget and the route of both roles first and ends with exit 2, before any session, if one of
-them cannot work. It finds a swarm by running the script with stand-in agents. A swarm that only a real answer leads to,
+checks the settings, the budget and the routes of both roles first and ends with exit 2, before any session, if they
+cannot work. A role can work if one of its routes can; the others are named. It finds a swarm by running the script with
+stand-in agents. A swarm that only a real answer leads to,
 or one inside a child workflow, is checked when it opens; a refusal there is a `WorkflowOptionError` that the script can
 catch. Another swarm is no way to fall back: after a refused route or budget no other swarm opens in that execution, so
 put the cause right and resume the run. No swarm opens either once the budget has refused or stopped any agent in that
@@ -169,6 +170,45 @@ The coordinator is told in each turn how many turns and tokens are left, what a 
 more fit. With a money budget it is told the same of the money.
 
 Nothing limits how long a worker may take, so one that never answers holds the swarm open. Stop that agent, or the run.
+
+## When a model cannot go on
+
+A role may list several models that you think are equally good:
+
+```js
+worker: {
+  tools: ['file', 'terminal'],
+  ladder: [[
+    { model: '<model>', provider: '<provider>', effort: 'high' },
+    { model: '<other model>', provider: '<other provider>', effort: 'high' },
+  ]],
+},
+```
+
+A turn takes the first one that is open. If its provider stops it, the same piece goes on with the next one, and the
+board says so. Talaria starts nothing outside the list; what Hermes does with `fallback_providers` in its own
+configuration is not checked yet. Hermes says with a code why a turn failed, and only that code counts:
+
+| Code | What happens to the route |
+| --- | --- |
+| `rate_limit`, `upstream_rate_limit` | This model is closed until the limit ends. If nobody says when that is, it stays closed as long as another one is open |
+| `billing`, `auth`, `auth_permanent`, `region_blocked`, `upstream_blocked`, `provider_policy_blocked`, `invalid_provider` | Every model of this provider is closed until you resume the run, or until the time that Hermes gives |
+| `model_not_found`, `model_entitlement` | This model is closed until you resume the run |
+| `overloaded`, `server_error`, `timeout` | It stays open. Only this piece goes on elsewhere |
+| Any other | The piece has failed, and the coordinator decides |
+
+A turn that cannot be started, because nobody is signed in or because its provider is limited while it waits in the
+queue, is given back and goes on with another model too. When a better placed model opens again, new work starts there.
+
+- **Nothing is lost.** The next try is told on which branches the commits and the uncommitted work of the one before
+  are. It works in a new folder.
+- **It is one piece.** The coordinator sees one result and how many tries it took. A try ends no round.
+- **A try counts** as a turn unless it failed before it used a token. An answer always counts. The last turn stays with
+  the coordinator.
+- **The coordinator falls back in the same way**, in the same round.
+- **When no model is left**, the piece has failed: it failed on some, and only you can open the others. It waits for a
+  limit to end only on a model that it has not tried. New work waits for the model that opens first.
+- **When nobody is signed in** to any of the models, the run ends as with one model. Put that right and resume it.
 
 ## When it goes in circles
 
@@ -363,6 +403,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when` |
 | `started` | `piece`, `worker`, `try`, `call` |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, and `saved_branch` if there is one |
+| `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
 | `asked` | `key`, `cause` (`stalled`), `reason`, and `held` with the pieces that wait |
 | `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` |
 | `closed` | `outcome`, `reason`, `answer` |
@@ -403,6 +444,9 @@ version with other rules says that a session no longer matches. Then go on with 
 The journal alone decides. The board is compared with it before a run goes on: missing lines are added and half a last
 line is written again. If a complete line differs, the run is not resumed. Delete `board.jsonl` and it is written again,
 byte for byte.
+
+Which models were closed, and until when, is in the journal too, so a resume goes on with the same ones. After the last
+recorded turn it tries those again that only you could open, for example by signing in.
 
 A question is asked once. If the run was killed while it waited, a resume waits for the same answer and prints the command
 again. An answer that you gave in the meantime counts.

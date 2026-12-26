@@ -196,6 +196,8 @@ pub struct AgentNode {
     pub tokens_unknown: bool,
     pub money: Option<f64>,
     pub last_outcome: Option<String>,
+    /// No model worked on this turn of a swarm, so the swarm does not count it.
+    pub unpaid: bool,
     /// Why the agent failed, from its journaled outcome.
     pub failure: Option<String>,
     /// Set when Hermes stopped the agent at its step cap and its reply was kept: "cut short
@@ -261,6 +263,7 @@ impl AgentNode {
             tokens_unknown: false,
             money: None,
             last_outcome: None,
+            unpaid: false,
             failure: None,
             cut_short: None,
             guardrail_halt: None,

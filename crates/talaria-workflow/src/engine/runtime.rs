@@ -27,6 +27,7 @@ use crate::journal::ResolutionSource;
 use crate::swarm::{
     Decision,
     charter::Charter,
+    route::TurnEnd,
     state::{Action, Swarm},
 };
 
@@ -306,6 +307,8 @@ struct State<'a> {
     swarm_index: usize,
     /// What else the swarms were told in the recorded run, handed out so far.
     told_index: usize,
+    /// The routes that were closed when an earlier execution ended were looked at.
+    resumed: bool,
     /// The person is asked what the open swarm does now, and what they decided.
     asking: Option<BoxFuture<'static, Answered>>,
     answered: Option<Answered>,
@@ -587,7 +590,20 @@ impl<'a> State<'a> {
             actions.extend(match told {
                 Told::Budget(left) => self.change_budget(*left),
                 Told::Answer(answer, source) => self.answer(*answer, *source),
+                Told::Resumed => {
+                    self.resume_routes();
+                    Vec::new()
+                }
             });
+        }
+        // Every recorded turn was handed out again, and what comes now is new. This is before the
+        // budget, which can start work at once.
+        if self.is_past_the_record() && !std::mem::replace(&mut self.resumed, true) {
+            // A swarm that this execution opened knows of no route yet.
+            let rules = self.swarm.as_ref().map(|open| &open.rules);
+            if rules.is_some_and(Swarm::waits_for_a_person) {
+                self.resume_routes();
+            }
         }
         if self.is_past_the_record()
             && let Some(left) = self.budget_now()
@@ -598,12 +614,28 @@ impl<'a> State<'a> {
         }
         actions
     }
+    /// The routes of the open swarm that only a person can open are tried again.
+    fn resume_routes(&mut self) {
+        if let Some(open) = &mut self.swarm {
+            open.rules.resumed();
+            let swarm = open.number;
+            self.emit(EngineEvent::SwarmResumed { swarm });
+        }
+    }
     /// Whether every recorded delivery was handed out again.
     fn is_past_the_record(&self) -> bool {
         let replay = &self.config.swarm_replay;
         self.told_index == replay.told.len()
             && self.swarm_index == replay.delivered.len()
             && self.next_swarm().is_none()
+    }
+    /// What else decides how the open swarm goes on, when there is something to decide.
+    fn turn_end(&self, request: &AgentRequest) -> Option<Box<TurnEnd>> {
+        let rules = &self.swarm.as_ref()?.rules;
+        let has_fallbacks = rules.has_fallbacks();
+        has_fallbacks
+            .then(|| self.backend.turn_end(request).map(Box::new))
+            .flatten()
     }
     fn answer(&mut self, answer: Decision, source: ResolutionSource) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {
@@ -662,6 +694,7 @@ impl<'a> State<'a> {
         label: &str,
         outcome: &AgentOutcome,
         left: Option<BudgetSnapshot>,
+        end: Option<Box<TurnEnd>>,
     ) {
         let Some(open) = &mut self.swarm else { return };
         let refusal = match outcome {
@@ -669,6 +702,10 @@ impl<'a> State<'a> {
             AgentOutcome::NotStarted { reason } => (NOT_STARTED, not_started(label, reason)),
             _ => {
                 open.rules.read_budget(left);
+                // Whoever resumed the run may have put this right as well, before anybody told the
+                // swarm.
+                self.resumed &= end.as_ref().is_none_or(|end| !end.earlier);
+                open.rules.read_end(end.map(|end| *end));
                 let mut actions = open.rules.update(session, outcome);
                 actions.extend(self.told());
                 return self.act(actions);
@@ -864,23 +901,29 @@ impl<'a> State<'a> {
                 None => self.budget_now(),
             };
         }
+        let mut end = None;
         // Asked before anything is written: a journal with another order could not be resumed.
         if pending.request.swarm.is_some()
             && !matches!(
                 outcome,
                 AgentOutcome::Stopped { .. } | AgentOutcome::NotStarted { .. }
             )
-            && let Some(recorded) = self.config.swarm_replay.delivered.get(self.swarm_index)
         {
-            if recorded.call_id != pending.request.call_id {
-                self.pending[index] = Some(Pending {
-                    ready: None,
-                    ..pending
-                });
-                self.mismatch("the order of a swarm's turns".into());
-                return Some(Ok(None));
+            end = match self.config.swarm_replay.ends.get(self.swarm_index) {
+                Some(recorded) => recorded.clone(),
+                None => self.turn_end(&pending.request),
+            };
+            if let Some(recorded) = self.config.swarm_replay.delivered.get(self.swarm_index) {
+                if recorded.call_id != pending.request.call_id {
+                    self.pending[index] = Some(Pending {
+                        ready: None,
+                        ..pending
+                    });
+                    self.mismatch("the order of a swarm's turns".into());
+                    return Some(Ok(None));
+                }
+                self.swarm_index += 1;
             }
-            self.swarm_index += 1;
         }
         let turn = pending.request.swarm.as_ref();
         let taken = turn.map(|turn| {
@@ -944,12 +987,13 @@ impl<'a> State<'a> {
             completion_seq: Some(self.completion_seq),
             outcome: kind,
             budget: left,
+            end: end.clone(),
         });
         self.completion_seq += 1;
         let Some((session, label, outcome)) = taken else {
             return Some(Ok(Some(delivery)));
         };
-        self.swarm_turn_ended(session, &label, &outcome, left);
+        self.swarm_turn_ended(session, &label, &outcome, left, end);
         Some(Ok(None))
     }
     fn finish(&mut self, outcome: &RunOutcome, imported: bool) {
@@ -965,6 +1009,7 @@ impl<'a> State<'a> {
                         OutcomeKind::Abandoned
                     },
                     budget: None,
+                    end: None,
                 });
             }
         }
@@ -1165,6 +1210,7 @@ pub async fn run(
         swarms: 0,
         swarm_index: 0,
         told_index: 0,
+        resumed: false,
         asking: None,
         answered: None,
         no_swarms: None,

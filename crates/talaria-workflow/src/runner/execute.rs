@@ -627,7 +627,7 @@ async fn prepare(
     let resolver = FilesystemResolver::new(req.workflows_dir.clone(), script_dir.into())
         .with_cwd(req.cwd.clone());
     refuse(
-        swarm_problems(&parsed, &args, &preflight, resolver).await,
+        swarm_problems(&parsed, &args, &preflight, resolver, output).await,
         output,
     )?;
     let wire = services.wires.open(&req.profile).await.map_err(|e| {
@@ -747,6 +747,7 @@ async fn swarm_problems(
     args: &Option<Value>,
     preflight: &Preflight,
     resolver: FilesystemResolver,
+    output: &mut Output<'_>,
 ) -> Vec<String> {
     if !uses_name(&parsed.body, "swarm") {
         return Vec::new();
@@ -758,7 +759,7 @@ async fn swarm_problems(
         resolver,
     )
     .await;
-    let mut problems = role_problems(&trial.roles, preflight);
+    let mut problems = role_problems(&trial.roles, preflight, output);
     problems.extend(trial.refused);
     problems.sort();
     problems.dedup();
@@ -797,15 +798,27 @@ fn calls_without_a_tier(
 }
 
 /// Why a swarm with these roles could not go on.
-fn role_problems(roles: &[AgentRequest], preflight: &Preflight) -> Vec<String> {
+fn role_problems(
+    roles: &[AgentRequest],
+    preflight: &Preflight,
+    output: &mut Output<'_>,
+) -> Vec<String> {
     if roles.is_empty() {
         return Vec::new();
     }
     let routes = StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone());
-    let refused = roles.iter().filter_map(|role| {
-        let error = routes.route(role).err()?;
-        Some(format!("the swarm's {}: {error}", role.label))
-    });
+    let check = |call: &AgentRequest| match routes.route(call) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    };
+    let (refused, passed_over) = charter::usable(roles, check);
+    for (label, error) in passed_over {
+        output.diagnostic(format!(
+            "the swarm's {label}: {error}; the swarm uses the others that this role lists"
+        ));
+    }
+    let refused = refused.into_iter();
+    let refused = refused.map(|(label, error)| format!("the swarm's {label}: {error}"));
     engine::needs_budget(&swarm_budget(preflight))
         .err()
         .into_iter()
@@ -1217,10 +1230,14 @@ async fn resume(
         // that comes after another is checked when it opens.
         let problems = match crate::journal::last_swarm(dir.path(), &records) {
             Ok(None) => {
-                swarm_problems(&parsed, &dir.manifest().args, &preflight, resolver).await
+                let args = &dir.manifest().args;
+                swarm_problems(&parsed, args, &preflight, resolver, &mut output).await
             }
             Ok(Some((_, true))) => Vec::new(),
-            Ok(Some((charter, false))) => role_problems(&charter.routes(), &preflight),
+            Ok(Some((charter, false))) => {
+                let calls = charter.routes();
+                role_problems(&calls, &preflight, &mut output)
+            }
             Err(error) => vec![error.to_string()],
         };
         refuse(problems, &mut output)?;

@@ -17,6 +17,8 @@ pub enum Kind {
     NewWork,
     Start,
     Result,
+    /// Work goes on with another model.
+    Route,
     /// What the swarm asked the person.
     Question,
     /// What was decided.
@@ -34,6 +36,7 @@ impl Kind {
             Post::Piece { .. } => Self::NewWork,
             Post::Started { .. } => Self::Start,
             Post::Result { .. } => Self::Result,
+            Post::Route { .. } => Self::Route,
             Post::Asked(_) => Self::Question,
             Post::Answered { .. } => Self::Answer,
             Post::Closed { .. } => Self::End,
@@ -71,6 +74,7 @@ pub fn piece_of(post: &Post) -> Option<&str> {
         Post::Piece { piece, .. } | Post::Started { piece, .. } | Post::Result { piece, .. } => {
             Some(piece)
         }
+        Post::Route { piece, .. } => piece.as_deref(),
         _ => None,
     }
 }
@@ -82,6 +86,9 @@ pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
         Post::Planned { .. } | Post::Asked(_) | Post::Answered { .. } | Post::Closed { .. } => {
             Some(COORDINATOR)
         }
+        Post::Route {
+            piece: None, role, ..
+        } => role.as_deref().filter(|role| *role == COORDINATOR),
         Post::Unknown => Some(line.by.as_str()).filter(|by| *by != RUNNER),
         post => {
             let piece = piece_of(post).and_then(|id| board.piece(id));

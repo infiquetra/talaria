@@ -19,6 +19,7 @@ use talaria_workflow::{
     swarm::{
         SwarmOutcome,
         board::{self, Post},
+        route::because,
         state::PieceOutcome,
     },
 };
@@ -160,6 +161,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::NewWork => "new work",
             Kind::Start => "starts",
             Kind::Result => "results",
+            Kind::Route => "changes of model",
             Kind::Question => "questions to you",
             Kind::Answer => "your answers",
             Kind::End => "the end",
@@ -278,6 +280,19 @@ impl Told {
                 answer,
                 ..
             } => (coordinator(), "answer", Some(Tone::Success), answer.clone()),
+            Post::Route {
+                piece,
+                role,
+                from,
+                to,
+                reason,
+                ..
+            } => {
+                let what = subject(facts, piece.as_deref(), role.as_deref());
+                let (from, to, why) = (from.named(), to.named(), because(reason));
+                let about = format!("{what}: now {to} ({from}: {why})");
+                ("Talaria".into(), "goes on", Some(Tone::Warning), about)
+            }
             Post::Asked(ask) => (
                 coordinator(),
                 "asks you",
@@ -311,6 +326,18 @@ impl Told {
 
     fn style(&self, paint: Paint<'_>) -> Style {
         self.tone.map_or(paint.new_work(), |tone| paint.tone(tone))
+    }
+}
+
+/// Whose work a change of model is about.
+fn subject(facts: &Facts<'_>, piece: Option<&str>, role: Option<&str>) -> String {
+    match (piece, role) {
+        (Some(id), _) => {
+            let piece = facts.board.piece(id);
+            piece.map_or(id, |piece| &piece.title).to_owned()
+        }
+        (None, Some("worker")) => "New work".into(),
+        _ => capital(sections::COORDINATOR),
     }
 }
 
@@ -385,6 +412,20 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             answer,
             ..
         } => text.plain(answer),
+        Post::Route {
+            from,
+            to,
+            reason,
+            until_ms,
+            ..
+        } => {
+            text.field("Now", &to.named());
+            text.field("Before", &from.named());
+            text.field("Why", because(reason));
+            if let Some(open) = until_ms.and_then(|at| facts.since_start(at)) {
+                text.field("Open again", &format!("{open} after the start"));
+            }
+        }
         Post::Asked(ask) => sections::asks(ask, text),
         Post::Answered { answer, .. } => text.plain(sections::verdict(*answer)),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),

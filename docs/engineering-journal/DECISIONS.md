@@ -4,6 +4,21 @@
 
 ## 2026-12-25
 
+### A swarm takes the first open route of its role
+
+**Decision.** A role lists equally good models. A turn takes the first one that is open, and a turn that its provider
+stops goes on as another try of the same piece. Which codes close what stands in
+[`swarm/route.rs`](../../crates/talaria-workflow/src/swarm/route.rs).
+
+**Rationale.** The rules see only what is recorded with the end of a turn, the time included, so a resume chooses the
+same routes. A failure without tokens is a failure all the same: counted as a turn that only waited, it was tried on the
+same model without end.
+
+**Rejected.** Waiting some minutes for the preferred model: one more setting, and the queue already waits when nothing
+else is open. Reading the words of an error: they change.
+
+**Revisit when.** Roles have more than one step.
+
 ### A swarm opens on a honeycomb of its members
 
 **Decision.** The first tab of a run with a swarm is a honeycomb with the coordinator and the goal in the middle and a

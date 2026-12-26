@@ -34,7 +34,7 @@ const fix = await swarm({
     verifier: { tools: ['file', 'terminal'], ladder: [['strong-b', 'strong']] },
   },
   verifier: { checks: { quick: 'cargo test -p talaria-tui', all: 'cargo test --workspace' } },
-  budget: { held_back: 0.15, at_once: 4, turns: 60, stall: 4, wait_minutes: 10 },
+  budget: { held_back: 0.15, at_once: 4, turns: 60, stall: 4 },
 });
 ```
 
@@ -129,17 +129,15 @@ the board says so.
 
 A limit says nothing about quality, so it never changes the step.
 
-1. Before every turn the runner looks for an open route of the step, in order. If the preferred one opens again within
-   `wait_minutes`, it waits. The 60-second pause after one rate-limit error is such a wait. An unknown reset time or
-   an account without credit is not.
-2. Otherwise it takes the next open fallback of the same step.
+1. Before every turn the runner takes the first open route of the step. It does not wait for a better one.
+2. A turn that its provider stops goes on as a new try on the next open route of the same step.
 3. If none is open, that piece pauses, the others go on, and it shows as needing you. It continues by itself when a
    route opens. You can also stop it or move it to another step. It never drops to a weaker step by itself.
 
 For the verifier the runner prefers a route whose model did not write any of the joined work.
 
 Today a limited provider's calls wait for as long as it takes and are retried once on the same route. A swarm turn
-that is still queued there, or fails on a limit that will not clear in time, is given back instead, so that step 1 can
+that is still queued there, or fails on a limit, is given back instead, so that step 1 can
 choose again. Ordinary scripts keep today's behaviour.
 
 ### Same worktree, new session
@@ -238,9 +236,9 @@ How a change of model replays:
 
 | What happens | What the journal holds | After a resume |
 | --- | --- | --- |
-| The runner picks a route | `host_finished` with the route and the reason | The same route. The catalogue is not asked again |
+| The runner picks a route | Nothing of its own. The end of each turn holds the time, the code and the reset | The rule picks the same route. The catalogue is not asked again |
 | The turn runs | An ordinary call that names its model, provider and effort | Found by its key |
-| A limit ends the turn | The failed call, then a new `host_finished` with the fallback | The failure is delivered again, then the same fallback |
+| A limit ends the turn | The failed call, with the code and the reset | The failure is delivered again, then the same fallback |
 | A piece moves up | Nothing of its own. Two failed checks are in the journal, and the rule follows from them | The rule gives the same step |
 
 So "limits never change the resolved launch or its journal key" stays true: a fallback is a new call with its own
@@ -442,10 +440,10 @@ out.
 - You can run: a swarm that goes in circles, and answer it with `resolve`, in the same example or in `talaria
   workflow`.
 
-**4. Fallbacks.** Several routes in a step, waiting, pausing a piece.
-- Settings: fallbacks inside a step, `wait_minutes`.
+**4. Fallbacks.** Several routes in a step, then pausing when none is open.
+- Settings: fallbacks inside a step.
 - Files: new `swarm/route.rs`; `schedule/scheduler.rs`; `runner/{control,execute}.rs`; `docs/workflows/staffing.md`.
-- Tests: `a_near_reset_waits_and_a_far_one_uses_the_fallback`,
+- Tests: `a_limit_moves_the_piece_and_then_the_coordinator`,
   `a_queued_turn_is_given_back_when_its_provider_is_limited`,
   `no_open_route_pauses_one_piece_and_lets_the_others_go_on`, `a_limit_never_lowers_the_step`,
   `a_resume_uses_the_recorded_route_without_reading_the_catalogue`.
