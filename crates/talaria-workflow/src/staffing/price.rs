@@ -15,7 +15,7 @@ impl PriceValue {
             Self::Unknown => None,
         }
     }
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Self::Free => "free".into(),
             Self::Usd(v) if *v >= 0.01 => format!("${v:.2}"),
@@ -50,6 +50,10 @@ impl Price {
     }
     pub(crate) fn known(&self) -> bool {
         self.input.dollars().is_some() && self.output.dollars().is_some()
+    }
+    /// The dearer of input and output, in dollars per million tokens.
+    pub fn highest(&self) -> Option<f64> {
+        Some(self.input.dollars()?.max(self.output.dollars()?))
     }
     pub fn text(&self) -> String {
         if !self.known() {

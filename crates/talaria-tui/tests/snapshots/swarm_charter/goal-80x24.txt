@@ -1,5 +1,5 @@
 ┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
-│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│ ○ Draft · saved, 3f9a2c41                                     ready to start │
 │┌ Goal ──────────────────────────────────────────────────────────────────────┐│
 ││This folder is the source of Talaria, a Rust terminal client. Its fleet     ││
 ││view lists all sessions of a gateway. For a session that waits for          ││

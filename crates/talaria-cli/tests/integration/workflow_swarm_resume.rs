@@ -66,7 +66,7 @@ struct Ended {
     delivered: Vec<String>,
 }
 /// Stops the detached runner of a test that failed.
-struct Runner(PathBuf);
+pub(crate) struct Runner(pub(crate) PathBuf);
 impl Drop for Runner {
     fn drop(&mut self) {
         if let Some(pid) = pid(&self.0) {

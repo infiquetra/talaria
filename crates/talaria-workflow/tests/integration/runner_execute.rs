@@ -31,6 +31,7 @@ use talaria_workflow::{
         },
     },
     staffing::{FixtureRosterSource, SystemClock},
+    swarm::charter::rows::Setting,
 };
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
@@ -4721,8 +4722,19 @@ fn a_charter_is_refused_when_hermes_could_use_a_model_that_it_does_not_list() {
         let take_out = told.find("take it out of `fallback_providers`").unwrap();
         assert!(add < take_out, "{told}");
     }
+    // A screen has rows and no file, so it says the same in other words.
+    let at: Vec<_> = exit.refused.iter().map(|refusal| refusal.row).collect();
+    assert_eq!(at, [Some(Setting::Coordinator), Some(Setting::Workers)]);
+    let text = "When a model fails, Hermes goes on by itself with vendor/other on scripted. \
+        Add it to this role, or take it out of the fallbacks in /models.";
+    assert!(
+        exit.refused.iter().all(|refusal| refusal.text == text),
+        "{:?}",
+        exit.refused
+    );
     // It is asked for each role: the worker lists this one, and the coordinator does not.
     let (exit, _) = start(config_with("alternate-model"));
+    assert_eq!(exit.refused.len(), 1, "{:?}", exit.refused);
     let told = |role: &str| exit.problems.iter().any(|p| p.contains(role));
     assert!(told("the coordinator does not list"), "{:?}", exit.problems);
     assert!(!told("the worker does not list"), "{:?}", exit.problems);
@@ -4944,6 +4956,15 @@ fn a_charter_with_a_route_that_nobody_offers_starts_nothing() {
     assert_eq!(exit.code, 2);
     let told = |p: &String| p.contains("the swarm's worker") && p.contains("misspelt");
     assert!(exit.problems.iter().any(told), "{:?}", exit.problems);
+    let [refused] = &exit.refused[..] else {
+        panic!("{:?}", exit.refused)
+    };
+    assert_eq!(refused.row, Some(Setting::Workers));
+    assert!(
+        refused.text.starts_with("model 'misspelt'"),
+        "{}",
+        refused.text
+    );
     assert_eq!(sessions(&h), 0);
     assert!(!h.runs.exists());
 }

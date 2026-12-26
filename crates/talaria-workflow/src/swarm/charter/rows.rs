@@ -10,6 +10,8 @@ use super::{
 };
 
 const NOT_SET: &str = "not set";
+/// Stands before a model that is only for when the ones above it cannot go on.
+pub const OTHERWISE: &str = "or, if that cannot go on, ";
 
 /// In the order of the rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,7 +189,7 @@ fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole) -> Row {
             let before = match (step, at) {
                 (0, 0) => "",
                 (_, 0) => "then ",
-                _ => "or, if that cannot go on, ",
+                _ => OTHERWISE,
             };
             text.push(format!("{before}{}", route_text(route)));
         }

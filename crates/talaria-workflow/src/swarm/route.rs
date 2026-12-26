@@ -50,6 +50,36 @@ pub struct Used {
     pub provider: String,
 }
 
+/// Whether a role lists a model that Hermes goes on with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listed {
+    Yes,
+    /// It lists one of this name, and the provider may be the same by another name.
+    Perhaps,
+    No,
+}
+
+impl Used {
+    /// `routes` are models with their providers. `is_known` says that the gateway lists the provider
+    /// by its name here: Hermes takes several names for some.
+    pub(crate) fn listed_in<'a>(
+        &self,
+        routes: impl IntoIterator<Item = (&'a str, &'a str)>,
+        is_known: bool,
+    ) -> Listed {
+        let mut listed = Listed::No;
+        for (model, provider) in routes {
+            if same_model((model, provider), (&self.model, &self.provider)) {
+                return Listed::Yes;
+            }
+            if !is_known && same_model((model, ""), (&self.model, "")) {
+                listed = Listed::Perhaps;
+            }
+        }
+        listed
+    }
+}
+
 /// Where a turn goes from its route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
