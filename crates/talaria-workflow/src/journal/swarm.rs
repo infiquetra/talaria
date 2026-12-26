@@ -496,9 +496,9 @@ impl Index {
         }
         history.intent().map(|(_, launch, _, _)| launch.clone())
     }
-    /// Every swarm turn that was started in a folder of its own, and whether it is over. One that was stopped or that
-    /// has no answer can run again when the run is resumed, unless the swarm has gone on without
-    /// it.
+    /// Every swarm turn that was started in a folder of its own, and whether it is over. One that
+    /// was stopped or that has no answer can run again when the run is resumed, unless the swarm
+    /// has gone on without it.
     pub(super) fn swarm_turns(&self) -> BTreeMap<CallId, bool> {
         let heard = |item: &Item| match item {
             Item::Ended { call, .. } => Some(call.clone()),

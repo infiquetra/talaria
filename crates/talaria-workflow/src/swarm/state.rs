@@ -548,12 +548,14 @@ impl Swarm {
             let since = changed.since.unwrap_or_default();
             let theirs = files::theirs(&self.pieces, index, &since);
             let open = self.overwritten.entry(home.clone()).or_default();
-            // This piece may have put back what an earlier try of it changed.
-            for file in std::mem::take(&mut self.pieces[index].overwrote) {
-                open.remove(&file);
+            // This piece may have put back what an earlier try of it changed, if anybody knows.
+            if changed.unknown.is_none() {
+                for file in std::mem::take(&mut self.pieces[index].overwrote) {
+                    open.remove(&file);
+                }
             }
             let new = theirs.into_iter().filter(|file| open.insert(file.clone()));
-            self.pieces[index].overwrote = new.collect();
+            self.pieces[index].overwrote.extend(new);
             // If not all is known, the next one is compared with what was there before.
             if let Some(end) = changed.end
                 && (changed.unknown.is_none() || !self.ends.contains_key(&home))

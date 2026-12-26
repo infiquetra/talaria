@@ -580,6 +580,7 @@ fn a_second_try_in_a_new_folder_is_told_so() {
 }
 
 /// A second try is compared with what its piece found, so it can put back what the first one did.
+/// If nobody knows what it did, the overwrite is still there.
 #[test]
 fn a_second_try_puts_back_what_the_first_one_overwrote() {
     let stand = |commit: &str| Stand {
@@ -587,7 +588,12 @@ fn a_second_try_puts_back_what_the_first_one_overwrote() {
         all: commit.into(),
         tips: vec![commit.into()],
     };
-    for (since, still) in [(vec![], None), (vec!["src/b"], Some(json!(["src/b"])))] {
+    let overwritten = || Some(json!(["src/b"]));
+    for (since, still) in [
+        (Some(vec![]), None),
+        (Some(vec!["src/b"]), overwritten()),
+        (None, overwritten()),
+    ] {
         let mut play = play();
         let pieces = [
             writes("p", &["src/a", "src/b"]),
@@ -611,7 +617,17 @@ fn a_second_try_puts_back_what_the_first_one_overwrote() {
             ..stopped(3, "rate_limit")
         };
         play.fails("@q q", limit);
-        play.end_as("@q q (try 2)", &done, ends(&since));
+        let second = match since {
+            Some(since) => ends(&since),
+            None => TurnEnd {
+                changed: Some(Changed {
+                    unknown: Some("Git failed".into()),
+                    ..Changed::default()
+                }),
+                ..at(2)
+            },
+        };
+        play.end_as("@q q (try 2)", &done, second);
         play.end_as("@r r", &done, ends(&[]));
         let turn = coordinator(&play);
         play.says(&turn, json!({"done": true, "answer": "Fixed."}), 5);

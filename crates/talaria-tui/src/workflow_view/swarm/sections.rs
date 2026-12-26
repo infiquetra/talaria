@@ -289,12 +289,19 @@ pub(super) fn still_changed(still: &[String], text: &mut Text<'_>) {
     }
 }
 
-/// What a piece changed and may not change, which keeps its work from being joined.
+/// Why the work of a piece is not joined: it changed what it may not change, or nobody knows.
 pub(super) fn not_allowed(outside: &[String], unknown: Option<&str>, text: &mut Text<'_>) {
-    if !outside.is_empty() || unknown.is_some() {
-        text.section("Changed more than its own files, so not joined");
-        text.plain(&names(outside));
-        text.quiet(&unknown.map_or(String::new(), |why| format!("There can be more: {why}")));
+    if outside.is_empty() {
+        if let Some(why) = unknown {
+            text.section("Nobody could tell what it changed, so not joined");
+            text.quiet(why);
+        }
+        return;
+    }
+    text.section("Changed more than its own files, so not joined");
+    text.plain(&names(outside));
+    if let Some(why) = unknown {
+        text.quiet(&format!("There can be more: {why}"));
     }
 }
 
