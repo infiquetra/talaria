@@ -49,6 +49,22 @@ place for, and when the check had not run.
 **Generalizable rule.** When silence means that all is well, list what has to be known for it, and speak in
 every other case. A promised check always reports, also when it did not run.
 
+## 2026-12-25 — Comparing commits says what is in the history, not what is in the files
+
+**Evidence.** The start of an assignment compared the ids of commits and said whose work it does not have. An agent that
+amended its own commit was named for the older version, although the newer one was there. Work that somebody had taken
+in with a squash merge, a cherry-pick or a copy was named as well. Of 86 random plans in which agents tidy up and take
+work in, 67 had a line of the first kind. The tests are
+`what_an_agent_left_behind_when_it_tidied_up_is_not_missing` and
+`work_that_an_agent_committed_as_its_own_is_not_missing_further_on`.
+
+**Mechanism.** The line said more than was looked at. An id stands for one way to a state of the files, and there are
+others. Whether merging a commit would change a file is a question about the files. It has to be asked of one commit
+alone when only that one was taken in.
+
+**Generalizable rule.** Say what you looked at and no more. Before you say that work is missing, ask whether adding it
+would change anything.
+
 ## 2026-12-25 — A key that agrees to something has to know whether it was shown
 
 **Evidence.** The approval screen of a Hyper plan cut what did not fit, and Enter approved all the same. That

@@ -575,8 +575,8 @@ impl End<'_> {
         for (agent, name) in plan.agents.iter().zip(join::agent_names(plan)) {
             let without = agent.start.iter().flat_map(|start| &start.without);
             result.notes.extend(without.map(|one| {
-                let (of, why) = (&one.agent, one.reason());
-                format!("{name} was done without the work of {of}: {why}")
+                let (lacks, of, why) = (&one.lacks, &one.agent, one.reason());
+                format!("The start of {name} {lacks} {of}: {why}")
             }));
         }
         let look = self.command("");
@@ -701,7 +701,7 @@ impl Kept {
                     let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
                     let outside = |source: &&Source| {
                         let more = rev_list(repo, &[&source.tip], &[commit]);
-                        more.map_or(true, |more| !more.is_empty())
+                        more.map_or(true, |more| !more.is_empty()) && !source.is_in(repo, commit)
                     };
                     let work = own.flat_map(|a| &a.sources).filter(outside);
                     NotInIt::new(&node.title, format!("kept from run {run}"), work)

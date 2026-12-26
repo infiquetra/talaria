@@ -7,14 +7,17 @@ use talaria_workflow::worktree::GitWorktrees;
 /// What the agent of assignment `id` was told of its start, a line each.
 fn start_of(hyper: &Hyper, id: &str) -> Vec<String> {
     let last = told(hyper, id).pop().unwrap();
-    let lines = last.lines().filter(|line| line.starts_with("The folder "));
+    let lines = last.lines().filter(|line| line.starts_with("The folder"));
     lines.map(str::to_owned).collect()
 }
 fn has(names: &str) -> String {
     format!("The folder starts from the committed work of {names}.")
 }
 fn lacks(id: &str, why: &str) -> String {
-    format!("The folder does not have the work of \"Title {id}\": {why}.")
+    format!("The folder's history does not have commits of \"Title {id}\": {why}.")
+}
+fn lacks_files(id: &str, why: &str) -> String {
+    format!("The folder's history does not have uncommitted files of \"Title {id}\": {why}.")
 }
 fn branch(folder: &Path, id: &str) -> String {
     text(&record(folder, &format!("Title {id}"))["branch"]).to_owned()
@@ -76,7 +79,7 @@ fn work_that_an_agent_took_in_after_all_is_not_missing_further_on() {
     assert!(holds(&hyper, text(&base), &of_b));
     let all = has("\"Title a\", \"Title b\" and \"Title d\"");
     assert_eq!(start_of(&hyper, "e"), [all]);
-    let note = format!("Title d was done without the work of Title b: {conflict}{of_b}");
+    let note = format!("The start of Title d does not have commits of Title b: {conflict}{of_b}");
     assert_eq!(notes(&outcome), [note]);
     let plan = plan_of(&folder).notes.join("\n");
     assert_eq!(plan.matches("does not have").count(), 1, "{plan}");
@@ -118,7 +121,7 @@ fn missing_work_is_named_after_who_made_it_and_not_after_who_stands_on_it() {
         let why = format!("{why}{}", branch(&folder, "a"));
         let told = start_of(&hyper, "d");
         assert_eq!(told, [has("\"Title b\""), lacks("a", &why)], "{between}");
-        let note = format!("Title d was done without the work of Title a: {why}");
+        let note = format!("The start of Title d does not have commits of Title a: {why}");
         assert_eq!(notes(&outcome), [note], "{between}");
     }
     let hyper = Hyper::new();
@@ -138,13 +141,13 @@ fn what_an_agent_did_not_commit_stays_named_until_it_is_there() {
     let (_, folder, outcome) = hyper.run(None, &["a", "d<a", "e<d"]);
     let name = name_of(&record(&folder, "Title a"));
     let tree = folder.join("worktrees").join(name).display().to_string();
-    let open = lacks("a", &format!("not committed: forgotten.txt, in {tree}"));
+    let open = lacks_files("a", &format!("forgotten.txt, in {tree}"));
     assert_eq!(start_of(&hyper, "d"), [has("\"Title a\""), open.clone()]);
     let both = has("\"Title a\" and \"Title d\"");
     assert_eq!(start_of(&hyper, "e"), [both, open]);
     let notes = notes(&outcome).join("\n");
     for id in ["d", "e"] {
-        let note = format!("Title {id} was done without the work of Title a: not committed");
+        let note = format!("The start of Title {id} does not have uncommitted files of Title a: ");
         assert!(notes.contains(&note), "{notes}");
     }
 }
@@ -158,11 +161,124 @@ fn commits_that_are_on_no_branch_are_named() {
         fs::write(dir.join("../../lost"), git(dir, &["rev-parse", "HEAD"])).unwrap();
         git(dir, &["switch", "-q", "-"]);
     });
-    let (_, folder, _) = hyper.run(None, &["a", "d<a"]);
+    hyper.works("d", |dir| {
+        let lost = fs::read_to_string(dir.join("../../lost")).unwrap();
+        // Without `-x` it is the same commit when both are made in one second.
+        git(dir, &["cherry-pick", "-x", &lost]);
+    });
+    let (_, folder, _) = hyper.run(None, &["a", "d<a", "e<d"]);
     let lost = fs::read_to_string(folder.join("lost")).unwrap();
     let why = "1 commit on no branch, as an amend or a reset leaves it: ";
     let why = format!("{why}{}", &lost[..12]);
     assert_eq!(start_of(&hyper, "d"), [lacks("a", &why)]);
+    assert_eq!(start_of(&hyper, "e"), [has("\"Title d\"")]);
+}
+
+#[test]
+fn what_an_agent_left_behind_when_it_tidied_up_is_not_missing() {
+    let ways: [fn(&Path); 3] = [
+        |dir| {
+            fs::write(dir.join("a.txt"), "better").unwrap();
+            git(dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+        },
+        |dir| {
+            commit(dir, "more.txt", "more");
+            git(dir, &["reset", "-q", "--soft", "HEAD~2"]);
+            git(dir, &["commit", "-q", "-m", "all of it"]);
+        },
+        |dir| {
+            fs::write(dir.join("a.txt"), "better").unwrap();
+            git(dir, &["commit", "-q", "-a", "--fixup", "HEAD"]);
+            let rebase = ["-c", "sequence.editor=:", "rebase", "-q", "-i"];
+            git(dir, &[&rebase[..], &["--autosquash", "HEAD~2"]].concat());
+        },
+    ];
+    for tidy_up in ways {
+        let hyper = Hyper::new();
+        hyper.works("a", move |dir| {
+            commit(dir, "a.txt", "from a");
+            tidy_up(dir);
+        });
+        let (_, folder, outcome) = hyper.run(None, &["a", "d<a", "e<d"]);
+        for id in ["d", "e"] {
+            assert_eq!(start_of(&hyper, id), [has("\"Title a\"")]);
+        }
+        // The plan of the join goes on naming it.
+        assert!(plan_of(&folder).commits.on_no_branch > 0);
+        let [note] = &notes(&outcome)[..] else {
+            panic!("{outcome}");
+        };
+        assert!(note.starts_with("Not in it: "), "{note}");
+    }
+}
+
+#[test]
+fn work_that_an_agent_committed_as_its_own_is_not_missing_further_on() {
+    for how in ["squash", "cherry-pick", "changed"] {
+        let hyper = Hyper::new();
+        hyper.works("a", |dir| {
+            commit(dir, "a.txt", "from a");
+            fs::remove_file(dir.join("tracked")).unwrap();
+            fs::create_dir(dir.join("new")).unwrap();
+            for file in ["copied", "left", "new/file"] {
+                fs::write(dir.join(file), "not committed").unwrap();
+            }
+        });
+        hyper.works("b", |dir| {
+            commit(dir, "b.txt", "from b");
+            fs::write(dir.join("saved"), "from b").unwrap();
+        });
+        hyper.works("d", move |dir| {
+            let search = ["log", "--all", "--format=%H", "--grep", "^write b.txt$"];
+            let of_b = git(dir, &search);
+            match how {
+                "cherry-pick" => git(dir, &["cherry-pick", "-n", &of_b]),
+                _ => git(dir, &["merge", "-q", "--squash", &of_b]),
+            };
+            let search = [
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/talaria/wf",
+            ];
+            let all = git(dir, &search);
+            let saved = all.lines().find(|name| name.ends_with("-saved")).unwrap();
+            git(dir, &["checkout", "-q", saved, "--", "saved"]);
+            let trees = fs::read_dir(dir.parent().unwrap()).unwrap();
+            let mut trees = trees.map(|entry| entry.unwrap().path());
+            let of_a = trees.find(|tree| tree.join("left").exists()).unwrap();
+            fs::create_dir(dir.join("new")).unwrap();
+            for file in ["copied", "new/file"] {
+                fs::copy(of_a.join(file), dir.join(file)).unwrap();
+            }
+            fs::remove_file(dir.join("tracked")).unwrap();
+            if how == "changed" {
+                fs::write(dir.join("b.txt"), "changed").unwrap();
+                fs::write(dir.join("new/file"), "changed").unwrap();
+            }
+            git(dir, &["add", "--all"]);
+            git(dir, &["commit", "-q", "-m", "what was missing"]);
+        });
+        let (_, folder, _) = hyper.run(None, &["a", "b:capped", "d<a,b", "e<d"]);
+        let tree = folder.join("worktrees");
+        let tree = tree.join(name_of(&record(&folder, "Title a")));
+        let open = |files| lacks_files("a", &format!("{files}, in {}", tree.display()));
+        let of_b = branch(&folder, "b");
+        let cut = lacks("b", &format!("cut short, on branch {of_b}"));
+        let saved = format!("saved uncommitted work, on branch {of_b}-saved");
+        let all = open("tracked, copied, left, new/");
+        assert_eq!(
+            start_of(&hyper, "d"),
+            [has("\"Title a\""), all, cut.clone(), lacks("b", &saved)],
+            "{how}"
+        );
+        let mut told = vec![has("\"Title a\" and \"Title d\"")];
+        if how == "changed" {
+            told.extend([open("left, new/"), cut]);
+        } else {
+            told.push(open("left"));
+        }
+        assert_eq!(start_of(&hyper, "e"), told, "{how}");
+    }
 }
 
 #[test]
@@ -202,12 +318,13 @@ fn a_prerequisite_without_a_record_is_told_as_it_is() {
     let worker = resume(&hyper, &folder);
     wait_for(|| told(&hyper, "d").len() == 3);
     worker.kill();
-    let gone = "its worktree and its branch are gone";
-    let told = start_of(&hyper, "d");
-    assert_eq!(
-        told,
-        [has("\"Title b\""), lacks("a", gone), lacks("c", gone)]
-    );
+    let gone = ["a", "c"].map(|id| {
+        format!(
+            "The folder's history may lack work of \"Title {id}\": its worktree and its branch are gone."
+        )
+    });
+    let there = [has("\"Title b\"")];
+    assert_eq!(start_of(&hyper, "d"), [&there[..], &gone[..]].concat());
 }
 
 /// Run a script whose agents work in worktrees, with the options `o` of each.
@@ -239,7 +356,7 @@ fn an_agent_that_failed_before_it_had_a_folder_is_told_so() {
     let frames = h.wire.frames();
     let sent = frames.iter().find(|frame| frame.method == "prompt.submit");
     let told = sent.unwrap().params["text"].as_str().unwrap();
-    let words = "The folder does not have the work of \"b\": failed before it had a folder.\n";
+    let words = "The folder's history has nothing of \"b\": failed before it had a folder.\n";
     assert!(told.contains(words), "{told}");
 }
 
@@ -289,8 +406,8 @@ fn a_join_that_is_refused_leaves_the_first_work_that_is_one_commit() {
     assert_eq!(base, of_n);
     let told = start_of(&hyper, "d");
     assert_eq!(told[0], has("\"Title a\" and \"Title n\""));
-    let why = "The folder does not have the work of \"Title b\": it could not be joined: ";
-    assert!(told[1].starts_with(why), "{told:?}");
+    let why = lacks("b", "it could not be joined: ");
+    assert!(told[1].starts_with(why.trim_end_matches('.')), "{told:?}");
     let on = format!(", on branch {}.", branch(&folder, "b"));
     assert!(told[1].ends_with(&on), "{told:?}");
     assert_eq!(told.len(), 2, "{told:?}");
@@ -298,7 +415,8 @@ fn a_join_that_is_refused_leaves_the_first_work_that_is_one_commit() {
 
 #[test]
 fn a_run_killed_in_a_start_does_not_go_on_with_an_outdated_join() {
-    for (steps, forgotten) in [(1, false), (2, false), (3, true)] {
+    let steps = [(1, false), (2, false), (3, true), (4, true), (5, true)];
+    for (steps, forgotten) in steps {
         let hyper = Hyper::new();
         hyper.writes("a", "a.txt", "from a");
         hyper.writes("b", "b.txt", "from b");
@@ -306,11 +424,25 @@ fn a_run_killed_in_a_start_does_not_go_on_with_an_outdated_join() {
         let folder = run_folder(&worker);
         wait_for(|| !told(&hyper, "d").is_empty());
         worker.kill();
-        in_the_start_of_d(&hyper, &folder, steps);
+        let mut whole = in_the_start_of_d(&hyper, &folder, steps);
+        if steps > 3 {
+            // The start is recorded, but Git has not made the folder.
+            whole["making"] = json!(true);
+            let file = format!("{}.json", name_of(&whole));
+            fs::write(folder.join("worktrees").join(file), whole.to_string()).unwrap();
+        }
         let of_b = name_of(&record(&folder, "Title b"));
         if forgotten {
             // After some weeks Git removes the merges, which nothing holds.
             git(&hyper.repo, &["prune", "--expire=now"]);
+            if steps > 4 {
+                // It looked for what is held before Git made the branch.
+                let branches = hyper
+                    .repo
+                    .join(".git/refs/heads")
+                    .join(text(&whole["branch"]));
+                fs::write(branches, format!("{}\n", text(&whole["base_commit"]))).unwrap();
+            }
         } else {
             commit(
                 &folder.join("worktrees").join(of_b),
@@ -525,7 +657,7 @@ fn what_agents_are_told_of_a_random_plan_is_what_git_says() {
                     lines.any(|line| line.contains(&name))
                 };
                 assert_eq!(named("The folder starts"), there, "{other}: {place}");
-                assert_eq!(named("The folder does not"), missing, "{other}: {place}");
+                assert_eq!(named("The folder's history"), missing, "{other}: {place}");
             }
         }
     }

@@ -45,14 +45,18 @@ those it depends on.
   changes it did not commit, the start names it with its branch or folder.
 - When Talaria refuses to join, for example because of a merge driver, the worktree starts from the work
   of the first agent that has some.
+- What is named are commits that are not in the start's history, and files that are not committed. When
+  merging the commits would change no file, or the start has the same files, nothing is named. Git can
+  tell that of commits since version 2.38, and of one commit alone, such as saved changes, since 2.40. With
+  an older Git, or a merge program in the repository's configuration, the commits are named.
 - When Git fails, Talaria tries once more. After that the agent does not start, and a resumed run tries
-  again.
+  again. The same goes when `git gc --prune=now` removes the joined commit before the worktree holds it.
 
 The `start` in the sidecar has the commit that work began at, the agents it depends on with those they
 stand on themselves, the agents whose commits are in it, the merges Talaria made, and what is missing.
 Talaria asks Git which commits are there and does not go by what an earlier start said. The agent reads the
 same in its first message. Talaria writes it before Git makes the folder, so a resumed run goes on with
-the same start.
+the same start. When there is no folder yet and Git has removed the commit since, Talaria joins again.
 
 Talaria's merges are no work of anyone: `worktrees` does not count them, and removes such a worktree
 once your checkout has the work itself.

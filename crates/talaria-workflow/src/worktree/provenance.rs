@@ -42,10 +42,13 @@ pub struct Start {
     pub without: Vec<Without>,
 }
 
-/// Work of an agent that another one starts without.
+/// Work of an agent that another one starts without. What it says stays true when somebody took
+/// that work in and changed it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Without {
     pub agent: String,
+    /// What the start does not have of it, as "does not have commits of".
+    pub lacks: String,
     pub why: String,
     /// The branches it is on.
     pub branches: Vec<String>,
@@ -63,8 +66,8 @@ impl Without {
 
     /// What an agent is told of it.
     pub fn told(&self) -> String {
-        let (agent, why) = (&self.agent, self.reason());
-        format!("The folder does not have the work of \"{agent}\": {why}.")
+        let (agent, lacks, why) = (&self.agent, &self.lacks, self.reason());
+        format!("The folder's history {lacks} \"{agent}\": {why}.")
     }
 }
 

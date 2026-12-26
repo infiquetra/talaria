@@ -69,13 +69,24 @@ In an agent's entry:
 | `agent` | The agent's label, or `null` when it has none. Two agents can have the same label. |
 | `call` | The name of the agent's worktree, unique in the run. |
 | `ending` | `completed`, `cut_short`, `failed`, `stopped`, `skipped` or `unfinished`. `null` when the journal does not know the agent. |
-| `starting_commit` | The commit its worktree was made from. |
+| `starting_commit` | The commit its work began at: the one its worktree was made from or, with a `start`, the one where the work it stands on began. |
+| `start` | What its worktree started with of the [work of others](../workflows/worktrees.md#start-from-the-work-of-others). Left out for an agent that did not start from any. |
 | `sources` | The branches and checkouts that hold its commits. Empty when it added none. |
 | `on_no_branch` | Its other commits: no branch, tag or remote branch holds them, and no agent's folder has them checked out, other than as the commit it started from. Usually older versions of commits in `sources`, but nothing checks that. |
 | `maker_unknown` | The ids of its commits, in `sources` or `on_no_branch`, whose maker no agent's log shows. The agent made them in a way its log does not tell of, took them over, or had them checked out or on its branch. A commit in `from_incomplete_agents` is not repeated here. |
 | `from_incomplete_agents` | The commits of a completed agent, in `sources` or `on_no_branch`, that an agent made which did not complete. One object each: the `commit`, and the label (`agent`), `call` and `ending` of the agent that made it. Its own work is built on them, or it took them over and still has them. `notes` names those to join. |
 | `folder` | What its folder holds beside its commits. `untracked` and `ignored` leave out what `build_output` lists. `not_examined` names the submodules and other repositories inside it that hold files. All lists are empty when `exists` is `false` or `problem` says that the folder could not be read. |
 | `problem` | What could not be read, or `null`. |
+
+In a `start`, where empty lists other than `from` are left out:
+
+| Field | Meaning |
+| --- | --- |
+| `original` | The same as `starting_commit`. |
+| `stands_on` | The agents it depends on and those that they stand on, one object each: its `label`, its `call_id` with `digest` and `occurrence`, and as `incomplete` how it ended when it did not complete. |
+| `from` | The names of those whose commits are in the start. |
+| `merges` | The commits Talaria made to join them. They are nobody's work and stand in no source. |
+| `without` | What the start does not have, one object each: the name of the `agent`, `lacks`, as `does not have commits of`, `why`, and the `branches` it is on. `lacks`, `agent` and `why` make a sentence. |
 
 In a source:
 

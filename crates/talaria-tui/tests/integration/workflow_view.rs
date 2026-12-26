@@ -191,7 +191,7 @@ fn the_details_of_an_agent_say_what_its_folder_started_with() {
     use talaria_workflow::progress::live::{NodeKey, ProgressInput, ProgressKey, update};
     let words = [
         "The folder starts from the committed work of \"Lexer\".",
-        "The folder does not have the work of \"Grammar\": cut short.",
+        "The folder's history does not have commits of \"Grammar\": cut short.",
     ];
     let mut lines = review_lines();
     for line in &mut lines {

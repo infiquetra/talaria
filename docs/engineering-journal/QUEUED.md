@@ -428,6 +428,21 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - A `workflow join` that an older version left half done starts afresh when the order of the agents is now another one.
 - Work that a prerequisite put on the stash is named at the end of the run and not to the next agent. The repository
   has one stash for all worktrees, and only the message of an entry tells whose it is.
+- A long chain takes its time, because each start reads everybody it stands on again. A run of n assignments one after
+  the other took 13·n² + 77·n + 42 Git processes: 2,112 for 10, 6,782 for 20, 14,052 for 30 and 36,392 for 50. It takes
+  9·n² + 73·n + 42 since a start asks less for each of the others: 1,672, 5,102, 10,332 (35 s) and 26,192 (80 s).
+  Half of them are `git config`, the look for filters and hooks before each other command. Trials with 30 assignments,
+  before that change:
+
+  | Change | Processes | Time |
+  | --- | --- | --- |
+  | none | 14,052 | 68 s |
+  | `git config` read again only after 2 s | 7,775 | 45 s |
+  | the folder of each finished agent read once in a run | 7,962 | 44 s |
+  | both | 4,165 | 30 s |
+
+  The first would see a filter up to 2 s late that an agent writes into the configuration. The second must not miss a
+  commit that a person makes in a finished folder.
 
 ### A join that was killed and then met `git gc --prune=now`
 

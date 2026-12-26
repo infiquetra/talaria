@@ -511,7 +511,7 @@ fn an_assignment_starts_from_the_work_it_depends_on_and_everyone_is_told() {
     let (output, _) = hyper.run(&again, &agents[2..]);
     for title in ["Write lexer", "Write grammar"] {
         let words = format!(
-            "The folder does not have the work of \"{title}\": kept from run {first}, on branch talaria/wf/{first}/"
+            "The folder's history does not have commits of \"{title}\": kept from run {first}, on branch talaria/wf/{first}/"
         );
         assert!(told(&hyper).contains(&words), "{}", told(&hyper));
     }
@@ -671,7 +671,7 @@ fn told_of_start(hyper: &Hyper, prompt: &str) -> Vec<String> {
     let text = |params: &Value| params["text"].as_str().unwrap().to_owned();
     let last = submitted.find(|sent| text(&sent.params).contains(prompt));
     let text = text(&last.unwrap().params);
-    let lines = text.lines().filter(|line| line.starts_with("The folder "));
+    let lines = text.lines().filter(|line| line.starts_with("The folder"));
     lines.map(str::to_owned).collect()
 }
 
@@ -694,7 +694,7 @@ fn work_that_an_older_run_made_is_missing_until_an_agent_takes_it_in() {
     let from = ["--from-node", "grammar", "--prior-run", &first];
     let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
     let missing = format!(
-        "The folder does not have the work of \"Write lexer\": kept from run {first}, on branch talaria/wf/{first}/"
+        "The folder's history does not have commits of \"Write lexer\": kept from run {first}, on branch talaria/wf/{first}/"
     );
     let there = "The folder starts from the committed work of \"Write grammar\".";
 
@@ -710,7 +710,8 @@ fn work_that_an_older_run_made_is_missing_until_an_agent_takes_it_in() {
     );
     let text = shown(&output);
     for title in ["Write grammar", "Write docs"] {
-        let note = format!("{title} was done without the work of Write lexer: kept from run");
+        let note =
+            format!("The start of {title} does not have commits of Write lexer: kept from run");
         assert!(text.contains(&note), "{text}");
     }
 
@@ -735,7 +736,8 @@ fn work_that_an_older_run_made_is_missing_until_an_agent_takes_it_in() {
 
 #[test]
 fn work_that_an_older_run_made_is_looked_for_in_the_checkout_of_the_new_run() {
-    for merged_in_new in [true, false] {
+    // A squash merge leaves the commit of the older run out of the history.
+    for (merged_in_new, squashed) in [(true, false), (false, false), (true, true)] {
         let mut hyper = Hyper::new();
         let nodes: [(&str, &[&str]); 2] = [("lexer", &[]), ("docs", &["lexer"])];
         let (plan, revision) = hyper.plan_of(&nodes, Some("true"), "now");
@@ -754,13 +756,18 @@ fn work_that_an_older_run_made_is_looked_for_in_the_checkout_of_the_new_run() {
             &["worktree", "add", "-q", "-b", "second", path],
         );
         let merged_in = if merged_in_new { &second } else { &hyper.repo };
-        git(merged_in, &["merge", "-q", "--no-edit", &lexer]);
+        if squashed {
+            git(merged_in, &["merge", "-q", "--squash", &lexer]);
+            git(merged_in, &["commit", "-q", "-m", "the lexer (#1)"]);
+        } else {
+            git(merged_in, &["merge", "-q", "--no-edit", &lexer]);
+        }
         hyper.repo = second.canonicalize().unwrap();
         let from = ["--from-node", "docs", "--prior-run", &first];
         let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
         let (output, _) = hyper.run(&again, &agents[1..]);
         let told = told_of_start(&hyper, "write docs now").join("\n");
-        let words = "does not have the work of \"Write lexer\": kept from run";
+        let words = "does not have commits of \"Write lexer\": kept from run";
         assert_eq!(told.contains(words), !merged_in_new, "{told}");
         let text = shown(&output);
         let words = "Not in it: Write lexer: kept from run";

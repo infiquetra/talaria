@@ -21,7 +21,7 @@ pub use manage::{
 };
 pub(crate) use merge::{
     Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
-    different_since, independent, merge_program, no_commit, tree_of,
+    different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
@@ -510,6 +510,27 @@ impl GitWorktrees {
         let file = self.sidecar(&format!("{digest}-{occurrence}"));
         let side = present(&file).then(|| Sidecar::read(&file));
         side.map(|side| side.ok()?.start)
+    }
+
+    /// Remove the record of a folder that Git had not finished when its commit is gone. Until then
+    /// nothing held the commit, and no agent has worked in the folder.
+    pub(crate) fn forget_a_lost_start(&self, digest: &str, occurrence: u32) -> Result<(), String> {
+        let call = format!("{digest}-{occurrence}");
+        let file = self.sidecar(&call);
+        let side = Sidecar::read(&file).ok().filter(|side| side.making);
+        let Some(side) = side else {
+            return Ok(());
+        };
+        let repo = self.repo(&mut self.lock())?;
+        if no_commit(&repo, &[&side.base_commit])?.is_none() {
+            return Ok(());
+        }
+        // Git can have made the branch as well. While it leads nowhere, Git cannot tell what
+        // others left.
+        let branch = format!("refs/heads/{}", self.branch(&call));
+        let delete = ["update-ref", "-d", &branch, &side.base_commit];
+        let _ = run(&repo, &delete.map(OsStr::new));
+        fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))
     }
 
     /// The folder of the run, as Git names it.

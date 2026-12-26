@@ -474,9 +474,62 @@ pub(crate) fn branch_tip(repo: &Path, name: &str) -> Result<Option<String>, Stri
 
 /// Whether git takes `name` as the name of a branch.
 pub(crate) fn branch_name(repo: &Path, name: &str) -> Result<bool, String> {
-    Ok(look(repo, &["check-ref-format", "--branch", name])?
-        .status
-        .success())
+    // With `--branch` a bad name and a Git that breaks give the same exit code. Without it, Git
+    // does not look at these two.
+    if name.starts_with('-') || name == "HEAD" {
+        return Ok(false);
+    }
+    let output = look(repo, &["check-ref-format", &format!("refs/heads/{name}")])?;
+    match output.status.code() {
+        Some(1) => Ok(false),
+        _ => success(output).map(|_| true),
+    }
+}
+
+/// Whether `commit` has all that `tip` did, by whatever commits: merging the two changes no file.
+/// With `alone` that is about the last commit of `tip` and not those it is built on. `false` also
+/// when Git cannot tell. It has a command for this since 2.38, for one commit alone since 2.40, and
+/// a merge program that the repository names does not run.
+pub(crate) fn has_changes_of(repo: &Path, commit: &str, tip: &str, alone: bool) -> bool {
+    let base = format!("--merge-base={tip}^");
+    let base: &[&str] = if alone { &[&base] } else { &[] };
+    let merge = [&["merge-tree", "--write-tree"], base, &[commit, tip]].concat();
+    repository_merge_programs(repo).is_ok_and(|programs| programs.is_empty())
+        && told(repo, &merge)
+            .is_ok_and(|merged| tree_of(repo, commit).as_deref() == Ok(merged.trim()))
+}
+
+/// Whether `commit` has the file or folder `name` as it is in `folder`, where it can also be gone.
+pub(crate) fn has_file(commit: &str, folder: &Path, name: &str) -> bool {
+    let place = folder.join(name);
+    let here = place.symlink_metadata();
+    if here.as_ref().is_ok_and(fs::Metadata::is_dir) {
+        let inside = |entry: std::io::Result<fs::DirEntry>| {
+            let entry = entry.ok()?.file_name().into_string().ok()?;
+            Some(format!("{}/{entry}", name.trim_end_matches('/')))
+        };
+        let has = |entry| inside(entry).is_some_and(|name| has_file(commit, folder, &name));
+        return fs::read_dir(&place).is_ok_and(|mut entries| entries.all(has));
+    }
+    let there = look(folder, &["cat-file", "blob", &format!("{commit}:{name}")]);
+    let there = there.and_then(success).ok();
+    match (here, there) {
+        (Ok(here), Some(there)) if here.is_symlink() => {
+            fs::read_link(&place).is_ok_and(|to| to.as_os_str().as_encoded_bytes() == there)
+        }
+        (Ok(here), Some(there)) => {
+            let same_size = here.is_file() && here.len() == there.len() as u64;
+            same_size && fs::read(&place).is_ok_and(|here| here == there)
+        }
+        // A name that is not text is shown with this character in it.
+        (Err(e), None)
+            if e.kind() == std::io::ErrorKind::NotFound && !name.contains('\u{fffd}') =>
+        {
+            let named = names_in(folder, commit, &[name.as_bytes().to_vec()]);
+            named.is_ok_and(|named| named.is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// The commit that `name` stands for.
@@ -768,6 +821,21 @@ mod tests {
                 "{}",
                 names.len()
             );
+        }
+    }
+
+    #[test]
+    fn git_says_what_is_a_name_for_a_branch() {
+        let here = Path::new(".");
+        for (name, is_one) in [
+            ("talaria/joined/x-1", true),
+            ("a..b", false),
+            ("a b", false),
+            ("-x", false),
+            ("HEAD", false),
+            ("@{-1}", false),
+        ] {
+            assert_eq!(branch_name(here, name), Ok(is_one), "{name}");
         }
     }
 

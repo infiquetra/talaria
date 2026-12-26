@@ -131,22 +131,29 @@ line, which a small window leaves out. The chat review and the branch map say fo
 whose work it starts from.
 Once it runs, its first message, its details in the map and the run's log say what its folder really
 has and what it does not have. Talaria asks Git for that and looks at everybody the assignment stands on,
-also further back. Work that an assignment took in after all is missing no longer:
+also further back. Work that an assignment took in after all is not named any more, also when it came
+with a squash merge or a cherry-pick, or as a copy of a file. When the assignment changed that work, the
+line stays. It is still true, because it names commits that are not in the history and files that nobody
+committed:
 
 - **Conflicts:** of two prerequisites that do not fit together, one is left out whole. The line
   names the files, the other assignment, everybody whose work is missing and the branch.
 - **Not finished:** what a prerequisite that was cut short had committed is left out, and its branch is
   named. An assignment whose prerequisite failed does not start at all.
 - **Not committed:** changes a prerequisite left in its folder are left out. The line names the files
-  and the folder, or the branch where Talaria saved them. The same goes for commits that an amend or a
-  reset left on no branch.
+  and the folder, or the branch where Talaria saved them.
+- **On no branch:** commits that a prerequisite left on no branch are named when its folder does not end
+  at a commit of its own. When it does, they are older versions, as an amend or a rebase leaves them.
 - **From an older run:** a run with `--from-node` does not start from the work of the assignments it
   took over, unless your checkout has it. The line names their run and their branches.
 
 When Git fails while the work is put together, Talaria tries once more. If that fails too, the assignment
 does not start, and a resumed run tries again.
 
-The end of the run repeats what an assignment had to do without. [Worktrees](worktrees.md#start-from-the-work-of-others)
+For each start Talaria looks at all assignments before it again, so a long chain takes its time: with 30
+assignments one after the other that is about half a minute in all, and with 100 about five minutes.
+
+The end of the run repeats what the start of each assignment does not have. [Worktrees](worktrees.md#start-from-the-work-of-others)
 has the details.
 
 ### The work at the end, on one branch

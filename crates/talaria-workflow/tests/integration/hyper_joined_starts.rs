@@ -168,14 +168,14 @@ fn work_that_does_not_fit_a_start_is_named_to_the_agent_and_at_the_end() {
     let words = [
         "The folder starts from the committed work of \"Title a\".".to_owned(),
         format!(
-            "The folder does not have the work of \"Title b\": conflicts in tracked (also changed by Title a), on branch {branch}."
+            "The folder's history does not have commits of \"Title b\": conflicts in tracked (also changed by Title a), on branch {branch}."
         ),
     ];
     for words in words {
         assert!(told[0].contains(&words), "{}", told[0]);
     }
     let notes = list(&work["notes"]);
-    let note = "Title d was done without the work of Title b: conflicts in tracked (also changed by Title a)";
+    let note = "The start of Title d does not have commits of Title b: conflicts in tracked (also changed by Title a)";
     assert!(notes.iter().any(|n| text(n).starts_with(note)), "{notes:?}");
 }
 
@@ -230,12 +230,13 @@ fn what_a_prerequisite_did_not_finish_or_commit_stays_out_and_is_named() {
     let branch = text(&a["branch"]);
     let words = [
         format!(
-            "The folder does not have the work of \"Title a\": cut short, on branch {branch}.\n"
+            "The folder's history does not have commits of \"Title a\": cut short, on branch {branch}.\n"
         ),
         format!(
-            "The folder does not have the work of \"Title a\": saved uncommitted work, on branch {branch}-saved.\n"
+            "The folder's history does not have commits of \"Title a\": saved uncommitted work, on branch {branch}-saved.\n"
         ),
-        "The folder does not have the work of \"Title b\": not committed: b.txt, in ".to_owned(),
+        "The folder's history does not have uncommitted files of \"Title b\": b.txt, in "
+            .to_owned(),
         folder_of_b,
     ];
     for words in words {
@@ -245,7 +246,7 @@ fn what_a_prerequisite_did_not_finish_or_commit_stays_out_and_is_named() {
     assert!(!told.contains("\"Title c\""), "{told}");
     let notes = outcome["joined_work"]["notes"].to_string();
     assert!(
-        notes.contains("Title d was done without the work of Title a: cut short"),
+        notes.contains("The start of Title d does not have commits of Title a: cut short"),
         "{notes}"
     );
 }
@@ -285,7 +286,7 @@ fn uncommitted_work_that_was_saved_stays_out_and_its_branch_is_named() {
     let words = [
         "The folder starts from the committed work of \"Title a\".".to_owned(),
         format!(
-            "The folder does not have the work of \"Title a\": saved uncommitted work, on branch {saved}."
+            "The folder's history does not have commits of \"Title a\": saved uncommitted work, on branch {saved}."
         ),
     ];
     for words in words {

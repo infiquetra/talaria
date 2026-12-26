@@ -364,7 +364,12 @@ fn git_that_breaks_while_a_search_begins_says_nothing_about_the_work() {
         fault.display()
     );
     let path = crate::hyper_joined_work::other_git(run.temp.path(), &script);
-    for what in ["--no-walk", "^{tree}", " worktree add "] {
+    for what in [
+        "--no-walk",
+        " check-ref-format ",
+        "^{tree}",
+        " worktree add ",
+    ] {
         fs::write(&fault, what).unwrap();
         let mut command = run.command(RUN, &[&SEARCH[..], &["--yes"]].concat());
         let output = command.env("PATH", &path).output().unwrap();

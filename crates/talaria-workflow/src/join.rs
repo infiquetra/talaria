@@ -8,7 +8,7 @@ use crate::{
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
-    worktree::{AgentTree, GitWorktrees, Start, Survey, older_than},
+    worktree::{AgentTree, GitWorktrees, Start, Step, Survey, has_changes_of, older_than},
 };
 use claims::{Claimant, Claims};
 use serde::Serialize;
@@ -94,6 +94,15 @@ pub struct Source {
     pub counted_elsewhere: usize,
 }
 
+impl Source {
+    /// Whether `commit` has what this changed, by whatever commits.
+    pub(crate) fn is_in(&self, repo: &Path, commit: &str) -> bool {
+        // Changes that were saved are one commit on top of the agent's others.
+        let saved = self.saved_because == Some(SavedBecause::UncommittedWork);
+        has_changes_of(repo, commit, &self.tip, saved)
+    }
+}
+
 /// A commit of an agent that completed, made by one that did not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FromIncompleteAgent {
@@ -142,6 +151,9 @@ pub struct JoinAgent {
     /// did: its own work is built on them, or it took them over.
     pub from_incomplete_agents: Vec<FromIncompleteAgent>,
     pub folder: FolderContents,
+    /// Whether its folder is at a commit that it made.
+    #[serde(skip)]
+    pub at_its_own: bool,
     /// What could not be read. The plan is incomplete when any agent has one.
     pub problem: Option<String>,
 }
@@ -468,6 +480,10 @@ fn sort(
             maker_unknown: share.maker_unknown,
             from_incomplete_agents: share.from_incomplete_agents,
             folder: tree.folder.clone(),
+            at_its_own: tree
+                .steps
+                .iter()
+                .any(|(step, id)| *step == Step::Made && tree.tip.as_ref() == Some(id)),
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
         });
     }

@@ -251,7 +251,7 @@ When an agent started from a commit that already holds another agent's work, tha
 listed again. The text output then says how many commits are in which starting commit. When Talaria
 [put that start together](worktrees.md#start-from-the-work-of-others), the work stays listed under the
 agent that made it, Talaria's own merges are listed nowhere, and a note says whose work the agent
-started from and what it had to do without. In `--json` that is `start`.
+started from and what of the others' work its start does not have. In `--json` that is `start`.
 
 **To join** holds the commits of agents that completed. **Saved, not joined** holds the rest,
 each with its reason:

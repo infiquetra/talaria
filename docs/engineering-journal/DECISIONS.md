@@ -179,6 +179,15 @@ give another commit, because branches move.
 before it had said by name. That was wrong as soon as an agent merged what was missing, or built on work of others
 without a commit of its own.
 
+**A line names commits that are not in the history, or files that nobody committed**, and never speaks of missing work.
+An agent can take work in with a squash merge and change it afterwards, and nobody can then say how much of it is still
+there. Before Talaria writes such a line, it asks Git whether merging the commits would change a file. Commits on no
+branch are named only when the folder of their agent does not end at a commit of its own: otherwise the agent put newer
+ones in their place.
+
+**A start whose commit is gone is joined again.** Nothing holds that commit until Git has made the worktree, so
+`git gc --prune=now` can remove it. A ref would hold it, and would be one more thing to clean up after a kill.
+
 **Git that fails is not a refusal.** A second failure keeps the assignment from starting. Going on with the work of one
 prerequisite would last, because the record keeps the start.
 

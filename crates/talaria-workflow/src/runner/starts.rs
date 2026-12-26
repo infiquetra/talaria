@@ -15,7 +15,10 @@ use crate::{
         self, Choice, JoinAgent, JoinPlan, JoinRequest, NotJoined, Place, Purpose, SavedBecause,
         Selection, SetAside,
     },
-    worktree::{GitWorktrees, Start, Without, branch_tip, commit_named, independent, rev_list},
+    worktree::{
+        GitWorktrees, Start, Without, branch_tip, commit_named, has_changes_of, has_file,
+        independent, rev_list,
+    },
 };
 use futures::future::BoxFuture;
 use std::{
@@ -30,6 +33,13 @@ use tokio_util::sync::CancellationToken;
 
 /// How many files or commits a start names for each agent. An agent's first message has them.
 const NAMED: usize = 10;
+
+/// What a start does not have of an agent.
+const COMMITS: &str = "does not have commits of";
+const FILES: &str = "does not have uncommitted files of";
+const NOTHING: &str = "has nothing of";
+/// Nobody can say.
+const UNKNOWN: &str = "may lack work of";
 
 pub(super) struct Starts(Arc<Inner>);
 
@@ -58,15 +68,20 @@ impl WorktreeProvider for Starts {
                     true => Err("stopped".into()),
                     false => all.start(&call, &label, &before, &stop),
                 };
-                let from = match all.worktrees.start_of(&call.digest, call.occurrence) {
-                    Some(_) => None,
-                    // What made Git fail can have passed.
-                    None => Some(start().or_else(|_| start()).map_err(|why| {
-                        format!("the work it starts from could not be put together: {why}")
-                    })?),
-                };
                 let (digest, occurrence) = (&call.digest, call.occurrence);
-                all.worktrees.for_call_from(digest, occurrence, from)
+                let make = || {
+                    all.worktrees.forget_a_lost_start(digest, occurrence)?;
+                    let from = match all.worktrees.start_of(digest, occurrence) {
+                        Some(_) => None,
+                        None => Some(start().map_err(|why| {
+                            format!("the work it starts from could not be put together: {why}")
+                        })?),
+                    };
+                    all.worktrees.for_call_from(digest, occurrence, from)
+                };
+                // What made Git fail can have passed. It can also have removed the commit of the
+                // join before the worktree held it.
+                make().or_else(|_| make())
             });
             let made = work
                 .await
@@ -178,15 +193,20 @@ impl Inner {
                 start.from.push(name.clone());
             }
             let missing = missing(repo, agent, &own, (&commit, &there), aside.get(name))?;
-            let missing = missing.into_iter().map(|(why, on)| without(name, &why, on));
+            let missing = missing.into_iter();
+            let missing = missing.map(|(lacks, why, on)| without(name, lacks, &why, on));
             start.without.extend(missing);
         }
         if let Some(kept) = &self.kept {
             let work = kept.outside(kept.before(label), repo, &commit);
-            let work = work
-                .iter()
-                .map(|one| without(&one.assignment, &one.why, one.branches.clone()));
-            start.without.extend(work);
+            start.without.extend(work.iter().map(|one| {
+                let lacks = if one.commits.is_empty() {
+                    UNKNOWN
+                } else {
+                    COMMITS
+                };
+                without(&one.assignment, lacks, &one.why, one.branches.clone())
+            }));
         }
         let earlier = plan.agents.iter().filter_map(|agent| agent.start.as_ref());
         let earlier = earlier.flat_map(|start| start.merges.iter().cloned());
@@ -270,16 +290,24 @@ impl Inner {
         let had_a_folder = calls(&records)
             .iter()
             .any(|call| *call.call_id == one.call_id);
-        let (why, on) = match branch_tip(repo, &branch)? {
+        let (lacks, why, on) = match branch_tip(repo, &branch)? {
             Some(tip) if rev_list(repo, &[&tip], &[commit])?.is_empty() => return Ok(None),
-            Some(_) => ("the record of its worktree is gone".into(), vec![branch]),
-            None if had_a_folder => ("its worktree and its branch are gone".into(), Vec::new()),
+            Some(tip) if has_changes_of(repo, commit, &tip, false) => return Ok(None),
+            Some(_) => (
+                COMMITS,
+                "the record of its worktree is gone".into(),
+                vec![branch],
+            ),
+            None if had_a_folder => {
+                let why = "its worktree and its branch are gone";
+                (UNKNOWN, why.into(), Vec::new())
+            }
             None => {
                 let how = one.incomplete.as_deref().unwrap_or("ended");
-                (format!("{how} before it had a folder"), Vec::new())
+                (NOTHING, format!("{how} before it had a folder"), Vec::new())
             }
         };
-        Ok(Some(without(&one.label, &why, on)))
+        Ok(Some(without(&one.label, lacks, &why, on)))
     }
 }
 
@@ -296,22 +324,25 @@ fn made_by<'p>(agent: &JoinAgent, plan: &'p JoinPlan) -> Vec<&'p str> {
     plan.agents.iter().flat_map(made).collect()
 }
 
-/// What of the work of `agent` is not in `commit`: why, and the branches it is on. `there` are the
-/// commits that came into it, `own` those the agent made, and `aside` says why its work was not
-/// joined.
+/// What a start lacks of an agent, why, and the branches it is on.
+type Lack = (&'static str, String, Vec<String>);
+
+/// What of the work of `agent` is not in `commit`. `there` are the commits that came into it, `own`
+/// those the agent made, and `aside` says why its work was not joined.
 fn missing(
     repo: &Path,
     agent: &JoinAgent,
     own: &[&str],
     (commit, there): (&str, &BTreeSet<&str>),
     aside: Option<&String>,
-) -> Result<Vec<(String, Vec<String>)>, String> {
+) -> Result<Vec<Lack>, String> {
     let mut left: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     // What a commit is built on came with it.
     let not_whole = agent.sources.iter();
     for source in not_whole.filter(|source| !there.contains(source.tip.as_str())) {
         let not_there = rev_list(repo, &[&source.tip], &[commit])?;
-        if not_there.iter().any(|one| own.contains(&one.id.as_str())) {
+        if not_there.iter().any(|one| own.contains(&one.id.as_str())) && !source.is_in(repo, commit)
+        {
             let why = match source.saved_because {
                 Some(because) => join::saved_note(agent, because),
                 None => aside.map_or("Talaria does not know why", String::as_str),
@@ -319,15 +350,20 @@ fn missing(
             left.entry(why).or_default().extend(source.branch.clone());
         }
     }
-    let left = left.into_iter().map(|(why, on)| (why.to_owned(), on));
+    let left = left
+        .into_iter()
+        .map(|(why, on)| (COMMITS, why.to_owned(), on));
     let folder = &agent.folder;
-    let open = folder.changed.iter().chain(&folder.untracked);
-    let open: Vec<&str> = open.map(String::as_str).collect();
     let mut saved = agent.sources.iter().map(|source| source.saved_because);
     let saved = saved.any(|because| because == Some(SavedBecause::UncommittedWork));
-    let open = (!saved && !open.is_empty())
-        .then(|| format!("not committed: {}, in {}", first(&open), folder.path));
-    let gone = agent.on_no_branch.iter();
+    let open = folder.changed.iter().chain(&folder.untracked);
+    let open = open.map(String::as_str).filter(|_| !saved);
+    let open = open.filter(|name| !has_file(commit, Path::new(&folder.path), name));
+    let open: Vec<&str> = open.collect();
+    let open = (!open.is_empty()).then(|| (FILES, format!("{}, in {}", first(&open), folder.path)));
+    // An agent whose folder is at a commit of its own left the others behind on purpose.
+    let gone = agent.on_no_branch.iter().filter(|_| !agent.at_its_own);
+    let gone = gone.filter(|one| !has_changes_of(repo, commit, &one.id, true));
     let gone: Vec<&str> = gone
         .map(|one| one.id.get(..12).unwrap_or(&one.id))
         .collect();
@@ -336,18 +372,19 @@ fn missing(
             1 => "1 commit on no branch, as an amend or a reset leaves it".to_owned(),
             many => format!("{many} commits on no branch, as an amend or a reset leaves them"),
         };
-        format!("{what}: {}", first(&gone))
+        (COMMITS, format!("{what}: {}", first(&gone)))
     });
-    let unread = agent.problem.iter();
-    let unread = unread.map(|problem| format!("there may be more: {problem}"));
+    let unread = agent.problem.iter().map(|why| (UNKNOWN, why.clone()));
     let more = open.into_iter().chain(gone).chain(unread);
-    Ok(left.chain(more.map(|why| (why, Vec::new()))).collect())
+    let more = more.map(|(lacks, why)| (lacks, why, Vec::new()));
+    Ok(left.chain(more).collect())
 }
 
 /// The reason can have names of files in it, as agents wrote them.
-fn without(agent: &str, why: &str, branches: Vec<String>) -> Without {
+fn without(agent: &str, lacks: &str, why: &str, branches: Vec<String>) -> Without {
     Without {
         agent: agent.to_owned(),
+        lacks: lacks.to_owned(),
         why: sanitize(why).into_owned(),
         branches,
     }
