@@ -1912,6 +1912,7 @@ pub async fn launch_second_opinion(
             script: "review-branch.js".into(),
             approved_plan: None,
             approved_charter: None,
+            approved_commit: None,
             args: json!({"base": base, "head": head}),
             profile,
             session_model: None,
@@ -2077,6 +2078,8 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
             None
         },
         approved_charter: charter,
+        // The revision names the file only, so the run takes the commit that is there.
+        approved_commit: None,
         script,
         args: input,
         profile: args.profile,

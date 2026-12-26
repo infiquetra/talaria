@@ -40,6 +40,8 @@ mod hyper_joined_starts;
 mod hyper_joined_work;
 #[path = "hyper_start_words.rs"]
 mod hyper_start_words;
+#[path = "swarm_commit.rs"]
+mod swarm_commit;
 
 /// What an agent does in its working folder before it answers.
 type Work = Arc<dyn Fn(&Path) + Send + Sync>;
@@ -595,6 +597,7 @@ impl Harness {
             script: self.source.clone(),
             approved_plan: None,
             approved_charter: None,
+            approved_commit: None,
             args: Value::Null,
             profile: "fixture".into(),
             session_model: None,

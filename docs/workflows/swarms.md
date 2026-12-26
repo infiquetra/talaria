@@ -72,9 +72,10 @@ defaults. What is still missing or wrong is said at its row, for example "Choose
 Move with the arrow keys and press Enter to change a row. The keys for the selected row are at the bottom, and `?` shows
 [all of them](../keybindings.md#swarm-charter).
 
-- **Works on** names the commit that the workers get. It also says how many changed files in your folder are not in that
-  commit: the swarm does not see them. Commit first what it should know, and open the draft again to see the new commit.
-  In a folder without a commit no swarm can start.
+- **Works on** names the commit that your folder is at. The whole swarm [works on one
+  commit](#the-swarm-stays-on-one-commit). The row also says how many changed files in your folder are not in it: the
+  swarm does not see them. Commit first what it should know, and open the draft again to see the new commit. In a folder
+  without a commit no swarm can start.
 - **Coordinator** and **Workers** open a page with the model, the effort and the tools of the role. You choose from the
   models that the gateway offers and from your tiers. Without a gateway, type `<model> on <provider>`. A role can have
   up to eight models: the first one that [can go on](#when-a-model-cannot-go-on) works. The row says when the gateway
@@ -83,7 +84,8 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
   neither, because it asks no gateway.
 - **Check it** and **Start it** are the two commands that show the charter once more and start the swarm. Enter copies
   one, if your terminal lets programs write to the clipboard. This version starts a swarm only from a shell. The start
-  command has the revision of the file in it, so it starts exactly what you see. It appears when nothing is missing.
+  command has the revision of the file in it, so it starts exactly the charter that you see. It does not have the commit
+  in it: the swarm takes the one that your folder is at then. The command appears when nothing is missing.
 
 Every change is saved at once, in a private file under `~/.talaria/drafts`. If another program changed that file in the
 meantime, Talaria leaves it alone and goes on in a new file, and says so. If a draft cannot be saved, the screen says
@@ -170,6 +172,20 @@ budget. So the file must be valid TOML and those parts must make sense; what a t
 `talaria workflow resume` takes no `--script` for such a run. It does take `--budget-tokens`: the number you type is your
 approval of it. The resume shows it beside the approved one, and the journal records it. A later resume starts from the
 approved number again, unless you give it another.
+
+### The swarm stays on one commit
+
+The check names no commit, because the file has none. When you start the run, Talaria notes the commit that your folder
+is at, before it asks the gateway. Every agent starts from that commit, however late it starts and also after a resume.
+You can commit, switch branches or amend in the meantime: the copies in which the swarm works stay as they are.
+
+- When a commit was approved together with the charter, and your folder is at another one at the start, nothing starts
+  and the reason names both.
+- In a folder without a commit nothing starts either.
+- Git removes a commit after a while when it was amended or rebased away and no branch holds it. Then the next agent
+  does not start, and the run says which commit is missing. It never takes another one instead.
+- A run that an older Talaria started has no such note. There each agent starts from the commit that your folder is at
+  by then. So do the agents of a script that calls `swarm()`.
 
 ## What happens
 

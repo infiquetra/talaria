@@ -22,7 +22,9 @@ The source folder can be a subdirectory or another worktree of the source reposi
 Discovery caches that repository's root on first use. Each new worktree starts at the
 repository's committed `HEAD`, captured as an object id before creation, or
 [from the work of other agents](#start-from-the-work-of-others). A later new
-call can use a newer `HEAD`; an existing call keeps its folder and recorded base.
+call can use a newer `HEAD`; an existing call keeps its folder and recorded base. The agents
+of an approved charter do not: they [all start from one
+commit](swarms.md#the-swarm-stays-on-one-commit), which the run records when it starts.
 Dirty source checkouts are allowed. Uncommitted edits, untracked files and ignored
 files (including environment files and build output) are not copied. The sidecar
 records whether the source repository was dirty.

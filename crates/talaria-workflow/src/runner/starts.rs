@@ -16,8 +16,8 @@ use crate::{
         Selection, SetAside,
     },
     worktree::{
-        GitWorktrees, Start, Without, branch_tip, commit_named, different, has_changes_of,
-        has_file, independent, rev_list,
+        GitWorktrees, Start, Without, branch_tip, different, has_changes_of, has_file, independent,
+        rev_list,
     },
 };
 use futures::future::BoxFuture;
@@ -166,7 +166,7 @@ impl Inner {
         let began = plan.agents.iter().map(|one| one.starting_commit.as_str());
         let began: Vec<&str> = began.collect();
         let original = match independent(repo, &began)?.as_slice() {
-            [] => commit_named(repo, "HEAD")?,
+            [] => self.worktrees.base(repo)?,
             [newest] => newest.clone(),
             // They have no order. The one of the agent that was named first counts.
             _ => began[0].to_owned(),

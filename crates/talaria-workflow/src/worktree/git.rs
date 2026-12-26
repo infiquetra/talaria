@@ -36,6 +36,8 @@ pub struct GitWorktrees {
     run_dir: PathBuf,
     source_cwd: PathBuf,
     run_id: String,
+    /// The commit of [`Self::starting_from`].
+    starts_from: Option<String>,
     initial_error: Option<String>,
     state: Mutex<State>,
 }
@@ -301,6 +303,25 @@ fn text(repo: &Path, args: &[&OsStr]) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The full id of the commit that `name` stands for in the repository of `folder`, if there is one.
+pub(crate) fn commit_of(folder: &Path, name: &str) -> Result<Option<String>, String> {
+    let name = format!("{name}^{{commit}}");
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &name,
+    ];
+    let output = run(folder, &args.map(OsStr::new))?;
+    match output.status.code() {
+        Some(1) => Ok(None),
+        _ => Ok(Some(
+            String::from_utf8_lossy(&success(output)?).trim().into(),
+        )),
+    }
+}
+
 fn path_output(bytes: &[u8]) -> Result<PathBuf, String> {
     // Remove Git's terminator, never whitespace belonging to the actual pathname.
     let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
@@ -357,7 +378,29 @@ impl GitWorktrees {
             run_dir: run.unwrap_or(run_dir),
             source_cwd: source.unwrap_or(source_cwd),
             run_id,
+            starts_from: None,
             state: Mutex::new(State::default()),
+        }
+    }
+
+    /// New worktrees start from this commit, whatever `HEAD` is by then.
+    pub fn starting_from(mut self, commit: Option<String>) -> Self {
+        self.starts_from = commit;
+        self
+    }
+
+    /// The commit that a new worktree starts from when it does not go on from the work of others.
+    /// Nothing else decides that.
+    pub(crate) fn base(&self, repo: &Path) -> Result<String, String> {
+        let Some(commit) = &self.starts_from else {
+            return text(repo, &["rev-parse".as_ref(), "HEAD".as_ref()]);
+        };
+        match commit_of(repo, commit)? {
+            Some(there) if there == *commit => Ok(there),
+            _ => Err(format!(
+                "this run works on commit {commit}, and {} does not have it any more, so no agent can start from it. Git removes a commit after a while when it was amended or rebased away. Fetch it from another clone and resume, or start a new run to work on the commit that is there now",
+                repo.display()
+            )),
         }
     }
 
@@ -708,21 +751,19 @@ impl GitWorktrees {
             let mut side = if let Some(side) = existing {
                 side
             } else {
-                let head = if branch_exists {
-                    branch.as_str()
-                } else {
-                    "HEAD"
+                let base = || match branch_exists {
+                    true => text(&repo, &["rev-parse".as_ref(), branch.as_ref()]),
+                    false => self.base(&repo),
                 };
-                let head = || text(&repo, &["rev-parse".as_ref(), head.as_ref()]);
                 let (base_commit, start) = match from {
                     // Commits on it are not Talaria's, and the branch stays where it is.
-                    Some((commit, _)) if branch_exists && head()? != commit => {
+                    Some((commit, _)) if branch_exists && base()? != commit => {
                         return Err(format!(
                             "branch {branch} exists already, and not at {commit}"
                         ));
                     }
                     Some((commit, start)) => (commit, Some(start)),
-                    None => (head()?, None),
+                    None => (base()?, None),
                 };
                 Sidecar {
                     call_digest: digest.into(),

@@ -306,6 +306,7 @@ async fn stop_run(
         script: source,
         approved_plan: None,
         approved_charter: None,
+        approved_commit: None,
         args: Value::Null,
         profile: "fixture".into(),
         session_model: None,
