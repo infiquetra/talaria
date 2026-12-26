@@ -476,14 +476,16 @@ pub(crate) fn branch_name(repo: &Path, name: &str) -> Result<bool, String> {
 
 /// The commit that `name` stands for.
 pub(crate) fn commit_named(repo: &Path, name: &str) -> Result<String, String> {
-    let name = format!("{name}^{{commit}}");
-    let args = [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        &name,
-    ];
+    named(repo, &format!("{name}^{{commit}}"))
+}
+
+/// The id of the files of `commit`. Commits with the same files have the same.
+pub(crate) fn tree_of(repo: &Path, commit: &str) -> Result<String, String> {
+    named(repo, &format!("{commit}^{{tree}}"))
+}
+
+fn named(repo: &Path, name: &str) -> Result<String, String> {
+    let args = ["rev-parse", "--verify", "--quiet", "--end-of-options", name];
     told(repo, &args).map(|id| id.trim().to_owned())
 }
 

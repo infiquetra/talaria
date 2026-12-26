@@ -57,8 +57,22 @@ pub struct WorkCheck {
     /// Whether it was ended because it wanted to ask something on the terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// Whether it says nothing about the work, because it could not run a command, was ended from
+    /// outside, or wanted to ask something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_answer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+}
+
+/// How to look for the work that makes the check fail. The end of a run does not do it, because
+/// nobody is there to agree to more checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindFailing {
+    /// It goes on from this join.
+    pub command: String,
+    /// How many more checks that is, and how long the one took that failed.
+    pub takes: String,
 }
 
 /// What became of the work of a run's assignments.
@@ -87,6 +101,8 @@ pub struct JoinedWork {
     pub problem: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_later: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_failing: Option<FindFailing>,
     /// Whether work of the run may be missing, because something could not be read or because no
     /// log says whose it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -132,9 +148,16 @@ impl JoinedWork {
         if self.problem.is_some() {
             why.push("the work was not joined".to_owned());
         }
-        match self.check.as_ref().map(|check| check.passed) {
-            Some(Some(false)) => why.push("the check failed on the joined work".into()),
-            Some(None)
+        match self
+            .check
+            .as_ref()
+            .map(|check| (check.passed, check.no_answer))
+        {
+            Some((Some(false), false)) => why.push("the check failed on the joined work".into()),
+            Some((Some(false), true)) => {
+                why.push("the check came to no answer on the joined work".into());
+            }
+            Some((None, _))
                 if self.problem.is_none() && (self.incomplete || self.own_work_is_missing()) =>
             {
                 why.push("the check did not run".into());
@@ -184,7 +207,7 @@ impl JoinedWork {
         } else if let Some(check) = ran {
             lines.push(format!(
                 "Joined the work of {count}. The check {}, so no branch was made: {}",
-                join::check_failed(check.exit, check.asked),
+                join::check_failed(check.exit, check.asked, !check.no_answer),
                 command(check)
             ));
             lines.extend(check.log.iter().map(|log| format!("Log: {log}")));
@@ -216,8 +239,27 @@ impl JoinedWork {
             format!("Not in it: {}: {}{at}", one.assignment, one.why)
         }));
         lines.extend(self.notes.iter().cloned());
+        // Cleaned for the terminal it would be another command.
+        let as_it_is = |text: &str| sanitize(text) == text;
+        let shown = |command: &String| match &self.check {
+            _ if as_it_is(command) => command.clone(),
+            check => format!(
+                "{} has characters that cannot be shown here. The command is in the run's outcome.json.",
+                match check {
+                    Some(check) if !as_it_is(&check.command) => "the check",
+                    _ => "the runs folder",
+                }
+            ),
+        };
         let later = self.join_later.iter();
-        lines.extend(later.map(|command| format!("To join it later: {command}")));
+        lines.extend(later.map(|command| format!("To join it later: {}", shown(command))));
+        if let Some(FindFailing { command, takes }) = &self.find_failing {
+            lines.push(format!(
+                "To find the work that makes the check fail and join the rest: {}",
+                shown(command)
+            ));
+            lines.push(format!("That goes on from this join. It takes {takes}."));
+        }
         lines
             .iter()
             .map(|line| sanitize(line).into_owned())
@@ -374,6 +416,8 @@ impl End<'_> {
             pieces: selection.pieces.clone(),
             check: self.check.map(str::to_owned),
             branch: String::new(),
+            // Nobody is there to agree to more checks. The report names the command for that.
+            find_failing: false,
         };
         // Before this end has begun to join, no join in the folder is its own.
         let slot = if self.has_begun().map_err(NotJoined::Failed)? {
@@ -416,9 +460,9 @@ impl End<'_> {
             std::thread::sleep(Duration::from_millis(250));
         }
         let say = self.say.clone();
-        let checking = move |log: &Path| {
+        let checking = move |check: join::Checking<'_>| {
             let step = WorkJoin::Checking;
-            let log = log.display().to_string();
+            let log = check.log.display().to_string();
             let text = format!(
                 "{}; what it prints is in {}",
                 step.describe(),
@@ -507,10 +551,13 @@ impl End<'_> {
             check.passed = Some(ran.passed);
             check.exit = ran.exit;
             check.asked = ran.asked;
+            check.no_answer = !ran.passed && !ran.answered;
             check.log = Some(ran.log.display().to_string());
         }
-        // The place for a search: `joined.check` failed on the joined work of several pieces, and
-        // `selection.pieces` has them in the order they were merged.
+        result.find_failing = join::search_takes(&joined).map(|takes| FindFailing {
+            command: self.find_failing(plan, &selection.start),
+            takes,
+        });
         result.folder = joined.folder.map(|folder| folder.display().to_string());
         let alone = joined.left_alone.into_iter();
         result
@@ -523,9 +570,13 @@ impl End<'_> {
     /// What of the plan has no place in the lists.
     fn note(&self, plan: &JoinPlan, result: &mut JoinedWork) {
         let look = self.command("");
+        let look = |what| match sanitize(&look) == look {
+            true => format!(" To see {what}: {look}"),
+            false => String::new(),
+        };
         if plan.commits.on_no_branch > 0 {
             let count = commits(plan.commits.on_no_branch);
-            let note = format!("Not in it: {count} on no branch. To see them: {look}");
+            let note = format!("Not in it: {count} on no branch.{}", look("them"));
             result.notes.push(note);
         }
         let more = plan.not_in_it.iter();
@@ -535,7 +586,7 @@ impl End<'_> {
         result.incomplete |= !plan.not_in_it.is_empty();
         if !plan.complete {
             result.incomplete = true;
-            let note = format!("Some of the run's work could not be read. To see why: {look}");
+            let note = format!("Some of the run's work could not be read.{}", look("why"));
             result.notes.push(note);
         }
     }
@@ -544,11 +595,30 @@ impl End<'_> {
         let base = base.map_or(String::new(), |base| format!(" --base {base}"));
         let check = self.check.map_or_else(
             || " --no-check".to_owned(),
-            |check| format!(" --check {}", join::quoted(check)),
+            |check| format!(" --check={}", join::quoted(check)),
         );
         result.problem = Some(why);
         result.join_later = Some(self.command(&format!("{base}{check}")));
         result
+    }
+
+    /// The command that makes the same request as this end did, and looks for the work that makes
+    /// the check fail.
+    fn find_failing(&self, plan: &JoinPlan, start: &str) -> String {
+        // It finds a start of all assignments by itself, and asks for it when there are several.
+        let base = match plan.starting_commits.len() {
+            0 | 1 => String::new(),
+            _ => format!(" --base {start}"),
+        };
+        let incomplete = if plan.complete {
+            ""
+        } else {
+            " --accept-incomplete"
+        };
+        let check = join::quoted(self.check.unwrap_or_default());
+        self.command(&format!(
+            "{base}{incomplete} --check={check} --find-failing"
+        ))
     }
 
     /// `talaria workflow join` for this run, with `options` behind it.
@@ -556,7 +626,7 @@ impl End<'_> {
         let run = self.run_dir.file_name().unwrap_or_default();
         let run_dir = self.run_dir.canonicalize();
         let run_dir = run_dir.as_deref().unwrap_or(self.run_dir);
-        let runs = super::runs_dir_flag(run_dir.parent());
+        let runs = super::runs::exact_runs_dir_flag(run_dir.parent());
         let run = run.to_string_lossy();
         format!("talaria workflow join {run}{runs}{options}")
     }

@@ -8,7 +8,7 @@ pub(crate) use git::safe_command as safe_git_command;
 pub(crate) use git::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
 pub(crate) use git::{
     Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
-    different, different_since, independent, merge_program,
+    different, different_since, independent, merge_program, tree_of,
 };
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
 pub use report::read_report_file;

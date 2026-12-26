@@ -518,8 +518,10 @@ journal's finish `summary` with its `refused` and `stopped` counts. A `completed
 `cut_short_agents` when any, then `result` and `summary`; a plain `completed` object lists
 `cut_short_agents` before `result` when Hermes stopped any agent at its step cap. The object of an
 approved Hyper plan that left work or has a check has `joined_work`: the `assignments` whose work was
-joined, the `branch` and its `commit`, the `check` (`command`, `passed`, `exit`, `log`), `set_aside`
+joined, the `branch` and its `commit`, the `check` (`command`, `passed`, `exit`, `log`, and `no_answer` when
+it says nothing about the work), `set_aside`
 and `left_out` for work that is not in the branch, `notes` with `incomplete` when more may be missing,
+`find_failing` with the `command` that looks for the work that makes the check fail and what it `takes`,
 and `problem` with `join_later` when nothing could be joined. Foreground
 text prints the same lists above the result. Agents the budget
 refused or stopped appear as `agent_finished` lines with state `refused` or `stopped`, and an
