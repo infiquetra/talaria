@@ -7,12 +7,13 @@ use talaria_workflow::{
     swarm::{
         charter::{
             MOST_ROUTES,
-            draft::{Draft, DraftRoute},
+            draft::{Draft, DraftRoute, DraftVerifier},
             file,
             problems::{Fallback, Gateway, Part},
             rows::{Row, Setting},
         },
         files::Files,
+        land::Checks,
         route::hermes_fallbacks,
     },
 };
@@ -322,6 +323,24 @@ fn the_name_follows_the_goal_until_somebody_writes_another() {
 fn told(draft: &Draft) -> (Vec<(Setting, String)>, usize) {
     let found = draft.check().err().map_or(0, |problems| problems.len());
     (draft.problems(&Gateway::default()), found)
+}
+
+/// Where the command is, also when there is only the one for the end.
+#[test]
+fn a_check_without_files_is_said_at_the_check() {
+    for (quick, all, row) in [
+        (Some("a"), None, Setting::EveryCheck),
+        (Some("a"), Some("b"), Setting::EveryCheck),
+        (None, Some("b"), Setting::LastCheck),
+    ] {
+        let mut draft = draft_with(STAFFING);
+        let [quick, all] = [quick, all].map(|command| command.map(str::to_owned));
+        let checks = Checks { quick, all };
+        draft.verifier = Some(DraftVerifier { checks });
+        let (problems, _) = told(&draft);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].0, row);
+    }
 }
 
 #[test]

@@ -138,19 +138,19 @@ fn a_person_sees_the_routes_and_limits_with_the_revision() {
     let revision = draft.revision();
     let shown = format!(
         "
-Goal         Find out why the footer is drawn twice.
-Done means   1 The cause is named.
-Coordinator  scripted-model on scripted, effort high
-             tools file
-Workers      scripted-model on scripted, effort low
-             tools file, terminal
-At once      2 agents: 2 workers, or the coordinator and 1
-Tokens       100,000 tokens
-Turns        60 turns
-Kept back    the last 15,000 tokens for the final answer (15%)
-No progress  asks you after 4 rounds without progress
-Name         footer
-Description  the same as the goal
+Goal          Find out why the footer is drawn twice.
+Done means    1 The cause is named.
+Coordinator   scripted-model on scripted, effort high
+              tools file
+Workers       scripted-model on scripted, effort low
+              tools file, terminal
+At once       2 agents: 2 workers, or the coordinator and 1
+Tokens        100,000 tokens
+Turns         60 turns
+Kept back     the last 15,000 tokens for the final answer (15%)
+No progress   asks you after 4 rounds without progress
+Name          footer
+Description   the same as the goal
 
 Charter revision {revision}
 "
@@ -164,14 +164,17 @@ fn nothing_of_a_charter_is_left_out() {
     let mut long = charter();
     long["goal"] = json!(format!("{}end\n\tof it", "word ".repeat(300)));
     long["criteria"] = json!((1..=50).map(|n| format!("Number {n}.")).collect::<Vec<_>>());
+    long["files"] = json!({"allowed": ["src/"]});
+    long["verifier"] = json!({"checks": {"quick": "make check"}});
     let told = String::from_utf8(Draft::new(&long).check(&[]).stdout).unwrap();
+    assert!(told.contains("\nCheck, always make check\n"), "{told}");
     let goal = format!(
-        "Goal         {}end\n                 of it\n",
+        "Goal          {}end\n                  of it\n",
         "word ".repeat(300)
     );
     assert!(told.contains(&goal), "{told}");
-    assert!(told.contains("Done means    1 Number 1.\n              2 Number 2.\n"));
-    assert!(told.contains("\n             50 Number 50.\nCoordinator  "));
+    assert!(told.contains("Done means     1 Number 1.\n               2 Number 2.\n"));
+    assert!(told.contains("\n              50 Number 50.\nMay change    src/\n"));
 }
 
 #[test]
@@ -185,19 +188,19 @@ fn an_incomplete_charter_is_shown_with_what_is_missing() {
     assert_eq!(checked.status.code(), Some(2), "{}", transcript(&checked));
     let told = String::from_utf8(checked.stdout).unwrap();
     let shown = "\
-Goal         Find out why the footer is drawn twice.
-Done means   not set
-Coordinator  scripted-model on scripted, effort high
-             tools file
-Workers      model not set, effort not set
-             tools file
-At once      2 agents: 2 workers, or the coordinator and 1
-Tokens       not set
-Turns        60 turns
-Kept back    the last 15% of the tokens for the final answer
-No progress  asks you after 4 rounds without progress
-Name         footer
-Description  the same as the goal
+Goal          Find out why the footer is drawn twice.
+Done means    not set
+Coordinator   scripted-model on scripted, effort high
+              tools file
+Workers       model not set, effort not set
+              tools file
+At once       2 agents: 2 workers, or the coordinator and 1
+Tokens        not set
+Turns         60 turns
+Kept back     the last 15% of the tokens for the final answer
+No progress   asks you after 4 rounds without progress
+Name          footer
+Description   the same as the goal
 
 error (input): `criteria` must be";
     assert!(told.starts_with(shown), "{told}");
@@ -345,7 +348,7 @@ fn a_charter_that_runs_out_of_turns_shows_its_answer_so_far() {
     charter["budget"]["held_back"] = json!(0);
     let draft = Draft::new(&charter);
     let told = transcript(&draft.check(&[]));
-    let limits = "\nTokens       100,000 tokens\nTurns        2 turns\nKept back    nothing\n";
+    let limits = "\nTokens        100,000 tokens\nTurns         2 turns\nKept back     nothing\n";
     assert!(told.contains(limits), "{told}");
     let revision = draft.revision();
     let gateway = &draft.place.gateway;
@@ -371,7 +374,7 @@ fn a_swarm_that_goes_in_circles_waits_for_the_answer_of_a_person() {
     charter["budget"]["stall"] = json!(1);
     let draft = Draft::new(&charter);
     let told = transcript(&draft.check(&[]));
-    let asks = "No progress  asks you after 1 round without progress";
+    let asks = "No progress   asks you after 1 round without progress";
     assert!(told.lines().any(|line| line == asks), "{told}");
     let revision = draft.revision();
     let gateway = &draft.place.gateway;

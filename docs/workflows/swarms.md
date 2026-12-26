@@ -185,20 +185,20 @@ talaria workflow run footer.charter.json --charter-revision <revision>
 The check prints everything that you approve, in full, and then the revision, which is the SHA-256 of the file:
 
 ```text
-Goal         Find out why the footer is drawn twice.
-Done means   1 The cause is named.
-             2 The code that causes it is quoted.
-Coordinator  <model> on <provider>, effort high
-             tools file
-Workers      <model> on <provider>, effort low
-             tools file, terminal
-At once      4 agents: 4 workers, or the coordinator and 3
-Tokens       2,000,000 tokens
-Turns        60 turns
-Kept back    the last 300,000 tokens for the final answer (15%)
-No progress  asks you after 4 rounds without progress
-Name         footer
-Description  the same as the goal
+Goal          Find out why the footer is drawn twice.
+Done means    1 The cause is named.
+              2 The code that causes it is quoted.
+Coordinator   <model> on <provider>, effort high
+              tools file
+Workers       <model> on <provider>, effort low
+              tools file, terminal
+At once       4 agents: 4 workers, or the coordinator and 3
+Tokens        2,000,000 tokens
+Turns         60 turns
+Kept back     the last 300,000 tokens for the final answer (15%)
+No progress   asks you after 4 rounds without progress
+Name          footer
+Description   the same as the goal
 ```
 
 A limit that the file leaves out is shown with its default. A charter that is not finished is shown too, with "not set"

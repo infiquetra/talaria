@@ -4,7 +4,7 @@
 use talaria_core::text::grouped;
 
 use super::{
-    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_PATHS, MOST_ROUTES, MOST_STEPS,
+    COMMAND_LIMIT, CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_PATHS, MOST_ROUTES, MOST_STEPS,
     draft::{Draft, DraftRole, DraftRoute},
     rows::Setting,
 };
@@ -173,17 +173,22 @@ fn plain(draft: &Draft, key: &str, problem: &str) -> Option<(Setting, String)> {
             (setting, text)
         }
         ("verifier", rest) => {
+            let verifier = draft.verifier.as_ref();
+            let has_quick = verifier.is_some_and(|verifier| verifier.checks.quick.is_some());
             let setting = match rest {
+                "checks.quick" => Setting::EveryCheck,
                 "checks.all" => Setting::LastCheck,
-                _ => Setting::EveryCheck,
+                _ if has_quick => Setting::EveryCheck,
+                _ => Setting::LastCheck,
             };
             let text = match draft.files {
-                None => {
-                    "A swarm that changes no files has nothing to check. Say what may be changed, or take the check out."
+                None => "A swarm that changes no files has nothing to check. Say what may be changed, or take the check out.".into(),
+                Some(_) => {
+                    let most = grouped(COMMAND_LIMIT);
+                    format!("Write a command for the shell, of at most {most} characters.")
                 }
-                Some(_) => "Write a command for the shell, such as `cargo test`.",
             };
-            (setting, text.into())
+            (setting, text)
         }
         ("roles", rest) => {
             let (name, rest) = rest.split_once('.')?;
