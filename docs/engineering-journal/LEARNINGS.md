@@ -15,6 +15,65 @@ for had come. Now they say which moment that is, and whoever runs them records i
 **Generalizable rule.** If a replayed state machine waits for a time, make the time a recorded input. Do not hide the wait
 in the work that it starts.
 
+## 2026-12-26 — Two changes that merge without a conflict can contradict each other
+
+**Evidence.** One change removes the worktree of a swarm's turn with its branch when nobody changed anything. Another
+one tells the next model on which branch the turn before it left its work. Merged, they told it of a branch that was
+gone. No line was in conflict, and no test failed, because the tests of the limits had no Git and those with Git had no
+limit. `the_next_model_is_not_told_of_a_branch_that_is_gone` in the
+[swarm's tests](../../crates/talaria-workflow/tests/integration/swarm_worktrees.rs) has both and failed.
+
+**Mechanism.** A name in a record outlives what it names, and the code that deletes does not know who names it.
+
+**Generalizable rule.** When a change deletes something, look in every branch that is to be merged for what names it.
+Ask whether it is there at the place where it is named, and test the two together.
+
+## 2026-12-25 — What a stopped deletion leaves looks like somebody's work
+
+**Evidence.** `git worktree remove` was stopped after it had deleted some files, once by Ctrl+C in the terminal and
+once together with `workflow worktrees prune`. The folder was moved back as it was, and `workflow join` offered the
+missing files as deletions by the agent. Restoring the files first was not enough: after Ctrl+C on `prune` alone, Git
+went on, and the next `prune` restored files under its hands. In 5 of 12 tries the folder came back with files
+missing. `a_folder_that_git_deleted_in_part_is_put_back_whole` and
+`a_folder_that_git_is_still_deleting_is_not_put_back` in the
+[commands' tests](../../crates/talaria-workflow/src/worktree/git/manage.rs) failed on those versions.
+
+**Mechanism.** Git deletes a folder file by file, and it can end before Talaria or after it. The folder itself does
+not show whether a file is missing because of an agent or because of Git.
+
+**Generalizable rule.** Before a deletion that takes many steps, write a mark, and let the process that deletes hold
+a lock on it. Whoever finds the mark waits for the lock, makes the folder whole, and only then looks at it.
+
+## 2026-12-25 — An empty answer from somebody who was not there means nothing
+
+**Evidence.** Before it removes the worktree of an unchanged agent, a run asks its connection to Hermes whether
+anybody else had a turn in that session. A runner that was started again had not followed the session, and the
+answer was an empty list, so a folder in which a person was at work could go. The test for this was green, because
+the gateway made for tests listed also what the client had not seen. With the same limits as the real connection,
+`a_folder_that_a_killed_run_did_not_remove_stays` in the
+[swarm's tests](../../crates/talaria-workflow/tests/integration/swarm_worktrees.rs) failed.
+
+**Mechanism.** A list can say what was seen, but not whether somebody was looking the whole time.
+
+**Generalizable rule.** When "none" allows something that cannot be undone, the answer must also say whether it is
+complete. A stand-in for tests must not know more than the real thing.
+
+## 2026-12-25 — After a kill, put back what a removal set aside instead of finishing the removal
+
+**Evidence.** The first version of the removal of a swarm's unchanged worktrees wrote its mark before it looked at
+the folder, and the end of every run finished what a kill had left. A review showed three losses. A kill right
+after the mark made `workflow join` say that an agent with a commit had none. A person who went on in a session
+after the kill had the folder deleted under them. A folder moved away with `mv` lost Git's data of it, and with
+that a commit on no branch. `after_a_kill_nothing_is_deleted_and_the_folder_is_put_back` and
+`work_done_after_a_kill_is_kept` in the [removal's tests](../../crates/talaria-workflow/src/worktree/git/untouched.rs)
+failed on that version.
+
+**Mechanism.** Who else uses a folder, and what is in it, is known at one moment. A mark keeps that answer and not
+the fact, so whoever acts on it later acts on something that may no longer be true.
+
+**Generalizable rule.** Delete only at the moment when you know that you may. Write the mark that others believe
+after the last step. After a kill restore, name what cannot be restored, and leave the deleting to a person.
+
 ## 2026-12-25 — A missing folder does not mean that there is nothing left to lose
 
 **Evidence.** An agent committed on no branch, and its folder was then deleted or moved with `mv`. `workflow

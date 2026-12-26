@@ -5,8 +5,10 @@
 //! goes through the hardened runner of the parent module.
 
 use super::{
+    aside::{BEGUN, aside, begin, remove_worktree},
     join::new_warning,
     unseen::{left_behind, loose_commits, unseen},
+    untouched::trace,
     *,
 };
 use serde::Serialize;
@@ -659,7 +661,7 @@ struct BranchPlan {
 
 /// Which worktrees a removal takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rule {
+pub(super) enum Rule {
     /// Clean folders whose work the source checkout's HEAD contains.
     Safe,
     /// Everything inside the run's worktrees folder.
@@ -667,11 +669,20 @@ enum Rule {
     /// As `Safe`, and only a folder that still has its recorded branch checked out, so the
     /// one branch a removal deletes is the branch the run made for that worktree.
     OwnBranch,
+    /// As `OwnBranch`, and only a folder without any trace of work.
+    Untouched,
+}
+
+impl Rule {
+    /// Whether the folder has to be on its own branch, and is looked at again out of reach.
+    fn careful(self) -> bool {
+        matches!(self, Self::OwnBranch | Self::Untouched)
+    }
 }
 
 /// Where a prune is with the removal of one folder. A test changes the folder at that point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Moment {
+pub(crate) enum Moment {
     /// Every check has passed and the folder is about to be removed.
     Judged,
     /// The folder has been moved out of reach and examined again there.
@@ -684,15 +695,6 @@ enum SetAside {
     Removed(Vec<String>),
     /// Not as it was examined, so it was moved back, for these reasons.
     Changed(Vec<String>),
-}
-
-/// Where a prune keeps a worktree's folder while it removes it: beside the folder, under a name
-/// no worktree has.
-fn aside(folder: &Path) -> PathBuf {
-    let mut name = OsString::from(".");
-    name.push(folder.file_name().unwrap_or_default());
-    name.push(".removing");
-    folder.with_file_name(name)
 }
 
 /// What goes with a folder that holds no work: verified build output, and commits its agent took
@@ -1097,7 +1099,12 @@ impl GitWorktrees {
 
     /// Look at one worktree. The second value is false when its path leaves this run's
     /// worktrees folder; such a path is never examined with git and never touched.
-    fn examine(&self, repo: &Path, root: &Path, side: &Sidecar) -> (WorktreeReport, bool) {
+    pub(super) fn examine(
+        &self,
+        repo: &Path,
+        root: &Path,
+        side: &Sidecar,
+    ) -> (WorktreeReport, bool) {
         let call = side.call();
         let expected = root.join(&call);
         let resolved = self.path(&call);
@@ -1629,18 +1636,8 @@ impl GitWorktrees {
     /// everything inside the run's own worktrees folder goes, and the entry says what was
     /// discarded. `dry_run` decides and reports but changes nothing.
     pub fn clean_up(&self, force: bool, dry_run: bool) -> Result<Vec<CleanupEntry>, String> {
-        let mut state = self.lock();
-        let repo = self.repo(&mut state)?;
-        let root = self.worktrees_root()?;
-        Ok(self
-            .owned(&repo)
-            .into_iter()
-            .map(|(file, side)| {
-                let examined = self.examine(&repo, &root, &side);
-                let rule = if force { Rule::Force } else { Rule::Safe };
-                self.settle(&repo, &file, examined, rule, dry_run, &mut |_, _| {})
-            })
-            .collect())
+        let rule = if force { Rule::Force } else { Rule::Safe };
+        self.settle_all(rule, dry_run, &mut |_, _| Vec::new(), &mut |_, _| {})
     }
 
     /// Remove this run's worktrees as [`Self::clean_up`] does without `force`, for a removal
@@ -1653,12 +1650,14 @@ impl GitWorktrees {
         dry_run: bool,
         veto: &mut dyn FnMut(&Path, &str) -> Vec<String>,
     ) -> Result<Vec<CleanupEntry>, String> {
-        self.prune_observed(dry_run, veto, &mut |_, _| {})
+        self.settle_all(Rule::OwnBranch, dry_run, veto, &mut |_, _| {})
     }
 
-    /// [`Self::prune`], calling `observe` with the folder at each [`Moment`] of its removal.
-    fn prune_observed(
+    /// Judge every worktree of this run by `rule`, and remove what it lets go. `observe` is called
+    /// with a folder at each [`Moment`] of its removal.
+    fn settle_all(
         &self,
+        rule: Rule,
         dry_run: bool,
         veto: &mut dyn FnMut(&Path, &str) -> Vec<String>,
         observe: &mut dyn FnMut(Moment, &Path),
@@ -1671,12 +1670,12 @@ impl GitWorktrees {
             .into_iter()
             .map(|(file, side)| {
                 let mut reasons = veto(&repo, &side.branch);
-                reasons.extend(Self::put_back(&repo, &root.join(side.call()), dry_run));
+                let folder = root.join(side.call());
+                reasons.extend(self.put_back(&repo, &folder, &side.branch, dry_run));
                 // Examined after the caller's checks, so the folder is judged as it is right
                 // before its removal.
                 let (report, contained) = self.examine(&repo, &root, &side);
                 if reasons.is_empty() {
-                    let rule = Rule::OwnBranch;
                     let examined = (report, contained);
                     return self.settle(&repo, &file, examined, rule, dry_run, observe);
                 }
@@ -1692,7 +1691,7 @@ impl GitWorktrees {
             .collect())
     }
 
-    fn settle(
+    pub(super) fn settle(
         &self,
         repo: &Path,
         sidecar: &Path,
@@ -1732,7 +1731,7 @@ impl GitWorktrees {
                 return entry(report, CleanupAction::Kept, reasons, Vec::new());
             }
             switched = !force && !self.owns_folder(&report.path, repo, &report.branch);
-            if switched && rule == Rule::OwnBranch {
+            if switched && rule.careful() {
                 reasons.push(match &report.folder_branch {
                     Some(branch) => format!(
                         "the folder has branch {branch} checked out, not the branch the run made for it"
@@ -1793,6 +1792,9 @@ impl GitWorktrees {
             left_behind(repo, &report.path)
         };
         reasons.extend(hidden.iter().cloned());
+        if rule == Rule::Untouched && reasons.is_empty() {
+            reasons.extend(trace(&report.path, &report, &report.ignored_details));
+        }
         let mut discarded = Vec::new();
         if force {
             if let Some(problem) = &report.problem {
@@ -1878,8 +1880,8 @@ impl GitWorktrees {
         }
         observe(Moment::Judged, &report.path);
         let mut gone = None;
-        if rule == Rule::OwnBranch && report.folder_exists {
-            match Self::remove_set_aside(repo, &report, observe) {
+        if rule.careful() && report.folder_exists {
+            match self.remove_set_aside(repo, &report, rule, observe) {
                 Ok(SetAside::Removed(with_it)) => {
                     discarded = with_it;
                     gone = Some(WorktreeReport {
@@ -1897,42 +1899,12 @@ impl GitWorktrees {
         }
         let result = match &plan {
             Some(plan) => self.delete_switched(repo, sidecar, &report, plan),
-            None => self.delete(repo, sidecar, gone.as_ref().unwrap_or(&report), force),
+            None => self.delete(repo, sidecar, gone.as_ref().unwrap_or(&report), rule),
         };
         match result {
             Ok(()) => done(report, CleanupAction::Removed, Vec::new(), discarded),
             Err(error) => entry(report, CleanupAction::Failed, vec![error], Vec::new()),
         }
-    }
-
-    /// Put back a folder that a prune set aside and did not finish with, so that it is judged
-    /// where its record expects it. A reason is returned when the folder stays set aside.
-    fn put_back(repo: &Path, folder: &Path, dry_run: bool) -> Option<String> {
-        let held = aside(folder);
-        if !present(&held) {
-            return None;
-        }
-        let left = format!(
-            "a removal that did not finish left this worktree's folder at {}",
-            held.display()
-        );
-        if dry_run {
-            return Some(format!("{left}; prune --apply moves it back"));
-        }
-        if present(folder) {
-            return Some(format!("{left}, and another folder now has its place"));
-        }
-        checked(
-            repo,
-            &[
-                "worktree".as_ref(),
-                "move".as_ref(),
-                held.as_os_str(),
-                folder.as_os_str(),
-            ],
-        )
-        .err()
-        .map(|e| format!("{left}, and it cannot be moved back: {e}"))
     }
 
     /// Remove a folder a prune judged clean, without deleting anything that was not looked at.
@@ -1943,8 +1915,10 @@ impl GitWorktrees {
     /// own, which takes it away from anything that writes to its path, and examined again
     /// there. It is removed only if it is still clean. Otherwise it is moved back and kept.
     fn remove_set_aside(
+        &self,
         repo: &Path,
         report: &WorktreeReport,
+        rule: Rule,
         observe: &mut dyn FnMut(Moment, &Path),
     ) -> Result<SetAside, String> {
         let held = aside(&report.path);
@@ -1954,25 +1928,23 @@ impl GitWorktrees {
                 held.display()
             ));
         }
-        let move_to = |from: &Path, to: &Path| {
-            checked(
-                repo,
-                &[
-                    "worktree".as_ref(),
-                    "move".as_ref(),
-                    from.as_os_str(),
-                    to.as_os_str(),
-                ],
-            )
-        };
-        move_to(&report.path, &held)
+        let args = [
+            "worktree".as_ref(),
+            "move".as_ref(),
+            report.path.as_os_str(),
+            held.as_os_str(),
+        ];
+        checked(repo, &args)
             .map_err(|e| format!("cannot set the folder aside to remove it: {e}"))?;
-        let back = |why: String| match move_to(&held, &report.path) {
-            Ok(_) => why,
-            Err(e) => format!(
-                "{why}; the folder could not be moved back and is now at {}: {e}",
-                held.display()
-            ),
+        let back = |why: String| {
+            // Git can have come as far as the end of the folder.
+            if !present(&held) {
+                return why;
+            }
+            match self.bring_back(repo, &report.path, &report.branch) {
+                Ok(()) => why,
+                Err(e) => format!("{why}; the folder is now at {}, and {e}", held.display()),
+            }
         };
         let examined = report.folder_head.as_ref().or(report.branch_tip.as_ref());
         let mut changes = Vec::new();
@@ -1996,6 +1968,9 @@ impl GitWorktrees {
                     ));
                 }
                 changes.extend(unseen(&held));
+                if rule == Rule::Untouched {
+                    changes.extend(trace(&held, report, &status.ignored));
+                }
                 build_output
             }
             Err(error) => {
@@ -2016,13 +1991,10 @@ impl GitWorktrees {
             };
         }
         let with_it = goes_too(&held, build_output);
+        let mark = begin(&report.path, &held).map_err(&back)?;
         observe(Moment::SetAside, &held);
-        let removed = checked(
-            repo,
-            &["worktree".as_ref(), "remove".as_ref(), held.as_os_str()],
-        );
-        match removed {
-            Ok(_) => Ok(SetAside::Removed(with_it)),
+        match remove_worktree(repo, &held, false, Some(mark)) {
+            Ok(()) => Ok(SetAside::Removed(with_it)),
             Err(e) => Err(back(format!("cannot remove the folder: {e}"))),
         }
     }
@@ -2100,15 +2072,8 @@ impl GitWorktrees {
         report: &WorktreeReport,
         plan: &BranchPlan,
     ) -> Result<(), String> {
-        checked(
-            repo,
-            &[
-                "worktree".as_ref(),
-                "remove".as_ref(),
-                report.path.as_os_str(),
-            ],
-        )
-        .map_err(|e| format!("cannot remove the folder: {e}"))?;
+        remove_worktree(repo, &report.path, false, None)
+            .map_err(|e| format!("cannot remove the folder: {e}"))?;
         let delete = |branch: &str| {
             checked(
                 repo,
@@ -2140,24 +2105,21 @@ impl GitWorktrees {
         repo: &Path,
         sidecar: &Path,
         report: &WorktreeReport,
-        force: bool,
+        rule: Rule,
     ) -> Result<(), String> {
+        let force = rule == Rule::Force;
         if report.folder_exists {
-            let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
-            if force {
-                args.push(OsStr::new("--force"));
+            remove_worktree(repo, &report.path, force, None)
+                .map_err(|e| format!("cannot remove the folder: {e}"))?;
+        }
+        // A folder can be gone while Git still knows it, also from where it was set aside.
+        // `worktree remove` on its path drops only this entry; a bare `worktree prune` would drop
+        // every stale entry in the repository.
+        for place in [&report.path, &aside(&report.path)] {
+            if !present(place) && Self::registered(repo, place)? {
+                remove_worktree(repo, place, force, None)
+                    .map_err(|e| format!("cannot drop the worktree entry: {e}"))?;
             }
-            args.push(report.path.as_os_str());
-            checked(repo, &args).map_err(|e| format!("cannot remove the folder: {e}"))?;
-        } else if Self::registered(repo, &report.path)? {
-            // The folder is already gone. `worktree remove` on its path drops only this entry;
-            // a bare `worktree prune` would drop every stale entry in the repository.
-            let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
-            if force {
-                args.push(OsStr::new("--force"));
-            }
-            args.push(report.path.as_os_str());
-            checked(repo, &args).map_err(|e| format!("cannot drop the worktree entry: {e}"))?;
         }
         if Self::branch_exists(repo, &report.branch)? {
             // The safe form refuses a branch whose work HEAD lacks; only --force discards it.
@@ -2172,6 +2134,9 @@ impl GitWorktrees {
                 ],
             )
             .map_err(|e| format!("the folder is gone but the branch stays: {e}"))?;
+        }
+        if rule != Rule::Untouched {
+            let _ = fs::remove_file(report.path.with_extension(BEGUN));
         }
         fs::remove_file(sidecar).map_err(|e| format!("cannot remove the provenance record: {e}"))
     }
@@ -2897,7 +2862,7 @@ mod tests {
     /// Prune every worktree of the fixture, running `at` at each moment of each removal.
     fn prune_and(f: &Fixture, at: &mut dyn FnMut(Moment, &Path)) -> Vec<CleanupEntry> {
         f.provider
-            .prune_observed(false, &mut |_, _| Vec::new(), at)
+            .settle_all(Rule::OwnBranch, false, &mut |_, _| Vec::new(), at)
             .unwrap()
     }
 
@@ -3060,6 +3025,201 @@ mod tests {
         assert_eq!(rows[0].action, CleanupAction::Removed, "{:?}", rows[0]);
         assert!(names_in(&f.run.join("worktrees")).is_empty());
         assert!(!f.has_branch(0));
+    }
+
+    /// A prune of which `last` is the last thing that happens before Git deletes the folder. With
+    /// `killed`, Talaria ends there too.
+    fn prune_stopped(f: &Fixture, killed: bool, last: &dyn Fn(&Path)) -> Option<CleanupEntry> {
+        let mut at = |moment, folder: &Path| {
+            if moment == Moment::SetAside {
+                last(folder);
+                assert!(!killed, "killed");
+            }
+        };
+        let end = std::panic::AssertUnwindSafe(|| prune_and(f, &mut at).remove(0));
+        let end = std::panic::catch_unwind(end);
+        assert_eq!(end.is_err(), killed);
+        end.ok()
+    }
+
+    /// Ctrl+C can stop Git alone, and a kill Git and Talaria.
+    #[test]
+    fn a_folder_that_git_deleted_in_part_is_put_back_whole() {
+        for removal in [PRUNE, SAFE, FORCE] {
+            for (killed, files) in [
+                (false, &["base.txt", "more.txt"] as &[_]),
+                (true, &["base.txt", "more.txt"]),
+                (true, &[".git", "base.txt"]),
+            ] {
+                let f = fixture();
+                commit(&f.repo, "more.txt");
+                let tree = f.tree(0);
+                let stopped = prune_stopped(&f, killed, &|held| {
+                    for file in files {
+                        fs::remove_file(held.join(file)).unwrap();
+                    }
+                });
+                if let Some(entry) = stopped {
+                    assert_eq!(entry.action, CleanupAction::Failed, "{entry:?}");
+                    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+                    let left = names_in(&f.run.join("worktrees"));
+                    assert_eq!(left.len(), 2, "{left:?}");
+                } else {
+                    let preview = removal(&f, true);
+                    assert_eq!(preview.action, CleanupAction::Kept, "{preview:?}");
+                    assert!(preview.reasons[0].contains(".removing"), "{preview:?}");
+                }
+                let entry = removal(&f, false);
+                assert_eq!(entry.action, CleanupAction::Removed, "{files:?}: {entry:?}");
+                let lost = entry.discarded.join("; ");
+                assert!(!lost.contains("changed file"), "{lost}");
+                let left = names_in(&f.run.join("worktrees"));
+                assert!(left.is_empty(), "{left:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_put_back_whole_stays_aside_and_is_named() {
+        for killed in [false, true] {
+            let f = fixture();
+            commit(&f.repo, "more.txt");
+            let tree = f.tree(0);
+            let held = aside(&tree);
+            let stopped = prune_stopped(&f, killed, &|held| {
+                fs::remove_file(held.join("base.txt")).unwrap();
+                fs::write(held.join("more.txt"), "work").unwrap();
+            });
+            let is_named = |entry: CleanupEntry| {
+                assert_ne!(entry.action, CleanupAction::Removed);
+                assert!(entry.reasons.join(" ").contains(".removing"), "{entry:?}");
+                assert!(!tree.exists() && f.has_branch(0) && f.sidecar(0).exists());
+                assert_eq!(fs::read(held.join("more.txt")).unwrap(), b"work");
+            };
+            stopped.map(is_named);
+            for removal in [PRUNE, SAFE, FORCE] {
+                is_named(removal(&f, true));
+                is_named(removal(&f, false));
+            }
+            // It goes back as soon as it can be made whole.
+            fs::remove_file(held.join("more.txt")).unwrap();
+            assert_eq!(PRUNE(&f, false).action, CleanupAction::Removed);
+        }
+    }
+
+    /// Git goes on when the command that started it ends, and keeps the mark locked until then.
+    #[test]
+    fn a_folder_that_git_is_still_deleting_is_not_put_back() {
+        let f = fixture();
+        let tree = f.tree(0);
+        prune_stopped(&f, true, &|held| {
+            fs::remove_file(held.join("base.txt")).unwrap();
+        });
+        let git = fs::File::open(tree.with_extension(BEGUN)).unwrap();
+        git.try_lock().unwrap();
+        for removal in [PRUNE, SAFE, FORCE] {
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Kept, "{entry:?}");
+            let why = "Git is still deleting it";
+            assert!(entry.reasons[0].contains(why), "{entry:?}");
+            assert!(aside(&tree).exists() && !aside(&tree).join("base.txt").exists());
+        }
+        // It comes to its end while a removal waits for it.
+        let git = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            fs::remove_dir_all(aside(&tree)).unwrap();
+            drop(git);
+        });
+        let entry = PRUNE(&f, false);
+        assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+        git.join().unwrap();
+    }
+
+    #[test]
+    fn a_folder_set_aside_that_somebody_works_in_is_never_called_removed() {
+        for removal in [SAFE, FORCE] {
+            let f = fixture();
+            let tree = f.tree(0);
+            let held = aside(&tree);
+            prune_stopped(&f, true, &|held| {
+                git(held, &["checkout", "-b", "mine"]);
+                fs::write(held.join("new.txt"), "work").unwrap();
+            });
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Kept, "{entry:?}");
+            assert!(entry.reasons[0].contains(".removing"), "{entry:?}");
+            assert!(held.join("new.txt").exists());
+            assert!(f.has_branch(0) && f.sidecar(0).exists());
+        }
+    }
+
+    /// Git deletes what it finds and forgets the worktree, also when a file comes in the meantime.
+    #[test]
+    fn a_folder_that_git_forgot_stays_aside_until_a_person_deletes_it() {
+        for removal in [PRUNE, SAFE, FORCE] {
+            let f = fixture();
+            let held = aside(&f.tree(0));
+            prune_stopped(&f, true, &|held| {
+                git(&f.repo, &["worktree", "remove", held.to_str().unwrap()]);
+                fs::create_dir(held).unwrap();
+                fs::write(held.join("new.txt"), "work").unwrap();
+            });
+            for _ in 0..2 {
+                let entry = removal(&f, false);
+                assert_eq!(entry.action, CleanupAction::Kept, "{entry:?}");
+                assert!(entry.reasons[0].contains(".removing"), "{entry:?}");
+                assert_eq!(fs::read(held.join("new.txt")).unwrap(), b"work");
+            }
+            fs::remove_dir_all(&held).unwrap();
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+            assert!(names_in(&f.run.join("worktrees")).is_empty());
+            assert!(!f.has_branch(0));
+        }
+    }
+
+    /// A person deleted it, or Git was killed before it forgot the folder.
+    #[test]
+    fn a_folder_that_went_while_it_was_set_aside_does_not_stop_the_next_removal() {
+        for removal in [PRUNE, SAFE, FORCE] {
+            let f = fixture();
+            f.tree(0);
+            prune_stopped(&f, true, &|held| fs::remove_dir_all(held).unwrap());
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+            assert!(names_in(&f.run.join("worktrees")).is_empty());
+            assert!(!f.has_branch(0));
+            let known = git(&f.repo, &["worktree", "list", "--porcelain"]);
+            assert_eq!(known.matches("worktree ").count(), 1, "{known}");
+        }
+        // A removal that fails after that does not say that it is still there.
+        let f = fixture();
+        f.tree(0);
+        let entry = prune_stopped(&f, false, &|held| {
+            git(&f.repo, &["worktree", "lock", held.to_str().unwrap()]);
+            fs::remove_dir_all(held).unwrap();
+        });
+        let entry = entry.unwrap();
+        assert_eq!(entry.action, CleanupAction::Failed, "{entry:?}");
+        assert!(!entry.reasons[0].contains("is now at"), "{entry:?}");
+        // Git's data of it counts as well.
+        let f = fixture();
+        f.tree(0);
+        let work = std::cell::RefCell::new(String::new());
+        prune_stopped(&f, true, &|held| {
+            git(held, &["checkout", "--detach"]);
+            commit(held, "work.txt");
+            *work.borrow_mut() = head_of(held).unwrap();
+            fs::remove_dir_all(held).unwrap();
+        });
+        for removal in [PRUNE, SAFE] {
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Kept, "{entry:?}");
+            assert!(entry.reasons[0].contains(&*work.borrow()), "{entry:?}");
+        }
+        let entry = FORCE(&f, false);
+        assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+        assert!(entry.discarded[0].contains(&*work.borrow()), "{entry:?}");
     }
 
     #[test]

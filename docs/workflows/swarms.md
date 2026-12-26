@@ -155,7 +155,9 @@ same worker a new piece that needs this result. New results are cut only if they
 worker, the results it needs come first in the same way, and its own earlier reports give way.
 
 Each member works in its own copy of the project. The briefs ask everyone to name files by their path inside the
-project, because a full path would lead a worker into someone else's copy.
+project, because a full path would lead a worker into someone else's copy. A copy that a member did not change is
+removed when its turn ends, and at no other time. The others stay, and the run names them at its end
+([Worktrees that a swarm removes](worktrees.md#worktrees-that-a-swarm-removes)).
 
 If a worker fails, the coordinator is told why and decides what to do.
 
@@ -200,7 +202,7 @@ A turn that cannot be started, because nobody is signed in or because its provid
 queue, is given back and goes on with another model too. When a better placed model opens again, new work starts there.
 
 - **Nothing is lost.** The next try is told on which branches the commits and the uncommitted work of the one before
-  are. It works in a new folder.
+  are, if it left any. It works in a new folder.
 - **It is one piece.** The coordinator sees one result and how many tries it took. A try ends no round.
 - **A try counts** as a turn unless it failed before it used a token. An answer always counts. The last turn stays with
   the coordinator.

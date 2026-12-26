@@ -656,7 +656,7 @@ pub(super) fn script() -> String {
     ))
 }
 /// `one` stops in the middle of the piece, and everything after it is done by `two`.
-fn answers() -> Vec<ScriptRule> {
+pub(super) fn answers() -> Vec<ScriptRule> {
     let on = |model: &str, mut rule: ScriptRule| {
         rule.model = Some(model.into());
         rule.meta = json!({"model": model, "provider": if model == "one" { "a" } else { "b" }});

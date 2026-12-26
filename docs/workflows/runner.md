@@ -96,7 +96,8 @@ came back, the one the resume gave) and the end reason `workflow_agent_done`, so
 the session once no other viewer holds it. The runner then stops following the session, so a
 later reconnect does not resume it and open it again. The session socket serves no
 `session.close`. A detach the gateway refuses or does not answer within 15
-seconds is noted as one journal log line and changes nothing else; Hermes then ends the
+seconds is noted as one journal log line and changes nothing else, except that a swarm then
+[keeps the worktree](worktrees.md#worktrees-that-a-swarm-removes) of that turn; Hermes then ends the
 session itself, after its orphan grace period, once the runner's connection closes.
 
 The manifest records the parsed workflow name, actual script hash, version, profile, input,

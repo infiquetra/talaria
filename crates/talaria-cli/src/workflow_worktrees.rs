@@ -493,6 +493,10 @@ fn kept_summary(entries: &[CleanupEntry], force: bool) -> Option<String> {
             add("folders or branches Talaria does not own, which it never removes");
             continue;
         }
+        if said.contains("a removal that did not finish") {
+            add("folders that an unfinished removal left aside");
+            continue;
+        }
         forceable = true;
         let row = &entry.worktree;
         if row.changed_files > 0 {
@@ -1133,6 +1137,24 @@ mod tests {
             .unwrap()
             .entries;
         assert!(kept_summary(&entries, true).is_none());
+    }
+
+    #[test]
+    fn a_folder_that_a_removal_left_aside_is_not_offered_to_force() {
+        let (_temp, runs, clean, _dirty) = runs_fixture();
+        let run = runs.join(RUN);
+        let name = clean.file_name().unwrap().to_str().unwrap();
+        let held = clean.with_file_name(format!(".{name}.removing"));
+        let moved = ["worktree", "move", clean.to_str().unwrap()];
+        git(&clean, &[&moved[..], &[held.to_str().unwrap()]].concat());
+        let entries = runner::worktrees::clean_up(&run, true, true)
+            .unwrap()
+            .entries;
+        for force in [false, true] {
+            let text = remove_text(RUN, RunStatus::Completed, &entries, force, true);
+            let why = "Kept worktrees have folders that an unfinished removal left aside.\n";
+            assert!(text.contains(why), "{text}");
+        }
     }
 
     #[test]

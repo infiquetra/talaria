@@ -8,12 +8,14 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+mod aside;
 mod expiry;
 mod join;
 mod manage;
 mod merge;
 mod save;
 mod unseen;
+mod untouched;
 pub(crate) use join::{ALL_REFS, AgentTree, Step, Survey, holder, older_than, rev_list};
 pub use join::{Commit, FolderContents};
 pub use manage::{
@@ -26,6 +28,7 @@ pub(crate) use merge::{
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
+pub(crate) use untouched::UNTOUCHED;
 
 /// One provider owns a run's provenance and serialises its local Git operations.
 pub struct GitWorktrees {
@@ -251,6 +254,12 @@ fn run_on(
     child
         .wait_with_output()
         .map_err(|e| format!("cannot run git: {e}"))
+}
+
+/// Let this command finish what it began. Ctrl+C goes to the whole process group in the terminal.
+fn finishes(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
 }
 
 fn reason(output: &Output) -> String {

@@ -9,6 +9,7 @@ use crate::{
     swarm::{Asked, Decision},
 };
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{Seek, SeekFrom},
     path::PathBuf,
@@ -526,6 +527,10 @@ impl RunJournal {
     pub(crate) fn turn_answered(&self, call: &CallId) -> Result<bool, JournalError> {
         self.check()?;
         Ok(self.index.lock().map_err(io_error)?.turn_answered(call))
+    }
+    pub(crate) fn swarm_turns(&self) -> Result<BTreeMap<CallId, bool>, JournalError> {
+        self.check()?;
+        Ok(self.index.lock().map_err(io_error)?.swarm_turns())
     }
     /// Everything recorded of a call of a swarm, and the key it has. One whose route could not be
     /// used has none.

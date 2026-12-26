@@ -8,7 +8,7 @@ use crate::{
         leftover::{Call, calls, untracked_work},
         runs::{runner_alive, summarize_folder},
     },
-    worktree::{AgentTree, GitWorktrees, Survey, older_than},
+    worktree::{AgentTree, GitWorktrees, Survey, UNTOUCHED, older_than},
 };
 use claims::{Claimant, Claims};
 use serde::Serialize;
@@ -224,6 +224,12 @@ pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan
             known.insert(name, call);
         }
     }
+    // Talaria removed these worktrees because nobody had changed anything in them.
+    let untouched = |name: &String| {
+        let mark = format!("worktrees/{name}.{UNTOUCHED}");
+        run_dir.join(mark).exists() && !survey.trees.iter().any(|tree| tree.call == *name)
+    };
+    known.retain(|name, _| !untouched(name));
     let forgotten = may_be_forgotten(&survey, summary.started_at_ms);
     let began = summary.started_at_ms / 1000;
     let mut plan = sort(run_id, summary.status, survey, &known, began);

@@ -1,5 +1,8 @@
 //! Narrow, transport-independent ports implemented by the Hermes binding.
-use crate::engine::{AgentOutcome, AgentRequest, BudgetSnapshot, Effort, Isolation};
+use crate::{
+    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, Effort, Isolation},
+    hermes::WorktreeProvider,
+};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,13 +125,15 @@ pub trait GatewayPort: Send + Sync + 'static {
         execution_generation: i64,
     ) -> BoxFuture<'static, Result<Receipt, PortError>>;
     /// Tear down the gateway's live session once its call has settled. The stored session stays
-    /// resumable. A port with no such call leaves the session as it is.
+    /// resumable. It returns what the port had seen there when the gateway confirmed the end,
+    /// because the port then forgets the session. A port with no such call leaves the session as
+    /// it is.
     fn close_session(
         &self,
         _profile: String,
         _session_id: String,
-    ) -> BoxFuture<'static, Result<(), PortError>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
+        Box::pin(async { Ok(SeenAdmissions::default()) })
     }
     /// Make sure nothing on the call's route keeps running once the call has ended. Hermes can
     /// reset a conversation on its own (a context overflow) and start the next queued input on
@@ -167,16 +172,25 @@ pub trait GatewayPort: Send + Sync + 'static {
             })
         })
     }
-    /// Every admission this port has seen on the session so far, the run's own and other
-    /// clients'. A parked call records them, so that its next reply is a turn that came after
-    /// the stop. A port that follows no other clients' turns has seen none.
+    /// What this port has seen on the session so far. A parked call records the admissions, so
+    /// that its next reply is a turn that came after the stop. A port that follows no other
+    /// clients' turns has seen none.
     fn seen_admissions(
         &self,
         _profile: String,
         _session_id: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
-        Box::pin(async { Ok(Vec::new()) })
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
+        Box::pin(async { Ok(SeenAdmissions::default()) })
     }
+}
+/// The admissions a port has seen on a session, the run's own and other clients'.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeenAdmissions {
+    pub admissions: Vec<String>,
+    /// Whether these are all there were: the port created the session and has followed it since
+    /// without a break. Otherwise others may have had turns there that it knows nothing of, and
+    /// an empty list does not mean that nobody did.
+    pub complete: bool,
 }
 /// What `GatewayPort::sweep_route` found on a call's route after the call ended.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -254,6 +268,10 @@ pub enum NextStep {
 pub const MAX_TURNS_PER_CALL: u32 = 2;
 pub trait LaunchResolver: Send + Sync + 'static {
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String>;
+    /// What gives agents a worktree of their own, if anything does.
+    fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
+        None
+    }
 }
 pub trait AdmissionGate: Send + Sync + 'static {
     fn acquire(
@@ -409,7 +427,11 @@ impl<P: GatewayPort> GatewayPort for Arc<P> {
     ) -> BoxFuture<'static, Result<Receipt, PortError>> {
         (**self).resolve_unknown(p, s, a, g)
     }
-    fn close_session(&self, p: String, s: String) -> BoxFuture<'static, Result<(), PortError>> {
+    fn close_session(
+        &self,
+        p: String,
+        s: String,
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         (**self).close_session(p, s)
     }
     fn sweep_route(
@@ -432,7 +454,7 @@ impl<P: GatewayPort> GatewayPort for Arc<P> {
         &self,
         p: String,
         s: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         (**self).seen_admissions(p, s)
     }
 }

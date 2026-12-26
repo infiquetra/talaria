@@ -4,8 +4,9 @@
 provider per run. Agents can then edit in parallel; only worktree setup and explicit
 management operations share a mutex. Git 2.31 or newer is required.
 
-The provider never fetches, stashes, copies the checkout or removes a worktree at the
-end of an agent, run or runner process. Retained work is available for review and resume.
+The provider never fetches, stashes or copies the checkout. It removes no worktree at the end of an
+agent, run or runner process, except [one that a swarm's member did not
+change](#worktrees-that-a-swarm-removes). Retained work is available for review and resume.
 A worktree is a starting directory, not a filesystem sandbox: an agent's file and shell
 tools can still address paths outside it.
 
@@ -189,6 +190,75 @@ ran there without worktree isolation, that anything they changed is already ther
 nothing was saved. Talaria does not check whether they changed anything; no Git command runs in
 that folder.
 
+## Worktrees that a swarm removes
+
+Every turn of a [swarm](swarms.md) works in a worktree of its own, and most turns only read. When a
+turn is over and its worktree is as Talaria handed it out, Talaria removes the folder, its branch
+and its sidecar, and says nothing. This holds for the turns of a swarm only. Every other isolated
+agent keeps its worktree.
+
+A worktree stays when anything in it could be work:
+
+- its branch or its folder is on another commit or branch than at the start, or was in between;
+- a file is changed, staged or new, or is ignored and not build output. An ignored `dist` or
+  `build` counts as work here, as it does when uncommitted work is saved;
+- a stash was made in it, a branch holds work saved from it, or a merge, rebase, cherry-pick, revert
+  or bisect is not finished;
+- it is locked, or Git holds a lock file in it;
+- a submodule in it is set up or holds a file, or another repository or worktree lies in it;
+- it has a ref of its own, under `refs/worktree/`, `refs/bisect/` or `refs/rewritten/`;
+- Git was told to overlook changes to a file (`--assume-unchanged`, `--skip-worktree`), as it is
+  for every file that a sparse checkout leaves out;
+- the source checkout's `HEAD` no longer contains the commit it started from;
+- Git cannot answer one of these questions, warns about a folder it may not open, or takes too long.
+
+Folders without a file in them and named pipes do not keep a worktree, because Git does not know them.
+
+It also stays when its turn can run again on a resume, because it was stopped or no agent got its
+prompt, and when somebody else sent a message into its session before Hermes ended the session for
+Talaria. When Hermes does not confirm that end, or when Talaria has missed something of the session, for
+example after a longer break in the connection, it cannot tell, and the worktree stays too. The same
+holds when a turn failed and something is still running in its session, or Talaria could not find that
+out. A message sent after the removal is refused by Hermes, which says that the chat's working folder no
+longer exists. The transcript can still be read.
+
+When a piece [goes on with another model](swarms.md#when-a-model-cannot-go-on), every try is a turn of
+its own. If the one that was cut off left work, its worktree stays, also when the piece is done. If not,
+the worktree goes, and the next try is not told of its branch. A turn that was given back before an agent
+got its prompt keeps its unused worktree.
+
+Talaria removes a worktree at this one moment only, when its turn has just ended. What stays then is
+not removed later in the run or by a resume, even when it is unchanged by now, because somebody may be
+at work in it. At its end the run names once whatever stays, with the reason. A worktree with
+uncommitted changes is not in that line, because `leftover_edits` lists it. `workflow worktrees prune`
+and `remove` take those that hold no work.
+
+The removal follows the rules of `workflow worktrees prune` and works the same way: the folder is
+first moved to `.<call>.removing` and looked at again there, and then `git worktree remove` without
+`--force` has the last word. No link is followed. A removal that fails changes nothing for the turn
+or the run. The folder goes back to its place, and files that Git had deleted by then are restored
+first. This is not possible when Git [may not delete a folder in it](#a-removal-that-did-not-finish).
+
+Between that last look and the end of the removal there is a short moment in which something is still
+lost if a process goes on writing in the folder after its turn is over: an ignored file, a commit on
+no branch, or a change to a file while Git is deleting. A message that somebody sends into the session
+just then, when Talaria has left it, starts a turn whose folder goes.
+
+After a kill nothing is deleted any more. A kill can cost you a worktree that could have gone, but no
+work:
+
+- A turn that was at work or had just ended when the runner was killed keeps its worktree, even when
+  nobody changed anything. The resumed run cannot tell who was in its session in the meantime.
+- When a folder was set aside, the end of the resumed run puts it back in its place, or names the place
+  where it [stays](#a-removal-that-did-not-finish).
+- When the folder is gone, the run says so. Its branch, its sidecar and what Git knows of it stay.
+
+Two small files next to the worktrees note what happened. `<call>.deleting` is there while Git deletes a
+folder that was set aside, by a run or by `prune`, and Git holds a lock on it until it ends.
+`<call>.untouched` is written when the folder, the branch and the sidecar are gone, and stays. Only
+this one makes `workflow join` count the agent as one without commits. If a kill comes just before it
+is written, the join says that the agent has no worktree left, because nobody can tell any more.
+
 ## Listing, diffing and explicit removal
 
 `list()` returns sidecar-backed `WorktreeInfo` rows sorted by full call name, including
@@ -358,7 +428,8 @@ branch are kept.
 
 ## Cleaning up from the command line
 
-Nothing removes a run's worktrees or branches automatically. These commands work on request:
+Apart from the [worktrees that a swarm removes](#worktrees-that-a-swarm-removes), nothing removes a
+run's worktrees or branches automatically. These commands work on request:
 
 ```bash
 talaria workflow worktrees list [<run-id>] [--json]
@@ -514,9 +585,7 @@ folder to `.<name>.removing` beside it, which takes it away from anything that s
 path, examines it once more there, and removes it only if it is still clean. A folder that
 gained a file in the meantime is moved back and kept, with the reason. One gap is left: a
 program that already has the folder open, for instance as its working directory, can still
-create a file in it between that last look and the removal. If a prune is interrupted while a
-folder is set aside, the next `--apply` moves it back before judging it, and a preview names
-where it is.
+create a file in it between that last look and the removal.
 
 `--json` prints `apply`, `older_than_seconds`, `complete`, `warnings` and `entries`; an entry
 is a `remove` entry (`action`, `reasons`, `discarded`, `deleted_branches`) with the run's
@@ -525,6 +594,34 @@ readable `launch.json`, is named in `warnings` and left alone. A runs directory 
 exist has no runs, which is a complete answer. One that exists and cannot be read was not
 pruned: `complete` is false, the text says so in place of "No workflow worktrees found", and
 the exit code is 1. The exit code is also 1 when a removal failed, and 0 otherwise.
+
+### A removal that did not finish
+
+A removal can be interrupted while a folder is set aside at `.<name>.removing`. The next `prune
+--apply` or `remove` moves the folder back before judging it, and a preview names where it is. If Git
+had begun to delete it, the files that are missing are restored from its index first, so they never
+look like files that the agent deleted. Ctrl+C does not stop the Git that deletes: it goes on to its
+end, and the next removal waits up to a second for it.
+
+The folder stays set aside, and is named each time, when it cannot be put back safely:
+
+- Git is still at work in it. Ask again later.
+- It no longer has the run's branch checked out.
+- A file in it is not as Git knows it. A process changed it during the removal, or it was restored only
+  in part, because the disk was full or Talaria was killed. When you do not need what is in this file,
+  delete it: the next removal restores it, moves the folder back and looks at it again.
+- Git could not delete all of it, for example because a folder in the build output is read-only, or
+  because a process wrote a new file in it. Git has then deleted other files and does not know the
+  worktree any more.
+
+The removal had looked at the folder and found no work in it. What was written since can still be there:
+a changed or a new file, or a commit. A tracked file that is missing was deleted by Git, not by the
+agent, and is still on the branch. `--force` leaves such a folder alone too. Look into it, copy what you
+need, and delete the folder yourself. The next removal then takes the branch and the record.
+
+`remove` does not set a folder aside. If its Git is killed, or the power fails, the folder can stay in
+its place with files missing. `git restore .` in it brings them back, as long as its `.git` file is
+there.
 
 ## Offline demonstration
 

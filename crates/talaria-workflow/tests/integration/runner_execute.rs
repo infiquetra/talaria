@@ -4589,6 +4589,93 @@ fn a_limit_in_the_middle_of_a_piece_loses_nothing_of_it() {
     assert_eq!(moved.count(), 1, "{board}");
 }
 
+/// A swarm with one piece. Its worker starts on `alternate-model` of a provider of its own, whose
+/// entry of the roster has this limit, and may go on with the coordinator's model.
+fn one_piece(brief: &str, limit: Value) -> (Harness, RunRequest, RunnerServices) {
+    let (h, mut request) = swarm_harness("return 'unused';");
+    let pieces = json!([swarm_piece("p1", "@one", brief)]);
+    h.wire
+        .answer("Coordinator turn 1", &swarm_plan(pieces, false, ""));
+    h.wire
+        .answer("Coordinator turn", &swarm_plan(json!([]), true, "Named."));
+    h.wire
+        .answer("You are @one", r#"{"summary":"Seen.","not_done":[]}"#);
+    let mut charter = charter_with_a_fallback(&h);
+    let first = charter.charter.roles.worker.ladder[0].first_mut();
+    if let Some(talaria_workflow::swarm::charter::Route::Full { provider, .. }) = first {
+        *provider = "other".into();
+    }
+    request.approved_charter = Some(Box::new(charter));
+    let mut two = roster(true);
+    let mut other = two["providers"][0].clone();
+    other["slug"] = json!("other");
+    other["limit"] = limit;
+    two["providers"].as_array_mut().unwrap().push(other);
+    let services = services_with(&h.wire, two);
+    (h, request, services)
+}
+/// What the run says at its end when only the folder of this agent stays, although nobody changed
+/// anything in it.
+fn stays(label: &str) -> String {
+    format!(
+        "runner: working folders that stay: {label} (unchanged, but not removed when its turn ended)"
+    )
+}
+fn said_of_folders(events: &[Value]) -> Vec<&str> {
+    let said = events.iter().filter_map(|e| e["message"].as_str());
+    said.filter(|text| text.contains("working folders"))
+        .collect()
+}
+
+/// The limit of the first model is reached before the worker gets its prompt, so it goes on with
+/// the next one. No agent was ever in the folder of the turn that was given back.
+#[test]
+fn a_turn_that_was_given_back_is_over_when_the_run_ends() {
+    let limit = json!({"scope": "account", "resets_at": "2999-01-01T00:00:00Z"});
+    let (h, request, services) = one_piece("look", limit);
+    let worker = Worker::start(Start::New(request), services);
+    let folder = run_folder(&worker);
+    let (exit, events) = worker.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    assert_eq!(sessions(&h), 3);
+    let board = fs::read_to_string(folder.join("board.jsonl")).unwrap();
+    assert!(board.contains(r#""reason":"rate_limit""#), "{board}");
+    let told = |f: &Frame| {
+        json!(f.params)
+            .to_string()
+            .contains("What was begun before")
+    };
+    assert!(!h.wire.frames().iter().any(told));
+    assert_eq!(said_of_folders(&events), [stays("@one p1")]);
+}
+
+/// A worker fails, and Talaria cannot find out whether something is still at work in its session.
+/// It looks there after a limit, and before it starts an agent again that ran out of context.
+#[test]
+fn a_folder_stays_when_something_may_still_be_at_work_in_it() {
+    for (brief, limited, is_quiet) in [
+        ("look", true, true),
+        ("sweepfails", true, false),
+        // Hermes had begun to work on something else there. Talaria stopped that.
+        ("moved", true, false),
+        ("overflow sweepfails", false, false),
+    ] {
+        let (h, request, services) = one_piece(brief, Value::Null);
+        if limited {
+            h.wire.limit("alternate-model");
+        }
+        let worker = Worker::start(Start::New(request), services);
+        let folder = run_folder(&worker);
+        let (exit, events) = worker.finish();
+        assert_eq!(exit.code, 0, "{:?}", exit.problems);
+        let result = outcome_file(&folder)["result"].clone();
+        let outcome = if limited { "completed" } else { "failed" };
+        assert_eq!(result["pieces"][0]["outcome"], outcome, "{result}");
+        let stays = (!is_quiet).then(|| stays("@one p1"));
+        assert_eq!(said_of_folders(&events), Vec::from_iter(stays), "{brief}");
+    }
+}
+
 fn config_with(model: &str) -> FixedConfig {
     FixedConfig(Ok(json!({"fallback_providers": [
         {"provider": "scripted", "model": "scripted-model"}, {"provider": "scripted", "model": model}
