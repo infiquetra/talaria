@@ -131,8 +131,8 @@ A limit says nothing about quality, so it never changes the step.
 
 1. Before every turn the runner takes the first open route of the step. It does not wait for a better one.
 2. A turn that its provider stops goes on as a new try on the next open route of the same step.
-3. If none is open, that piece pauses, the others go on, and it shows as needing you. It continues by itself when a
-   route opens. You can also stop it or move it to another step. It never drops to a weaker step by itself.
+3. If none is open, the pieces wait. The coordinator hears it once, then the swarm asks you. It continues by itself when
+   a limit ends. It never drops to a weaker step by itself.
 
 For the verifier the runner prefers a route whose model did not write any of the joined work.
 
@@ -445,7 +445,7 @@ out.
 - Files: new `swarm/route.rs`; `schedule/scheduler.rs`; `runner/{control,execute}.rs`; `docs/workflows/staffing.md`.
 - Tests: `a_limit_moves_the_piece_and_then_the_coordinator`,
   `a_queued_turn_is_given_back_when_its_provider_is_limited`,
-  `no_open_route_pauses_one_piece_and_lets_the_others_go_on`, `a_limit_never_lowers_the_step`,
+  `the_coordinator_hears_once_that_no_model_is_open_and_then_the_person_is_asked`, `a_limit_never_lowers_the_step`,
   `a_resume_uses_the_recorded_route_without_reading_the_catalogue`.
 - You can run: the `workflow-mock` build with a catalogue that marks one provider as limited, and see the piece run on
   the fallback.
