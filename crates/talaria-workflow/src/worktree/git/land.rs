@@ -9,12 +9,20 @@
 use super::{
     changed::{Changes, NOTHING_IN_COMMON, changes, clash, own_changes},
     join::rev_list,
-    merge::branch_tip,
+    merge::{branch_tip, holds_exactly, tree_of},
     save::identity,
     *,
 };
-use crate::swarm::land::{Answer, End, Landed, Landing, Work};
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::{
+    join::search::{Answers, Step, step},
+    runner::swarm_checks::{Checks, Ran},
+    swarm::land::{Answer, Check, Checked, End, Failure, Landed, Landing, Says, Tell, Work},
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::atomic::{AtomicU64, Ordering},
+};
+use tokio_util::sync::CancellationToken;
 
 /// The mode of a commit of another repository in the place of a folder.
 const REPOSITORY: &str = "160000";
@@ -30,44 +38,200 @@ fn shown<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> String {
     crate::swarm::files::names(&names)
 }
 
+/// The commits of a landing, from the tip on, and the piece that each of them but the first is of.
+struct Line {
+    commits: Vec<String>,
+    pieces: Vec<usize>,
+}
+
+/// Runs the check on the files of a commit.
+type Run<'a> = &'a mut dyn FnMut(&str) -> Result<Ran, String>;
+
 /// Called behind each step of a landing. A test ends there as a kill would.
 type Observe<'a> = &'a mut dyn FnMut() -> Result<(), String>;
 
 impl GitWorktrees {
     /// Land what `landing` has. It is an error when Git cannot do it at all, and then the same
     /// landing can be tried again: it finds what is there already.
-    pub(crate) fn land(&self, landing: &Landing) -> Result<Landed, String> {
-        self.land_and(landing, &mut || Ok(()))
+    pub(crate) fn land(
+        &self,
+        landing: &Landing,
+        stop: &CancellationToken,
+        running: Tell<'_>,
+    ) -> Result<Landed, String> {
+        let repo = self.source_root()?;
+        let Some(check) = &landing.check else {
+            return self.land_and(landing, None, &mut || Ok(()));
+        };
+        let mut checks = Checks::begin(&repo, &self.run_dir, landing, check, stop, running)?;
+        let mut landed =
+            self.land_and(landing, Some(&mut |commit| checks.run(commit)), &mut || {
+                Ok(())
+            })?;
+        if let Some(checked) = &mut landed.check {
+            checked.runs = checks.runs;
+            checked.took_ms = u64::try_from(checks.took.as_millis()).unwrap_or(u64::MAX);
+        }
+        Ok(landed)
     }
 
-    fn land_and(&self, landing: &Landing, observe: Observe<'_>) -> Result<Landed, String> {
-        let mut state = self.lock();
-        let repo = self.repo(&mut state)?;
-        let mut tip = landing.tip.clone();
-        let mut pieces = Vec::new();
-        for work in &landing.pieces {
-            let end = self.put_on(&repo, &tip, work, landing.swarm, observe)?;
-            if let End::Landed { commit } = &end {
-                tip.clone_from(commit);
-            }
-            pieces.push(Answer {
-                piece: work.piece.clone(),
-                folder: work.folder.clone(),
-                all: work.all.clone(),
-                end,
+    fn land_and(
+        &self,
+        landing: &Landing,
+        run: Option<Run<'_>>,
+        observe: Observe<'_>,
+    ) -> Result<Landed, String> {
+        // Nothing else waits for this provider while a check runs.
+        let repo = self.source_root()?;
+        let works = &landing.pieces;
+        let mut ends: BTreeMap<usize, End> = BTreeMap::new();
+        let mut line = Line {
+            commits: vec![landing.tip.clone()],
+            pieces: Vec::new(),
+        };
+        self.go_on(
+            &repo,
+            landing,
+            0..works.len(),
+            &mut line,
+            &mut ends,
+            observe,
+        )?;
+        let mut check = None;
+        // Work that did not land leaves nothing to check.
+        if let (Some(run), Some(asked)) = (run, &landing.check)
+            && (works.is_empty() || !line.pieces.is_empty())
+        {
+            let says = match works.is_empty() {
+                true => match run(&landing.tip)? {
+                    Ran::Passed => Says::Passed,
+                    Ran::Failed(failure) => Says::Failed(failure),
+                    Ran::Nothing(why) => Says::Nothing { why },
+                },
+                false => self.search(&repo, landing, asked, run, &mut line, &mut ends, observe)?,
+            };
+            check = Some(Checked {
+                kind: asked.kind,
+                runs: 0,
+                took_ms: 0,
+                says,
             });
         }
+        for (&at, commit) in line.pieces.iter().zip(&line.commits[1..]) {
+            let commit = commit.clone();
+            ends.insert(at, End::Landed { commit });
+        }
+        let tip = line.commits.pop().unwrap_or_default();
         let branch = match tip == landing.tip {
             true => landing.branch.clone(),
             false => Some(self.hold(&repo, landing, &tip)?),
         };
         observe()?;
+        let answer = |(work, end): (&Work, End)| Answer {
+            piece: work.piece.clone(),
+            folder: work.folder.clone(),
+            all: work.all.clone(),
+            end,
+        };
         Ok(Landed {
             nth: landing.nth,
             tip,
             branch,
-            pieces,
+            pieces: works.iter().zip(ends.into_values()).map(answer).collect(),
+            check,
         })
+    }
+
+    /// Put these pieces on the line, one after the other, those that fit.
+    fn go_on(
+        &self,
+        repo: &Path,
+        landing: &Landing,
+        pieces: impl IntoIterator<Item = usize>,
+        line: &mut Line,
+        ends: &mut BTreeMap<usize, End>,
+        observe: Observe<'_>,
+    ) -> Result<(), String> {
+        for at in pieces {
+            let tip = &line.commits[line.commits.len() - 1];
+            match self.put_on(repo, tip, &landing.pieces[at], landing.swarm, observe)? {
+                End::Landed { commit } => {
+                    line.commits.push(commit);
+                    line.pieces.push(at);
+                }
+                end => drop(ends.insert(at, end)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Run the check on the line. If it fails, find the pieces that make it fail, take them out and
+    /// go on with the rest, by the rules by which a join of a run does that.
+    #[allow(clippy::too_many_arguments)]
+    fn search(
+        &self,
+        repo: &Path,
+        landing: &Landing,
+        asked: &Check,
+        run: Run<'_>,
+        line: &mut Line,
+        ends: &mut BTreeMap<usize, End>,
+        observe: Observe<'_>,
+    ) -> Result<Says, String> {
+        let mut answers: HashMap<String, Answers> = HashMap::new();
+        let mut failures: HashMap<String, Failure> = HashMap::new();
+        if asked.has_passed {
+            let tree = tree_of(repo, &landing.tip)?;
+            answers.entry(tree).or_default().passed = 1;
+        }
+        loop {
+            let trees = line.commits.iter().map(|commit| tree_of(repo, commit));
+            let trees: Vec<String> = trees.collect::<Result<_, _>>()?;
+            let answer = |tree: &String| answers.get(tree).copied().unwrap_or_default();
+            let all: Vec<(&str, Answers)> = trees
+                .iter()
+                .map(|tree| (tree.as_str(), answer(tree)))
+                .collect();
+            let failure = |at: usize| failures.get(&trees[at]).cloned();
+            match step(&all) {
+                Step::Check(at) => {
+                    let answer = match run(&line.commits[at])? {
+                        Ran::Nothing(why) => return Ok(Says::Nothing { why }),
+                        Ran::Passed => {
+                            answers.entry(trees[at].clone()).or_default().passed += 1;
+                            continue;
+                        }
+                        Ran::Failed(failure) => failure,
+                    };
+                    answers.entry(trees[at].clone()).or_default().failed += 1;
+                    failures.insert(trees[at].clone(), answer);
+                }
+                Step::Passes => return Ok(Says::Passed),
+                Step::StartFails => {
+                    if let Some(failure) = failure(trees.len() - 1) {
+                        return Ok(Says::Failed(failure));
+                    }
+                    return Err("a check failed without a log".into());
+                }
+                Step::Blame(at) => {
+                    let failure = failure(at + 1).ok_or("a check failed without a log")?;
+                    let broke = End::Broke {
+                        commit: line.commits[at + 1].clone(),
+                        base: line.commits[at].clone(),
+                        failure,
+                    };
+                    ends.insert(line.pieces[at], broke);
+                    let rest = line.pieces.split_off(at + 1);
+                    line.pieces.pop();
+                    line.commits.truncate(at + 1);
+                    self.go_on(repo, landing, rest, line, ends, observe)?;
+                }
+                Step::NoLead(_) | Step::MoreThanFiles => {
+                    let why = "passed and failed on the same files".into();
+                    return Ok(Says::Nothing { why });
+                }
+            }
+        }
     }
 
     fn put_on(
@@ -191,24 +355,7 @@ impl GitWorktrees {
     /// landed, also what is not committed there.
     pub(super) fn landed_as_they_are(&self, folder: &Path, call: &str) -> Option<String> {
         let (all, commit) = self.landed(call.strip_suffix("-0")?).ok()??;
-        let index = self.index();
-        let git = |args: &[&str]| {
-            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-            run_with(folder, &args, &[("GIT_INDEX_FILE", index.as_os_str())]).and_then(success)
-        };
-        let looks = [
-            "diff",
-            "--quiet",
-            "--no-ext-diff",
-            "--ignore-submodules=dirty",
-        ];
-        let others = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let is_same = git(&["read-tree", &all])
-            .and_then(|_| git(&looks))
-            .and_then(|_| git(&others))
-            .is_ok_and(|others| others.is_empty());
-        let _ = fs::remove_file(&index);
-        is_same.then(|| {
+        holds_exactly(folder, &all, &self.index()).then(|| {
             format!("all files in it have landed as they are, as commit {commit}, so --force loses none of them")
         })
     }
@@ -487,12 +634,16 @@ mod tests {
                 nth: self.landings,
                 tip: self.tip.clone(),
                 branch: self.branch.clone(),
+                check: None,
                 pieces,
             }
         }
         fn lands(&mut self, pieces: Vec<Work>) -> Landed {
             let landing = self.landing(pieces);
-            let landed = self.provider.land(&landing).unwrap();
+            let landed = self
+                .provider
+                .land_and(&landing, None, &mut || Ok(()))
+                .unwrap();
             (self.tip, self.branch) = (landed.tip.clone(), landed.branch.clone());
             landed
         }
@@ -578,7 +729,7 @@ mod tests {
     fn why(landed: &Landed) -> &str {
         match &landed.pieces[0].end {
             End::NotLanded { why } => why,
-            End::Landed { .. } => "",
+            _ => "",
         }
     }
 
@@ -654,7 +805,7 @@ mod tests {
             for (at, (files, unseen)) in workers.into_iter().enumerate() {
                 let why = match &landed.pieces[at].end {
                     End::NotLanded { why } => why.as_str(),
-                    End::Landed { .. } => "",
+                    _ => "",
                 };
                 let reason = match unseen {
                     _ if way.contains(&"--orphan") => NOTHING_IN_COMMON.into(),
@@ -680,6 +831,46 @@ mod tests {
             for (name, text) in expected {
                 let there = git(&play.repo, &["show", &format!("{}:{name}", play.tip)]);
                 assert_eq!(there, text, "{way:?} {name}");
+            }
+        }
+    }
+
+    /// A piece that a check sent back starts at the joined commit that failed, and is compared with
+    /// the one before it. What it did at first and gave up is no change either.
+    #[test]
+    fn a_piece_that_came_back_can_go_back_as_well() {
+        // What the worker does, and the files of its piece after that.
+        let ways: [(&[&str], [&str; 2]); 3] = [
+            (
+                &["checkout", "-q", "-b", "fix", "main"],
+                ["start", "better"],
+            ),
+            (&["reset", "-q", "--hard", "HEAD~1"], ["start", "better"]),
+            (&["checkout", "-q", "--detach"], ["fails", "better"]),
+        ];
+        for (way, own) in ways {
+            let mut play = play();
+            let start = play.tip.clone();
+            let (one, two) = (begins(&play, 1), begins(&play, 2));
+            write(&one, "a", "one\n");
+            write(&two, "ui/c", "fails\n");
+            write(&two, "ui/d", "fails\n");
+            play.lands(vec![ends(&play, 1, &start)]);
+            let base = play.tip.clone();
+            // The check takes this one out again.
+            let failed = play.landing(vec![ends(&play, 2, &start)]);
+            let failed = play.provider.land_and(&failed, None, &mut || Ok(()));
+            play.tip = failed.unwrap().tip;
+            let again = begins(&play, 3);
+            play.tip.clone_from(&base);
+            git(&again, way);
+            write(&again, "ui/d", "better\n");
+            commit_all(&again, "better");
+            let landed = play.lands(vec![ends(&play, 3, &base)]);
+            assert_eq!(why(&landed), "", "{way:?}");
+            for (file, text) in [("a", "one"), ("ui/c", own[0]), ("ui/d", own[1])] {
+                let there = git(&play.repo, &["show", &format!("{}:{file}", play.tip)]);
+                assert_eq!(there, text, "{way:?} {file}");
             }
         }
     }
@@ -781,7 +972,7 @@ mod tests {
         let landed = play.lands(works);
         let why = |at: usize| match &landed.pieces[at].end {
             End::NotLanded { why } => why.clone(),
-            End::Landed { .. } => panic!("{at} landed"),
+            end => panic!("{at}: {end:?}"),
         };
         assert!(matches!(landed.pieces[0].end, End::Landed { .. }));
         for at in [1, 2] {
@@ -820,7 +1011,7 @@ mod tests {
         let mut ended = Vec::new();
         loop {
             let mut left: u32 = steps;
-            let landed = play.provider.land_and(&landing, &mut || {
+            let landed = play.provider.land_and(&landing, None, &mut || {
                 left = left.checked_sub(1).ok_or("killed")?;
                 Ok(())
             });
@@ -833,7 +1024,11 @@ mod tests {
                 }
             }
             // The next one does all of it, whatever is there.
-            ended.push(play.provider.land(&landing).unwrap());
+            ended.push(
+                play.provider
+                    .land_and(&landing, None, &mut || Ok(()))
+                    .unwrap(),
+            );
         }
         assert!(steps > 7, "{steps}");
         ended.dedup();
@@ -864,7 +1059,7 @@ mod tests {
                 // Each has its own locks, as another process has.
                 let provider =
                     GitWorktrees::new(play.run.clone(), play.repo.clone(), "run1".into());
-                provider.land(&landing).unwrap()
+                provider.land_and(&landing, None, &mut || Ok(())).unwrap()
             };
             let landed: Vec<Landed> = std::thread::scope(|scope| {
                 let both = [scope.spawn(lands), scope.spawn(lands), scope.spawn(lands)];
@@ -887,7 +1082,9 @@ mod tests {
             write(&folder, ["a", "b"][number - 1], "new\n");
         }
         let killed = play.landing(vec![ends(&play, 1, &start)]);
-        play.provider.land(&killed).unwrap();
+        play.provider
+            .land_and(&killed, None, &mut || Ok(()))
+            .unwrap();
         play.lands(vec![ends(&play, 2, &start)]);
         play.lands(vec![ends(&play, 1, &start)]);
         assert_eq!(play.branches(), "talaria/swarm/run1-1");
@@ -1066,7 +1263,12 @@ mod tests {
                 write(&folder, ["ui/c", "b"][number - 1], "new\n");
             }
             let killed = play.landing(vec![ends(&play, 1, &start)]);
-            let branch = play.provider.land(&killed).unwrap().branch.unwrap();
+            let branch = play
+                .provider
+                .land_and(&killed, None, &mut || Ok(()))
+                .unwrap()
+                .branch
+                .unwrap();
             let look = play.temp.path().join("look");
             if what != "nothing" {
                 checkout(&play.repo, &look, &branch);
@@ -1153,6 +1355,85 @@ mod tests {
                 .any(|one| entry.worktree.call.starts_with(one));
             let expected = [CleanupAction::Removed, CleanupAction::Kept][usize::from(stays)];
             assert_eq!(entry.action, expected, "{entry:?}");
+        }
+    }
+
+    /// Whatever lands together: what makes the check fail comes out, with the joined commit that
+    /// failed, and all the rest lands. Two that only fail together: the later one comes out.
+    #[test]
+    fn a_check_takes_out_the_work_that_breaks_it_and_nothing_else() {
+        // What each piece writes: good work, bad work, or one half of a pair that does not fit.
+        for (plan, broke) in [
+            ("ggg", ""),
+            ("gbg", "2"),
+            ("bgg", "1"),
+            ("ggb", "3"),
+            ("bgb", "13"),
+            ("bbb", "123"),
+            ("xgx", "3"),
+            ("xbx", "23"),
+        ] {
+            for has_passed in [false, true] {
+                let mut play = play();
+                let start = play.tip.clone();
+                let files = ["a", "b", "ui/c"];
+                for (at, what) in plan.chars().enumerate() {
+                    write(&begins(&play, at + 1), files[at], &format!("{what}\n"));
+                }
+                let works = (1..4).map(|number| ends(&play, number, &start)).collect();
+                let mut landing = play.landing(works);
+                landing.check = Some(Check {
+                    kind: crate::swarm::land::Kind::Quick,
+                    command: "test".into(),
+                    has_passed,
+                    usual_ms: None,
+                });
+                let repo = play.repo.clone();
+                let mut runs = 0;
+                let mut run = |commit: &str| {
+                    runs += 1;
+                    let texts =
+                        files.map(|file| git(&repo, &["show", &format!("{commit}:{file}")]));
+                    let is_bad = texts.iter().any(|text| text == "b")
+                        || texts.iter().filter(|text| *text == "x").count() == 2;
+                    Ok(match is_bad {
+                        false => Ran::Passed,
+                        true => Ran::Failed(Failure {
+                            exit: Some(1),
+                            log: commit.into(),
+                            tail: String::new(),
+                        }),
+                    })
+                };
+                let landed = play
+                    .provider
+                    .land_and(&landing, Some(&mut run), &mut || Ok(()))
+                    .unwrap();
+                assert_eq!(landed.check.unwrap().says, Says::Passed, "{plan}");
+                let mut out = String::new();
+                for (at, piece) in landed.pieces.iter().enumerate() {
+                    match &piece.end {
+                        End::Landed { .. } => {}
+                        End::Broke {
+                            commit,
+                            base,
+                            failure,
+                        } => {
+                            out.push_str(&(at + 1).to_string());
+                            assert_eq!(&failure.log, commit);
+                            let own = changes(&repo, base, commit).unwrap();
+                            assert_eq!(own, changes(&repo, &start, &piece.all).unwrap());
+                        }
+                        end => panic!("{plan}: {end:?}"),
+                    }
+                }
+                assert_eq!(out, broke, "{plan}");
+                let count = ["rev-list", "--count", &format!("{start}..{}", landed.tip)];
+                assert_eq!(git(&repo, &count), (3 - broke.len()).to_string());
+                if plan == "ggg" {
+                    assert_eq!(runs, 1);
+                }
+            }
         }
     }
 

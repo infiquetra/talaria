@@ -16,7 +16,7 @@ use talaria_workflow::{
         Decision,
         charter::Charter,
         files::Changed,
-        land::{Answer, End, Landed, Landing},
+        land::{Answer, Checked, Checks, End, Failure, Kind, Landed, Landing, Says},
         route::TurnEnd,
         state::Action,
     },
@@ -86,8 +86,9 @@ fn landed(landing: &Landing, end: impl Fn(&str) -> End) -> Landed {
     Landed {
         nth: landing.nth,
         tip: format!("tip-{}", landing.nth),
-        branch: Some("joined".into()),
+        branch: (!landing.pieces.is_empty()).then(|| "joined".into()),
         pieces: pieces.collect(),
+        check: None,
     }
 }
 /// The swarm hears how the landing went. What it said before stays readable.
@@ -210,6 +211,140 @@ fn all_work_that_waits_lands_at_once() {
     );
     assert_eq!(b["not_landed"], json!("It clashes."));
     assert_eq!(b["work"], json!("work"));
+}
+
+/// A swarm with checks. Every landing asks for the quick one, also the first, before anybody works.
+fn play_with_checks(quick: Option<&str>, all: Option<&str>) -> Play {
+    let mut charter = charter(json!({"allowed": ["src/"]}));
+    charter.checks = Some(Checks {
+        quick: quick.map(str::to_owned),
+        all: all.map(str::to_owned),
+    });
+    Play::with(charter, None)
+}
+/// The waiting landing ends with this answer of its check, and with all its work on the tip.
+fn check_says(play: &mut Play, says: Says) {
+    let landing = play.swarm.landing().unwrap().clone();
+    let check = landing.check.as_ref().unwrap();
+    let commit = |piece: &str| End::Landed {
+        commit: format!("commit-{piece}"),
+    };
+    let landed = Landed {
+        check: Some(Checked {
+            kind: check.kind,
+            runs: 1,
+            took_ms: 1_000,
+            says,
+        }),
+        ..landed(&landing, commit)
+    };
+    tells(play, landed);
+}
+fn failure() -> Failure {
+    Failure {
+        exit: Some(1),
+        log: "checks/1.log".into(),
+        tail: "it is red".into(),
+    }
+}
+fn asked(play: &Play) -> Option<(Kind, bool, Option<u64>)> {
+    let check = play.swarm.landing()?.check.as_ref()?;
+    Some((check.kind, check.has_passed, check.usual_ms))
+}
+
+#[test]
+fn nobody_starts_before_the_first_check_has_run() {
+    let mut play = play_with_checks(Some("quick"), None);
+    assert!(play.on().is_empty());
+    assert_eq!(asked(&play), Some((Kind::Quick, false, None)));
+    check_says(&mut play, Says::Failed(failure()));
+    assert_eq!(play.on().len(), 1, "a swarm can mend what is broken");
+    let brief = told(&play);
+    assert!(
+        brief.contains("red from the start") && brief.contains("> it is red"),
+        "{brief}"
+    );
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    ends(&mut play, "@p p", &["src/a"]);
+    assert_eq!(asked(&play), Some((Kind::Quick, false, Some(1_000))));
+    check_says(&mut play, Says::Passed);
+    // It has passed on this very work, so it need not run again at the end.
+    let turn = coordinator(&play);
+    play.says(&turn, json!({"done": true, "answer": "Fixed."}), 4);
+    assert_eq!(play.result()["checks"], "passed");
+    let why = Says::Nothing {
+        why: "could not run".into(),
+    };
+    let mut play = play_with_checks(Some("quick"), None);
+    check_says(&mut play, why);
+    assert_eq!(play.result()["status"], "stuck");
+}
+
+#[test]
+fn an_answer_counts_when_the_last_check_passes() {
+    let done = || json!({"done": true, "answer": "Fixed."});
+    let mut play = play_with_checks(None, Some("all"));
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    changes(&mut play, "@p p", &["src/a"]);
+    let turn = coordinator(&play);
+    play.says(&turn, done(), 3);
+    assert!(play.on().is_empty());
+    assert_eq!(asked(&play), Some((Kind::All, false, None)));
+    check_says(&mut play, Says::Failed(failure()));
+    let told = told(&play).to_owned();
+    for part in [
+        "the last check failed",
+        "> all",
+        "> it is red",
+        "at the start: p.",
+    ] {
+        assert!(
+            told.contains(&part.replace("at the start", "since the start")),
+            "{part}: {told}"
+        );
+    }
+    let turn = coordinator(&play);
+    play.says(&turn, done(), 5);
+    check_says(&mut play, Says::Passed);
+    let result = play.result();
+    assert_eq!(
+        (&result["status"], &result["checks"]),
+        (&json!("done"), &json!("passed"))
+    );
+}
+
+/// Both the first and the second failure count for this piece only, and its files stay its own
+/// until it is over.
+#[test]
+fn a_piece_that_broke_the_check_keeps_its_files_until_it_is_over() {
+    let mut play = play_with_checks(Some("quick"), None);
+    check_says(&mut play, Says::Passed);
+    let pieces = [writes("p", &["src/a"]), writes("next", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    for (label, number) in [("@p p", 1), ("@p p (try 2)", 2)] {
+        assert_eq!(workers(&play), [label]);
+        ends(&mut play, label, &["src/a"]);
+        let landing = play.swarm.landing().unwrap().clone();
+        assert_eq!(
+            landing.pieces[0].base,
+            if number == 1 { "tip-1" } else { "before" }
+        );
+        let broke = |_: &str| End::Broke {
+            commit: "failed".into(),
+            base: "before".into(),
+            failure: failure(),
+        };
+        tells(&mut play, landed(&landing, broke));
+    }
+    assert_eq!(workers(&play), ["@next next"]);
+    let result = posted(&play, "p").unwrap();
+    assert!(
+        result["not_landed"]
+            .as_str()
+            .unwrap()
+            .contains("after 2 tries"),
+        "{result}"
+    );
 }
 
 /// The answer waits for the last landing, and says where the work is and that nothing checked it.
@@ -782,6 +917,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 tip: tip.clone(),
                 branch: Some("joined".into()),
                 pieces: answers,
+                check: None,
             };
             play.actions.clear();
             tells(&mut play, landed);

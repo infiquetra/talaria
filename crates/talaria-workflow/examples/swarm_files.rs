@@ -273,7 +273,7 @@ fn show(run: &Path) -> Done<()> {
             Post::Landed(landed) => {
                 let pieces: Vec<&str> = landed.pieces.iter().map(|one| &*one.piece).collect();
                 let says = format!("joins the work of {}", pieces.join(" and "));
-                last = Some(landed);
+                last = Some(*landed);
                 says
             }
             Post::Closed { answer, .. } => format!("ends the swarm: {answer}"),

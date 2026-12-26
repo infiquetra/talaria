@@ -4,6 +4,24 @@
 
 ## 2026-12-26
 
+### A check of a swarm keeps its folder, and only two answers of each kind blame a piece
+
+**Decision.** `quick` runs in a folder that stays, moved to the commit with a checkout and a clean that leave ignored files
+([`merge.rs`](../../crates/talaria-workflow/src/worktree/git/merge.rs), `move_to`). The files are then compared with the
+commit through an index of their own, and the folder is made anew if anything differs. All work that waits lands together
+with one check, and the rules of `join --find-failing` find the piece that breaks it. `all` always gets a new folder.
+
+**Rationale.** In a new folder every check of a Rust project builds from nothing. For the tests of `talaria-core`, after a
+change of one line, that took 55 to 60 seconds, and 15 to 16 in the folder that stays. A blame costs up to four runs.
+
+**Consequence.** Something wrong that Git ignores can stay there, such as a stale build. It can only blame a piece if the
+check passes twice without it in the same folder, and the last check does not see it.
+
+**Rejected.** One check for each piece: with many workers the checks would never catch up. A time limit: nobody knows how
+long a build may take.
+
+**Revisit when.** Stale builds blame work that is good.
+
 ### A piece of a swarm answers for all that differs from where it began
 
 **Decision.** A charter lists what may be changed, as files and folders without patterns, and a file has one writer. When

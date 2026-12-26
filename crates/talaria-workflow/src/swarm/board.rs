@@ -41,7 +41,7 @@ pub struct Line {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Post {
     Opened {
-        charter: Charter,
+        charter: Box<Charter>,
     },
     /// A coordinator turn ended.
     Planned {
@@ -105,7 +105,7 @@ pub enum Post {
         work: Option<String>,
     },
     /// The work of these pieces was joined, or not. Their results follow.
-    Landed(Landed),
+    Landed(Box<Landed>),
     /// Work goes on with another route: the next try of a piece, or from now on all new work of
     /// a role.
     Route {

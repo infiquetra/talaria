@@ -29,7 +29,7 @@ impl Answers {
 
 /// What comes next. A number is that of a beginning: how many pieces it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Step {
+pub(crate) enum Step {
     Check(usize),
     /// The piece with this number, counted from zero, makes the check fail.
     Blame(usize),
@@ -42,7 +42,7 @@ pub(super) enum Step {
 
 /// Say what comes next. `all` has the files of every beginning of the join, from the start alone
 /// to the whole, and the answers for them.
-pub(super) fn step(all: &[(&str, Answers)]) -> Step {
+pub(crate) fn step(all: &[(&str, Answers)]) -> Step {
     let whole = all.len() - 1;
     let answers = |at: usize| all[at].1;
     if let Some(at) = (0..=whole).find(|&at| answers(at).both() && !answers(at).lead()) {
