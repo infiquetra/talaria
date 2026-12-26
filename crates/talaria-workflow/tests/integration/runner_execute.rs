@@ -733,7 +733,13 @@ impl Worker {
     fn kill(mut self) -> Vec<Value> {
         self.abort.take().unwrap().send(()).unwrap();
         self.thread.take().unwrap().join().unwrap();
-        self.events.lock().unwrap().clone()
+        let events = self.events();
+        // The engine has a thread of its own, which ends a little later. A killed process has none.
+        if let Some(event) = events.iter().find(|e| e["event"] == "run_started") {
+            let lock = PathBuf::from(event["run_dir"].as_str().unwrap()).join("run.lock");
+            wait_for(|| fs::File::open(&lock).is_ok_and(|lock| lock.try_lock().is_ok()));
+        }
+        events
     }
     fn events(&self) -> Vec<Value> {
         self.events.lock().unwrap().clone()
