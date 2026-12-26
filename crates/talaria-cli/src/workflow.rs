@@ -1934,6 +1934,7 @@ pub async fn launch_swarm(launch: Launch) -> Launched {
         let req = RunRequest {
             budget_tokens: Some(tokens),
             approved_charter: Some(Box::new(launch.charter)),
+            approved_commit: Some(launch.commit),
             ..request.map_err(|error| (0, vec![because(error)]))?
         };
         let hear = &mut |event: &RunnerEvent| {
@@ -1973,6 +1974,7 @@ fn confirmed_request(script: PathBuf, cwd: PathBuf, profile: String) -> Result<R
         script,
         approved_plan: None,
         approved_charter: None,
+        approved_commit: None,
         args: Value::Null,
         profile,
         session_model: None,
@@ -2171,6 +2173,8 @@ async fn run_command(args: RunArgs, local: bool) -> u8 {
             None
         },
         approved_charter: charter,
+        // The revision names the file only, so the run takes the commit that is there.
+        approved_commit: None,
         script,
         args: input,
         profile: args.profile,

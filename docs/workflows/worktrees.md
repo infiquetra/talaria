@@ -22,7 +22,9 @@ The source folder can be a subdirectory or another worktree of the source reposi
 Discovery caches that repository's root on first use. Each new worktree starts at the
 repository's committed `HEAD`, captured as an object id before creation, or
 [from the work of other agents](#start-from-the-work-of-others). A later new
-call can use a newer `HEAD`; an existing call keeps its folder and recorded base.
+call can use a newer `HEAD`; an existing call keeps its folder and recorded base. The agents
+of an approved charter do not: they [all start from one
+commit](swarms.md#the-swarm-stays-on-one-commit), which the run records when it starts.
 Dirty source checkouts are allowed. Uncommitted edits, untracked files and ignored
 files (including environment files and build output) are not copied. The sidecar
 records whether the source repository was dirty.
@@ -81,6 +83,13 @@ Git worktree root is exactly that folder. A plain subdirectory cannot inherit th
 parent repository's identity to pass these checks. Its
 sidecar identity and repository must also match. Reuse preserves edits and the sidecar.
 A mismatched folder or sidecar fails closed; it never falls back to the source folder.
+
+The message then says what is there and gives a command that helps. When an agent switched its folder to
+another branch, or to none, the message names it and the branch the run expects. The command is
+`git switch -C` with the run's branch when the folder has every commit of that branch, or when the branch
+is gone, so nothing is left behind. Otherwise it is `git switch`, which moves no branch, and the message
+says what becomes of the commits in the folder. Anything that is not a worktree of the repository is to
+be moved aside. After the command the run can be resumed.
 
 A folder with the correct repository and branch but no sidecar can recover provenance
 on its next provider call. Recovery must publish a listable, removable sidecar before

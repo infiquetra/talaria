@@ -25,6 +25,12 @@ fn branch(folder: &Path, id: &str) -> String {
 fn name_of(record: &Value) -> String {
     format!("{}-{}", text(&record["call_digest"]), record["occurrence"])
 }
+/// The folder of an agent as Git names it: the one for temporary files can be a link.
+fn tree_of(folder: &Path, label: &str) -> String {
+    let tree = folder.join("worktrees");
+    let tree = tree.join(name_of(&record(folder, label)));
+    tree.canonicalize().unwrap().display().to_string()
+}
 fn notes(outcome: &Value) -> Vec<String> {
     let notes = list(&outcome["joined_work"]["notes"]);
     notes.iter().map(|note| text(note).to_owned()).collect()
@@ -139,8 +145,7 @@ fn what_an_agent_did_not_commit_stays_named_until_it_is_there() {
     });
     hyper.writes("d", "d.txt", "from d");
     let (_, folder, outcome) = hyper.run(None, &["a", "d<a", "e<d"]);
-    let name = name_of(&record(&folder, "Title a"));
-    let tree = folder.join("worktrees").join(name).display().to_string();
+    let tree = tree_of(&folder, "Title a");
     let open = lacks_files("a", &format!("forgotten.txt, in {tree}"));
     assert_eq!(start_of(&hyper, "d"), [has("\"Title a\""), open.clone()]);
     let both = has("\"Title a\" and \"Title d\"");
@@ -254,9 +259,8 @@ fn an_uncommitted_change_of_what_a_file_is_stays_named() {
             commit(dir, "new.sh", "new");
         });
         let (_, folder, _) = hyper.run(None, &["a", "d<a", "e<d"]);
-        let tree = folder.join("worktrees");
-        let tree = tree.join(name_of(&record(&folder, "Title a")));
-        let open = lacks_files("a", &format!("{changed}, in {}", tree.display()));
+        let tree = tree_of(&folder, "Title a");
+        let open = lacks_files("a", &format!("{changed}, in {tree}"));
         let there = has("\"Title a\" and \"Title d\"");
         assert_eq!(start_of(&hyper, "e"), [there, open], "{modes}");
     }
@@ -347,9 +351,8 @@ fn work_that_an_agent_committed_as_its_own_is_not_missing_further_on() {
             git(dir, &["commit", "-q", "-m", "what was missing"]);
         });
         let (_, folder, _) = hyper.run(None, &["a", "b:capped", "d<a,b", "e<d"]);
-        let tree = folder.join("worktrees");
-        let tree = tree.join(name_of(&record(&folder, "Title a")));
-        let open = |files| lacks_files("a", &format!("{files}, in {}", tree.display()));
+        let tree = tree_of(&folder, "Title a");
+        let open = |files| lacks_files("a", &format!("{files}, in {tree}"));
         let of_b = branch(&folder, "b");
         let cut = lacks("b", &format!("cut short, on branch {of_b}"));
         let saved = format!("saved uncommitted work, on branch {of_b}-saved");

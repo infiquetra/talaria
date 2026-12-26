@@ -155,6 +155,13 @@ fn refusal_code(error: &JoinError) -> u8 {
     }
 }
 
+/// What a run that nobody works on waits for, and how to go on.
+pub(crate) fn parked(run_id: &str) -> String {
+    format!(
+        "is parked: it waits for your answer, and its agents may still be working at Hermes. talaria workflow resume {run_id} asks again and says how to answer; the answer abort ends the run"
+    )
+}
+
 fn refusal(run_id: &str, error: &JoinError) -> String {
     let why = match error {
         JoinError::Running => {
@@ -164,10 +171,7 @@ fn refusal(run_id: &str, error: &JoinError) -> String {
             "was interrupted and its agents may still be working at Hermes; resume or stop it first"
                 .to_owned()
         }
-        JoinError::NotFinished(_) => {
-            "is parked: an agent's outcome is unknown and it may still be working at Hermes; resolve or stop the run first"
-                .to_owned()
-        }
+        JoinError::NotFinished(_) => parked(run_id),
         JoinError::Unreadable(reason) => return format!("run {run_id}: {reason}"),
     };
     format!("run {run_id} {why}. Only a finished run can be joined.")
@@ -637,7 +641,10 @@ This is a plan. Nothing was changed.
                 JoinError::NotFinished(RunStatus::Interrupted),
                 "was interrupted",
             ),
-            (JoinError::NotFinished(RunStatus::Parked), "is parked"),
+            (
+                JoinError::NotFinished(RunStatus::Parked),
+                "is parked: it waits for your answer",
+            ),
             (JoinError::Unreadable("no git".into()), "no git"),
         ] {
             let text = refusal("run-1", &error);

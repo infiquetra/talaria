@@ -39,7 +39,7 @@ use crate::{
         route::{Listed, Used, hermes_fallbacks, same_model},
     },
     tokens::Reading,
-    worktree::GitWorktrees,
+    worktree::{GitWorktrees, commit_of},
 };
 
 pub use super::services::RunnerServices;
@@ -64,6 +64,9 @@ pub struct RunRequest {
     pub approved_plan: Option<Box<crate::hivecode_plan::HivecodePlan>>,
     /// The swarm charter whose exact bytes the operator approved before launch.
     pub approved_charter: Option<Box<CharterFile>>,
+    /// The full id of the commit that was approved with that charter. Without one the swarm works
+    /// on the commit that `cwd` is at when the run starts.
+    pub approved_commit: Option<String>,
     pub args: Value,
     pub profile: String,
     /// The model and provider the calling session runs on, as `(model, provider)`; it stands in
@@ -556,6 +559,30 @@ fn approved_tokens(dir: &RunDir) -> Option<u64> {
     dir.manifest().approval_policy["charter"]["tokens"].as_u64()
 }
 
+/// The commit that the agents of a new run with an approved charter start from: the one that
+/// `HEAD` has now, which has to be the approved one if one was approved.
+fn charter_commit(req: &RunRequest) -> Result<Option<String>, String> {
+    if req.approved_charter.is_none() {
+        return Ok(None);
+    }
+    let folder = req.cwd.display();
+    let now = commit_of(&req.cwd, "HEAD").and_then(|now| now.ok_or("Make one first".into()));
+    let now = now.map_err(|why| {
+        format!("a swarm works on a commit, and {folder} has none. Nothing was started. {why}")
+    })?;
+    match &req.approved_commit {
+        Some(approved) if *approved != now => {
+            let short = |id: &str| id.get(..12).unwrap_or(id).to_owned();
+            Err(format!(
+                "the charter was approved for commit {}, and {folder} is at {} now. Nothing was started. Look at the charter again to approve the commit that is there now, or go back to the approved one",
+                short(approved),
+                short(&now)
+            ))
+        }
+        _ => Ok(Some(now)),
+    }
+}
+
 fn is_second_opinion(dir: &RunDir) -> bool {
     dir.manifest()
         .approval_policy
@@ -641,6 +668,11 @@ async fn prepare(
         let table = staffing(req.staffing.as_deref(), charter, output)?;
         (source, parsed, table, None)
     };
+    // Before the gateway is asked: a commit that is made from now on changes nothing any more.
+    let commit = charter_commit(req).map_err(|e| {
+        output.diagnostic(e);
+        2
+    })?;
     let services = match services {
         Some(services) => services,
         None => services::production(req.record.as_deref(), &req.profile).map_err(|error| {
@@ -732,7 +764,7 @@ async fn prepare(
     }
     if let Some(charter) = &req.approved_charter {
         approval_policy["charter"] =
-            json!({"revision": charter.revision, "tokens": charter.tokens});
+            json!({"revision": charter.revision, "tokens": charter.tokens, "commit": commit});
     }
     if let Some(text) = &review_text {
         approval_policy["second_opinion"] =
@@ -1875,11 +1907,11 @@ async fn execute_inner(
             .map_err(|e| format!("cannot read launch.json: {e}"))?
             .cwd
     };
-    let worktrees = Arc::new(GitWorktrees::new(
-        dir.path().to_path_buf(),
-        original_cwd,
-        dir.run_id().as_str().into(),
-    ));
+    // A run of an older version has none, and goes on with where `HEAD` is.
+    let commit = dir.manifest().approval_policy["charter"]["commit"].as_str();
+    let run_id = dir.run_id().as_str().into();
+    let worktrees = GitWorktrees::new(dir.path().to_path_buf(), original_cwd, run_id);
+    let worktrees = Arc::new(worktrees.starting_from(commit.map(str::to_owned)));
     let approved = dir.manifest().approval_policy["hivecode_plan"] == true;
     let kept = approved.then(|| Kept::of(dir.path(), dir.manifest().args.as_ref()));
     let defaults = LaunchDefaults {

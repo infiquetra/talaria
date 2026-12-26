@@ -1,10 +1,14 @@
 //! A `.charter.json`: checked, approved by its hash and started, on the fake gateway.
 #![cfg(unix)]
 
-use crate::workflow_swarm_resume::{Place, plan, transcript};
+use crate::workflow_swarm_resume::{Place, Runner, plan, transcript};
 
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Output};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
 fn charter() -> Value {
     let route = |effort: &str| json!([[{"model": "scripted-model", "provider": "scripted", "effort": effort}]]);
@@ -267,8 +271,70 @@ fn an_approved_charter_runs_detached_after_the_file_and_the_tiers_are_gone() {
         serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
         manifest["approval_policy"]["charter"],
-        json!({"revision": revision, "tokens": 100_000})
+        json!({"revision": revision, "tokens": 100_000, "commit": head(&draft.place.path("repo"))})
     );
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let who = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    let mut git = Command::new("git");
+    let done = git.arg("-C").arg(folder).args(who).args(args).output();
+    let done = done.unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+    String::from_utf8(done.stdout).unwrap().trim().to_owned()
+}
+fn head(folder: &Path) -> String {
+    git(folder, &["rev-parse", "HEAD"])
+}
+
+/// Somebody commits while the swarm runs, and again while nobody works on it.
+#[test]
+fn a_swarm_keeps_its_commit_whatever_is_committed_meanwhile() {
+    let draft = Draft::new(&charter());
+    let revision = draft.revision();
+    let repo = draft.place.path("repo");
+    let start = head(&repo);
+    let commit = |name| {
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", name]);
+    };
+    let gateway = &draft.place.gateway;
+    // What the agent of the session number `at` has checked out when it begins.
+    let begins_at = |at: usize| {
+        let sessions = || gateway.requests("session.create");
+        draft
+            .place
+            .wait_for("the next agent", || sessions().len() > at);
+        head(Path::new(sessions()[at].params["cwd"].as_str().unwrap()))
+    };
+
+    let started = draft.run(&["--detach", "--json", "--charter-revision", &revision]);
+    assert!(started.status.success(), "{}", transcript(&started));
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let folder = PathBuf::from(started["run_dir"].as_str().unwrap());
+    let runner = Runner(folder.clone());
+    assert_eq!(begins_at(0), start);
+    commit("while the swarm runs");
+    let piece = json!({"piece": "a", "worker": "@w", "title": "Look", "why": "", "from": "goal",
+        "needs": [], "brief": "Look.", "done_when": "It is seen."});
+    gateway.end_turn("Coordinator turn 1", Ok(&plan(&[piece], false, "")));
+    assert_eq!(begins_at(1), start);
+
+    draft.place.kill(runner);
+    commit("while nobody works on it");
+    let mut resume = draft.place.workflow(&["resume"]);
+    let resume = resume.arg(folder.file_name().unwrap()).spawn().unwrap();
+    gateway.end_turn("You are @w", Ok(r#"{"summary": "Seen.", "not_done": []}"#));
+    assert_eq!(begins_at(2), start);
+    gateway.end_turn("Coordinator turn 2", Ok(&plan(&[], true, "Seen.")));
+    let ended = resume.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{}", transcript(&ended));
 }
 
 /// Out of turns is no reason to keep back what was found.

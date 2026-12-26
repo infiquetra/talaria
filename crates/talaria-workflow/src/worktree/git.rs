@@ -1,4 +1,5 @@
 use super::provenance::{Sidecar, Start, canonical, legacy_paths, valid_commit, valid_digest};
+use crate::join::quoted;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -35,6 +36,8 @@ pub struct GitWorktrees {
     run_dir: PathBuf,
     source_cwd: PathBuf,
     run_id: String,
+    /// The commit of [`Self::starting_from`].
+    starts_from: Option<String>,
     initial_error: Option<String>,
     state: Mutex<State>,
 }
@@ -300,6 +303,25 @@ fn text(repo: &Path, args: &[&OsStr]) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The full id of the commit that `name` stands for in the repository of `folder`, if there is one.
+pub(crate) fn commit_of(folder: &Path, name: &str) -> Result<Option<String>, String> {
+    let name = format!("{name}^{{commit}}");
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &name,
+    ];
+    let output = run(folder, &args.map(OsStr::new))?;
+    match output.status.code() {
+        Some(1) => Ok(None),
+        _ => Ok(Some(
+            String::from_utf8_lossy(&success(output)?).trim().into(),
+        )),
+    }
+}
+
 fn path_output(bytes: &[u8]) -> Result<PathBuf, String> {
     // Remove Git's terminator, never whitespace belonging to the actual pathname.
     let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
@@ -356,7 +378,29 @@ impl GitWorktrees {
             run_dir: run.unwrap_or(run_dir),
             source_cwd: source.unwrap_or(source_cwd),
             run_id,
+            starts_from: None,
             state: Mutex::new(State::default()),
+        }
+    }
+
+    /// New worktrees start from this commit, whatever `HEAD` is by then.
+    pub fn starting_from(mut self, commit: Option<String>) -> Self {
+        self.starts_from = commit;
+        self
+    }
+
+    /// The commit that a new worktree starts from when it does not go on from the work of others.
+    /// Nothing else decides that.
+    pub(crate) fn base(&self, repo: &Path) -> Result<String, String> {
+        let Some(commit) = &self.starts_from else {
+            return text(repo, &["rev-parse".as_ref(), "HEAD".as_ref()]);
+        };
+        match commit_of(repo, commit)? {
+            Some(there) if there == *commit => Ok(there),
+            _ => Err(format!(
+                "this run works on commit {commit}, and {} does not have it any more, so no agent can start from it. Git removes a commit after a while when it was amended or rebased away. Fetch it from another clone and resume, or start a new run to work on the commit that is there now",
+                repo.display()
+            )),
         }
     }
 
@@ -445,6 +489,53 @@ impl GitWorktrees {
             ],
         )?;
         path_output(&path)
+    }
+
+    /// Why `folder` cannot be used as the worktree with `branch`, and the command that helps.
+    fn not_ours(folder: &Path, repo: &Path, branch: &str) -> String {
+        let name = folder.to_string_lossy();
+        if !Self::is_repo_worktree(folder, repo) {
+            return format!(
+                "{name} is the place of a worktree of {}, and what is there is not one. Nothing was changed. This moves it out of the way, and then the run can be resumed: mv {} {}",
+                repo.display(),
+                quoted(&name),
+                quoted(&format!("{name}.moved"))
+            );
+        }
+        let ask = |args: &[&str]| text(folder, &args.iter().map(OsStr::new).collect::<Vec<_>>());
+        let ours = format!("refs/heads/{branch}");
+        let holds = |tip: &str, one: &str| ask(&["merge-base", "--is-ancestor", one, tip]).is_ok();
+        let (on, stay) = match ask(&["branch", "--show-current"]) {
+            Ok(other) if !other.is_empty() => {
+                let on = format!("branch {other}");
+                (on.clone(), format!("stay on {on}"))
+            }
+            _ => {
+                let commit = ask(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_default();
+                (
+                    format!("no branch, at commit {commit}"),
+                    format!("first need a branch of their own (git branch <name> {commit})"),
+                )
+            }
+        };
+        let (help, switch) = if holds("HEAD", &ours)
+            || Self::branch_exists(repo, branch) == Ok(false)
+        {
+            (
+                "This sets the run's branch to what is there".into(),
+                "switch -C",
+            )
+        } else if holds(&ours, "HEAD") {
+            ("This goes back to the run's branch".into(), "switch")
+        } else {
+            let help =
+                format!("Commits there that the run's branch lacks {stay}. This goes back to it");
+            (help, "switch")
+        };
+        format!(
+            "{name} is on {on}, and this run expects branch {branch} there. Nothing was changed. {help}, and then the run can be resumed: git -C {} {switch} {branch}",
+            quoted(&name)
+        )
     }
 
     fn owns_folder(&self, folder: &Path, repo: &Path, branch: &str) -> bool {
@@ -572,19 +663,27 @@ impl GitWorktrees {
         let folder = self.path(&call)?;
         let file = self.sidecar(&call);
         let branch = self.branch(&call);
-        let foreign = || {
-            format!(
-                "worktree path exists but is not this run's worktree: {}",
-                folder.display()
-            )
-        };
         if folder == self.source_cwd {
-            return Err(foreign());
+            return Err(format!(
+                "{} is the folder this run works in, and also the place of a worktree. Nothing was changed.",
+                folder.display()
+            ));
         }
         let existing = if present(&file) {
-            let side = Sidecar::read(&file).map_err(|_| foreign())?;
+            let cannot = |why: String| {
+                let (folder, file) = (folder.display(), file.display());
+                format!(
+                    "cannot use the worktree {folder}: its record {file} {why}. Nothing was changed."
+                )
+            };
+            let side = Sidecar::read(&file).map_err(|e| cannot(format!("cannot be read ({e})")))?;
             if !self.valid_sidecar(&side, &file, &repo) {
-                return Err(foreign());
+                return Err(cannot(format!(
+                    "is of repository {} and branch {}, and not of {} and {branch}",
+                    side.repo_root.display(),
+                    side.branch,
+                    repo.display()
+                )));
             }
             Some(side)
         } else {
@@ -602,7 +701,7 @@ impl GitWorktrees {
         let unfinished = existing.as_ref().is_some_and(|side| side.making);
         if present(&folder) {
             if !self.owns_folder(&folder, &repo, &branch) {
-                return Err(foreign());
+                return Err(Self::not_ours(&folder, &repo, &branch));
             }
             match existing {
                 Some(side) if unfinished => {
@@ -652,21 +751,19 @@ impl GitWorktrees {
             let mut side = if let Some(side) = existing {
                 side
             } else {
-                let head = if branch_exists {
-                    branch.as_str()
-                } else {
-                    "HEAD"
+                let base = || match branch_exists {
+                    true => text(&repo, &["rev-parse".as_ref(), branch.as_ref()]),
+                    false => self.base(&repo),
                 };
-                let head = || text(&repo, &["rev-parse".as_ref(), head.as_ref()]);
                 let (base_commit, start) = match from {
                     // Commits on it are not Talaria's, and the branch stays where it is.
-                    Some((commit, _)) if branch_exists && head()? != commit => {
+                    Some((commit, _)) if branch_exists && base()? != commit => {
                         return Err(format!(
                             "branch {branch} exists already, and not at {commit}"
                         ));
                     }
                     Some((commit, start)) => (commit, Some(start)),
-                    None => (head()?, None),
+                    None => (base()?, None),
                 };
                 Sidecar {
                     call_digest: digest.into(),
@@ -798,10 +895,7 @@ impl GitWorktrees {
         let repo = self.repo(&mut state)?;
         let (_, side, path) = self.find_owned(&repo, path)?;
         if !self.owns_folder(&path, &repo, &side.branch) {
-            return Err(format!(
-                "worktree path exists but is not this run's worktree: {}",
-                path.display()
-            ));
+            return Err(Self::not_ours(&path, &repo, &side.branch));
         }
         let mut patch = checked(
             &path,

@@ -9,6 +9,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     time::{Duration, Instant},
@@ -19,12 +20,24 @@ const COMMAND: &str = "/swarm Find out why two requests go out.";
 const STAFFING: &str = "[defaults]\ntier = 'cheap'\n[tiers.cheap]\nmodel = 'small'\n\
     provider = 'two'\neffort = 'low'\n";
 
-fn git(folder: &Path, args: &[&str]) {
+fn git(folder: &Path, args: &[&str]) -> String {
     let mut git = Command::new("git");
     git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
     git.args(["-c", "commit.gpgsign=false"]);
     let done = git.current_dir(folder).args(args).output().unwrap();
     assert!(done.status.success(), "{done:?}");
+    String::from_utf8(done.stdout).unwrap().trim().to_owned()
+}
+
+fn head(folder: &Path) -> String {
+    git(folder, &["rev-parse", "HEAD"])
+}
+
+/// What the agent of the session number `at` has checked out.
+fn begins_at(place: &Place, at: usize) -> String {
+    let sessions = || place.gateway.requests("session.create");
+    place.wait_for("the next agent", || sessions().len() > at);
+    head(Path::new(sessions()[at].params["cwd"].as_str().unwrap()))
 }
 
 /// The text that the program put on the clipboard at the `nth` time.
@@ -199,6 +212,7 @@ fn the_fallbacks_of_hermes_are_asked_for_when_a_charter_is_opened() {
 fn in_repository(place: &Place) -> Terminal {
     let home = place.path("");
     let launch = Launch::new(&home)
+        .path_prefix(&place.path("bin"))
         .hermes_home(&place.path("gateway"))
         .env(
             "TALARIA_CONFIG_DIR",
@@ -263,10 +277,18 @@ fn a_swarm_is_started_left_and_found_again() {
     };
     let _runner = Runner(run.clone());
     let gateway = &place.gateway;
+    // Somebody goes on in the folder. Every agent works on the commit that was approved.
+    let repo = place.path("repo");
+    let approved = head(&repo);
+    assert_eq!(begins_at(&place, 0), approved);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "meanwhile"]);
     let first = plan(&[answer("layout"), answer("frames")], false, "");
     gateway.end_turn("Coordinator turn 1", Ok(&first));
     shows(&mut terminal, "0/2 done");
     shows(&mut terminal, "@layout");
+    assert_eq!(begins_at(&place, 1), approved);
+    assert_eq!(begins_at(&place, 2), approved);
+    assert_ne!(head(&repo), approved);
 
     // Back in the chat, which says how to get there again.
     press(&mut terminal, "\x1b", "Type a message");
@@ -472,4 +494,42 @@ fn a_start_that_is_refused_says_why_at_the_row() {
     assert!(screen.contains("It was not started."), "{screen}");
     assert!(runs(&place).is_empty());
     assert!(place.gateway.requests("session.create").is_empty());
+}
+
+/// Somebody commits after Talaria compared the commit, and before the run does.
+#[test]
+fn a_commit_at_the_last_moment_starts_nothing_until_it_is_approved() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    let repo = place.path("repo");
+    let approved = head(&repo);
+    // Only the run asks Git in these words.
+    let script = format!(
+        "#!/bin/sh\nPATH=${{PATH#*:}}\ncase \"$*\" in *'--end-of-options HEAD^{{commit}}')\n\
+         mkdir '{0}/once' 2>/dev/null && git -C '{1}' -c user.name=t -c user.email=t@t \
+         -c commit.gpgsign=false commit -q --allow-empty -m later;;\nesac\nexec git \"$@\"\n",
+        place.path("").display(),
+        repo.display()
+    );
+    let program = place.path("bin/git");
+    fs::create_dir(place.path("bin")).unwrap();
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+    press(&mut terminal, "\r", "the charter was approved for commit");
+    let now = head(&repo);
+    assert_ne!(now, approved);
+    let there = format!("commit {}", &now[..8]);
+    let screen = terminal.screen_text();
+    assert!(screen.contains(&there), "{screen}");
+    assert!(runs(&place).is_empty());
+    assert!(place.gateway.requests("session.create").is_empty());
+
+    approve(&mut terminal);
+    let screen = terminal.screen_text();
+    assert!(screen.contains(&there), "{screen}");
+    terminal.type_keys("\r");
+    place.wait_for("the run", || !runs(&place).is_empty());
+    let _runner = Runner(runs(&place).remove(0));
+    assert_eq!(begins_at(&place, 0), now);
 }

@@ -10,15 +10,15 @@
 ([`approval.rs`](../../crates/talaria-app/src/swarm_charter/editor/approval.rs)). Enter does nothing while a row of the
 approval is below the screen. It also does nothing until the approval has been the topmost thing for a quarter of a
 second, and not within three quarters of a second after another Enter, whatever that one was for
-([`run.rs`](../../crates/talaria-cli/src/run.rs)). At the start Talaria compares the commit of the folder and the SHA-256
-of the file with those on the screen, and reads the charter from the same bytes that it compared
-([`swarm_charter.rs`](../../crates/talaria-app/src/swarm_charter.rs)). The run is a process of its own, as every
-detached run is, and the same function starts it as a second opinion
+([`run.rs`](../../crates/talaria-cli/src/run.rs)). At the start Talaria compares the commit of the folder and the
+SHA-256 of the file with those on the screen, and reads the charter from the same bytes that it compared. The run gets
+the approved commit and keeps to it ([`swarm_charter.rs`](../../crates/talaria-app/src/swarm_charter.rs)). The run is a
+process of its own, as every detached run is, and the same function starts it as a second opinion
 ([`workflow.rs`](../../crates/talaria-cli/src/workflow.rs)). The chat then watches it as it watches a run of Hyper.
 
 **Rationale.** A start costs money and cannot be taken back, so one key that slipped must not do it. The approval can be
-below a question of the chat, and whoever answers that with Enter may press it twice. The runner already
-knows why a charter cannot start. It now gives each reason with the row of the charter that it is about
+below a question of the chat, and whoever answers that with Enter may press it twice. The runner already knows why a
+charter cannot start. It now gives each reason with the row of the charter that it is about
 ([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs)), so the screen has no rules of its own.
 
 **Consequence.** With many models in a small window a person scrolls before they can start, and in such a window the
@@ -49,6 +49,28 @@ at once, and the journal never says that a person decided.
 to an open swarm: its charter is what was approved.
 
 **Revisit when.** People ask to change the models of a swarm that is open.
+
+### A swarm with an approved charter stays on the commit of its start
+
+**Decision.** A run of an approved charter records one commit in its manifest, beside the revision, and every new
+worktree starts from it, also after a resume. It is the commit that `HEAD` has before the gateway is asked. When a commit
+was approved with the charter, the start is refused if `HEAD` has another one
+([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs)). `GitWorktrees::base` alone decides what a
+worktree starts from ([`git.rs`](../../crates/talaria-workflow/src/worktree/git.rs)).
+
+**Rationale.** Each new worktree asked Git for `HEAD`, which is right for a script that commits between its agents. In a
+swarm the coordinator and its workers then read different code when a person commits meanwhile, and nobody was told. An
+answer that is put together from two states of the code cannot be checked against either.
+
+**Consequence.** Git can remove a commit that was amended away. The next agent then fails with the id of the commit, and
+nothing takes `HEAD` instead. A folder without a commit is refused at the start; before, the coordinator failed there.
+Runs without the record, scripts with `swarm()` and Hyper plans still ask for `HEAD`.
+
+**Rejected.** The commit in the charter file: a draft would be out of date with every commit. A ref that holds the
+commit: it stays in the person's repository until somebody removes it, for a case that needs an amend and a collection by
+Git within one run.
+
+**Revisit when.** `talaria workflow run` gets an option that names the commit, or a swarm changes files.
 
 ## 2026-12-25
 

@@ -172,6 +172,8 @@ pub struct Launch {
     pub file: PathBuf,
     pub folder: PathBuf,
     pub profile: String,
+    /// The full id of the commit that was approved with it.
+    pub commit: String,
 }
 
 /// What became of it, and what the person should know all the same.
@@ -831,7 +833,8 @@ async fn start<L>(
 where
     L: Future<Output = Launched>,
 {
-    let now = head(&GitRunner::from_env(), &session.folder, GIT).await;
+    let git = GitRunner::from_env();
+    let now = head(&git, &session.folder, GIT).await;
     if now.as_deref() != Some(commit) {
         let text = match now {
             Some(_) => "the folder is not on the commit any more that you approved.",
@@ -880,16 +883,25 @@ where
         file: path,
         folder: session.folder.clone(),
         profile: session.owner.profile.clone(),
+        commit: commit.into(),
     });
     let Launched { run, warnings } = launch.await;
-    match run {
-        Ok(run) => Ok((run, warnings)),
-        Err(refused) => Err(NotStarted {
-            refused,
-            warnings,
-            ..NotStarted::default()
-        }),
-    }
+    let refused = match run {
+        Ok(run) => return Ok((run, warnings)),
+        Err(refused) => refused,
+    };
+    // The run compares it once more. Another one is on the screen before it is approved.
+    let now = head(&git, &session.folder, GIT).await;
+    let works_on = match now.as_deref() == Some(commit) {
+        true => None,
+        false => Some(works_on(&session.folder).await),
+    };
+    Err(NotStarted {
+        refused,
+        warnings,
+        works_on,
+        ..NotStarted::default()
+    })
 }
 
 /// What a start warned of, for the chat.
