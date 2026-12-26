@@ -18,7 +18,7 @@ use super::{
     clip,
     funds::Funds,
     progress::Progress,
-    route::{Choice, Closures, Move, Next, OPEN_AGAIN, TurnEnd},
+    route::{Choice, Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
     shorten,
 };
 use crate::{
@@ -42,9 +42,11 @@ const RESERVED: &[&str] = &[
 ];
 /// Coordinator turns in a row that failed or could not be used before the swarm is stuck.
 const MISSES: u32 = 3;
-/// Tries of one piece or one round. Nothing should come near it, but a clock that jumps and a queue
-/// that disagrees with it must not go on for ever.
+/// Tries of one piece or one round that failed, however often a person has the models tried again.
 const MOST_TRIES: usize = 24;
+/// Tries that were only given back. A long run with short limits has dozens of them. The number is
+/// there for a clock that jumps and a queue that disagrees with it, which must not go on for ever.
+const MOST_GIVEN_BACK: usize = 500;
 const GIVEN_UP: &str = "The coordinator has given up this piece, because no model was open for it.";
 const QUESTIONS: usize = 100;
 const NAME_LIMIT: usize = 40;
@@ -480,7 +482,11 @@ impl Swarm {
         else {
             return false;
         };
-        let has_room = self.tries(seat).len() < MOST_TRIES;
+        let (given_back, failed) = self
+            .tries(seat)
+            .iter()
+            .partition::<Vec<_>, _>(|t| !t.failed);
+        let has_room = failed.len() < MOST_TRIES && given_back.len() < MOST_GIVEN_BACK;
         if !self.closures.failed(on, end) || self.ending.is_some() || !has_room {
             return false;
         }
@@ -542,7 +548,10 @@ impl Swarm {
             &roles.worker
         };
         let (why, until_ms) = self.closures.shut(role_.routes());
-        let reason = format!("no model of the {role} is open ({why})");
+        let mut reason = format!("no model of the {role} is open ({why})");
+        if let Some(at) = until_ms.and_then(utc) {
+            reason.push_str(&format!("; it goes on by itself at {at}"));
+        }
         self.ask(AttentionCause::NoRoute, reason, until_ms, actions);
     }
 

@@ -502,8 +502,8 @@ fn a_swarm_without_a_model_says_what_helps() {
     for part in [
         "No model of the worker is open",
         "its sign-in does not work",
-        "Sign in or add credit",
-        "goes on by itself 2h00m after the start",
+        "After you signed in, answer rerun.",
+        "it goes on by itself at 2026-09-21",
         "Waits to start: p1",
     ] {
         assert!(beside.contains(part), "{part}: {beside}");

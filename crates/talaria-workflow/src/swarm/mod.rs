@@ -44,6 +44,10 @@ impl SwarmTurn {
     pub(crate) fn can_move(&self) -> bool {
         self.spare == Some(Spare::Moves)
     }
+    /// Whether the swarm can do something else with a turn that would never start here.
+    pub(crate) fn can_be_given_back(&self) -> bool {
+        self.spare.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1218,6 +1218,9 @@ fn catalogue(limits: [Option<f64>; 2]) -> Value {
         "providers": [provider("a", "one", limits[0]), provider("b", "two", limits[1])]})
 }
 async fn queue(harness: &Harness, catalogue: Value, cooldown: u64) -> Scheduler {
+    queue_with(harness, catalogue, cooldown, "").await
+}
+async fn queue_with(harness: &Harness, catalogue: Value, cooldown: u64, limits: &str) -> Scheduler {
     std::fs::write(records_path(&harness.dir), "").unwrap();
     let clock = Arc::new(SystemClock);
     let source = Arc::new(FixtureRosterSource::with_clock(clock.clone()));
@@ -1227,7 +1230,7 @@ async fn queue(harness: &Harness, catalogue: Value, cooldown: u64) -> Scheduler 
     let often = Duration::from_millis(200);
     let rosters = RosterCache::new(source, clock.clone(), often);
     let roster = rosters.load("fixture").await.unwrap();
-    let table = StaffingTable::parse("[limits]\nmax_in_flight = 4").unwrap();
+    let table = StaffingTable::parse(&format!("[limits]\nmax_in_flight = 4\n{limits}")).unwrap();
     let prices = PriceBook::from_snapshot(&roster.snapshot_with(&table, &table.budget));
     let budget = RunBudget {
         tokens: Some(1_000_000),
@@ -1306,4 +1309,54 @@ async fn a_short_limit_closes_a_model_only_until_the_queue_opens_it() {
     let models = models(&harness);
     assert!(models.iter().any(|(_, model)| model == "two"));
     assert_eq!(models.last().unwrap().1, "one", "{models:?}");
+}
+
+/// The catalogue does not say when the limit of the first ends. That is no reason to stand there.
+#[tokio::test]
+async fn a_limit_without_an_end_in_the_catalogue_is_not_waited_for() {
+    let script = script();
+    let rules = ["", " (try 2)", " (try 3)"];
+    let rules = rules.map(|try_| rule(&format!("coordinator #1{try_}"), &over(), 0, None));
+    let harness = swarm_run(&script, rules.to_vec());
+    let mut catalogue = catalogue([None, Some(seconds() + 1.5)]);
+    catalogue["providers"][0]["limit"] = json!({"scope": "account"});
+    let queue = queue(&harness, catalogue, 1).await;
+    let ran = tokio::time::timeout(Duration::from_secs(15), harness.run_with(&script, queue));
+    assert_eq!(result(ran.await.unwrap().outcome)["status"], "done");
+    assert_eq!(models(&harness).pop().unwrap().1, "two");
+}
+
+/// One piece finds the account empty while another waits for its place there.
+#[tokio::test]
+async fn a_piece_that_waits_for_an_empty_account_does_not_end_the_run() {
+    let script = script();
+    let stops = |label: &str, model: &str, failure: &str, takes| {
+        let mut rule = rule(label, "it stopped", takes, None);
+        rule.model = Some(model.into());
+        rule.outcome = FakeOutcome::Failed;
+        rule.meta = json!({"failure_reason": failure});
+        rule
+    };
+    let pieces = [piece("p", "@p", &[]), piece("q", "@q", &[])];
+    let mut rules = vec![
+        rule("coordinator #1", &plan(&pieces), 0, None),
+        stops("@p p", "one", "server_error", 50),
+        stops("@q q", "one", "server_error", 50),
+        stops("@p p (try 2)", "two", "billing", 500),
+        stops("@q q (try 2)", "two", "billing", 500),
+    ];
+    for round in 2..=4 {
+        rules.push(rule(
+            &format!("coordinator #{round}"),
+            &done("Both failed."),
+            0,
+            None,
+        ));
+    }
+    let harness = swarm_run(&script, rules);
+    let narrow = "[providers.b]\nmax_in_flight = 1";
+    let queue = queue_with(&harness, catalogue([None, None]), 1, narrow).await;
+    let ran = harness.run_with(&script, queue).await;
+    let result = result(ran.outcome);
+    assert_eq!(result["status"], "done", "{result} {:?}", models(&harness));
 }

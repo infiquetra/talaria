@@ -2066,8 +2066,7 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
 }
 
 /// Why a turn that never started ended, when the swarm goes on with another route.
-const GIVEN_BACK: &str =
-    "not started, because its route is limited; the swarm goes on with another one";
+const GIVEN_BACK: &str = "not started, because its model is limited or its account is empty";
 /// Starts every journal note about work found on a route the run was not following; the run
 /// result lists these.
 pub const ROUTE_WARNING: &str = "runner: untracked work: ";

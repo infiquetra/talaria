@@ -450,7 +450,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             text.blank();
             text.plain(OUTSIDE);
         }
-        Post::Asked(ask) => sections::asks(ask, facts, text),
+        Post::Asked(ask) => sections::asks(ask, text),
         Post::Answered { answer, .. } => text.plain(said(line, *answer)),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
         Post::Unknown => {

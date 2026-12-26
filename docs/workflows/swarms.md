@@ -212,8 +212,8 @@ itself then, and the journal says `reopened` and not that you answered. Otherwis
 
 | What you do | Effect |
 | --- | --- |
-| Sign in or add credit, then answer `rerun` | Every model is tried again, the best one first |
-| The same, then stop and resume the run | The resume tries again without an answer |
+| Sign in, then answer `rerun` | Every model is tried again, the best one first |
+| Add credit, or sign in to a provider that was signed out when the run started. Then stop the run and resume it | The resume reads the accounts again and goes on without an answer |
 | `fail` | The swarm is stuck, exit 5. You get every result so far |
 | `abort` | The run ends, exit 3. A resume asks again |
 

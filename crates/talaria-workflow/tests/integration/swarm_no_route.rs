@@ -82,6 +82,11 @@ fn the_coordinator_hears_once_that_no_model_is_open_and_then_the_person_is_asked
         assert!(reason.contains(part), "{reason}");
     }
 
+    assert!(
+        reason.ends_with("; it goes on by itself at 1970-01-01 02:00 UTC"),
+        "{reason}"
+    );
+
     // The limit of the first ends. That is no answer of a person, and the same piece goes on.
     let actions = play.swarm.answered(Decision::Rerun, reopened());
     play.take(actions);
@@ -213,6 +218,56 @@ fn before_a_final_turn_nobody_is_asked() {
     );
 }
 
+/// Another failure on a model that is closed already does not make that better or worse.
+#[test]
+fn a_limit_and_a_sign_in_close_a_model_each_for_itself() {
+    let pieces = |play: &mut Play| play.plans("coordinator #1", &["p", "q"], 1);
+    // A limit that ends does not repair the sign-in.
+    let mut play = Play::with(charter(json!({"at_once": 3})), None);
+    pieces(&mut play);
+    play.fails("@p p", limited(2, HOUR));
+    play.fails("@q q", stopped(3, "auth"));
+    play.reports("@p p (try 2)", 2 * HOUR);
+    assert!(play.swarm.waits_for_a_person());
+    // And a limit does not repair the account.
+    let ladder = json!([[route("one", "a"), route("four", "a"), route("two", "b")]]);
+    let role = json!({"tools": ["file"], "ladder": ladder});
+    let same = Charter::parse(&json!({
+        "charter": {"goal": "g", "criteria": ["c"]}, "roles": {"coordinator": role, "worker": role},
+        "budget": {"at_once": 3},
+    }))
+    .unwrap();
+    let mut play = Play::with(same, None);
+    pieces(&mut play);
+    play.fails("@p p", stopped(2, "billing"));
+    play.fails("@q q", limited(3, HOUR));
+    assert!(
+        play.on().contains(&("@q q (try 2)", "two")),
+        "{:?}",
+        play.on()
+    );
+}
+
+/// Long pieces in a full queue are given back again and again. That is no failure. But a queue that
+/// never agrees with the swarm has to come to an end too.
+#[test]
+fn a_piece_that_was_only_given_back_has_many_more_tries() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    let mut tries = 0;
+    while play.on()[0].0.starts_with("@p p") {
+        tries += 1;
+        let end = TurnEnd {
+            given_back: true,
+            unpaid: true,
+            ..limited(tries * HOUR, tries * HOUR + 1)
+        };
+        let label = play.on()[0].0.to_owned();
+        play.fails(&label, end);
+    }
+    assert_eq!(tries, 501);
+}
+
 // On the real journal.
 
 fn script() -> String {
@@ -330,31 +385,31 @@ async fn a_run_that_never_asks_waits_for_a_limit_and_ends_without_one() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+/// Also when the swarm would go on by itself in an hour: the person who answers first wins. This
+/// runs on the real clock, because the paused one would be there before the person.
+#[tokio::test]
 async fn a_person_answers_through_the_journal() {
     let script = script();
-    let harness = swarm_run(&script, answers("auth", None));
-    let answers = async {
-        until_recorded(&harness.dir, || {
-            harness
-                .records()
-                .iter()
-                .any(|line| matches!(line.record, Record::HostStarted { .. }))
-        })
-        .await;
-        let started = harness
-            .records()
-            .into_iter()
-            .find_map(|line| match line.record {
+    for (failure, resets_at) in [("auth", None), ("rate_limit", Some(seconds() + 3_600.0))] {
+        let harness = swarm_run(&script, answers(failure, resets_at));
+        let question = || {
+            let mut records = harness.records().into_iter();
+            records.find_map(|line| match line.record {
                 Record::HostStarted { key, .. } => Some(key),
                 _ => None,
-            });
-        harness
-            .dir
-            .request_resolution(&started.unwrap(), 0, 0, Resolution::Rerun)
-            .unwrap();
-    };
-    let ran = beside(answers, harness.run_with(&script, Purse)).await;
-    assert!(matches!(&ran.outcome, RunOutcome::Completed { .. }));
-    assert_eq!(finishes(&harness)[0]["source"], "operator");
+            })
+        };
+        let answers = async {
+            until_recorded(&harness.dir, || question().is_some()).await;
+            let key = question().unwrap();
+            let dir = &harness.dir;
+            dir.request_resolution(&key, 0, 0, Resolution::Rerun)
+                .unwrap();
+        };
+        let ran = beside(answers, harness.run_with(&script, Purse)).await;
+        assert!(matches!(&ran.outcome, RunOutcome::Completed { .. }));
+        let finished = finishes(&harness);
+        assert_eq!(finished.len(), 1, "{failure}");
+        assert_eq!(finished[0]["source"], "operator", "{failure}");
+    }
 }

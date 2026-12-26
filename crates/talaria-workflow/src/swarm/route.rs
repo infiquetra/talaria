@@ -115,13 +115,18 @@ struct Closed {
     route: Route,
     /// Every model of the provider is closed.
     provider: bool,
+    /// The queue said so itself, so it is no use to try whether the limit is over.
+    queued: bool,
     reason: String,
     until_ms: Option<i64>,
 }
 
 impl Closed {
     fn has_unknown_end(&self) -> bool {
-        self.until_ms.is_none() && matches!(&*self.reason, "rate_limit" | "upstream_rate_limit")
+        self.until_ms.is_none() && !self.queued && self.is_limit()
+    }
+    fn is_limit(&self) -> bool {
+        closes(&self.reason) == Some(Closes::Limited)
     }
 }
 
@@ -165,7 +170,7 @@ pub(super) enum Next {
 const SOON_MS: i64 = 5 * 60_000;
 
 /// A time for a person. Whoever reads a board may be anywhere, so it names its zone.
-fn utc(at_ms: i64) -> Option<String> {
+pub(super) fn utc(at_ms: i64) -> Option<String> {
     let at = time::OffsetDateTime::from_unix_timestamp(at_ms.div_euclid(1_000)).ok()?;
     Some(format!(
         "{} {:02}:{:02} UTC",
@@ -190,6 +195,13 @@ impl Closures {
         if closes != Closes::Nothing {
             let known = self.closed.iter().find(|closed| closed.route == *route);
             let known = known.filter(|closed| self.is_closed(closed));
+            let is_limit = closes == Closes::Limited;
+            // A limit says nothing about a sign-in or an account, and lifts neither.
+            if is_limit && known.is_some_and(|known| !known.is_limit()) {
+                return true;
+            }
+            let known = known.filter(|_| is_limit);
+            let queued = end.given_back || known.is_some_and(|known| known.queued);
             let until_ms = match (known.map(|closed| closed.until_ms), end.until_ms) {
                 (Some(known), None) => known,
                 // The queue only knows how long it waits. What Hermes said counts for longer.
@@ -200,6 +212,7 @@ impl Closures {
             self.closed.push(Closed {
                 route: route.clone(),
                 provider: closes == Closes::Provider,
+                queued,
                 reason: failure.into(),
                 until_ms,
             });
@@ -268,6 +281,8 @@ impl Closures {
             }
         });
         match ends.min() {
+            // Nobody knows whether this one is over. If the queue does, it says so.
+            Some((0, route)) => on(route, Spare::Moves),
             Some((_, route)) => on(route, Spare::Waits),
             None if is_shut => Next::Shut,
             None => Next::Nowhere,

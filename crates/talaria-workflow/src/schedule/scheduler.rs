@@ -55,6 +55,8 @@ struct Waiting {
     model: String,
     /// The swarm has another route for it.
     spare: bool,
+    /// Its role lists several.
+    is_of_a_list: bool,
     reason: Option<WaitReason>,
     tx: oneshot::Sender<GateDecision>,
 }
@@ -503,7 +505,7 @@ impl Inner {
     }
     /// Why a turn that could go on elsewhere does not wait here, and until when that holds.
     fn give_back(&self, s: &mut State, w: &Waiting) -> Option<GateDecision> {
-        if !w.spare {
+        if !w.is_of_a_list {
             return None;
         }
         let now = self.clock.now();
@@ -513,7 +515,9 @@ impl Inner {
         let slowed = pause.is_some() && lane.limited.contains(&w.model);
         let limit = self.limit(&w.lane, &w.model, now);
         let failure = match &pause {
+            // Nobody can wait for that.
             Some((_, PauseCause::OutOfCredit)) => "billing",
+            _ if !w.spare => return None,
             _ if limit.is_some() || slowed => "rate_limit",
             _ => return None,
         };
@@ -707,7 +711,9 @@ impl AdmissionGate for Scheduler {
             launch.provider.clone().unwrap_or_default(),
         );
         let model = launch.model.clone();
-        let spare = request.swarm.as_ref().is_some_and(|turn| turn.can_move());
+        let turn = request.swarm.as_ref();
+        let spare = turn.is_some_and(|turn| turn.can_move());
+        let is_of_a_list = turn.is_some_and(|turn| turn.can_be_given_back());
         Box::pin(async move {
             let (rx, seq) = {
                 let mut s = inner.lock();
@@ -734,6 +740,7 @@ impl AdmissionGate for Scheduler {
                     lane: id,
                     model,
                     spare,
+                    is_of_a_list,
                     reason: None,
                     tx,
                 });
