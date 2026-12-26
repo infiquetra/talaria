@@ -372,9 +372,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             None => &charter.roles.coordinator,
         });
         role.is_some_and(|role| {
-            let mut calls =
-                (0..role.routes().len()).map(|at| role.request(at, String::new(), String::new()));
-            calls.any(|call| self.resolver.resolve(&call).is_ok())
+            let call = |place| role.request(place, String::new(), String::new());
+            role.places()
+                .any(|place| self.resolver.resolve(&call(place)).is_ok())
         })
     }
     /// Whether the call could not be made on any folder. Another route would not help one whose
