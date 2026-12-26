@@ -1,4 +1,6 @@
 //! The screen is driven as a person does it: a command, keys, and the files that come of them.
+mod goal;
+
 use super::*;
 use crate::{
     app::{AppMessage, AppState, UserAction, update},
@@ -10,7 +12,7 @@ use serde_json::json;
 use std::{collections::VecDeque, os::unix::fs::PermissionsExt, process::Command};
 use talaria_core::{
     models::{Catalog, DisplayZone},
-    session::{SessionId, SessionState},
+    session::{Effect, SessionId, SessionState},
 };
 
 const GOAL: &str = "Find out why two approval requests go out 1 ms apart.";
@@ -26,6 +28,8 @@ struct Desk {
     refusals: Vec<Refusal>,
     /// What every start warns of.
     warnings: Vec<String>,
+    /// The side questions that were sent.
+    asked: Vec<String>,
 }
 
 impl Desk {
@@ -71,6 +75,7 @@ impl Desk {
             launches: Vec::new(),
             refusals: Vec::new(),
             warnings: Vec::new(),
+            asked: Vec::new(),
         };
         desk.git(&["init", "-q"]);
         desk.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
@@ -138,6 +143,10 @@ impl Desk {
                 AppEffect::WorkflowOpen(run) => seen.push(format!("opened: {}", run.display())),
                 AppEffect::Redraw => {}
                 AppEffect::Send(_) => panic!("a charter sends nothing"),
+                AppEffect::Side {
+                    effect: Effect::AskSide { question, .. },
+                    ..
+                } => self.asked.push(question),
                 _ => {}
             }
         }
@@ -266,7 +275,11 @@ impl Desk {
 
     /// The gateway answers, and so does Git.
     fn learn(&mut self) {
-        let result: ModelOptionsResult = serde_json::from_value(options()).unwrap();
+        self.learn_from(options());
+    }
+
+    fn learn_from(&mut self, options: serde_json::Value) {
+        let result: ModelOptionsResult = serde_json::from_value(options).unwrap();
         let routes = LoadedRoutes {
             catalog: Some(Catalog::from_result(&result)),
             prices: catalog_prices("work", Some(result)),

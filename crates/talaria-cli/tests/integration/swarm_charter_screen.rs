@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use crate::{
-    mock_gateway::{StandaloneGateway, recorded_resume_snapshot},
+    mock_gateway::{SIDE_TASK_ID, StandaloneGateway, recorded_resume_snapshot},
     support::{Launch, Terminal, signal},
     workflow_swarm_resume::{Place, Runner, plan},
 };
@@ -449,6 +449,41 @@ fn an_enter_that_is_held_down_starts_nothing() {
         std::thread::sleep(Duration::from_millis(30));
     }
     starts_only_with_the_next(&place, &mut terminal);
+}
+
+/// The chat goes to a model only after its price was there to be read.
+#[test]
+fn an_enter_that_was_meant_for_the_chat_asks_no_model() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    press(&mut terminal, "\x1b", "ready to start");
+    let asked = || place.gateway.requests("prompt.btw");
+    for typed in ["d\r", "\x1bd\r\r\r"] {
+        terminal.type_keys(typed);
+        shows(&mut terminal, TOO_SOON);
+        shows(&mut terminal, "Enter Send, costs tokens");
+        assert!(asked().is_empty(), "{}", terminal.screen_text());
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    press(&mut terminal, "\r", "A model is writing a goal");
+    let sent = place.gateway.wait_request("prompt.btw", 0, WAIT).unwrap();
+    let text = sent.params["text"].as_str().unwrap();
+    assert!(
+        text.contains("> Find out why two requests go out."),
+        "{text}"
+    );
+
+    // Its answer changes nothing until the person takes it.
+    let answer = "GOAL\nFind the second timer.\nDONE MEANS\n- Its line is named.";
+    let answer = json!({"task_id": SIDE_TASK_ID, "question": text, "text": answer});
+    happens(&place.gateway, "btw.complete", answer);
+    shows(&mut terminal, "A new goal is here");
+    press(&mut terminal, "d", "Find the second timer.");
+    press(&mut terminal, "\r", "Done. D has what was there before.");
+    press(&mut terminal, "\x1b", "Type a message");
+    let screen = terminal.screen_text();
+    assert!(!screen.contains("btw ·"), "{screen}");
+    assert_eq!(asked().len(), 1);
 }
 
 /// Talaria was closed, and the swarm works on. The files know it, not the memory of the program.

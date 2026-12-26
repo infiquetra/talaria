@@ -67,7 +67,8 @@ type `/swarm` and what you want to find out:
 /swarm Find out why the footer is drawn twice.
 ```
 
-Talaria writes a whole charter from that sentence and shows it. This asks no model and costs nothing. The coordinator
+Talaria writes a whole charter from that sentence and shows it. This asks no model and costs nothing. If you want more
+than your sentence there, [let a model write the goal](#let-a-model-write-the-goal) afterwards. The coordinator
 gets the session's model and effort, the workers the default tier of [`staffing.toml`](staffing.md), and the rest has
 defaults. What is still missing or wrong is said at its row, for example "Choose an effort."
 
@@ -131,6 +132,25 @@ charter from the folder of the session, or from a folder in it, into the drafts 
 charter from anywhere else you copy there yourself. To delete a draft, delete its file.
 
 You can only write a charter in a session on this machine, not over a [remote gateway](../remote-gateways.md).
+
+### Let a model write the goal
+
+The swarm does not see your chat. When you worked something out there first, the goal has to say it again, and a model
+can write that for you. Press D. The screen says what it will cost, as far as the price and the length of the chat are
+known. Only Enter sends it, and not within the first moment, so that an Enter for something else costs nothing.
+
+Hermes then sends the whole chat and your draft to a model, as one side question, like `/btw`. That
+model has no tools, and the chat stays as it is. Usually it is the model of the session; Hermes can be set up to take
+another one, and Talaria cannot see that. You can go on in the draft or in the chat meanwhile, but you cannot stop it.
+
+When "A new goal is here" is at the top, press D to read it. It has a goal and the criteria for "Done means", and nothing
+else of the charter is asked for. Enter puts both into your draft. What was there before is not lost: D shows it, and
+Enter puts it back, until you ask again or open another draft. Read the new goal as you would read one from a colleague:
+nobody has checked it.
+
+A model that lacks something may ask you one short question instead, or write something that is no goal. Your draft
+says so, and D shows the first lines. The whole answer is in the chat, as for every other side question. Answer it in
+the chat or in your draft, and press D to ask again.
 
 ## Start one from a charter
 

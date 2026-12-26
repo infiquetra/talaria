@@ -52,6 +52,9 @@ pub struct SideTasks {
     pub unconfirmed: Vec<(RequestId, String)>,
     pub timed_out: BTreeSet<String>,
     pub last_request_id: u64,
+    /// How the questions of this window for a goal ended. They are here and not in the chat, because
+    /// the charter that asked comes first. The chat gets what it does not take.
+    pub goals: Vec<(RequestId, SideCell)>,
 }
 
 /// How a shell command ended.

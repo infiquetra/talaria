@@ -1,6 +1,7 @@
 //! One draft on the screen: its rows, the page of a role, and what is being typed.
 
 mod approval;
+mod wish;
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,7 @@ use talaria_workflow::{
         charter::{
             CRITERION_LIMIT, GOAL_LIMIT, MOST_ROUTES,
             draft::{Draft, DraftRole, DraftRoute},
+            goal,
             problems::{Fallback, Gateway, Part},
             rows::{Line, Setting},
         },
@@ -35,6 +37,7 @@ use crate::{
     },
     profiles_editor::RawEdit,
 };
+use wish::Wish;
 
 const MISSING: &str = "A swarm starts from a commit. Make one, then open this draft again.";
 
@@ -130,6 +133,10 @@ pub enum Control {
     Model(Box<RoutePicker>),
     /// Approve this file and start the swarm? With the number of rows that are scrolled away.
     Approve(Snapshot, usize),
+    /// Send the chat to a model and have it write the goal?
+    Ask,
+    /// What it wrote, with the number of rows that are scrolled away.
+    Look(usize),
 }
 
 /// What a key asks for besides a change of the screen.
@@ -148,6 +155,8 @@ pub enum Step {
     Start(Snapshot, String),
     /// Open the screen of a run.
     Watch(PathBuf),
+    /// Send this question to the model of the chat.
+    Ask(String),
 }
 
 pub struct Editor {
@@ -178,6 +187,7 @@ pub struct Editor {
     control: Option<Control>,
     /// Esc was pressed once in a goal that is nowhere else yet.
     is_asked: bool,
+    wish: Wish,
 }
 
 impl Editor {
@@ -202,6 +212,7 @@ impl Editor {
             page: None,
             control: None,
             is_asked: false,
+            wish: Wish::None,
             draft,
             problems,
         };
@@ -365,6 +376,8 @@ impl Editor {
                 (format!("Remove criterion {}?", at + 1), true)
             }
             (_, Some(Control::Remove), _) => ("Remove this model?".into(), true),
+            (_, Some(Control::Ask), _) => ("Let a model write the goal?".into(), true),
+            (_, Some(Control::Look(_)), _) => (self.ask_to_take().into(), true),
             (_, Some(Control::Approve(..)), _) => (self.about_start().into(), false),
             _ if self.is_asked => ("Esc again throws this goal away.".into(), true),
             (.., Spot::Model(_) | Spot::Effort(_) | Spot::Tools) => (String::new(), false),
@@ -575,8 +588,13 @@ impl Editor {
         self.role().ladder.iter().flatten().nth(at)
     }
 
-    /// The page of a role or of the commands, while it is open.
+    /// The page of a role, of the commands or of another goal, while it is open.
     pub fn page(&self) -> Option<List> {
+        match self.control {
+            Some(Control::Ask) => return Some(self.offer()),
+            Some(Control::Look(_)) => return self.written(),
+            _ => {}
+        }
         let selected = self.page?;
         if let Spot::Check | Spot::Start = selected {
             return Some(self.commands(selected));
@@ -857,6 +875,7 @@ impl Editor {
             (false, Char('t' | 'T')) if self.page.is_none() && self.file.is_some() => {
                 self.page = Some(Spot::Check);
             }
+            (false, Char('d' | 'D')) if self.page.is_none() => self.wish(),
             (true, Char('a')) => return self.approve(),
             (false, Char(digit @ '0'..='9')) if self.number().is_some() => {
                 self.control = Some(Control::Number(digit.into()));
@@ -980,7 +999,7 @@ impl Editor {
     }
 
     fn control_key(&mut self, control: Control, key: InputKey) -> Step {
-        use InputCode::{Backspace, Char, Down, Enter, Esc, Tab, Up};
+        use InputCode::{Backspace, Char, Enter, Esc, Tab};
         let plain = |code| !key.ctrl && key.code == code;
         let was_asked = std::mem::take(&mut self.is_asked);
         if let Control::Approve(file, away) = &control
@@ -1035,14 +1054,15 @@ impl Editor {
                 None
             }
             Control::Remove => Some(Control::Remove),
-            Control::Approve(file, away) => {
-                let away = match key.code {
-                    Up => away.saturating_sub(1),
-                    Down => away + 1,
-                    _ => away,
-                };
-                Some(Control::Approve(file, away))
+            Control::Ask if plain(Enter) => return Step::Ask(goal::question(&self.draft)),
+            Control::Ask => Some(Control::Ask),
+            Control::Look(_) if plain(Enter) => {
+                self.take();
+                None
             }
+            Control::Look(_) if plain(Char('d')) || plain(Char('D')) => Some(Control::Ask),
+            Control::Look(away) => Some(Control::Look(scrolled(away, key))),
+            Control::Approve(file, away) => Some(Control::Approve(file, scrolled(away, key))),
             Control::Tools(mut list) => match list.key(key) {
                 Answer::Closed => None,
                 Answer::Chosen(row) => {
@@ -1158,6 +1178,15 @@ impl Editor {
             }
         }
         self.at = selected;
+    }
+}
+
+/// How many rows are scrolled away after `key`.
+fn scrolled(away: usize, key: InputKey) -> usize {
+    match key.code {
+        InputCode::Up => away.saturating_sub(1),
+        InputCode::Down => away + 1,
+        _ => away,
     }
 }
 

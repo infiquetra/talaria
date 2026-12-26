@@ -231,7 +231,8 @@ fn is_whole(route: &DraftRoute) -> bool {
     is_set(&route.model) && is_set(&route.provider) && route.effort.is_some()
 }
 
-fn route_text(route: &DraftRoute) -> String {
+/// In one line, with what is not set.
+pub fn route_text(route: &DraftRoute) -> String {
     let DraftRoute {
         model,
         provider,

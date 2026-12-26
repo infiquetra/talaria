@@ -646,6 +646,10 @@ fn the_question_for_a_goal_is_shown_by_its_first_line() {
     let mut state = fresh();
     ask(&mut state);
     let _ = update(&mut state, btw(1, "btw_1", Some(&whole), "GOAL"));
+    // A charter waits for it, so it is not in the chat yet.
+    assert!(side_cells(&state).is_empty());
+    let (id, cell) = &state.side().goals[0];
+    assert_eq!((*id, cell.question.as_str()), (RequestId(1), GOAL_QUESTION));
     // Somebody else asked this one.
     let _ = update(&mut state, btw(2, "btw_2", Some(&whole), "GOAL"));
     // This one is never answered.
@@ -658,11 +662,7 @@ fn the_question_for_a_goal_is_shown_by_its_first_line() {
     let _ = update(&mut state, accepted);
     let _ = update(&mut state, Event::SideClock { now_ms: 300_000 });
 
-    let questions: Vec<_> = side_cells(&state)
-        .iter()
-        .map(|cell| &cell.question)
-        .collect();
-    assert_eq!(questions, [GOAL_QUESTION, GOAL_QUESTION]);
+    assert_eq!(side_cells(&state)[0].question, GOAL_QUESTION);
     let notice = &notices(&state)[0].text;
     assert!(notice.contains(GOAL_QUESTION), "{notice}");
     assert!(!notice.contains("why?"), "{notice}");

@@ -4,6 +4,24 @@
 
 ## 2026-12-26
 
+### A model writes only the goal of a charter, as a side question
+
+**Decision.** D on the charter sends the whole chat and the draft with `prompt.btw`
+([`goal.rs`](../../crates/talaria-workflow/src/swarm/charter/goal.rs)). The answer is a goal and its criteria in two
+headings. It is shown beside the draft and gets in only with Enter, which exchanges the two. An answer that is no such
+goal, that came too late or that this window did not ask for goes to the chat, as every side answer does. The price is
+on the screen before the question is sent, and the guard of the start holds for that Enter too.
+
+**Rationale.** What a swarm lacks is what was said in the chat. A side question reads the chat, has no tools, adds
+nothing to it and works while a turn runs, so nothing has to be cleaned up afterwards. Models, limits and files are
+choices of the person with a cost or a risk, and they are quick to set by hand.
+
+**Rejected.** A turn in the chat, which changes the chat and can use tools. A session of its own, which does not have the
+chat. JSON for the answer: two headings can be read by a person too, also when Talaria cannot read them. Taking the goal
+and each criterion one by one: they are written for each other.
+
+**Revisit when.** Hermes can stop a side question, or says which model answers it.
+
 ### A file of a swarm has one writer, and the next one goes on in the same folder
 
 **Decision.** A charter lists what may be changed, as files and folders without patterns. A piece gets some of them, and

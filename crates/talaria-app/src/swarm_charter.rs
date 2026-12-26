@@ -22,7 +22,11 @@ use std::{
 
 use hermes_client::Client;
 use talaria_core::{
-    directory::rows::RowKey, review::parse_status_v2, rewind::text::relative_age, text::sanitize,
+    directory::rows::RowKey,
+    review::parse_status_v2,
+    rewind::text::relative_age,
+    side::{RequestId, SideCell},
+    text::sanitize,
 };
 use talaria_workflow::{
     hivecode_plan::revision,
@@ -132,6 +136,8 @@ pub struct Session {
     pub home: Option<PathBuf>,
     /// The model that the person talks to.
     pub route: DraftRoute,
+    /// How many tokens that chat has, if this is known.
+    pub context: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -150,6 +156,8 @@ pub(crate) struct Charters {
     last_words: String,
     /// What a chat has to hear once it is in front again.
     news: HashMap<RowKey, String>,
+    /// What a draft asks the model of the chat in front. The app sends it.
+    pub(crate) question: Option<String>,
 }
 
 struct Sheet {
@@ -344,7 +352,11 @@ impl Charters {
         let argument = argument.trim();
         let is_refused = std::mem::take(&mut sheet.is_refused_unseen) && argument.is_empty();
         if let Some(Page::Draft(editor)) = &mut sheet.page
-            && (editor.is_unsaved() || editor.is_starting() || is_refused)
+            && (editor.is_unsaved()
+                || editor.is_starting()
+                || is_refused
+                || editor.has_unread_goal()
+                || argument.is_empty() && editor.waits_for().is_some())
         {
             if editor.is_starting() && !argument.is_empty() {
                 return vec![notice_lines(
@@ -358,6 +370,9 @@ impl Charters {
                         "This draft is not saved yet, so your new one was not started. ↑ in the chat brings back what you typed."
                     }
                 };
+                editor.notice = Some(notice.into());
+            } else if !argument.is_empty() {
+                let notice = "A model has written a goal for this draft. Look at it first: your new draft was not started. ↑ in the chat brings back what you typed.";
                 editor.notice = Some(notice.into());
             }
             sheet.is_open = true;
@@ -428,6 +443,7 @@ impl Charters {
                 sheet.is_open = false;
                 effects.push(AppEffect::WorkflowOpen(run));
             }
+            Step::Ask(question) => self.question = Some(question),
         }
         effects.extend(sheet.save(places));
         effects
@@ -538,6 +554,49 @@ impl Charters {
             *news += &told;
         }
         effects
+    }
+
+    fn editor(&mut self, owner: &RowKey) -> Option<&mut Editor> {
+        match self.sheets.get_mut(owner)?.page.as_mut()? {
+            Page::Draft(editor) => Some(editor),
+            Page::Drafts(_) => None,
+        }
+    }
+
+    /// See [`Editor::asked`].
+    pub(crate) fn asked(&mut self, owner: &RowKey, request: Option<RequestId>) {
+        if let Some(editor) = self.editor(owner) {
+            editor.asked(request);
+        }
+    }
+
+    /// What became of a goal that `owner` asked for. Gives back what the chat should have.
+    pub(crate) fn answered(
+        &mut self,
+        owner: &RowKey,
+        request: RequestId,
+        cell: SideCell,
+    ) -> Option<SideCell> {
+        let Some(editor) = self.editor(owner) else {
+            return Some(cell);
+        };
+        let rest = editor.answered(request, cell);
+        if rest.is_none() && self.view(owner).is_none() {
+            let news = self.news.entry(owner.clone()).or_default();
+            *news += "A model has written a goal for your swarm. /swarm shows it.\n";
+        }
+        rest
+    }
+
+    /// Whether the draft of `owner` waited for a question that is not one of those on their way.
+    pub(crate) fn gives_up(
+        &mut self,
+        owner: &RowKey,
+        is_asked: impl Fn(RequestId) -> bool,
+    ) -> bool {
+        let editor = self.editor(owner);
+        let editor = editor.filter(|it| it.waits_for().is_some_and(|id| !is_asked(id)));
+        editor.map(Editor::give_up).is_some()
     }
 
     pub(crate) fn has_news(&self) -> bool {
