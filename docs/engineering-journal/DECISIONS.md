@@ -8,13 +8,15 @@
 
 **Decision.** A charter lists what may be changed, as files and folders without patterns. A piece gets some of them, and
 its worktree belongs to the piece: a second try and a later piece on the same files go on in it. What differs from the
-folder's start is recorded with the end of each turn. Work with other changes is kept and not joined.
+folder's start is recorded with the end of each turn. Work with other changes is kept and not joined. A join takes one
+commit from each folder: the one that is checked out when the last piece that finishes there ends.
 
 **Rationale.** Without a join inside the swarm, a second writer that starts from the old code can only make a conflict.
 Whether two patterns overlap can depend on files that do not exist yet. The record lets a resume decide the same without
-asking Git again.
+asking Git again. A worker can leave any number of branches. To know what they give together, Talaria would have to
+merge them, with the merge programs and the Git version that are there, and could still not say who changed what.
 
-**Rejected.** Starting each piece from the first commit. Letting a piece have the files of two finished ones: no folder
+**Rejected.** Joining every branch that a worker leaves. Starting each piece from the first commit. Letting a piece have the files of two finished ones: no folder
 has the work of both.
 
 **Revisit when.** A swarm joins finished pieces while it runs.

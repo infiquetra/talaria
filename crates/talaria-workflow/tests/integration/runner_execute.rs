@@ -5426,10 +5426,10 @@ fn finished_work_is_joined_although_the_next_piece_there_failed() {
     assert_eq!(subjects_to_join(&plan), ["src/a.txt"]);
 }
 
-/// Half-done commits lie on top of finished work. Nobody joins that unasked, the coordinator hears
-/// it, and a piece that puts it right there brings all of it into the join again.
+/// Half-done commits lie on top of finished work. Only the finished work is joined, the coordinator
+/// hears of the rest, and a piece that finishes it there brings it into the join.
 #[test]
-fn commits_of_a_failed_piece_on_finished_work_are_kept_until_somebody_puts_them_right() {
+fn commits_of_a_failed_piece_on_finished_work_are_kept_until_somebody_finishes_them() {
     for is_put_right in [false, true] {
         let piece = |id: &str, who: &str| writes(swarm_piece(id, who, "x"), &["src/a.txt"]);
         let then = match is_put_right {
@@ -5451,10 +5451,10 @@ fn commits_of_a_failed_piece_on_finished_work_are_kept_until_somebody_puts_them_
         assert_eq!(pieces[1]["outcome"], "failed", "{pieces}");
         let told = h.wire.frames().iter().any(|frame| {
             let text = frame.params.get("text").and_then(Value::as_str);
-            text.is_some_and(|text| text.contains("that has the finished work of others"))
+            text.is_some_and(|text| text.contains("These files there are in doubt"))
         });
         assert!(told);
-        let joined = if is_put_right { 3 } else { 0 };
+        let joined = if is_put_right { 3 } else { 1 };
         assert_eq!(subjects_to_join(&plan).len(), joined, "{plan:#?}");
     }
 }
@@ -6424,7 +6424,7 @@ fn a_committed_overwrite_is_named_although_the_file_was_put_back() {
     );
 }
 #[test]
-fn an_overwrite_on_a_side_branch_is_named() {
+fn an_overwrite_on_a_side_branch_is_not_joined() {
     let (_h, _, pieces, plan) = swarm_with(
         "allowed: ['src/']",
         &line(&TWO_FILES_THEN_ONE),
@@ -6441,11 +6441,8 @@ fn an_overwrite_on_a_side_branch_is_named() {
         ],
         &[],
     );
-    assert!(
-        pieces[1].get("outside").is_some(),
-        "{:?}",
-        subjects_to_join(&plan)
-    );
+    assert_eq!(pieces[1]["not_checked_out"], json!(["side"]), "{pieces}");
+    assert_eq!(subjects_to_join(&plan), ["src/a.txt", "src/b.txt"]);
 }
 
 #[test]
@@ -6978,108 +6975,122 @@ fn half_done_work_is_not_joined_with_the_next_piece() {
     }
 }
 
-/// The first piece leaves its finished `src/b.txt` on a branch that is not checked out, or in a merge.
-/// The second one takes it out of what a join would take, and its files look right.
+/// The first piece leaves a file on a branch that is not checked out at the end. A later one that
+/// merges it brings it into the join.
 #[test]
-fn finished_work_that_is_lost_from_another_branch_is_named() {
-    fn on(folder: &Path, branch: &str, file: &str, text: &str) {
-        git(folder, &["checkout", "-q", "-b", branch]);
-        commit_file(folder, file, text);
-        git(folder, &["checkout", "-q", "-"]);
-    }
-    type Way = (&'static str, fn(&Path), fn(&Path));
-    let ways: [Way; 4] = [
-        (
-            "a branch is deleted",
-            |folder| {
-                on(folder, "side", "src/b.txt", "finished work\n");
-                commit_file(folder, "src/a.txt", "one\n");
-            },
-            |folder| {
-                git(folder, &["branch", "-q", "-D", "side"]);
-                commit_file(folder, "src/a.txt", "two\n");
-            },
-        ),
-        (
-            "a branch is made anew",
-            |folder| {
-                on(folder, "fix", "src/b.txt", "finished work\n");
-                commit_file(folder, "src/a.txt", "one\n");
-            },
-            |folder| {
-                git(folder, &["checkout", "-q", "-B", "fix"]);
-                commit_file(folder, "src/a.txt", "two\n");
-            },
-        ),
-        (
-            "a draft is there instead",
-            |folder| {
-                on(folder, "draft", "src/b.txt", "draft\n");
-                first(folder);
-            },
-            |folder| {
-                let own = git(folder, &["branch", "--show-current"]);
-                git(folder, &["checkout", "-q", "draft"]);
-                git(folder, &["checkout", own.trim(), "--", "src"]);
-                git(folder, &["branch", "-q", "-D", own.trim()]);
-            },
-        ),
-        (
-            "a second merge of the same two drops it",
-            |folder| {
-                on(folder, "y", "src/b.txt", "finished work\n");
-                commit_file(folder, "src/a.txt", "one\n");
-                git(folder, &["merge", "-q", "--no-edit", "y"]);
-            },
-            |folder| {
-                git(folder, &["checkout", "-q", "-b", "two", "HEAD^1"]);
-                git(folder, &["merge", "-q", "-s", "ours", "--no-edit", "y"]);
-                commit_file(folder, "src/a.txt", "two\n");
-                git(folder, &["checkout", "-q", "-"]);
-            },
-        ),
-    ];
-    for (name, one, two) in ways {
+fn only_the_commit_that_is_checked_out_is_joined() {
+    for merges in [false, true] {
         let works: Vec<(&str, InFolder)> = vec![
-            ("You are @one", Box::new(one)),
-            ("You are @two", Box::new(two)),
+            (
+                "You are @one",
+                Box::new(|folder| {
+                    git(folder, &["checkout", "-q", "-b", "side"]);
+                    commit_file(folder, "src/b.txt", "on another branch\n");
+                    git(folder, &["checkout", "-q", "-"]);
+                    commit_file(folder, "src/a.txt", "one\n");
+                }),
+            ),
+            (
+                "You are @two",
+                Box::new(move |folder| {
+                    if merges {
+                        git(folder, &["merge", "-q", "--no-edit", "side"]);
+                    }
+                }),
+            ),
         ];
-        let lines = line(&TWO_FILES_THEN_ONE);
+        let files = &["src/a.txt", "src/b.txt"][..];
+        let lines = line(&[("p1", "@one", files), ("p2", "@two", files)]);
         let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
+        assert_eq!(pieces[0]["not_checked_out"], json!(["side"]), "{pieces}");
+        assert_eq!(pieces[1].get("not_checked_out"), None, "{pieces}");
+        let joined = subjects_to_join(&plan);
         assert_eq!(
-            pieces[1]["outside"],
-            json!(["src/b.txt"]),
-            "{name}: {pieces}"
+            joined.contains(&"src/b.txt".to_owned()),
+            merges,
+            "{joined:?}"
         );
-        assert!(brings(&h, &plan, "src/b.txt").is_empty(), "{name}");
+        assert!(joined.contains(&"src/a.txt".to_owned()));
+        let sources = plan.agents.iter().flat_map(|agent| &agent.sources);
+        let side = sources
+            .clone()
+            .find(|source| source.branch.as_deref() == Some("side"));
+        let why = talaria_workflow::join::SavedBecause::NotCheckedOut;
+        assert_eq!(
+            side.and_then(|side| side.saved_because),
+            (!merges).then_some(why)
+        );
+        let told = h.wire.frames().iter().any(|frame| {
+            let text = frame.params.get("text").and_then(Value::as_str);
+            text.is_some_and(|text| text.contains("It left commits that were not checked out"))
+        });
+        assert!(told);
     }
 }
 
-/// To know what a join makes of two branches Git has to merge them. It could do that with a program
-/// that somebody set up, which can keep one side.
+/// The last piece fails after it took the commits of the finished one out of the branch.
 #[test]
-fn several_branches_are_unknown_when_a_program_merges() {
+fn a_piece_that_fails_takes_no_finished_work_away() {
     let works: Vec<(&str, InFolder)> = vec![
-        (
-            "You are @one",
-            Box::new(|folder| {
-                git(folder, &["checkout", "-q", "-b", "side"]);
-                commit_file(folder, "src/b.txt", "finished work\n");
-                git(folder, &["checkout", "-q", "-"]);
-                git(folder, &["config", "merge.keep.driver", "true"]);
-                commit_file(folder, "src/a.txt", "one\n");
-            }),
-        ),
+        ("You are @one", Box::new(first)),
         (
             "You are @two",
-            Box::new(|folder| commit_file(folder, "src/a.txt", "two\n")),
+            Box::new(|folder| {
+                git(folder, &["reset", "-q", "--hard", "HEAD~1"]);
+            }),
         ),
     ];
     let lines = line(&TWO_FILES_THEN_ONE);
-    let (_h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
-    let why = pieces[1]["changes_unknown"].as_str().unwrap();
-    assert!(why.contains("merge with a program"), "{why}");
-    assert!(subjects_to_join(&plan).is_empty(), "{pieces}");
+    let (_h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &["You are @two"]);
+    assert_eq!(
+        subjects_to_join(&plan),
+        ["src/a.txt", "src/b.txt"],
+        "{pieces}"
+    );
+}
+
+/// The second piece commits a wrong `src/b.txt`. The third one has it and makes it right, but not in
+/// the commit that is checked out.
+#[test]
+fn a_file_in_doubt_has_to_be_right_in_what_is_joined() {
+    type Way = (&'static str, fn(&Path));
+    let ways: [Way; 2] = [
+        ("not committed", |folder| {
+            fs::write(folder.join("src/b.txt"), "right\n").unwrap();
+        }),
+        ("on another branch", |folder| {
+            git(folder, &["checkout", "-q", "-b", "side"]);
+            commit_file(folder, "src/b.txt", "right\n");
+            git(folder, &["checkout", "-q", "-"]);
+        }),
+    ];
+    for (name, way) in ways {
+        let works: Vec<(&str, InFolder)> = vec![
+            ("You are @one", Box::new(first)),
+            (
+                "You are @two",
+                Box::new(|folder| commit_file(folder, "src/b.txt", "wrong\n")),
+            ),
+            ("You are @three", Box::new(way)),
+        ];
+        let lines = line(&[
+            ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+            ("p2", "@two", &["src/a.txt"]),
+            ("p3", "@three", &["src/b.txt"]),
+        ]);
+        let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
+        assert_eq!(
+            pieces[2]["in_doubt"],
+            json!(["src/b.txt"]),
+            "{name}: {pieces}"
+        );
+        assert!(subjects_to_join(&plan).is_empty(), "{name}");
+        let told = h.wire.frames().iter().any(|frame| {
+            let text = frame.params.get("text").and_then(Value::as_str);
+            text.is_some_and(|text| text.contains("is not in the commit that is checked out"))
+        });
+        assert!(told, "{name}");
+    }
 }
 
 /// What the first piece left could not be saved, so nobody knows what the second one found.

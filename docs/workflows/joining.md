@@ -281,7 +281,8 @@ each with its reason:
 | `only investigated` | The agent worked for a [swarm](swarms.md) on a piece that was not to change files, or coordinated it. |
 | `changed more than its own files` | A piece of a swarm changed files that it [may not change](swarms.md#when-a-swarm-changes-files), and nobody has put it right since. |
 | `nobody could tell what it changed` | Git could not say what a piece of a swarm changed. |
-| `changed again after its last piece was done` | A piece of a swarm failed and left these commits in the folder, on top of finished work or alone. |
+| `has files that an earlier piece left in doubt` | A piece of a swarm did not finish them, or changed them and may not, and nobody has finished them since. |
+| `not checked out when its last piece was done` | Only one commit is joined from the folder of a swarm. These are on another branch, or a piece that failed left them. |
 
 Commits that an agent took over from elsewhere count as its work. If it merged your branch,
 fast-forwarded to it or reset to it, commits of yours that are newer than its starting commit

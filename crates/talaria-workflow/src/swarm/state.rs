@@ -105,8 +105,8 @@ pub(super) struct PieceResult {
     /// What others left in doubt there, and nobody who has it is done with.
     pub in_doubt: Vec<String>,
     pub unknown: Option<String>,
-    /// It did not finish, and left changes on top of the finished work of others.
-    pub spoils: bool,
+    /// The branches with commits that are not joined, because they were not checked out at the end.
+    pub elsewhere: Vec<String>,
 }
 impl PieceResult {
     fn new(nth: u32, outcome: PieceOutcome, summary: String) -> Self {
@@ -120,7 +120,7 @@ impl PieceResult {
             outside: Vec::new(),
             in_doubt: Vec::new(),
             unknown: None,
-            spoils: false,
+            elsewhere: Vec::new(),
         }
     }
 }
@@ -148,8 +148,6 @@ pub(super) struct Piece {
     pub home: Option<String>,
     /// What it found there, if others had worked there.
     pub found: Option<Stand>,
-    /// Something there is different since.
-    pub touched: bool,
     /// The files that are in doubt only because of this piece.
     pub doubted: Vec<String>,
     /// The place of the first piece in whose work this one stands, which can be itself.
@@ -537,24 +535,28 @@ impl Swarm {
             actions.push(post(RUNNER, Post::Outside { piece, role, used }));
         }
         let mut gone = None;
+        let is_done = matches!(outcome, AgentOutcome::Completed(_));
+        let not_looked = || is_done.then(|| Changed::unknown("nobody looked".into()));
         if let Seat::Worker(index) = seat
             && let Some(home) = self.pieces[index].home.clone()
+            // One that did not even start has done nothing there.
+            && let Some(changed) = end.changed.clone().or_else(not_looked)
         {
-            let changed = end.changed.clone();
-            let changed = changed.unwrap_or_else(|| Changed::unknown("nobody looked".into()));
-            self.pieces[index].touched = changed.unknown.is_some()
-                || changed
-                    .since
-                    .as_ref()
-                    .is_some_and(|since| !since.is_empty());
-            let is_done = matches!(outcome, AgentOutcome::Completed(_));
             let doubted = files::doubted(&self.pieces, index, &changed, is_done);
             let in_doubt = self.in_doubt.entry(home.clone()).or_default();
             // Each try is compared with what the piece found, so this says what earlier ones left too.
             if doubted.is_some() {
-                for file in std::mem::take(&mut self.pieces[index].doubted) {
-                    in_doubt.remove(&file);
+                let mut own = BTreeSet::from_iter(std::mem::take(&mut self.pieces[index].doubted));
+                in_doubt.retain(|file| !own.contains(file));
+                // An earlier try may have committed something else than what is there now.
+                if is_done {
+                    let left = |file: &String| {
+                        files::shared(std::slice::from_ref(file), &changed.left).is_some()
+                    };
+                    in_doubt.extend(own.extract_if(.., |file| left(file)));
                 }
+                let there = files::all_there(&self.pieces, index);
+                files::narrow(in_doubt, &there, &changed.files);
                 in_doubt.retain(|file| files::is_still_work(&self.pieces, index, &changed, file));
             }
             let doubted = doubted.unwrap_or_else(|| {
@@ -857,14 +859,18 @@ impl Swarm {
         for index in std::mem::take(&mut self.dropped) {
             let piece = &self.pieces[index];
             let given_up = Post::Result {
-                spoils: files::spoils(&self.pieces, index),
+                elsewhere: Vec::new(),
                 piece: piece.id.clone(),
                 outcome: PieceOutcome::Skipped,
                 summary: GIVEN_UP.into(),
                 not_done: Vec::new(),
                 saved_branch: None,
                 outside: Vec::new(),
-                in_doubt: Vec::new(),
+                in_doubt: piece
+                    .result
+                    .as_ref()
+                    .map(|result| result.in_doubt.clone())
+                    .unwrap_or_default(),
                 unknown: None,
             };
             actions.push(post(COORDINATOR, given_up));
@@ -981,8 +987,10 @@ impl Swarm {
             if given_up(&self.pieces[index]) {
                 self.dropped.push(index);
                 let skipped = PieceOutcome::Skipped;
+                let home = self.pieces[index].home.as_ref();
+                let in_doubt = home.and_then(|home| self.in_doubt.get(home));
                 let given_up = PieceResult {
-                    spoils: files::spoils(&self.pieces, index),
+                    in_doubt: in_doubt.into_iter().flatten().cloned().collect(),
                     ..PieceResult::new(self.ended, skipped, GIVEN_UP.into())
                 };
                 self.pieces[index].result = Some(given_up);
@@ -1131,7 +1139,6 @@ impl Swarm {
             files,
             home: None,
             found: None,
-            touched: false,
             doubted: Vec::new(),
             line: line.unwrap_or(self.pieces.len() + new.len()),
             worker: format!("@{worker}"),
@@ -1196,16 +1203,32 @@ impl Swarm {
             ),
         };
         if let Some(files) = &self.charter.files {
+            let (left, elsewhere) = match &end.changed {
+                Some(changed) => (changed.left.clone(), changed.elsewhere.clone()),
+                None => Default::default(),
+            };
             files.judge(&self.pieces, index, end.changed, &mut result);
             let piece = &self.pieces[index];
             let home = piece.home.as_ref();
+            // Each is named by the piece that left it.
+            let there = self.pieces.iter().filter(|other| other.home == piece.home);
+            let named = there.filter_map(|other| other.result.as_ref());
+            let named: BTreeSet<_> = named.flat_map(|result| &result.elsewhere).collect();
+            let new = elsewhere.into_iter().filter(|name| !named.contains(name));
+            result.elsewhere = new.collect();
+            // What it did to a file in doubt can be on one of these.
+            let is_settled = result.outcome == PieceOutcome::Completed
+                && result.unknown.is_none()
+                && result.elsewhere.is_empty();
             if let Some(in_doubt) = home.and_then(|home| self.in_doubt.get_mut(home)) {
-                if result.outcome == PieceOutcome::Completed && result.unknown.is_none() {
-                    files::settle(in_doubt, &piece.files);
+                if is_settled {
+                    files::settle(in_doubt, &piece.files, &left);
                 }
                 // What it left like that itself is said in other words.
-                let is_said =
-                    |file: &&String| result.outside.contains(file) || piece.doubted.contains(file);
+                let is_said = |file: &&String| {
+                    let is_unknown = result.unknown.is_some() && piece.doubted.contains(file);
+                    result.outside.contains(file) || is_unknown
+                };
                 let others = in_doubt.iter().filter(|file| !is_said(file));
                 result.in_doubt = others.cloned().collect();
             }
@@ -1230,7 +1253,7 @@ impl Swarm {
             by.unwrap_or(&piece.worker),
             Post::Result {
                 piece: piece.id.clone(),
-                spoils: result.spoils,
+                elsewhere: result.elsewhere.clone(),
                 outcome: result.outcome,
                 summary: result.summary.clone(),
                 not_done: result.not_done.clone(),
@@ -1532,6 +1555,9 @@ impl Swarm {
                 }
                 if let Some(result) = result.filter(|r| !r.in_doubt.is_empty()) {
                     said["in_doubt"] = json!(result.in_doubt);
+                }
+                if let Some(result) = result.filter(|r| !r.elsewhere.is_empty()) {
+                    said["not_checked_out"] = json!(result.elsewhere);
                 }
                 if let Some(why) = result.and_then(|r| r.unknown.as_ref()) {
                     said["changes_unknown"] = json!(why);

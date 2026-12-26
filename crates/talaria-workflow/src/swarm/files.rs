@@ -24,6 +24,12 @@ pub struct Changed {
     /// Those that differ from what the turn's piece found there, if others worked there before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<Vec<String>>,
+    /// Those that are not committed as they are. A join takes only the commit that is checked out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// The branches with other commits than that one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
     /// What is there now, for whoever goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<Stand>,
@@ -42,8 +48,6 @@ pub struct Stand {
     pub head: String,
     /// The commit with everything, also what was not committed.
     pub all: String,
-    /// The commits that a join would take. Only these were compared.
-    pub tips: Vec<String>,
 }
 
 /// The folder of a turn that may change files. It belongs to the piece and not to the turn.
@@ -207,13 +211,6 @@ pub(super) fn worked_in<'a>(pieces: &'a [Piece], home: &'a str) -> impl Iterator
     pieces.iter().filter(is_there)
 }
 
-/// Whether a piece that did not finish has changed something in a folder with finished work.
-pub(super) fn spoils(pieces: &[Piece], index: usize) -> bool {
-    let piece = &pieces[index];
-    let home = piece.home.as_ref().filter(|_| piece.touched);
-    home.is_some_and(|home| worked_in(pieces, home).next().is_some())
-}
-
 /// The files among `changed` that are finished work of others in the folder of this piece, and that it
 /// may not change. Anything else that it put back to how it was at the start is no change.
 pub(super) fn theirs(pieces: &[Piece], index: usize, changed: &[String]) -> Vec<String> {
@@ -254,7 +251,7 @@ pub(super) fn is_still_work(pieces: &[Piece], index: usize, changed: &Changed, f
     changed.files.iter().any(|other| overlap(other, file)) || has(&all_there(pieces, index), file)
 }
 
-fn has(files: &[String], file: &str) -> bool {
+pub(super) fn has(files: &[String], file: &str) -> bool {
     files.iter().any(|path| covers(path, file))
 }
 
@@ -267,9 +264,24 @@ pub(super) fn all_there(pieces: &[Piece], index: usize) -> Vec<String> {
     files.chain(&piece.files).cloned().collect()
 }
 
-/// A piece with these files is done, and stands for them as they are.
-pub(super) fn settle(in_doubt: &mut BTreeSet<String>, files: &[String]) {
-    in_doubt.retain(|file| !files.iter().any(|path| covers(path, file)));
+/// A piece with these `files` is done, and stands for them as they are, except for those that it
+/// `left` without a commit.
+pub(super) fn settle(in_doubt: &mut BTreeSet<String>, files: &[String], left: &[String]) {
+    let is_left = |file: &String| left.iter().any(|other| overlap(other, file));
+    in_doubt.retain(|file| !has(files, file) || is_left(file));
+}
+
+/// Name the files that differ in place of a folder that nobody with work there has. Nobody may be
+/// able to have all of it any more.
+pub(super) fn narrow(in_doubt: &mut BTreeSet<String>, there: &[String], changed: &[String]) {
+    let is_wide = |path: &String| path.ends_with('/') && !has(there, path);
+    let wide: Vec<String> = in_doubt
+        .iter()
+        .filter(|path| is_wide(path))
+        .cloned()
+        .collect();
+    in_doubt.retain(|path| !is_wide(path));
+    in_doubt.extend(changed.iter().filter(|file| has(&wide, file)).cloned());
 }
 
 pub(super) fn place(pieces: &[Piece], index: usize) -> Place {
@@ -376,7 +388,6 @@ impl Files {
             let why = "nobody knows what the ones before it had left there";
             result.unknown = Some(why.into());
         }
-        result.spoils = result.outcome != PieceOutcome::Completed && spoils(pieces, index);
         result.unknown = changed.unknown.or(result.unknown.take());
     }
 

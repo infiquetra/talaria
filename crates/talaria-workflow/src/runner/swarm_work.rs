@@ -1,5 +1,5 @@
 //! What a swarm says of the work in its folders: what only investigated, what changed files that it
-//! may not change, and up to which commits somebody looked.
+//! may not change, and which commit is joined.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -50,7 +50,7 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
                 let kept = match turn.home {
                     None => SavedBecause::OnlyInvestigated,
                     // Until a piece is done there.
-                    Some(_) => SavedBecause::LaterChanges,
+                    Some(_) => SavedBecause::ChangesUnknown,
                 };
                 looked.entry(folder.clone()).or_insert_with(|| Looked {
                     kept: Some(kept),
@@ -74,11 +74,8 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
                     Some(Some(why)) => Some(*why),
                     _ => Some(SavedBecause::ChangesUnknown),
                 };
-                let tips = changed
-                    .end
-                    .map(|end| end.tips.into_iter().collect())
-                    .unwrap_or_default();
-                looked.insert(folder.clone(), Looked { kept, tips });
+                let tip = changed.end.map(|end| end.head);
+                looked.insert(folder.clone(), Looked { kept, tip });
             }
             _ => {}
         }

@@ -316,6 +316,7 @@ fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     };
     sections::left_over(&report.not_done, report.saved_branch.as_deref(), text);
     sections::in_doubt(&report.in_doubt, text);
+    sections::elsewhere(&report.elsewhere, text);
     sections::not_allowed(&report.outside, report.unknown.as_deref(), text);
 }
 

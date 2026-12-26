@@ -8,7 +8,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use super::{
-    files::{all_names, names, worked_in},
+    files::{all_names, has, names, worked_in},
     head,
     route::because,
     shorten,
@@ -437,7 +437,7 @@ fn own_folder(swarm: &Swarm, piece: &Piece, home: Option<&str>) -> String {
             quoted(&all_names(files), usize::MAX)
         );
     }
-    out.push_str("Commit your work with git on the branch that you are on. If you change any other file, none of it is joined, unless it is put back. One that was changed before may be put back as it was when the swarm began. If the work needs another file, leave that file alone and say so in `not_done`.\n");
+    out.push_str("Commit your work with git on the branch that you are on. Only the commit that is checked out when you end is joined. If you change any other file, none of it is joined, unless it is put back. One that was changed before may be put back as it was when the swarm began. If the work needs another file, leave that file alone and say so in `not_done`.\n");
     for other in home
         .into_iter()
         .flat_map(|home| worked_in(&swarm.pieces, home))
@@ -635,16 +635,30 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 way_out(swarm, &result.outside)
             );
         }
-        if !result.in_doubt.is_empty() {
+        let is_done = result.outcome == PieceOutcome::Completed && result.unknown.is_none();
+        let (left, in_doubt) = (result.in_doubt.iter().cloned())
+            .partition::<Vec<_>, _>(|file| is_done && has(&piece.files, file));
+        if !left.is_empty() {
             let _ = write!(
                 cards,
-                "An earlier piece left these files there in doubt: it did not finish them, or changed them and may not, or nobody could tell what it did. No piece that has them has finished since, so the work in this folder is not joined as it is:\n{}{}",
-                quoted(&names(&result.in_doubt), usize::MAX),
-                way_out(swarm, &result.in_doubt)
+                "These files were in doubt, and what it did to them is not in the commit that is checked out: it is not committed, or on another branch. So the work in this folder is not joined as it is:\n{}Hand out a piece that has them, to go on there and commit them.\n",
+                quoted(&names(&left), usize::MAX)
             );
         }
-        if result.spoils {
-            cards.push_str("It left changes in the folder that has the finished work of others, so that work is not joined as it is. Hand out a piece with the same files to put it right there.\n");
+        if !in_doubt.is_empty() {
+            let _ = write!(
+                cards,
+                "These files there are in doubt: a piece did not finish them, or changed them and may not, or nobody could tell what it did. No piece that has them has finished since, so what is done in this folder from here on is not joined as it is:\n{}{}",
+                quoted(&names(&in_doubt), usize::MAX),
+                way_out(swarm, &in_doubt)
+            );
+        }
+        if !result.elsewhere.is_empty() {
+            let _ = write!(
+                cards,
+                "It left commits that were not checked out when it ended. Only what is checked out at the end is joined. They are on:\n{}A piece that goes on in this folder can merge them.\n",
+                quoted(&names(&result.elsewhere), usize::MAX)
+            );
         }
         if let Some(why) = &result.unknown {
             let _ = write!(

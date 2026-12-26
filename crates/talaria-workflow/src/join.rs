@@ -78,9 +78,9 @@ pub enum SavedBecause {
     ChangesUnknown,
     /// The folder has files that an earlier piece of the swarm did not finish or may not change.
     InDoubt,
-    /// They came to the folder of a swarm after the last piece there was done, for instance from one
-    /// that failed.
-    LaterChanges,
+    /// They are not in the commit that was checked out when the last piece of a swarm was done there.
+    /// Only that one is joined.
+    NotCheckedOut,
 }
 
 /// The part of a source that a starting commit holds already.
@@ -234,8 +234,8 @@ fn plan_of(run_dir: &Path) -> Result<JoinPlan, JoinError> {
 }
 
 /// What differs in `folder`, a worktree of the run, from where it started: in the files there, and in
-/// every commit that a plan would take from it. `saved` is the branch with what was not committed,
-/// or why it could not be saved.
+/// the commit that is checked out, which is the one that a plan takes. `saved` is the branch with
+/// what was not committed, or why it could not be saved.
 pub(crate) fn changed(
     run_dir: &Path,
     folder: &Path,
@@ -245,64 +245,70 @@ pub(crate) fn changed(
 ) -> Result<Changed, String> {
     let (repo, tree, is_again) = GitWorktrees::of_run(run_dir)?.survey_one(folder)?;
     let start = tree.starting_commit.as_str();
-    let agent = Claimant {
-        tree: &tree,
-        label: None,
-        ending: Some(CallEnding::Completed),
-        looked: None,
-    };
-    let share = Claims::new(&repo, vec![start], vec![agent])
-        .settle()
-        .remove(0);
-    let taken = share.sources.into_iter();
-    let taken = taken.filter(|source| source.purpose == Purpose::Join);
-    let tips: BTreeSet<String> = taken.map(|source| source.tip).collect();
     let head = tree.tip.clone().ok_or("nothing is checked out there")?;
-    let mut commits: Vec<&str> = tips.iter().map(String::as_str).collect();
-    commits.push(&head);
     let mut files = names_between(folder, &[start])?;
     files.extend(new_names(folder)?);
-    for commit in &commits {
-        files.extend(names_between(folder, &[start, commit])?);
-    }
-    // What the folder holds besides says nothing of the commits, and those that a gap in its log
-    // hides are not taken.
-    let mut problem = share.problems.into_iter().next();
+    files.extend(names_between(folder, &[start, &head])?);
+    let mut problem =
+        is_again.then(|| "it deleted its folder, which was made again from its branch".to_owned());
     let all = match saved {
         Ok(Some(branch)) => branch_tip(&repo, &branch)?,
         Ok(None) => Some(head.clone()),
         Err(why) => {
-            problem = problem.or(Some(format!(
-                "what it had not committed is not saved: {why}"
-            )));
+            problem = Some(format!("what it had not committed is not saved: {why}"));
             None
         }
     };
+    let (mut since, mut left) = (None, BTreeSet::new());
+    if let Some(all) = &all {
+        left = names_between(folder, &[&head, all])?;
+        // What was found can be gone. Then the next one still has this end to be compared with.
+        let compared = (home.from.as_ref()).map(|from| names_since(folder, from, all, &head));
+        match compared.transpose() {
+            Ok(names) => since = names,
+            Err(why) => problem = Some(why),
+        }
+    }
+    let looked = Looked {
+        kept: None,
+        tip: Some(head.clone()),
+    };
+    let agent = Claimant {
+        tree: &tree,
+        label: None,
+        ending: Some(CallEnding::Completed),
+        looked: Some(&looked),
+    };
+    let shares = Claims::new(&repo, vec![start], vec![agent]).settle();
+    let elsewhere = shares.into_iter().flat_map(|share| share.sources);
+    let elsewhere = elsewhere.filter(|one| one.saved_because == Some(SavedBecause::NotCheckedOut));
+    let name = |one: Source| one.branch.unwrap_or(format!("commit {}", &one.tip[..12]));
+    let mut are_all = true;
+    let mut fit = |names| {
+        let (names, is_whole) = fitting(names, &home.files, off_limits);
+        are_all &= is_whole;
+        names
+    };
+    let (files, left, since) = (fit(files), fit(left), since.map(&mut fit));
+    if !are_all {
+        problem = problem.or(Some("too much differs".into()));
+    }
     if is_again {
         problem = Some("it deleted its folder, which was made again from its branch".into());
     }
-    let since = match (&home.from, &all) {
-        (Some(from), Some(all)) => Some(names_since(folder, from, all, &head, &commits)?),
-        _ => None,
-    };
-    let (files, are_all) = fitting(files, &home.files, off_limits);
-    let since = since.map(|names| fitting(names, &home.files, off_limits));
-    let is_whole = are_all && since.as_ref().is_none_or(|(_, are_all)| *are_all);
-    if !is_whole || tips.len() > 100 {
-        problem = problem.or(Some("too much differs".into()));
-    }
     Ok(Changed {
         files,
-        since: since.map(|(names, _)| names),
-        end: all.map(|all| Stand {
-            head,
-            all,
-            tips: tips.into_iter().take(100).collect(),
-        }),
+        since,
+        left,
+        end: all.map(|all| Stand { head, all }),
+        elsewhere: elsewhere.map(name).take(MOST_BRANCHES).collect(),
         unknown: problem,
         gone: false,
     })
 }
+
+/// How many branches a journal line names.
+const MOST_BRANCHES: usize = 100;
 
 /// The plan for a run whose agents are done. Its own runner asks for it before the run is closed.
 pub(crate) fn plan_from(run_dir: &Path, summary: &RunSummary) -> Result<JoinPlan, JoinError> {

@@ -364,20 +364,22 @@ may lead out of the project, and `.git` is refused. An approval shows the paths 
 - **If a worker deletes its folder**, it is made again from its branch. Without anything on that branch the files are free,
   and the work counts as unknown.
 
-After every turn of such a piece, Talaria compares its folder, and what a join would take from there, with where the
-folder started and with what the piece found. The work in a folder is not joined as long as one of its files is **in
-doubt**:
+**A join takes one commit from each folder:** the one that is checked out when the last piece that finishes there ends.
+If a later piece fails, its commits are left out and the finished work is joined all the same. Commits that a worker
+leaves on another branch are not joined either. The board and the coordinator name such a branch, and a piece that goes
+on in the folder can merge it.
+
+After every turn, Talaria compares the folder and that commit with where the folder started and with what the piece
+found. The work in a folder is not joined as long as one of its files is **in doubt**:
 
 - a piece changed it that may not change it, also if it is the finished work of a piece before it,
 - a piece that has it did not finish: it failed, was cut short at a limit or was given up, or
 - nobody could tell what a piece changed. Then all files that were worked on there are in doubt.
 
 The board and the coordinator name these files, and the work stays on its branch. A piece that has them and finishes
-there settles it, also if it only has to look at them. A piece that does not have them does not. If no piece can have a
-file, because the charter does not allow it, a piece that goes on in that folder can put it back as it was at the start.
-Work is not joined either if a later piece failed and left commits on top. If a worker leaves several branches that have
-to be put together before they can be compared, Talaria needs Git 2.38 or newer for that. With an older one it cannot
-tell what was changed.
+there settles it, also if it only has to look at them, but what it corrects has to be committed. A piece that does not
+have them does not settle it. If no piece can have a file, because the charter does not allow it, a piece that goes on
+in that folder can put it back as it was at the start.
 
 Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
 through a link.
@@ -585,7 +587,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when`, and `files` if it may change any |
 | `started` | `piece`, `worker`, `try`, `call` |
-| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `still` with finished work that an earlier piece changed and nobody has put right, `spoils` if it did not finish and left changes on finished work, and `unknown` with the reason if there can be more |
+| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `in_doubt` with the files there [that nobody has finished](#when-a-swarm-changes-files), `elsewhere` with the branches whose commits are not joined, and `unknown` with the reason if there can be more |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled` or `no_route`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |

@@ -8,7 +8,7 @@ use super::{
 use crate::support::harness::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use talaria_workflow::{
     engine::AgentOutcome,
     journal::ResolutionSource,
@@ -496,11 +496,9 @@ fn an_off_limits_folder_without_a_slash_is_still_off_limits() {
     assert!(workers(&play).is_empty());
 }
 
-/// It went on on finished work, left a commit there and was given up: the finished work is not
-/// joined as it is, and somebody has to hear of it.
+/// It went on on finished work, left a commit there and was given up. Who goes on there has to know.
 #[test]
 fn a_piece_given_up_on_finished_work_says_so() {
-    use talaria_workflow::swarm::board::Post;
     let route = |model: &str| json!({"model": model, "provider": model, "effort": "high"});
     let role = |ladder: Value| json!({"tools": ["file"], "ladder": [ladder]});
     let charter = Charter::parse(&json!({
@@ -517,7 +515,6 @@ fn a_piece_given_up_on_finished_work_says_so() {
         end: Some(Stand {
             head: commit.into(),
             all: commit.into(),
-            tips: vec![commit.into()],
         }),
         ..changed(files)
     };
@@ -546,16 +543,8 @@ fn a_piece_given_up_on_finished_work_says_so() {
         json!({"plan": "x", "done": true, "answer": "All done.", "drop": ["q"]}),
         6,
     );
-    let said = play.actions.iter().any(|action| {
-        matches!(
-            action,
-            Action::Post {
-                post: Post::Result { spoils: true, .. },
-                ..
-            }
-        )
-    });
-    assert!(said, "{:?}", play.actions);
+    let given_up = posted(&play, "q").unwrap();
+    assert_eq!(given_up["in_doubt"], json!(["src/a"]), "{given_up}");
 }
 
 /// Its folder is gone, so the second try works in a new one and must not be told of the old.
@@ -586,7 +575,6 @@ fn a_second_try_puts_back_what_the_first_one_overwrote() {
     let stand = |commit: &str| Stand {
         head: commit.into(),
         all: commit.into(),
-        tips: vec![commit.into()],
     };
     let overwritten = || Some(json!(["src/b"]));
     for (since, still) in [
@@ -646,7 +634,6 @@ fn looked(files: &[&str], since: &[&str], at: Option<&str>, unknown: bool) -> Tu
     let stand = |commit: &str| Stand {
         head: commit.into(),
         all: commit.into(),
-        tips: vec![commit.into()],
     };
     TurnEnd {
         changed: Some(Changed {
@@ -728,6 +715,30 @@ fn a_doubt_stays_until_somebody_who_has_the_file_is_done() {
         }
     }
 }
+/// Nobody knows what a piece with a whole folder did, and it failed. Then only the files that differ
+/// are in doubt, because nobody may be able to have the folder any more.
+#[test]
+fn a_folder_in_doubt_becomes_the_files_that_differ() {
+    let mut play = play();
+    let pieces = [
+        writes("p", &["src/a"]),
+        writes("q", &["src/"]),
+        writes("r", &["src/a"]),
+    ];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let mut end = looked(&["src/a"], &[], Some("c"), false);
+    end.changed.as_mut().unwrap().since = None;
+    play.end_as("@p p", &done(), end);
+    let broke = AgentOutcome::Failed {
+        reason: "It broke.".into(),
+    };
+    play.end_as("@q q", &broke, looked(&[], &[], None, true));
+    play.end_as("@r r", &done(), looked(&["src/a"], &[], Some("c"), false));
+    let result = posted(&play, "r").unwrap();
+    assert_eq!(result.get("in_doubt"), None, "{result}");
+}
+
 /// The coordinator is told only of a way out that it can take, and the worker that it may take it.
 #[test]
 fn a_file_that_no_piece_can_have_is_to_be_put_back() {
@@ -763,19 +774,20 @@ fn posted(play: &Play, id: &str) -> Option<Value> {
     results.next()
 }
 
-/// A folder in the random plays: the version of each file, the one that a piece finished, and
-/// whether nobody has done anything wrong there.
-#[derive(Clone, Default)]
+/// A folder in the random plays: the version of each file there and in its commit, those that
+/// somebody stands for, and whether nobody has done anything wrong there.
+#[derive(Clone)]
 struct Work {
     now: [u32; 4],
-    finished: [u32; 4],
+    head: [u32; 4],
+    finished: [BTreeSet<u32>; 4],
     is_clean: bool,
     log: Vec<String>,
 }
 
 /// Pieces end in every way and do anything to four files. If a join would take the work of one, each
 /// file is as somebody who has it finished it. If nobody did anything wrong, a join takes it.
-fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseError> {
+fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8, u8)>) -> Result<(), TestCaseError> {
     const FILES: [&str; 4] = ["src/a", "src/b", "src/ui/c", "src/ui/d"];
     const OWNED: [&[&str]; 9] = [
         &["src/a"],
@@ -795,9 +807,9 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
     let mut play = play();
     let mut pieces: BTreeMap<String, &[&str]> = BTreeMap::new();
     let mut folders: BTreeMap<String, Work> = BTreeMap::new();
-    let mut seen: Vec<[u32; 4]> = Vec::new();
+    let mut seen: Vec<[[u32; 4]; 2]> = Vec::new();
     let (mut now, mut fresh) = (1, 0);
-    for (pick, end, own, acts, look) in steps {
+    for (pick, end, own, acts, look, commits) in steps {
         if matches!(play.actions.last(), Some(Action::Close(_))) {
             break;
         }
@@ -826,9 +838,13 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
         let from = from.unwrap().from.as_ref();
         let found = from.map(|stand| seen[stand.all.parse::<usize>().unwrap()]);
         let work = folders.entry(home).or_insert_with(|| Work {
+            now: [0; 4],
+            head: [0; 4],
+            finished: std::array::from_fn(|_| [0].into()),
             is_clean: true,
-            ..Work::default()
+            log: Vec::new(),
         });
+        let head_before = work.head;
         for (n, file) in FILES.iter().enumerate() {
             let before = work.now[n];
             let new = |fresh: &mut u32| {
@@ -838,26 +854,39 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
             work.now[n] = match (acts >> (4 * n)) & 15 {
                 0 | 1 => new(&mut fresh),
                 2 => 0,
-                3 => found.map_or(0, |found| found[n]),
-                4 => work.finished[n],
+                3 => found.map_or(0, |[_, all]| all[n]),
+                4 => *work.finished[n].last().unwrap(),
                 _ if has(own, file) && acts % 3 != 0 => new(&mut fresh),
                 _ => before,
             };
             work.is_clean &= work.now[n] == before || has(own, file);
+            // Most of it is committed, and now and then something that is not in the folder.
+            if commits >> n & 1 == 1 || commits & 0xf0 != 0 {
+                work.head[n] = work.now[n];
+            }
+            if commits == 0x20 + n as u8 {
+                work.head[n] = new(&mut fresh);
+                work.is_clean &= has(own, file);
+            }
         }
-        let differs = |old: [u32; 4]| {
-            let differs = (0..4).filter(|&n| old[n] != work.now[n]);
+        let names = |differs: &dyn Fn(usize) -> bool| {
+            let differs = (0..4).filter(|&n| differs(n));
             differs.map(|n| FILES[n].to_owned()).collect::<Vec<_>>()
         };
+        let (head, all) = (work.head, work.now);
+        let since = |[found_head, found]: [[u32; 4]; 2]| {
+            let is_new = |n: usize| found_head[n] != head[n] && found[n] != head[n];
+            names(&|n| found[n] != all[n] || is_new(n))
+        };
         let at = seen.len().to_string();
-        seen.push(work.now);
+        seen.push([head, all]);
         let mut looked = Changed {
-            files: differs([0; 4]),
-            since: found.map(differs),
+            files: names(&|n| all[n] != 0 || head[n] != 0),
+            since: found.map(since),
+            left: names(&|n| all[n] != head[n]),
             end: Some(Stand {
                 head: at.clone(),
                 all: at.clone(),
-                tips: vec![at],
             }),
             ..Changed::default()
         };
@@ -885,12 +914,16 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
             "{} {own:?} {} {:?} {looked:?}",
             turn.label,
             how.unwrap_or("is done"),
-            work.now
+            (work.head, work.now)
         ));
         work.is_clean &= how.is_none() && looked.unknown.is_none();
         if how.is_none() {
             for n in (0..4).filter(|&n| has(own, FILES[n])) {
-                work.finished[n] = work.now[n];
+                // It stands for what it committed, and for what is there.
+                if work.head[n] == work.now[n] || work.head[n] != head_before[n] {
+                    work.finished[n] = [work.head[n]].into();
+                }
+                work.finished[n].insert(work.now[n]);
             }
         }
         let work = work.clone();
@@ -920,7 +953,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
             .all(|key| result.get(*key).is_none());
         let log = work.log.join("\n");
         prop_assert!(
-            !is_joined || work.now == work.finished,
+            !is_joined || (0..4).all(|n| work.finished[n].contains(&work.head[n])),
             "taken: {result}\n{log}"
         );
         prop_assert!(is_joined || !work.is_clean, "left out: {result}\n{log}");
@@ -932,7 +965,7 @@ proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, cases: 1_000, ..ProptestConfig::default() })]
     #[test]
     fn a_join_takes_only_what_somebody_who_has_it_finished(
-        steps in prop::collection::vec(any::<(u8, u8, u8, u16, u8)>(), 60),
+        steps in prop::collection::vec(any::<(u8, u8, u8, u16, u8, u8)>(), 60),
     ) {
         plays_with_files(steps)?;
     }

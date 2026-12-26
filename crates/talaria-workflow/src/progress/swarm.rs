@@ -83,8 +83,10 @@ pub struct Report {
     pub saved_branch: Option<String>,
     /// What it changed and was not allowed to, and why there can be more.
     pub outside: Vec<String>,
-    /// What an earlier piece left there that nobody has finished.
+    /// What is there that nobody has finished.
     pub in_doubt: Vec<String>,
+    /// The branches with commits that are not joined.
+    pub elsewhere: Vec<String>,
     pub unknown: Option<String>,
     /// The latest round when it came.
     pub round: usize,
@@ -297,7 +299,7 @@ impl Board {
                 outside,
                 unknown,
                 in_doubt,
-                spoils: _,
+                elsewhere,
             } => {
                 let round = self.rounds.len();
                 if let Some(piece) = self.piece_mut(piece) {
@@ -309,6 +311,7 @@ impl Board {
                         outside: outside.clone(),
                         in_doubt: in_doubt.clone(),
                         unknown: unknown.clone(),
+                        elsewhere: elsewhere.clone(),
                         round,
                     });
                 }

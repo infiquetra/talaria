@@ -78,10 +78,10 @@ it, `given_back` when it only waited for its route, and the `branch` with its co
 chooses its next route by these and reads no clock. `outside` names a model that Hermes used and the role does not list;
 that is there with one route as well. So is `changed` for a turn that may change files: the `files` that differ from the
 start of its folder (if they are too many, the folder that the piece may change instead), `since` with those that differ
-from what the piece found there, `end` with what is there now (`head`, `all` for the commit that also has what was not
-committed, and the `tips` that a join would take), `unknown` with the reason if there can be more, and `gone` if the
-folder is not there any more. `saved_branch` there has what a
-worker that was done had not committed.
+from what the piece found there, `left` with those that are not committed as they are, `end` with what is there now
+(`head`, the commit that is checked out, and `all`, the one that also has what was not committed), `elsewhere` with the
+branches that have other commits, `unknown` with the reason if there can be more, and `gone` if the folder is not there
+any more. `saved_branch` there has what a worker that was done had not committed.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
 `piece`, and, if the role lists several routes, `others`: it is given back when its route is limited, and does not wait

@@ -281,11 +281,19 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     }
 }
 
-/// Files that an earlier piece did not finish or may not change, and that nobody has finished since.
+/// Files that a piece did not finish or may not change, and that nobody has finished since.
 pub(super) fn in_doubt(files: &[String], text: &mut Text<'_>) {
     if !files.is_empty() {
-        text.section("Left in doubt by an earlier piece, so not joined");
+        text.section("In doubt, so not joined");
         text.plain(&names(files));
+    }
+}
+
+/// Branches with commits that were not checked out at the end.
+pub(super) fn elsewhere(branches: &[String], text: &mut Text<'_>) {
+    if !branches.is_empty() {
+        text.section("Commits that were not checked out, so not joined");
+        text.plain(&names(branches));
     }
 }
 

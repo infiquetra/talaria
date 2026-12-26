@@ -316,6 +316,15 @@ fn a_page_says_why_the_work_is_not_joined() {
     for other in [more, "There can be more"] {
         assert!(!unknown.contains(other), "{unknown}");
     }
+    let rest = page(json!({"in_doubt": ["src/c"], "elsewhere": ["side"]}));
+    for part in [
+        "In doubt, so not joined",
+        "src/c",
+        "that were not checked out",
+        "side",
+    ] {
+        assert!(rest.contains(part), "{part}\n{rest}");
+    }
     let both = page(json!({"outside": ["src/b"], "unknown": "Git failed"}));
     assert!(both.contains(more) && !both.contains(nobody), "{both}");
     assert!(both.contains("There can be more: Git failed"), "{both}");
