@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::{
     AT_ONCE, Charter, HELD_BACK, Role, Roles, Route, STALL,
     file::{self, CharterFile, Strict},
-    problems::{self, Fallback, Part},
+    problems::{self, Gateway, Part},
     rows::{self, Row, Setting},
 };
 use crate::{
@@ -169,14 +169,14 @@ impl Draft {
     }
 
     /// The same as [`Self::check`] at the rows of the draft, for somebody who never sees the file,
-    /// and which of the models that Hermes goes on with a role does not list.
-    pub fn problems(&self, hermes: &[Fallback]) -> Vec<(Setting, String)> {
-        problems::of(self, hermes)
+    /// and what the gateway would refuse at a start.
+    pub fn problems(&self, gateway: &Gateway) -> Vec<(Setting, String)> {
+        problems::of(self, gateway)
     }
 
     /// Those of a role, one by one, with the part of the role that each is about.
-    pub fn role_problems(&self, role: Setting, hermes: &[Fallback]) -> Vec<(Part, String)> {
-        problems::of_role(self, role, hermes)
+    pub fn role_problems(&self, role: Setting, gateway: &Gateway) -> Vec<(Part, String)> {
+        problems::of_role(self, role, gateway)
     }
 
     /// The number of a row that has one, `KeptBack` in percent.
@@ -203,20 +203,6 @@ impl Draft {
             Setting::NoProgress => budget.stall = small,
             _ => {}
         }
-    }
-
-    /// Whether a role may have that many models. The reader decides it, so nobody is offered what
-    /// it refuses.
-    pub fn takes_models(count: usize) -> bool {
-        let route = |at: usize| DraftRoute {
-            model: format!("m{at}"),
-            provider: "p".into(),
-            effort: Some(Effort::High),
-            tier: None,
-        };
-        let mut draft = Self::new("g", &route(0), None);
-        draft.roles.worker.ladder = vec![(0..count).map(route).collect()];
-        draft.check().is_ok()
     }
 }
 

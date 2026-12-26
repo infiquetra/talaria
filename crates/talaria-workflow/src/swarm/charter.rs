@@ -24,7 +24,8 @@ const MOST_STALL: u64 = 50;
 const HELD_BACK: f64 = 0.15;
 const MOST_HELD_BACK: f64 = 0.5;
 pub const GOAL_LIMIT: usize = 20_000;
-const MOST_ROUTES: usize = 8;
+/// The most models that a role may list.
+pub const MOST_ROUTES: usize = 8;
 const CRITERIA: usize = 50;
 pub const CRITERION_LIMIT: usize = 1_000;
 

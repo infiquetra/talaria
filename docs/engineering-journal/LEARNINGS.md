@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — The models to choose from are not the models that a run may use
+
+**Evidence.** The charter screen has two answers of `model.options`. The one for the list asks with `explicit_only`, and
+Hermes then leaves out every provider that it signed in to by itself, for example with the token of another program. A
+run asks without it. A tier with such a provider works, and is not in the list.
+
+**Mechanism.** Both answers have the same shape, and "not in the catalogue" reads like "not possible". For the list the
+short answer is right: a person sees what they set up.
+
+**Generalizable rule.** Before a screen says that something will be refused, look at what the refusing code asks, and
+use its question and its rule. An answer that is good enough to choose from can be too short to forbid with.
+
 ## 2026-12-25 — A step that can fail before the work begins has to report like the work
 
 **Evidence.** The charter screen saves every change, one save at a time. With the drafts folder gone, the draft said

@@ -4,11 +4,14 @@
 use talaria_core::text::grouped;
 
 use super::{
-    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT,
+    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_ROUTES,
     draft::{Draft, DraftRole, DraftRoute},
     rows::Setting,
 };
-use crate::swarm::route::{Listed, Used, same_model};
+use crate::{
+    staffing::{Roster, unusable},
+    swarm::route::{Listed, Used, same_model},
+};
 
 /// What a problem of a role is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,10 +31,28 @@ pub struct Fallback {
     pub is_known: bool,
 }
 
+/// What the gateway says of a start, which the file does not.
+#[derive(Clone, Debug, Default)]
+pub struct Gateway {
+    pub fallbacks: Vec<Fallback>,
+    /// `None` as long as nobody knows which models there are.
+    pub roster: Option<Roster>,
+}
+
+impl Gateway {
+    /// Why a run cannot use the model of `route`, by the rule of the run itself.
+    pub fn refuses(&self, route: &DraftRoute) -> Option<&'static str> {
+        let (model, provider) = (&route.model, &route.provider);
+        let is_set = !model.is_empty() && !provider.is_empty();
+        let roster = self.roster.as_ref().filter(|_| is_set)?;
+        unusable(&roster.availability(provider, model, roster.taken_at()))
+    }
+}
+
 /// Each row that has a problem once, with all that is wrong there.
-pub(super) fn of(draft: &Draft, hermes: &[Fallback]) -> Vec<(Setting, String)> {
+pub(super) fn of(draft: &Draft, gateway: &Gateway) -> Vec<(Setting, String)> {
     let mut rows: Vec<(Setting, String)> = Vec::new();
-    for (setting, _, text) in each(draft, hermes) {
+    for (setting, _, text) in each(draft, gateway) {
         match rows.iter_mut().find(|(row, _)| *row == setting) {
             None => rows.push((setting, text)),
             Some((_, said)) if said.contains(&text) => {}
@@ -42,9 +63,9 @@ pub(super) fn of(draft: &Draft, hermes: &[Fallback]) -> Vec<(Setting, String)> {
     rows
 }
 
-pub(super) fn of_role(draft: &Draft, role: Setting, hermes: &[Fallback]) -> Vec<(Part, String)> {
+pub(super) fn of_role(draft: &Draft, role: Setting, gateway: &Gateway) -> Vec<(Part, String)> {
     let mut parts = Vec::new();
-    for (setting, part, text) in each(draft, hermes) {
+    for (setting, part, text) in each(draft, gateway) {
         if setting == role && !parts.contains(&(part, text.clone())) {
             parts.push((part, text));
         }
@@ -52,12 +73,15 @@ pub(super) fn of_role(draft: &Draft, role: Setting, hermes: &[Fallback]) -> Vec<
     parts
 }
 
-fn each(draft: &Draft, hermes: &[Fallback]) -> impl Iterator<Item = (Setting, Part, String)> {
+fn each(draft: &Draft, gateway: &Gateway) -> impl Iterator<Item = (Setting, Part, String)> {
     let roles = [
         (Setting::Coordinator, &draft.roles.coordinator),
         (Setting::Workers, &draft.roles.worker),
     ];
-    let lacking = roles.map(|(setting, role)| Some((setting, Part::Another, lacks(role, hermes)?)));
+    let refused =
+        roles.map(|(setting, role)| Some((setting, Part::Model, refused(role, gateway)?)));
+    let lacking =
+        roles.map(|(setting, role)| Some((setting, Part::Another, lacks(role, gateway)?)));
     let problems = draft.check().err().unwrap_or_default();
     let problems = problems.into_iter().map(|problem| {
         // The reader names the key first, such as `roles.worker.ladder.effort`.
@@ -70,17 +94,35 @@ fn each(draft: &Draft, hermes: &[Fallback]) -> impl Iterator<Item = (Setting, Pa
         let (setting, text) = plain(draft, key).unwrap_or((Setting::Name, problem));
         (setting, part, text)
     });
-    problems.chain(lacking.into_iter().flatten())
+    problems.chain(refused.into_iter().chain(lacking).flatten())
+}
+
+/// A run is refused when it can use none of the models of a role. One of several is passed over.
+fn refused(role: &DraftRole, gateway: &Gateway) -> Option<String> {
+    let routes: Vec<_> = role.ladder.iter().flatten().collect();
+    let whys = routes.iter().map(|route| gateway.refuses(route));
+    let whys = whys.collect::<Option<Vec<_>>>()?;
+    match (&routes[..], &whys[..]) {
+        ([], _) => None,
+        ([route], [why]) => Some(format!(
+            "The gateway does not offer {} on {}: {why}. Choose another.",
+            route.model, route.provider
+        )),
+        _ => Some("The gateway offers none of these models. Choose another.".into()),
+    }
 }
 
 /// The rule by which a run is refused, except for a role that has no model yet.
-fn lacks(role: &DraftRole, hermes: &[Fallback]) -> Option<String> {
+fn lacks(role: &DraftRole, gateway: &Gateway) -> Option<String> {
     let routes = role.ladder.iter().flatten();
     let routes: Vec<_> = routes.map(|on| (&*on.model, &*on.provider)).collect();
     routes.first()?;
-    let lacking = hermes.iter().filter(|Fallback { used, is_known }| {
-        used.listed_in(routes.iter().copied(), *is_known) == Listed::No
-    });
+    let lacking = gateway
+        .fallbacks
+        .iter()
+        .filter(|Fallback { used, is_known }| {
+            used.listed_in(routes.iter().copied(), *is_known) == Listed::No
+        });
     let lacking: Vec<Used> = lacking.map(|fallback| fallback.used.clone()).collect();
     (!lacking.is_empty()).then(|| goes_on_with(&lacking))
 }
@@ -187,7 +229,7 @@ fn models(role: &DraftRole) -> &'static str {
     };
     if role.ladder.len() > 1 {
         "A model for a second try is not possible yet. Take it out."
-    } else if models.len() > 1 && !Draft::takes_models(models.len()) {
+    } else if models.len() > MOST_ROUTES {
         "Too many models. Take some out."
     } else if (1..models.len()).any(is_there) {
         "A model is there twice. Take one out."

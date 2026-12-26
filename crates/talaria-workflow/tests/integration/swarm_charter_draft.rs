@@ -3,12 +3,13 @@
 use serde_json::{Value, json};
 use talaria_workflow::{
     engine::Effort,
-    staffing::StaffingTable,
+    staffing::{Roster, StaffingTable},
     swarm::{
         charter::{
+            MOST_ROUTES,
             draft::{Draft, DraftRoute},
             file,
-            problems::{Fallback, Part},
+            problems::{Fallback, Gateway, Part},
             rows::{Row, Setting},
         },
         route::hermes_fallbacks,
@@ -319,7 +320,7 @@ fn the_name_follows_the_goal_until_somebody_writes_another() {
 /// What the screen says at the rows, and how many problems the file has.
 fn told(draft: &Draft) -> (Vec<(Setting, String)>, usize) {
     let found = draft.check().err().map_or(0, |problems| problems.len());
-    (draft.problems(&[]), found)
+    (draft.problems(&Gateway::default()), found)
 }
 
 #[test]
@@ -450,7 +451,7 @@ fn a_number_has_the_limits_that_the_file_has() {
     }
 }
 
-/// The screen offers another model for a role as long as this is true.
+/// The screen offers another model for a role up to that number.
 #[test]
 fn a_role_may_have_as_many_models_as_the_reader_takes() {
     let with = |models: usize| {
@@ -463,11 +464,8 @@ fn a_role_may_have_as_many_models_as_the_reader_takes() {
         draft
     };
     let problem = |draft: &Draft| told(draft).0.pop().unwrap().1;
-    for models in 1..=9 {
-        let is_taken = with(models).check().is_ok();
-        assert_eq!(Draft::takes_models(models), is_taken, "{models}");
-    }
-    assert!(Draft::takes_models(1) && !Draft::takes_models(100));
+    assert!(with(MOST_ROUTES).check().is_ok());
+    assert!(with(MOST_ROUTES + 1).check().is_err());
 
     assert_eq!(problem(&with(100)), "Too many models. Take some out.");
     // Hermes writes some models in two ways, and both are the same one.
@@ -489,14 +487,17 @@ fn a_role_may_have_as_many_models_as_the_reader_takes() {
 /// long as a role does not list them. The file says nothing of that, so its check does not either.
 #[test]
 fn a_role_needs_the_models_that_hermes_goes_on_with() {
-    let hermes = |entries: Value, is_known: bool| -> Vec<Fallback> {
+    let hermes = |entries: Value, is_known: bool| {
         let models = hermes_fallbacks(&json!({"fallback_providers": entries}));
         let known = models.into_iter().map(|used| Fallback { used, is_known });
-        known.collect()
+        Gateway {
+            fallbacks: known.collect(),
+            roster: None,
+        }
     };
     let entry = |model: &str, provider: &str| json!({"model": model, "provider": provider});
     let draft = draft_with(STAFFING);
-    let told = |draft: &Draft, hermes: &[Fallback]| {
+    let told = |draft: &Draft, hermes: &Gateway| {
         draft.check().unwrap();
         draft.problems(hermes)
     };
@@ -538,4 +539,49 @@ fn a_role_needs_the_models_that_hermes_goes_on_with() {
         empty.role_problems(Setting::Workers, &two),
         [(Part::Model, "Choose a model.".to_owned())]
     );
+}
+
+/// A run is refused when the gateway can use none of the models of a role, and only then.
+#[test]
+fn a_role_needs_a_model_that_the_gateway_offers() {
+    let options = json!({"providers": [
+        {"slug": "one", "name": "One", "models": ["strong-model", "dear"], "unavailable_models": ["dear"]},
+        {"slug": "two", "name": "Two", "models": ["small"], "authenticated": false},
+    ]});
+    let roster = Roster::from_model_options(&options, "work", time::OffsetDateTime::UNIX_EPOCH);
+    let gateway = Gateway {
+        fallbacks: vec![],
+        roster: Some(roster.unwrap()),
+    };
+    let mut draft = draft_with(STAFFING);
+    let text =
+        "The gateway does not offer small on two: provider is not signed in. Choose another.";
+    assert_eq!(
+        draft.problems(&gateway),
+        [(Setting::Workers, text.to_owned())]
+    );
+    assert_eq!(
+        draft.role_problems(Setting::Workers, &gateway),
+        [(Part::Model, text.to_owned())]
+    );
+    assert_eq!(draft.problems(&Gateway::default()), []);
+
+    let mut add = |model: &str, provider: &str| {
+        draft.roles.worker.ladder[0].push(DraftRoute {
+            model: model.into(),
+            provider: provider.into(),
+            ..session()
+        });
+        let why = gateway.refuses(draft.roles.worker.ladder[0].last().unwrap());
+        (why, draft.problems(&gateway).pop().map(|(_, text)| text))
+    };
+    let text = "The gateway offers none of these models. Choose another.".to_owned();
+    for (model, provider, why) in [
+        ("dear", "one", "model is not available to this account"),
+        ("odd", "one", "model is not offered"),
+        ("strong-model", "three", "provider is not configured"),
+    ] {
+        assert_eq!(add(model, provider), (Some(why), Some(text.clone())));
+    }
+    assert_eq!(add("strong-model", "one"), (None, None));
 }

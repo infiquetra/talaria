@@ -8,11 +8,11 @@
 ││  Tools        file, terminal                                               ││
 ││                                                                            ││
 ││  Price        $0.20/$0.80 per million tokens, in/out                       ││
-││  Taken from   tier cheap                                                   ││
 ││  At a limit   waits for the provider                                       ││
 ││                                                                            ││
 ││  Gets its piece, the results it needs and its own earlier reports, not     ││
 ││  this chat.                                                                ││
+││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││
 ││                                                                            ││

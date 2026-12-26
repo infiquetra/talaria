@@ -6,12 +6,12 @@ use talaria_workflow::{
     swarm::charter::rows::{Line, OTHERWISE, Setting},
 };
 
-use super::{Control, Editor, Item, List, Spot, Step, WorksOn, line};
+use super::{Control, Editor, Item, List, MISSING, Spot, Step, WorksOn, line};
 
 impl Editor {
     /// Whether a swarm could start from the file as it is.
     pub fn is_ready(&self) -> bool {
-        self.file.is_some() && self.problems.is_empty() && !self.is_unsaved()
+        self.file.is_some() && self.problems() == 0 && !self.is_unsaved()
     }
 
     pub fn is_starting(&self) -> bool {
@@ -46,7 +46,11 @@ impl Editor {
             return Step::None;
         }
         let Some(file) = self.file.clone().filter(|_| self.is_ready()) else {
-            self.notice = Some("The draft is not saved yet.".into());
+            let why = match self.problems() {
+                0 => "The draft is not saved yet.",
+                _ => MISSING,
+            };
+            self.notice = Some(why.into());
             return Step::None;
         };
         self.page = None;
@@ -84,7 +88,7 @@ impl Editor {
     pub(super) fn about_start(&self) -> &'static str {
         match &self.works_on {
             _ if self.is_starting => "Starting. The gateway is asked for these models.",
-            Some(on) if on.commit.is_none() => "A swarm works on a commit, and there is none.",
+            Some(on) if on.commit.is_none() => "It needs a commit, and Git names none.",
             _ if self.can_start().is_none() => "Git and the gateway are asked first.",
             _ => "Enter starts it and costs tokens. It keeps running when you close Talaria.",
         }

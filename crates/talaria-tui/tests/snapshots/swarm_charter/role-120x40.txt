@@ -9,11 +9,11 @@
 ││               seconds apart. Now and then two of them go out about │ │                                             ││
 ││               1 millisecond apart. Find out how that can happen.   │ │  Price        $0.20/$0.80 per million       ││
 ││               Nothing may be changed; this is only about finding   │ │               tokens, in/out                ││
-││               the cause.                                           │ │  Taken from   tier cheap                    ││
-││  Done means   1 The exact order of events that leads to two        │ │  At a limit   waits for the provider        ││
-││                 requests right after each other is described step  │ │                                             ││
-││                 by step.                                           │ │  Gets its piece, the results it needs and   ││
-││               2 The function and the lines that cause it are named │ │  its own earlier reports, not this chat.    ││
+││               the cause.                                           │ │  At a limit   waits for the provider        ││
+││  Done means   1 The exact order of events that leads to two        │ │                                             ││
+││                 requests right after each other is described step  │ │  Gets its piece, the results it needs and   ││
+││                 by step.                                           │ │  its own earlier reports, not this chat.    ││
+││               2 The function and the lines that cause it are named │ │                                             ││
 ││                 with file and line number, and quoted.             │ │                                             ││
 ││               3 The smallest change that would prevent it is       │ │                                             ││
 ││                 described in words, with the reason why no request │ │                                             ││

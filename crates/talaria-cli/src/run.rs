@@ -17906,6 +17906,7 @@ mod tests {
             commit: Some("c0ffee".into()),
             text: "commit c0ffee".into(),
             is_warning: false,
+            is_missing: false,
         };
         let routes = LoadedRoutes {
             prices: talaria_workflow::staffing::PriceBook::from_snapshot(&serde_json::Value::Null),

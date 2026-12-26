@@ -189,9 +189,10 @@ impl Seat {
 
 fn commit(text: &str) -> WorksOn {
     WorksOn {
-        commit: Some("c33f5142".repeat(5)),
+        commit: (!text.contains("no commit")).then(|| "c33f5142".repeat(5)),
         text: text.into(),
         is_warning: text.contains("changed"),
+        is_missing: text.contains("no commit"),
     }
 }
 
@@ -279,19 +280,19 @@ fn screens() -> Vec<(&'static str, Page)> {
     let coordinator = Spot::Row(Setting::Coordinator);
     let workers = Spot::Row(Setting::Workers);
     let elsewhere = whole().row(Setting::AtOnce).keys("right");
+    let mut no_commit = whole();
+    no_commit.learns(true, "no commit yet");
     let mut offline = Seat::new(no_models).keys("enter");
     offline.learns(false, "commit c33f5142");
     let several = |models| Seat::new(|draft| several(draft, models)).go(coordinator);
     let hermes = |mut seat: Seat| {
         let one = json!({"model": "small-model-1.1", "provider": "provider-two"});
         let config = json!({"fallback_providers": [one]});
-        seat.editor().fall_back_on(hermes_fallbacks(&config));
+        seat.editor().start_needs(hermes_fallbacks(&config), None);
         seat
     };
-    let empty = Editor::new(
-        Draft::new("", &DraftRoute::default(), None),
-        None,
-        Session {
+    let empty = || {
+        let session = Session {
             owner: RowKey {
                 profile: "work".into(),
                 session_id: "s1".into(),
@@ -299,8 +300,10 @@ fn screens() -> Vec<(&'static str, Page)> {
             folder: "/".into(),
             home: None,
             route: DraftRoute::default(),
-        },
-    );
+        };
+        let draft = Draft::new("", &DraftRoute::default(), None);
+        Editor::new(draft, None, session)
+    };
     let running = Running {
         name: "approvals-twice".into(),
         at: "running".into(),
@@ -340,7 +343,12 @@ fn screens() -> Vec<(&'static str, Page)> {
                 "gateway not found: no gateway serves the profile work",
             ),
         ),
-        ("empty", Page::Draft(Box::new(empty))),
+        ("no-commit", no_commit.row(Setting::AtOnce).0),
+        ("empty", Page::Draft(Box::new(empty()))),
+        (
+            "asked",
+            Seat(Page::Draft(Box::new(empty()))).keys("W h y esc").0,
+        ),
         ("goal-open", whole().keys("enter").0),
         (
             "criterion-open",
@@ -389,7 +397,7 @@ fn screens() -> Vec<(&'static str, Page)> {
         ("fallback", hermes(whole().go(coordinator)).0),
         (
             "role-fallback",
-            hermes(whole().go(coordinator).keys("enter down down")).0,
+            hermes(whole().go(coordinator)).keys("enter").0,
         ),
         ("drafts", drafts(None)),
         ("drafts-running", drafts(Some(running))),
@@ -549,7 +557,7 @@ fn every_state_fits_every_size() {
             assert!(!screen.contains("`"), "{name} {size:?}\n{screen}");
             let keys = ["Enter", "←→", "Space", "↓ Read on", "^A Approve"];
             let has_key = keys.iter().any(|key| screen.contains(key));
-            let has_none = ["goal-open", "empty", "approval-waits", "starting"];
+            let has_none = ["goal-open", "empty", "approval-waits", "starting", "asked"];
             assert!(
                 has_key || has_none.contains(name),
                 "{name} {size:?}\n{screen}"
@@ -760,5 +768,19 @@ fn nothing_below_the_screen_is_approved() {
         }
         assert!(says(&shown(&seat.0, at), "Goal"), "{at:?}");
         assert_eq!(rows_below(&seat.0, size(at)), Some(steps));
+    }
+}
+
+/// What went wrong is there in full, also the name of the file that a person has to look for.
+#[test]
+fn a_message_has_as_many_rows_as_it_needs() {
+    let name = "find-out-why-two-approval-requests-go-out-2";
+    let page = Seat::new(|_| ()).row(Setting::AtOnce).keys("right");
+    let page = page.saves(Ok(file(name))).0;
+    for size in [(120, 40), (80, 24), (40, 12)] {
+        let screen = shown(&page, size);
+        let words = format!("Yours is now in {name}.charter.json");
+        assert!(says(&screen, &words), "{screen}");
+        assert!(screen.contains("> At once"), "{screen}");
     }
 }

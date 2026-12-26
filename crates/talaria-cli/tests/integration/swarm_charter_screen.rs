@@ -125,8 +125,7 @@ fn one_sentence_becomes_a_charter_that_a_shell_can_check_and_start() {
     assert!(terminal.screen_text().contains("● 1 row needs you"));
 
     // The session has no effort, so the coordinator gets one on its page.
-    press(&mut terminal, "\r", "Taken from   this session's model");
-    press(&mut terminal, "\x1b[B", "> Effort");
+    press(&mut terminal, "\r", "> Effort");
     press(&mut terminal, "\x1b[C", "ready to start");
     press(&mut terminal, "\x1b", "Enter Model, effort, tools");
     press(&mut terminal, "t", "> Check it");
@@ -151,6 +150,34 @@ fn one_sentence_becomes_a_charter_that_a_shell_can_check_and_start() {
     assert!(said.starts_with("gateway not found"), "{started:?}");
     // Writing a charter costs nothing.
     assert!(gateway.requests("prompt.submit").is_empty());
+}
+
+/// What was applied and has no file is in one that the terminal names once the screen is gone.
+#[test]
+fn a_change_that_could_not_be_saved_outlives_the_program() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (_gateway, mut terminal) = open(home, json!({}));
+    press(&mut terminal, COMMAND, COMMAND);
+    std::thread::sleep(Duration::from_millis(250));
+    press(&mut terminal, "\r", "1 changed file here is not in it.");
+    fs::rename(home.join(".talaria/drafts"), home.join("away")).unwrap();
+    press(&mut terminal, "\r", "> Effort");
+    press(&mut terminal, "\x1b[C", "Not saved");
+    press(&mut terminal, "\x1b", "Enter Model, effort, tools");
+    press(&mut terminal, "\x1b", "/swarm opens it again");
+    press(&mut terminal, "/quit", "/quit");
+    std::thread::sleep(Duration::from_millis(250));
+    terminal.type_keys("\r");
+    terminal.wait_exit(WAIT);
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    let (_, path) = raw
+        .rsplit_once("Its text is in ")
+        .expect("no file is named");
+    let path = path.lines().next().unwrap().trim();
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains("\"goal\": \"Find out why two requests go out.\""));
+    assert!(text.contains("\"effort\": \"medium\""), "{text}");
 }
 
 /// The configuration of the gateway decides whether the run would be refused.
@@ -189,8 +216,7 @@ fn chat(place: &Place) -> Terminal {
     press(&mut terminal, COMMAND, COMMAND);
     std::thread::sleep(Duration::from_millis(250));
     press(&mut terminal, "\r", "● 1 row needs you");
-    press(&mut terminal, "\r", "Taken from   this session's model");
-    press(&mut terminal, "\x1b[B", "> Effort");
+    press(&mut terminal, "\r", "> Effort");
     press(&mut terminal, "\x1b[C", "ready to start");
     press(&mut terminal, "\x1b", "Ctrl+A Approve and start");
     // The first key only shows what would start.
