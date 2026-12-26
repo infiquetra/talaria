@@ -14,11 +14,11 @@ use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     board::Post,
     brief::{self, Order, Reply},
-    charter::{Charter, Role},
+    charter::{Charter, Role, Route},
     clip,
     funds::Funds,
     progress::Progress,
-    route::{Choice, Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
+    route::{Choice, Closures, Move, Next, OPEN_AGAIN, TurnEnd, outlasts, utc},
     shorten,
 };
 use crate::{
@@ -205,6 +205,8 @@ pub struct Swarm {
     pub(super) warned: Option<u32>,
     /// The swarm waits for the person, and nothing starts.
     asking: Option<Asked>,
+    /// The routes that it asked for last.
+    asked_for: Vec<Route>,
     /// Questions to the person so far.
     asks: u32,
     /// The last turn that could be used was one round too many without progress.
@@ -262,6 +264,7 @@ impl Swarm {
             progress: Progress::new(charter.stall),
             warned: None,
             asking: None,
+            asked_for: Vec::new(),
             asks: 0,
             stalled: false,
             met: Vec::new(),
@@ -322,6 +325,7 @@ impl Swarm {
         // Whoever resumed the run had time to put it right, so nobody has to answer as well.
         if let Some(ask) = &mut self.asking
             && ask.cause == AttentionCause::NoRoute
+            && self.closures.any_open(&self.asked_for)
         {
             ask.until_ms = Some(0);
         }
@@ -493,7 +497,8 @@ impl Swarm {
         // One that only had to wait has not failed there.
         let failed = !end.given_back;
         let mut tried = failed_on(self.tries(seat));
-        tried.extend(failed.then_some(route));
+        let code = end.failure.as_deref().unwrap_or_default();
+        tried.extend((failed && outlasts(code, end.until_ms)).then_some(route));
         let next = self.closures.next(&routes, &tried);
         // The last turn is the coordinator's.
         let most = self.charter.most_turns() - u32::from(matches!(seat, Seat::Worker(_)));
@@ -526,6 +531,21 @@ impl Swarm {
         true
     }
 
+    fn has_others(&self, is_worker: bool) -> bool {
+        let roles = &self.charter.roles;
+        let role = [&roles.coordinator, &roles.worker][usize::from(is_worker)];
+        role.routes().len() > 1
+    }
+
+    /// Whatever this work failed on may be tried once more.
+    fn try_again(&mut self, seat: Seat) {
+        let tries = match seat {
+            Seat::Coordinator => &mut self.tries,
+            Seat::Worker(index) => &mut self.pieces[index].tries,
+        };
+        tries.iter_mut().for_each(|earlier| earlier.over = true);
+    }
+
     /// Whether this work cannot start because no route of its role is open.
     fn is_shut(&self, seat: Seat) -> bool {
         let failed = failed_on(self.tries(seat));
@@ -548,6 +568,7 @@ impl Swarm {
             &roles.worker
         };
         let (why, until_ms) = self.closures.shut(role_.routes());
+        self.asked_for = role_.routes().to_vec();
         let mut reason = format!("no model of the {role} is open ({why})");
         if let Some(at) = until_ms.and_then(utc) {
             reason.push_str(&format!("; it goes on by itself at {at}"));
@@ -566,13 +587,18 @@ impl Swarm {
     /// before.
     fn choose(&mut self, seat: Seat, actions: &mut Vec<Action>) -> Choice {
         let routes = self.role(seat).routes().to_vec();
-        let failed = failed_on(self.tries(seat));
+        let mut failed = failed_on(self.tries(seat));
+        // It waited because all were closed, and what opened is one that it failed on.
+        if self.closures.next(&routes, &failed) == Next::Nowhere {
+            self.try_again(seat);
+            failed.clear();
+        }
         let choice = match self.closures.next(&routes, &failed) {
             Next::Start(choice) => choice,
             // Only for a role with one route, which is started whatever is known of it.
             Next::Shut | Next::Nowhere => Choice {
                 route: 0,
-                spare: None,
+                from_ms: None,
             },
         };
         let last = self.tries(seat).last().cloned();
@@ -702,6 +728,8 @@ impl Swarm {
         // Before a final turn there is nothing to decide: no more work can start anyway.
         let can_work = self.used() + 1 < self.charter.most_turns()
             && self.funds.as_ref().and_then(Funds::low).is_none();
+        // Without a model the other question comes first. This one is put off.
+        let can_work = can_work && self.no_model().is_none();
         if std::mem::take(&mut self.stalled) && self.ending.is_none() && can_work {
             let rounds = self.progress.limit.unwrap_or_default();
             let reason = format!(
@@ -1172,7 +1200,8 @@ impl Swarm {
             session: self.sessions,
             member: member.clone(),
             piece: piece.as_ref().map(|(piece, _)| piece.clone()),
-            spare: choice.spare,
+            spare: self.has_others(piece.is_some()),
+            from_ms: choice.from_ms,
         }));
         request.call_id = turn_id(&request, self.ended);
         if let Some((piece, attempt)) = piece {
@@ -1248,10 +1277,8 @@ fn post(by: &str, post: Post) -> Action {
 
 /// The routes that work has failed on.
 fn failed_on(tries: &[Try]) -> Vec<usize> {
-    let failed = tries
-        .iter()
-        .filter(|earlier| earlier.failed && !earlier.over);
-    failed.map(|earlier| earlier.route).collect()
+    let stays = |t: &&Try| t.failed && !t.over && outlasts(&t.reason, t.until_ms);
+    tries.iter().filter(stays).map(|t| t.route).collect()
 }
 
 /// What a turn is called. One that goes on after others says so.

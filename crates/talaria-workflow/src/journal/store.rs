@@ -661,9 +661,13 @@ impl RunJournal {
         }
         let mut changed = self.changed.subscribe();
         let mut is_told = false;
-        let began = tokio::time::Instant::now();
-        let opens_in = (ask.until_ms)
-            .map(|until| Duration::from_millis(u64::try_from(until - now_ms()).unwrap_or(0)));
+        let mut opens = std::pin::pin!(async {
+            match ask.until_ms {
+                Some(at) => super::reach(at).await,
+                None => std::future::pending().await,
+            }
+        });
+        let mut is_open = ask.until_ms.is_some_and(|at| at <= now_ms());
         loop {
             // A journal that failed takes no answer any more.
             self.check()?;
@@ -682,31 +686,25 @@ impl RunJournal {
                     _ => Ok((Decision::Fail, source)),
                 });
             }
-            let left = ask.until_ms.map(|until| {
-                let left = u64::try_from(until.saturating_sub(now_ms())).unwrap_or(0);
-                // By the clock on the wall or by the time that went by, whichever is first.
-                Duration::from_millis(left)
-                    .min(opens_in.unwrap_or_default().saturating_sub(began.elapsed()))
-            });
-            if left.is_some_and(|left| left.is_zero()) {
+            if is_open {
                 let opened = self.append(Record::HostFinished {
                     key: ask.key.clone(),
                     episode,
                     resolution: Resolution::Rerun,
                     source: ResolutionSource::Reopened,
                 });
-                let is_open =
-                    |index: &Index| index.asks.get(&ask.key).is_some_and(AskHistory::is_open);
                 // The person may have answered in this very moment.
+                let is_asked =
+                    |index: &Index| index.asks.get(&ask.key).is_some_and(AskHistory::is_open);
                 if let Err(error) = opened.await
-                    && is_open(&*self.index.lock().map_err(io_error)?)
+                    && is_asked(&*self.index.lock().map_err(io_error)?)
                 {
                     return Err(error);
                 }
                 continue;
             }
             // What ends by itself needs nobody.
-            if left.is_none() && self.dir.manifest().on_unknown == OnUnknown::Fail {
+            if ask.until_ms.is_none() && self.dir.manifest().on_unknown == OnUnknown::Fail {
                 self.append(Record::HostFinished {
                     key: ask.key.clone(),
                     episode,
@@ -730,11 +728,10 @@ impl RunJournal {
                 });
                 self.ensure_polling();
             }
-            // The clock can be set, and a computer can sleep.
-            let look = left.map_or(Duration::MAX, |left| left.min(Duration::from_secs(60)));
-            match tokio::time::timeout(look, changed.changed()).await {
-                Ok(changed) => changed.map_err(|_| JournalError::Closed)?,
-                Err(_) => continue,
+            tokio::select! {
+                biased;
+                changed = changed.changed() => changed.map_err(|_| JournalError::Closed)?,
+                () = &mut opens, if !is_open => is_open = true,
             }
         }
     }

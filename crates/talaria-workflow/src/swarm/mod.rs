@@ -15,7 +15,6 @@ pub mod state;
 use serde::{Deserialize, Serialize};
 
 use crate::journal::AttentionCause;
-use route::Spare;
 
 /// How many turns a swarm may take unless its charter says otherwise. The last one is kept for the
 /// coordinator.
@@ -34,20 +33,12 @@ pub struct SwarmTurn {
     /// The piece a worker works on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<String>,
-    /// Its role lists other routes too, so a turn that cannot start on this one can be given back.
+    /// Its role lists other routes too. So a turn that cannot start on this one is given back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spare: bool,
+    /// It starts at this time, in milliseconds since 1970, because a limit ends then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spare: Option<Spare>,
-}
-
-impl SwarmTurn {
-    /// Whether the turn is given back when its route is limited, and does not wait there.
-    pub(crate) fn can_move(&self) -> bool {
-        self.spare == Some(Spare::Moves)
-    }
-    /// Whether the swarm can do something else with a turn that would never start here.
-    pub(crate) fn can_be_given_back(&self) -> bool {
-        self.spare.is_some()
-    }
+    pub from_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

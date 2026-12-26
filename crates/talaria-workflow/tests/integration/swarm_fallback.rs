@@ -23,7 +23,7 @@ use talaria_workflow::{
         Decision, SwarmOutcome,
         board::Post,
         charter::Charter,
-        route::{Spare, TurnEnd, Used},
+        route::{TurnEnd, Used},
         state::{Action, Swarm},
     },
 };
@@ -393,7 +393,7 @@ fn a_role_with_one_model_does_not_fall_back() {
     for failure in ["rate_limit", "server_error", "auth", "billing"] {
         let mut play = Play::with(charter.clone(), None);
         play.plans("coordinator #1", &["p"], 1);
-        assert_eq!(play.running[0].swarm.as_ref().unwrap().spare, None);
+        assert!(!play.running[0].swarm.as_ref().unwrap().spare);
         let end = TurnEnd {
             unpaid: true,
             ..stopped(2, failure)
@@ -421,7 +421,7 @@ fn a_piece_waits_for_a_limited_model_that_it_has_not_tried() {
         play.on()
     );
     let turn = play.running("@q q (try 2)").swarm.as_ref().unwrap();
-    assert_eq!(turn.spare, Some(Spare::Waits));
+    assert_eq!(turn.from_ms, Some(3 * MINUTE));
 }
 
 #[test]
@@ -504,7 +504,7 @@ proptest! {
             let place = turn.swarm.clone().unwrap();
             let (outcome, end) = match CODES.get(code) {
                 Some(code) => {
-                    let given_back = flag && place.spare == Some(Spare::Moves) && matches!(*code, "rate_limit" | "billing");
+                    let given_back = flag && place.spare && matches!(*code, "rate_limit" | "billing");
                     let end = TurnEnd { until_ms: (new % 2 == 0).then_some(now + wait), given_back, unpaid: flag, ..stopped(now, code) };
                     (AgentOutcome::Failed { reason: "x".into() }, end)
                 }
@@ -568,29 +568,29 @@ fn a_try_that_a_model_worked_on_counts_and_the_last_turn_stays_with_the_coordina
 #[test]
 fn work_that_was_only_given_back_waits_for_the_first_model_that_opens() {
     let mut play = Play::new(json!({}));
-    let spare = |play: &Play| play.running[0].swarm.as_ref().unwrap().spare;
+    let from = |play: &Play| play.running[0].swarm.as_ref().unwrap().from_ms;
     let given_back = |failure, until| TurnEnd {
         unpaid: true,
         given_back: true,
         until_ms: until,
         ..stopped(1, failure)
     };
-    assert_eq!(spare(&play), Some(Spare::Moves));
+    assert_eq!(from(&play), None);
     play.fails("coordinator #1", given_back("rate_limit", Some(3 * MINUTE)));
-    assert_eq!(spare(&play), Some(Spare::Moves));
+    assert_eq!(from(&play), None);
     play.fails(
         "coordinator #1 (try 2)",
         given_back("rate_limit", Some(2 * MINUTE)),
     );
     assert_eq!(play.on(), [("coordinator #1 (try 3)", "three")]);
-    assert_eq!(spare(&play), Some(Spare::Moves));
+    assert_eq!(from(&play), None);
     play.fails(
         "coordinator #1 (try 3)",
         given_back("rate_limit", Some(4 * MINUTE)),
     );
     // Now it is known which one opens first, and there it waits.
     assert_eq!(play.on(), [("coordinator #1 (try 4)", "two")]);
-    assert_eq!(spare(&play), Some(Spare::Waits));
+    assert_eq!(from(&play), Some(2 * MINUTE));
     let brief = &play.running[0].prompt;
     assert!(!brief.contains("## What was begun before"), "{brief}");
 }
@@ -785,12 +785,7 @@ impl AdmissionGate for Limited {
         launch: &ResolvedLaunch,
         reason: GateReason,
     ) -> BoxFuture<'static, GateDecision> {
-        if launch.model == "one"
-            && request
-                .swarm
-                .as_ref()
-                .is_some_and(|turn| turn.spare == Some(Spare::Moves))
-        {
+        if launch.model == "one" && request.swarm.as_ref().is_some_and(|turn| turn.spare) {
             let until_ms = Some(4_000_000_000_000);
             return Box::pin(async move {
                 GateDecision::GiveBack {
@@ -1204,7 +1199,7 @@ fn over() -> String {
 
 // With the real queue, which waits in real time.
 
-fn catalogue(limits: [Option<f64>; 2]) -> Value {
+pub(super) fn catalogue(limits: [Option<f64>; 2]) -> Value {
     let provider = |slug: &str, model: &str, limit: Option<f64>| {
         let mut provider =
             json!({"slug": slug, "name": slug, "authenticated": true, "models": [model]});
@@ -1217,10 +1212,15 @@ fn catalogue(limits: [Option<f64>; 2]) -> Value {
     json!({"model": "one", "provider": "a",
         "providers": [provider("a", "one", limits[0]), provider("b", "two", limits[1])]})
 }
-async fn queue(harness: &Harness, catalogue: Value, cooldown: u64) -> Scheduler {
+pub(super) async fn queue(harness: &Harness, catalogue: Value, cooldown: u64) -> Scheduler {
     queue_with(harness, catalogue, cooldown, "").await
 }
-async fn queue_with(harness: &Harness, catalogue: Value, cooldown: u64, limits: &str) -> Scheduler {
+pub(super) async fn queue_with(
+    harness: &Harness,
+    catalogue: Value,
+    cooldown: u64,
+    limits: &str,
+) -> Scheduler {
     std::fs::write(records_path(&harness.dir), "").unwrap();
     let clock = Arc::new(SystemClock);
     let source = Arc::new(FixtureRosterSource::with_clock(clock.clone()));

@@ -2,7 +2,7 @@
 //! No model of a role is open: the coordinator hears of it once, then the person is asked, and the
 //! swarm goes on by itself when a limit ends.
 use super::{
-    swarm_fallback::{HOUR, Play, models, posts, route, seconds, stopped},
+    swarm_fallback::{HOUR, Play, catalogue, models, posts, queue, route, seconds, stopped},
     swarm_journal::*,
 };
 use crate::support::harness::*;
@@ -268,6 +268,116 @@ fn a_piece_that_was_only_given_back_has_many_more_tries() {
     assert_eq!(tries, 501);
 }
 
+const MINUTE: i64 = 60_000;
+
+/// The coordinator took longer than the limit lasts. What a limit stopped has not failed there.
+#[test]
+fn a_piece_that_waits_starts_on_the_model_that_opened() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", stopped(2, "auth"));
+    play.fails("@p p (try 2)", limited(3, 10 * MINUTE));
+    play.says("coordinator #2", json!({"plan": "wait"}), 15 * MINUTE);
+    assert_eq!(play.on(), [("@p p (try 3)", "two")]);
+}
+
+/// The first opened just before the second closed.
+#[test]
+fn a_model_whose_limit_is_over_is_used_again_by_the_same_piece() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", limited(2, HOUR));
+    play.fails("@p p (try 2)", limited(HOUR + 1, 6 * HOUR));
+    assert_eq!(play.on(), [("@p p (try 3)", "one")]);
+}
+
+/// Silently means without a turn of the coordinator and without a person, for both roles.
+#[test]
+fn work_that_failed_on_every_model_waits_silently_for_a_short_limit() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", limited(2, MINUTE + 5));
+    play.fails("@p p (try 2)", limited(3, 3 * HOUR));
+    assert_eq!(play.on(), [("@p p (try 3)", "one")]);
+    let turn = play.running[0].swarm.as_ref().unwrap();
+    assert_eq!(turn.from_ms, Some(MINUTE + 5));
+    play.reports("@p p (try 3)", 2 * MINUTE);
+    play.fails("coordinator #2", limited(2 * MINUTE, 4 * MINUTE));
+    play.fails("coordinator #2 (try 2)", limited(2 * MINUTE, 5 * MINUTE));
+    assert_eq!(play.on(), [("coordinator #2 (try 3)", "lead")]);
+    assert_eq!(asked(&play), None);
+}
+
+/// A clock that is ahead makes every limit look over. That must not become a hot loop.
+#[test]
+fn a_limit_that_looks_over_still_holds_for_a_minute() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", limited(HOUR, 1));
+    play.fails("@p p (try 2)", limited(HOUR, 2));
+    let turn = play.running[0].swarm.as_ref().unwrap();
+    assert_eq!(turn.from_ms, Some(HOUR + MINUTE));
+}
+
+/// A limit of one model and the sign-in of its provider: the question names what lasts longer.
+#[test]
+fn the_question_names_the_reason_that_holds_longest() {
+    let role = |routes: Value| json!({"tools": ["file"], "ladder": [routes]});
+    let charter = Charter::parse(&json!({
+        "charter": {"goal": "g", "criteria": ["c"]},
+        "roles": {
+            "coordinator": role(json!([route("lead", "x")])),
+            "worker": role(json!([route("one", "a"), route("four", "a"), route("two", "b")])),
+        },
+    }))
+    .unwrap();
+    let mut play = Play::with(charter, None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", limited(2, HOUR));
+    play.fails("@p p (try 2)", stopped(3, "auth"));
+    play.fails("@p p (try 3)", limited(4, 9 * HOUR));
+    play.says("coordinator #2", json!({"plan": "wait"}), 5);
+    let ask = asked(&play).unwrap();
+    assert_eq!(ask["until_ms"], 9 * HOUR);
+    let reason = ask["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("one on a, effort high: its sign-in does not work"),
+        "{reason}"
+    );
+}
+
+/// Somebody signed in for the workers. The coordinator waits for a limit, and that is not over.
+#[test]
+fn a_resume_reopens_only_what_the_question_is_about() {
+    let mut play = Play::with(charter(json!({"at_once": 1})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", stopped(2, "auth"));
+    play.reports("@p p (try 2)", 3);
+    play.fails("coordinator #2", limited(4, 5 * HOUR));
+    play.fails("coordinator #2 (try 2)", limited(5, 6 * HOUR));
+    play.swarm.resumed();
+    assert_eq!(asked(&play).unwrap()["until_ms"], 5 * HOUR);
+}
+
+/// To go on without a model would only lead to the next question.
+#[test]
+fn a_stalled_swarm_without_a_model_asks_for_the_model() {
+    let mut play = Play::with(charter(json!({"stall": 1})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.reports("@p p", 2);
+    play.plans("coordinator #2", &["q"], 3);
+    if let Some(ask) = asked(&play) {
+        assert_eq!(ask["cause"], "stalled");
+        let source = ResolutionSource::Operator;
+        let actions = play.swarm.answered(Decision::Rerun, source);
+        play.take(actions);
+    }
+    play.fails("@q q", stopped(4, "auth"));
+    play.fails("@q q (try 2)", stopped(5, "billing"));
+    play.plans("coordinator #3", &["r"], 6);
+    assert_eq!(asked(&play).unwrap()["cause"], "no_route");
+}
+
 // On the real journal.
 
 fn script() -> String {
@@ -411,5 +521,53 @@ async fn a_person_answers_through_the_journal() {
         let finished = finishes(&harness);
         assert_eq!(finished.len(), 1, "{failure}");
         assert_eq!(finished[0]["source"], "operator", "{failure}");
+    }
+}
+
+// With the real queue.
+
+/// The queue knows from the catalogue that the last model is limited. The swarm has to hear of it,
+/// or the turn lies there and nobody knows why.
+#[tokio::test]
+async fn a_limit_that_only_the_queue_knows_is_told() {
+    for (ends_in, wait) in [(Some(3_600.0), true), (None, false)] {
+        let script = script().replace("'one', provider: 'one'", "'one', provider: 'a'");
+        let script = script.replace("'two', provider: 'two'", "'two', provider: 'b'");
+        // The coordinator's models are of no provider that the queue has a limit for.
+        let mut rules = answers("auth", None);
+        rules[1].model = Some("one".into());
+        let harness = swarm_run(&script, rules);
+        let mut data = catalogue([None, ends_in.map(|at| seconds() + at)]);
+        if ends_in.is_none() {
+            data["providers"][1]["limit"] = json!({"scope": "account"});
+        }
+        let providers = data["providers"].as_array_mut().unwrap();
+        for name in ["lead", "deputy"] {
+            providers
+                .push(json!({"slug": name, "name": name, "authenticated": true, "models": [name]}));
+        }
+        let queue = queue(&harness, data, 60).await;
+        let asked = until_recorded(&harness.dir, || {
+            let lines = posts(&harness);
+            lines.iter().any(|line| line["cause"] == "no_route")
+        });
+        let ran = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::select! {
+                () = asked => {}
+                ran = harness.run_with(&script, queue) => panic!("{:?}", ran.outcome),
+            }
+        });
+        ran.await.expect("nobody was told");
+        let lines = posts(&harness);
+        let ask = lines
+            .iter()
+            .find(|line| line["cause"] == "no_route")
+            .unwrap();
+        assert_eq!(ask["until_ms"].is_i64(), wait, "{ask}");
+        assert!(
+            models(&harness)
+                .iter()
+                .any(|(label, _)| label == "coordinator #2")
+        );
     }
 }

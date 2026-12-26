@@ -28,6 +28,7 @@ pub use record::*;
 pub use replay::*;
 pub use run_dir::*;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 pub use store::{RunJournal, testing};
 pub(crate) use swarm::{Kept, kept_keys, last_script, last_swarm, restore_board};
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +69,19 @@ pub(crate) fn corrupt(line: u64, reason: impl ToString) -> JournalError {
 }
 pub(crate) fn io_error(error: impl ToString) -> JournalError {
     JournalError::Io(std::io::Error::other(error.to_string()))
+}
+/// Wait until this time, in milliseconds since 1970: by the clock on the wall, which can be set and
+/// goes on while a computer sleeps, or by the time that went by, whichever is there first.
+pub(crate) async fn reach(at_ms: i64) {
+    let left = || Duration::from_millis(u64::try_from(at_ms.saturating_sub(now_ms())).unwrap_or(0));
+    let (began, first) = (tokio::time::Instant::now(), left());
+    loop {
+        let left = left().min(first.saturating_sub(began.elapsed()));
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(Duration::from_secs(60))).await;
+    }
 }
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
