@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — A Git command that only reads history can still start a program
+
+**Evidence.** `a_command_that_only_reads_history_starts_no_program_to_fetch` in
+`crates/talaria-workflow/src/worktree/git.rs` failed before the change it came with.
+
+**Mechanism.** Filters and hooks were switched off for every command. But a repository's own
+configuration can also say that it is a partial clone and name the program that fetches missing
+objects. `git rev-parse --verify <id>` on an id that is not there then starts that program.
+
+**Generalizable rule.** Before saying that a command starts no program, ask what it does when an
+object is missing, and forbid it to fetch when it has no need to.
+
 ## 2026-12-26 — A comparison that starts anew after something unknown forgets it
 
 **Evidence.** Pieces of a swarm work one after another in one folder, and each is compared with what it found there. One
