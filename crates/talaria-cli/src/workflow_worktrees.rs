@@ -367,9 +367,10 @@ fn not_finished_message(run_id: &str, status: RunStatus) -> String {
         RunStatus::Interrupted => format!(
             "run {run_id} was interrupted and its agents may still be working at Hermes; resume or stop it first, or pass --force"
         ),
-        RunStatus::Parked => format!(
-            "run {run_id} is parked: an agent's outcome is unknown and it may still be working at Hermes; resolve or stop the run first, or pass --force"
-        ),
+        RunStatus::Parked => {
+            let waits = crate::workflow_join::parked(run_id);
+            format!("run {run_id} {waits}. Or pass --force")
+        }
         _ => format!(
             "run {run_id} has no readable record of how it ended, so its agents may still be working; pass --force to remove its worktrees anyway"
         ),
@@ -1023,7 +1024,10 @@ mod tests {
         assert!(interrupted.contains("interrupted") && interrupted.contains("--force"));
         assert!(interrupted.contains("Nothing was changed"));
         let parked = not_finished_message("r1", RunStatus::Parked);
-        assert!(parked.contains("parked") && parked.contains("may still be working"));
+        assert_eq!(
+            parked,
+            "run r1 is parked: it waits for your answer, and its agents may still be working at Hermes. talaria workflow resume r1 asks again and says how to answer; the answer abort ends the run. Or pass --force. Nothing was changed."
+        );
         let note = remove_text("r1", RunStatus::Interrupted, &[], true, false);
         assert!(
             note.contains("did not finish (status interrupted)"),
