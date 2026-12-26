@@ -721,9 +721,10 @@ impl Worker {
         }
     }
     fn finish(mut self) -> (RunExit, Vec<Value>) {
+        // Hundreds of Git processes can be needed, and a busy Mac takes ten times as long for them.
         let result = self
             .exit
-            .recv_timeout(budget(Duration::from_secs(12)))
+            .recv_timeout(budget(Duration::from_secs(60)))
             .expect("runner did not finish");
         self.abort.take();
         self.thread.take().unwrap().join().unwrap();
