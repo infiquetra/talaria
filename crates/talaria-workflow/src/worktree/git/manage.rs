@@ -3153,6 +3153,31 @@ mod tests {
         }
     }
 
+    /// Git deletes what it finds and forgets the worktree, also when a file comes in the meantime.
+    #[test]
+    fn a_folder_that_git_forgot_stays_aside_until_a_person_deletes_it() {
+        for removal in [PRUNE, SAFE, FORCE] {
+            let f = fixture();
+            let held = aside(&f.tree(0));
+            prune_stopped(&f, true, &|held| {
+                git(&f.repo, &["worktree", "remove", held.to_str().unwrap()]);
+                fs::create_dir(held).unwrap();
+                fs::write(held.join("new.txt"), "work").unwrap();
+            });
+            for _ in 0..2 {
+                let entry = removal(&f, false);
+                assert_eq!(entry.action, CleanupAction::Kept, "{entry:?}");
+                assert!(entry.reasons[0].contains(".removing"), "{entry:?}");
+                assert_eq!(fs::read(held.join("new.txt")).unwrap(), b"work");
+            }
+            fs::remove_dir_all(&held).unwrap();
+            let entry = removal(&f, false);
+            assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
+            assert!(names_in(&f.run.join("worktrees")).is_empty());
+            assert!(!f.has_branch(0));
+        }
+    }
+
     /// A person deleted it, or Git was killed before it forgot the folder.
     #[test]
     fn a_folder_that_went_while_it_was_set_aside_does_not_stop_the_next_removal() {

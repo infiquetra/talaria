@@ -13,7 +13,7 @@ use talaria_workflow::{
     engine::{AgentRequest, BudgetSnapshot, CallId, EngineEvent},
     hermes::WorktreeProvider,
     journal::{
-        AdmissionGate, GateDecision, GateReason, Record, ResolvedLaunch,
+        AdmissionGate, GateDecision, GateReason, PortError, Record, RecordLine, ResolvedLaunch,
         fake_gateway::{FakeGateway, ScriptRule},
     },
     worktree::GitWorktrees,
@@ -145,7 +145,7 @@ async fn the_folders_that_nobody_changed_are_gone_when_the_next_turn_starts() {
     // Nothing is said about it.
     let said = |event: &EngineEvent| matches!(event, EngineEvent::Log { .. });
     assert!(!data.events.iter().any(said), "{:?}", data.events);
-    let noted = |line: talaria_workflow::journal::RecordLine| match line.record {
+    let noted = |line: RecordLine| match line.record {
         Record::Engine {
             event: Some(EngineEvent::Log { message, .. }),
             ..
@@ -196,6 +196,20 @@ async fn a_removal_that_goes_wrong_changes_nothing_for_the_run() {
     }
 }
 
+/// Someone types into the session of a member.
+async fn goes_on_with_the_worker(gateway: &FakeGateway) {
+    let session = loop {
+        let sessions = gateway.stats().admissions_by_session;
+        if sessions.len() == 2 {
+            let mut newest = sessions.into_iter();
+            break newest.find(|(_, ids)| ids[0] == "admission-2").unwrap().0;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let person = rule("person", "Yes.", 100_000, None);
+    gateway.continue_session(&session, person).unwrap();
+}
+
 /// Someone types into the session of a member while its turn runs. Hermes starts that message
 /// when the turn has ended, in the same folder.
 #[tokio::test(start_paused = true)]
@@ -205,22 +219,54 @@ async fn a_folder_that_somebody_goes_on_in_stays() {
     rules[1].hold = Some("worker".into());
     run.harness.gateway.set_rules(rules);
     let person = async {
-        let gateway = &run.harness.gateway;
-        let session = loop {
-            let sessions = gateway.stats().admissions_by_session;
-            if sessions.len() == 2 {
-                let mut newest = sessions.into_iter();
-                break newest.find(|(_, ids)| ids[0] == "admission-2").unwrap().0;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
-        gateway
-            .continue_session(&session, rule("person", "Yes.", 100_000, None))
-            .unwrap();
-        gateway.release("worker");
+        goes_on_with_the_worker(&run.harness.gateway).await;
+        run.harness.gateway.release("worker");
     };
     beside(person, run.end()).await;
     assert_eq!(run.left(), ["@layout layout", "alone"]);
+}
+
+/// Hermes takes eight seconds to end the session of a member, and someone types into it in the
+/// meantime.
+#[tokio::test(start_paused = true)]
+async fn a_folder_that_somebody_goes_on_in_while_its_session_ends_stays() {
+    let run = new_run(|_, _| {}, false);
+    let harness = &run.harness;
+    harness.gateway.answer_ends(Duration::from_secs(8), None);
+    let person = async {
+        let over = |line: &RecordLine| matches!(line.record, Record::CallFinished { .. });
+        while harness.records().iter().filter(|line| over(line)).count() < 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(harness.gateway.closed_sessions().len(), 1);
+        goes_on_with_the_worker(&harness.gateway).await;
+    };
+    beside(person, run.end()).await;
+    assert_eq!(run.left(), ["@layout layout", "alone"]);
+}
+
+/// Without its answer nobody knows whether Hermes still has the session open for others.
+#[tokio::test(start_paused = true)]
+async fn a_folder_stays_when_hermes_did_not_confirm_the_end_of_its_session() {
+    let refused = PortError::Refused {
+        reason: "not_detached".into(),
+        field: None,
+        detail: None,
+    };
+    let hour = Duration::from_secs(3600);
+    for (after, error) in [(Duration::ZERO, Some(refused)), (hour, None)] {
+        let run = new_run(|_, _| {}, false);
+        run.harness.gateway.answer_ends(after, error);
+        run.end().await;
+        let all = [
+            "coordinator #1",
+            "@layout layout",
+            "coordinator #2",
+            "alone",
+        ];
+        assert_eq!(run.left(), all, "{after:?}");
+    }
 }
 
 /// The budget is used up once the agents got so many prompts.

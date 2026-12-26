@@ -5,6 +5,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use talaria_workflow::{
     engine::*,
     hermes::{frames::CREATE_KEYS, mock_wire::ScriptedWire, validate::*, *},
+    journal::SeenAdmissions,
 };
 
 fn describe() -> Value {
@@ -652,7 +653,14 @@ async fn next_reply_follows_a_turn_another_client_started_on_the_session() {
     assert_eq!(reply.result.unwrap()["final_response"], "picked up");
     // What the port saw on the session is what a parked call records as already answered.
     let known = p.seen_admissions("fixture".into(), "session".into());
-    assert_eq!(known.await.unwrap().admissions, ["admission", "other"]);
+    let known = known.await.unwrap();
+    assert_eq!(known.admissions, ["admission", "other"]);
+    // The end of the session is the last time that it can tell.
+    let ended = p.close_session("fixture".into(), "session".into());
+    assert_eq!(ended.await.unwrap(), known);
+    assert!(known.complete);
+    let after = p.seen_admissions("fixture".into(), "session".into());
+    assert_eq!(after.await.unwrap(), SeenAdmissions::default());
 }
 
 #[tokio::test]

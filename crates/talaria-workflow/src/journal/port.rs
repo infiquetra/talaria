@@ -125,13 +125,15 @@ pub trait GatewayPort: Send + Sync + 'static {
         execution_generation: i64,
     ) -> BoxFuture<'static, Result<Receipt, PortError>>;
     /// Tear down the gateway's live session once its call has settled. The stored session stays
-    /// resumable. A port with no such call leaves the session as it is.
+    /// resumable. It returns what the port had seen there when the gateway confirmed the end,
+    /// because the port then forgets the session. A port with no such call leaves the session as
+    /// it is.
     fn close_session(
         &self,
         _profile: String,
         _session_id: String,
-    ) -> BoxFuture<'static, Result<(), PortError>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
+        Box::pin(async { Ok(SeenAdmissions::default()) })
     }
     /// Make sure nothing on the call's route keeps running once the call has ended. Hermes can
     /// reset a conversation on its own (a context overflow) and start the next queued input on
@@ -413,7 +415,11 @@ impl<P: GatewayPort> GatewayPort for Arc<P> {
     ) -> BoxFuture<'static, Result<Receipt, PortError>> {
         (**self).resolve_unknown(p, s, a, g)
     }
-    fn close_session(&self, p: String, s: String) -> BoxFuture<'static, Result<(), PortError>> {
+    fn close_session(
+        &self,
+        p: String,
+        s: String,
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         (**self).close_session(p, s)
     }
     fn sweep_route(

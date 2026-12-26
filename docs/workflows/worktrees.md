@@ -215,10 +215,11 @@ A worktree stays when anything in it could be work:
 Folders without a file in them and named pipes do not keep a worktree, because Git does not know them.
 
 It also stays when its turn can run again on a resume, because it was stopped or no agent got its
-prompt, and when somebody else sent a message into its session before it was over. When Talaria has
-missed something of that session, for example after a longer break in the connection, it cannot tell,
-and the worktree stays too. A message sent later is refused by Hermes, which says that the chat's
-working folder no longer exists. The transcript can still be read.
+prompt, and when somebody else sent a message into its session before Hermes ended the session for
+Talaria. When Hermes does not confirm that end, or when Talaria has missed something of the session, for
+example after a longer break in the connection, it cannot tell, and the worktree stays too. A message
+sent after the removal is refused by Hermes, which says that the chat's working folder no longer exists.
+The transcript can still be read.
 
 Talaria removes a worktree at this one moment only, when its turn has just ended. What stays then is
 not removed later in the run or by a resume, even when it is unchanged by now, because somebody may be
@@ -234,7 +235,8 @@ first. This is not possible when Git [may not delete a folder in it](#a-removal-
 
 Between that last look and the end of the removal there is a short moment in which something is still
 lost if a process goes on writing in the folder after its turn is over: an ignored file, a commit on
-no branch, or a change to a file while Git is deleting.
+no branch, or a change to a file while Git is deleting. A message that somebody sends into the session
+just then, when Talaria has left it, starts a turn whose folder goes.
 
 After a kill nothing is deleted any more. A kill can cost you a worktree that could have gone, but no
 work:
@@ -595,16 +597,21 @@ had begun to delete it, the files that are missing are restored from its index f
 look like files that the agent deleted. Ctrl+C does not stop the Git that deletes: it goes on to its
 end, and the next removal waits up to a second for it.
 
-The folder stays set aside, and is named, when it cannot be put back safely:
+The folder stays set aside, and is named each time, when it cannot be put back safely:
 
 - Git is still at work in it. Ask again later.
-- A file in it was changed, or it no longer has the run's branch checked out. Save what you need.
-- Git could not delete all of it, for example because a folder in the build output is read-only. Git
-  has then deleted other files and does not know the worktree any more. What is left holds no work,
-  because it was looked at before.
+- It no longer has the run's branch checked out.
+- A file in it is not as Git knows it. A process changed it during the removal, or it was restored only
+  in part, because the disk was full or Talaria was killed. When you do not need what is in this file,
+  delete it: the next removal restores it, moves the folder back and looks at it again.
+- Git could not delete all of it, for example because a folder in the build output is read-only, or
+  because a process wrote a new file in it. Git has then deleted other files and does not know the
+  worktree any more.
 
-`--force` leaves such a folder alone too. When you have deleted it yourself, the next removal takes
-the branch and the record.
+The removal had looked at the folder and found no work in it. What was written since can still be there:
+a changed or a new file, or a commit. A tracked file that is missing was deleted by Git, not by the
+agent, and is still on the branch. `--force` leaves such a folder alone too. Look into it, copy what you
+need, and delete the folder yourself. The next removal then takes the branch and the record.
 
 `remove` does not set a folder aside. If its Git is killed, or the power fails, the folder can stay in
 its place with files missing. `git restore .` in it brings them back, as long as its `.git` file is

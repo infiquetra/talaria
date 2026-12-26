@@ -442,6 +442,10 @@ fn a_folder_that_stayed_after_its_turn_is_there_after_the_run() {
     // The next turn starts after the look at the worker's folder.
     wait_for("the next turn", || place.prompts("Coordinator turn 2") == 1);
     fs::remove_file(worker.join("note.txt")).unwrap();
+    ends_with_the_workers_folder(&place, folder, &worker);
+}
+/// The run ends, says that the worker's folder stays and is unchanged, and leaves it there.
+fn ends_with_the_workers_folder(place: &Place, folder: &Path, worker: &Path) {
     let named = plan(&[], true, "A resize draws it again.");
     place.gateway.end_turn("Coordinator turn", Ok(&named));
     wait_for("the outcome", || folder.join("outcome.json").exists());
@@ -449,6 +453,22 @@ fn a_folder_that_stayed_after_its_turn_is_there_after_the_run() {
     let why = "unchanged, but not removed when its turn ended";
     let line = format!("runner: working folders that stay: @layout layout ({why})");
     assert_eq!(place.copies(folder), (1, vec![line]));
+}
+
+/// Hermes answers the end of the worker's session with an error. Somebody may still be in it.
+#[test]
+fn a_folder_whose_session_hermes_did_not_end_is_named() {
+    let place = Place::new();
+    let (runner, worker) = with_a_worker(&place);
+    let refuse = Behavior::Refuse("internal_error".into());
+    place.gateway.set_behavior("session.detach", refuse);
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the next turn", || place.prompts("Coordinator turn 2") == 1);
+    place
+        .gateway
+        .set_behavior("session.detach", Behavior::Normal);
+    ends_with_the_workers_folder(&place, &runner.0, &worker);
 }
 
 /// The Git that deletes a worker's folder is stopped after it deleted a file, and the run goes on.

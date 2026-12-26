@@ -20,20 +20,21 @@ pub(crate) const NOT_ATTACHED: &str = "not_attached";
 /// viewer's subscription is never named. Left open, the session lingers until the runner's
 /// connection closes, which changes nothing the run depends on, so an end that failed is only
 /// noted in the journal. A port that holds no subscription has nothing of its own to end: it
-/// sends nothing, and nothing is noted.
+/// sends nothing, and nothing is noted. Only an end that Hermes confirmed gives what the port had
+/// seen on the session.
 pub(crate) async fn end_session_or_note(
     journal: &RunJournal,
     port: &impl GatewayPort,
     profile: String,
     session: String,
     deadline: Instant,
-) {
+) -> Option<SeenAdmissions> {
     let wait = deadline.saturating_duration_since(Instant::now());
     let failure =
         match tokio::time::timeout_at(deadline, port.close_session(profile, session.clone())).await
         {
-            Ok(Ok(())) => return,
-            Ok(Err(PortError::Refused { reason, .. })) if reason == NOT_ATTACHED => return,
+            Ok(Ok(seen)) => return Some(seen),
+            Ok(Err(PortError::Refused { reason, .. })) if reason == NOT_ATTACHED => return None,
             Ok(Err(PortError::Refused { reason, detail, .. })) => detail.unwrap_or(reason),
             Ok(Err(e)) => e.to_string(),
             Err(_) => format!("no answer within {}", waited(wait)),
@@ -46,6 +47,7 @@ pub(crate) async fn end_session_or_note(
             workflow_path: vec![],
         })
         .await;
+    None
 }
 /// How long a wait was, for a note: whole seconds, or milliseconds under one second.
 fn waited(wait: Duration) -> String {
@@ -319,9 +321,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 // The outcome is recorded; the caller's scheduler permit is already dropped.
                 let _ = self.route_busy(key).await;
             }
-            let removal = self.removal(key).await;
-            self.detach_session(key).await;
-            if let Some(removal) = removal {
+            let seen = self.detach_session(key).await;
+            if let Some(removal) = seen.and_then(|seen| self.removal(key, seen)) {
                 // The end of the run says what stays, and why.
                 let _ = tokio::task::spawn_blocking(removal).await;
             }
@@ -329,21 +330,18 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         finished
     }
     /// What removes the worktree of a swarm's turn that is over, if nobody changed anything in
-    /// it. There is none when somebody else may have gone on in the turn's session, or when the
-    /// port cannot tell because it has not seen all of that session. A runner that was started
-    /// again never has. That is asked before the port forgets the session, and so it is the only
-    /// time.
-    async fn removal(&self, key: &str) -> Option<impl FnOnce() + Send + 'static> {
+    /// it. `seen` is what the port had seen on the turn's session when Hermes confirmed the end
+    /// of it. There is no removal when somebody else may have gone on there, or when the port
+    /// cannot tell because it has not seen all of that session. A runner that was started again
+    /// never has. The port forgets an ended session, so this is the only time to tell.
+    fn removal(&self, key: &str, seen: SeenAdmissions) -> Option<impl FnOnce() + Send + 'static> {
         let worktrees = self.resolver.worktrees()?;
         let history = self.journal.history(key).ok()?;
         let call = history.intent()?.0.clone();
-        if !*self.journal.swarm_turns().ok()?.get(&call)? {
-            return None;
-        }
-        let others = self.others_seen(&history).await;
-        others
-            .is_ok_and(|others| others.complete && others.admissions.is_empty())
-            .then_some(move || drop(worktrees.remove_untouched(&call)))
+        let over = *self.journal.swarm_turns().ok()?.get(&call)?;
+        let own = history.known_admissions();
+        let alone = seen.complete && seen.admissions.iter().all(|id| own.contains(id));
+        (over && alone).then_some(move || drop(worktrees.remove_untouched(&call)))
     }
     /// When a call that ran in its own worktree ends badly (cut short, failed or stopped) and
     /// leaves uncommitted changes there, save them to a new branch before the outcome is
@@ -470,14 +468,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     }
     /// End the call's session in Hermes once its outcome is recorded; left open, it lingers
     /// until the runner's connection closes. A failed end changes nothing the run depends on,
-    /// so it is only noted in the journal.
-    async fn detach_session(&self, key: &str) {
-        let Ok(history) = self.journal.history(key) else {
-            return;
-        };
-        let (Some(session), Some((_, launch, _, _))) = (history.session(), history.intent()) else {
-            return;
-        };
+    /// so it is only noted in the journal. A confirmed one gives what the port had seen there.
+    async fn detach_session(&self, key: &str) -> Option<SeenAdmissions> {
+        let history = self.journal.history(key).ok()?;
+        let (session, (_, launch, _, _)) = (history.session()?, history.intent()?);
         end_session_or_note(
             &self.journal,
             &self.port,
@@ -485,7 +479,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             session,
             Instant::now() + Duration::from_secs(15),
         )
-        .await;
+        .await
     }
     /// A note about a route: journaled, and shown live in the runner's output.
     async fn note_route(&self, message: String) {
@@ -1749,43 +1743,36 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     /// A reply to use for the call must come after them: one of them may be a reply to a
     /// message a person typed before the stop.
     async fn seen_elsewhere(&self, h: &CallHistory) -> Vec<String> {
-        let Some((_, _, _, label)) = h.intent() else {
+        let (Some(session), Some((_, launch, _, label))) = (h.session(), h.intent()) else {
             return Vec::new();
-        };
-        match self.others_seen(h).await {
-            Ok(others) => others.admissions,
-            Err(why) => {
-                self.note(format!(
-                    "runner: agent {label}: {why}; a use-reply answer may take a reply that came before the stop"
-                ))
-                .await;
-                Vec::new()
-            }
-        }
-    }
-    /// The admissions of other clients the port has seen on a call's session, or why that
-    /// cannot be told.
-    async fn others_seen(&self, h: &CallHistory) -> Result<SeenAdmissions, String> {
-        let (Some(session), Some((_, launch, _, _))) = (h.session(), h.intent()) else {
-            return Ok(SeenAdmissions::default());
         };
         let own = h.known_admissions();
         let seen = tokio::time::timeout(
             Duration::from_secs(15),
             self.port
                 .seen_admissions(launch.profile.clone(), session.clone()),
-        );
-        match seen.await {
-            Ok(Ok(mut seen)) => {
-                seen.admissions.retain(|id| !own.contains(id));
-                Ok(seen)
+        )
+        .await;
+        match seen {
+            Ok(Ok(seen)) => seen
+                .admissions
+                .into_iter()
+                .filter(|id| !own.contains(id))
+                .collect(),
+            Ok(Err(e)) => {
+                self.note(format!(
+                    "runner: agent {label}: could not read which turns already ran on session {session} ({e}); a use-reply answer may take a reply that came before the stop"
+                ))
+                .await;
+                Vec::new()
             }
-            Ok(Err(e)) => Err(format!(
-                "could not read which turns already ran on session {session} ({e})"
-            )),
-            Err(_) => Err(format!(
-                "no answer within 15 seconds when reading which turns already ran on session {session}"
-            )),
+            Err(_) => {
+                self.note(format!(
+                    "runner: agent {label}: no answer within 15 seconds when reading which turns already ran on session {session}; a use-reply answer may take a reply that came before the stop"
+                ))
+                .await;
+                Vec::new()
+            }
         }
     }
     /// Follow a stopped parked call's session, so that a reply typed into it while the call

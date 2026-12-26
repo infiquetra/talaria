@@ -840,7 +840,7 @@ impl GatewayPort for HermesPort {
         &self,
         profile: String,
         session_id: String,
-    ) -> BoxFuture<'static, Result<(), PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         let port = self.clone();
         Box::pin(async move {
             let subscription = port
@@ -879,8 +879,12 @@ impl GatewayPort for HermesPort {
                 ));
             }
             wire.untrack(&session_id);
+            let seen = port
+                .seen_admissions(profile.clone(), session_id.clone())
+                .await?;
             port.request(|reply| Command::Forget((profile, session_id), reply))
-                .await
+                .await?;
+            Ok(seen)
         })
     }
     fn sweep_route(
