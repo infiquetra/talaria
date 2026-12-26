@@ -285,7 +285,7 @@ pub(crate) fn same_model(a: (&str, &str), b: (&str, &str)) -> bool {
 }
 
 /// The models that Hermes itself goes on with when one fails, by its effective configuration.
-pub(crate) fn hermes_fallbacks(config: &Value) -> Vec<Used> {
+pub fn hermes_fallbacks(config: &Value) -> Vec<Used> {
     let entries = ["fallback_providers", "fallback_model"]
         .into_iter()
         .flat_map(|key| match &config[key] {

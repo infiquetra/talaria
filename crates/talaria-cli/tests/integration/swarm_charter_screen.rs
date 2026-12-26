@@ -6,7 +6,7 @@ use crate::{
     mock_gateway::{StandaloneGateway, recorded_resume_snapshot},
     support::{Launch, Terminal},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs,
     path::Path,
@@ -57,7 +57,7 @@ fn shell(home: &Path, command: &str) -> Output {
 }
 
 /// The program in a folder with a commit and a new file, and the gateway that it talks to.
-fn open(home: &Path) -> (StandaloneGateway, Terminal) {
+fn open(home: &Path, config_reply: Value) -> (StandaloneGateway, Terminal) {
     let work = home.join("my work");
     fs::create_dir_all(home.join(".talaria")).unwrap();
     fs::create_dir(&work).unwrap();
@@ -69,6 +69,7 @@ fn open(home: &Path) -> (StandaloneGateway, Terminal) {
     fs::write(work.join("new"), "").unwrap();
 
     let gateway = StandaloneGateway::start(home);
+    gateway.set_config_reply(config_reply);
     let id = format!("local-5ee5a151{}", "0".repeat(56));
     let mut snapshot = recorded_resume_snapshot();
     snapshot["session_id"] = json!(id);
@@ -100,7 +101,7 @@ fn press(terminal: &mut Terminal, key: &str, shown: &str) {
 fn one_sentence_becomes_a_charter_that_a_shell_can_check_and_start() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
-    let (gateway, mut terminal) = open(home);
+    let (gateway, mut terminal) = open(home, json!({}));
     press(&mut terminal, COMMAND, COMMAND);
     // Longer than an Enter still counts as part of a paste.
     std::thread::sleep(Duration::from_millis(250));
@@ -135,4 +136,20 @@ fn one_sentence_becomes_a_charter_that_a_shell_can_check_and_start() {
     assert!(said.starts_with("gateway not found"), "{started:?}");
     // Writing a charter costs nothing.
     assert!(gateway.requests("prompt.submit").is_empty());
+}
+
+/// The configuration of the gateway decides whether the run would be refused.
+#[test]
+fn the_fallbacks_of_hermes_are_asked_for_when_a_charter_is_opened() {
+    let home = tempfile::tempdir().unwrap();
+    let fallback = json!({"provider": "two", "model": "small"});
+    let config = json!({"fallback_providers": [fallback]});
+    let (_gateway, mut terminal) = open(home.path(), config);
+    press(&mut terminal, COMMAND, COMMAND);
+    std::thread::sleep(Duration::from_millis(250));
+    // The workers have this model from the staffing table.
+    press(&mut terminal, "\r", "by itself with small on two.");
+    let screen = terminal.screen_text();
+    assert_eq!(screen.matches("by itself with").count(), 1, "{screen}");
+    assert!(screen.contains("● 1 row needs you"), "{screen}");
 }

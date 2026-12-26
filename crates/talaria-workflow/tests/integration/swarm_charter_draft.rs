@@ -4,10 +4,14 @@ use serde_json::{Value, json};
 use talaria_workflow::{
     engine::Effort,
     staffing::StaffingTable,
-    swarm::charter::{
-        draft::{Draft, DraftRoute},
-        file,
-        rows::{Row, Setting},
+    swarm::{
+        charter::{
+            draft::{Draft, DraftRoute},
+            file,
+            problems::{Fallback, Part},
+            rows::{Row, Setting},
+        },
+        route::hermes_fallbacks,
     },
 };
 
@@ -315,7 +319,7 @@ fn the_name_follows_the_goal_until_somebody_writes_another() {
 /// What the screen says at the rows, and how many problems the file has.
 fn told(draft: &Draft) -> (Vec<(Setting, String)>, usize) {
     let found = draft.check().err().map_or(0, |problems| problems.len());
-    (draft.problems(), found)
+    (draft.problems(&[]), found)
 }
 
 #[test]
@@ -465,25 +469,73 @@ fn a_role_may_have_as_many_models_as_the_reader_takes() {
     }
     assert!(Draft::takes_models(1) && !Draft::takes_models(100));
 
-    let is_single = !Draft::takes_models(2);
-    let expect = |text: &'static str| match is_single {
-        true => "Only one model for now. Take the others out.",
-        false => text,
-    };
-    assert_eq!(
-        problem(&with(100)),
-        expect("Too many models. Take some out.")
-    );
-    let mut twice = with(2);
-    twice.roles.worker.ladder[0][1].model = "m0".into();
-    assert_eq!(
-        problem(&twice),
-        expect("A model is there twice. Take one out.")
-    );
+    assert_eq!(problem(&with(100)), "Too many models. Take some out.");
+    // Hermes writes some models in two ways, and both are the same one.
+    for (one, other) in [("m0", "m0"), ("vendor/m.1", "M-1")] {
+        let mut twice = with(2);
+        twice.roles.worker.ladder[0][0].model = one.into();
+        twice.roles.worker.ladder[0][1].model = other.into();
+        assert_eq!(problem(&twice), "A model is there twice. Take one out.");
+    }
     let mut steps = with(1);
     steps.roles.worker.ladder.push(vec![session()]);
     assert_eq!(
         problem(&steps),
-        expect("A model for a second try is not possible yet. Take it out.")
+        "A model for a second try is not possible yet. Take it out."
+    );
+}
+
+/// Hermes goes on by itself with the fallbacks in its own configuration, and a run is refused as
+/// long as a role does not list them. The file says nothing of that, so its check does not either.
+#[test]
+fn a_role_needs_the_models_that_hermes_goes_on_with() {
+    let hermes = |entries: Value, is_known: bool| -> Vec<Fallback> {
+        let models = hermes_fallbacks(&json!({"fallback_providers": entries}));
+        let known = models.into_iter().map(|used| Fallback { used, is_known });
+        known.collect()
+    };
+    let entry = |model: &str, provider: &str| json!({"model": model, "provider": provider});
+    let draft = draft_with(STAFFING);
+    let told = |draft: &Draft, hermes: &[Fallback]| {
+        draft.check().unwrap();
+        draft.problems(hermes)
+    };
+    assert_eq!(told(&draft, &hermes(json!([]), true)), []);
+
+    // The workers list this one, however Hermes writes it. The coordinator does not.
+    let small = hermes(json!([entry("Vendor/small", "two")]), true);
+    let text = "When a model fails, Hermes goes on by itself with Vendor/small on two. \
+        Add it to this role, or take it out of the fallbacks in /models.";
+    assert_eq!(
+        told(&draft, &small),
+        [(Setting::Coordinator, text.to_owned())]
+    );
+    assert_eq!(
+        draft.role_problems(Setting::Coordinator, &small),
+        [(Part::Another, text.to_owned())]
+    );
+    assert_eq!(draft.role_problems(Setting::Workers, &small), []);
+    let mut both = draft.clone();
+    let worker = both.roles.worker.ladder[0][0].clone();
+    both.roles.coordinator.ladder[0].push(worker);
+    assert_eq!(told(&both, &small), []);
+
+    let two = hermes(json!([entry("x", "p"), entry("y", "q")]), true);
+    let text = "When a model fails, Hermes goes on by itself with x on p or y on q. \
+        Add them to this role, or take them out of the fallbacks in /models.";
+    let expected = [Setting::Coordinator, Setting::Workers].map(|role| (role, text.to_owned()));
+    assert_eq!(told(&draft, &two), expected);
+
+    // This may be the provider of the workers by another name, so it is no problem.
+    let alias = hermes(json!([entry("small", "other-name")]), false);
+    let roles: Vec<_> = told(&draft, &alias).into_iter().map(|(at, _)| at).collect();
+    assert_eq!(roles, [Setting::Coordinator]);
+
+    // A role without a model has something else to do first.
+    let mut empty = draft;
+    empty.roles.worker.ladder.clear();
+    assert_eq!(
+        empty.role_problems(Setting::Workers, &two),
+        [(Part::Model, "Choose a model.".to_owned())]
     );
 }

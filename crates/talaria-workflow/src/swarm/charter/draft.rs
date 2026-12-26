@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::{
     AT_ONCE, Charter, HELD_BACK, Role, Roles, Route, STALL,
     file::{self, CharterFile, Strict},
-    problems::{self, Part},
+    problems::{self, Fallback, Part},
     rows::{self, Row, Setting},
 };
 use crate::{
@@ -168,14 +168,15 @@ impl Draft {
         rows::of(self)
     }
 
-    /// The same as [`Self::check`] at the rows of the draft, for somebody who never sees the file.
-    pub fn problems(&self) -> Vec<(Setting, String)> {
-        problems::of(self)
+    /// The same as [`Self::check`] at the rows of the draft, for somebody who never sees the file,
+    /// and which of the models that Hermes goes on with a role does not list.
+    pub fn problems(&self, hermes: &[Fallback]) -> Vec<(Setting, String)> {
+        problems::of(self, hermes)
     }
 
     /// Those of a role, one by one, with the part of the role that each is about.
-    pub fn role_problems(&self, role: Setting) -> Vec<(Part, String)> {
-        problems::of_role(self, role)
+    pub fn role_problems(&self, role: Setting, hermes: &[Fallback]) -> Vec<(Part, String)> {
+        problems::of_role(self, role, hermes)
     }
 
     /// The number of a row that has one, `KeptBack` in percent.

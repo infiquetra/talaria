@@ -7,11 +7,14 @@ use talaria_core::models;
 use talaria_workflow::{
     engine::Effort,
     staffing::PriceBook,
-    swarm::charter::{
-        CRITERION_LIMIT, GOAL_LIMIT,
-        draft::{Draft, DraftRole, DraftRoute},
-        problems::Part,
-        rows::{Line, Setting},
+    swarm::{
+        charter::{
+            CRITERION_LIMIT, GOAL_LIMIT,
+            draft::{Draft, DraftRole, DraftRoute},
+            problems::{Fallback, Part},
+            rows::{Line, Setting},
+        },
+        route::Used,
     },
 };
 
@@ -147,6 +150,7 @@ pub struct Editor {
     session: Session,
     routes: KnownRoutes,
     prices: Option<PriceBook>,
+    hermes: Vec<Fallback>,
     works_on: Option<WorksOn>,
     at: Spot,
     /// What is selected on the page of a role, while it is open. `at` says which role it is.
@@ -156,7 +160,7 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(draft: Draft, file: Option<Snapshot>, session: Session) -> Self {
-        let problems = draft.problems();
+        let problems = draft.problems(&[]);
         let mut editor = Self {
             saved: draft.clone(),
             file,
@@ -166,6 +170,7 @@ impl Editor {
             session,
             routes: KnownRoutes::new(),
             prices: None,
+            hermes: Vec::new(),
             works_on: None,
             at: Spot::Row(Setting::Goal),
             page: None,
@@ -190,10 +195,28 @@ impl Editor {
         self.routes.learn(routes.catalog, routes.staffing);
         self.prices = Some(routes.prices);
         self.works_on = Some(works_on);
+        let used = std::mem::take(&mut self.hermes);
+        self.fall_back_on(used.into_iter().map(|fallback| fallback.used));
         // An open list was made of what was known before.
         if let (Some(Control::Model(_)), Some(spot)) = (&self.control, self.page) {
             self.open(spot);
         }
+    }
+
+    /// Hermes itself goes on with these when a model fails.
+    pub fn fall_back_on(&mut self, used: impl IntoIterator<Item = Used>) {
+        let catalog = self.routes.catalog.as_ref();
+        let is_known = |name: &str| catalog.is_some_and(|all| all.display_name(name).is_some());
+        let known = |used: Used| Fallback {
+            is_known: is_known(&used.provider),
+            used,
+        };
+        self.hermes = used.into_iter().map(known).collect();
+        self.review();
+    }
+
+    fn review(&mut self) {
+        self.problems = self.draft.problems(&self.hermes);
     }
 
     pub(super) fn is_unsaved(&self) -> bool {
@@ -546,14 +569,16 @@ impl Editor {
         let is_gap = |part: Part, spot: Option<Spot>| match (part, spot) {
             (Part::Model, Some(Spot::Model(at))) => self
                 .route(at)
-                .is_none_or(|route| route.model.is_empty() || route.provider.is_empty()),
+                .is_some_and(|route| route.model.is_empty() || route.provider.is_empty()),
+            // Where one can be added.
+            (Part::Another, Some(Spot::Model(at))) => at == models,
             (Part::Effort, Some(Spot::Effort(at))) => {
                 self.route(at).is_none_or(|route| route.effort.is_none())
             }
             (Part::Tools, Some(Spot::Tools)) => true,
             _ => false,
         };
-        for (part, text) in self.draft.role_problems(name) {
+        for (part, text) in self.draft.role_problems(name, &self.hermes) {
             let gap = items.iter().position(|item| is_gap(part, item.spot));
             let problem = &mut items[gap.unwrap_or(0)].problem;
             *problem = Some(match problem.take() {
@@ -697,7 +722,7 @@ impl Editor {
             RawEdit::Changed(text) if self.text(spot) == original => {
                 self.control = None;
                 self.set_text(spot, &text);
-                self.problems = self.draft.problems();
+                self.review();
             }
             RawEdit::Unchanged => self.notice = Some("The text is unchanged.".into()),
             result => self.notice = lost_edit(result),
@@ -726,7 +751,7 @@ impl Editor {
             Some(control) => self.control_key(control, key),
             None => self.list_key(key),
         };
-        self.problems = self.draft.problems();
+        self.review();
         step
     }
 

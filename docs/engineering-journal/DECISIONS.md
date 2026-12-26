@@ -18,7 +18,8 @@ whether a role may have one more model.
 
 **Consequence.** A half-written charter is a file too, and `talaria workflow check` shows it. When another program
 changed the file, the screen goes on in a new one, so neither version is lost. A new rule of the reader without its own
-words still reaches the screen, in the reader's words.
+words still reaches the screen, in the reader's words. One thing that stops a run is not in the file: a fallback of
+Hermes that a role does not list. The screen asks the gateway for it, `talaria workflow check` does not.
 
 **Rejected.** A model that writes the first draft: it costs tokens and time before the person has seen what a charter is.
 A Save key: a person could approve an older revision than the one they see. Merging with a file that changed: nobody

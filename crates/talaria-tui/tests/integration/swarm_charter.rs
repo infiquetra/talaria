@@ -19,9 +19,12 @@ use talaria_tui::{swarm_charter::draw, theme::ColorDepth};
 use talaria_workflow::{
     engine::Effort,
     staffing::{PriceBook, StaffingTable},
-    swarm::charter::{
-        draft::{Draft, DraftRoute},
-        rows::Setting,
+    swarm::{
+        charter::{
+            draft::{Draft, DraftRoute},
+            rows::Setting,
+        },
+        route::hermes_fallbacks,
     },
 };
 
@@ -188,6 +191,24 @@ fn no_models(draft: &mut Draft) {
     }
 }
 
+/// The coordinator has a list of so many models.
+fn several(draft: &mut Draft, models: usize) {
+    let names = [
+        ("strong-model-2", "provider-one"),
+        ("small-model-1.1", "provider-two"),
+    ];
+    let more = (3..).map(|at| (format!("model-{at}"), "provider-three".to_owned()));
+    let names = names.map(|(model, provider)| (model.to_owned(), provider.to_owned()));
+    let routes = names.into_iter().chain(more);
+    let routes = routes.map(|(model, provider)| DraftRoute {
+        model,
+        provider,
+        effort: Some(Effort::High),
+        tier: None,
+    });
+    draft.roles.coordinator.ladder = vec![routes.take(models).collect()];
+}
+
 fn wrong(draft: &mut Draft) {
     draft.criteria[2] = CRITERIA[0].into();
     draft.budget.at_once = 40;
@@ -232,6 +253,13 @@ fn screens() -> Vec<(&'static str, Page)> {
     let elsewhere = whole().row(Setting::AtOnce).keys("right");
     let mut offline = Seat::new(no_models).keys("enter");
     offline.learns(false, "commit c33f5142");
+    let several = |models| Seat::new(|draft| several(draft, models)).go(coordinator);
+    let hermes = |mut seat: Seat| {
+        let one = json!({"model": "small-model-1.1", "provider": "provider-two"});
+        let config = json!({"fallback_providers": [one]});
+        seat.editor().fall_back_on(hermes_fallbacks(&config));
+        seat
+    };
     let empty = Editor::new(
         Draft::new("", &DraftRoute::default(), None),
         None,
@@ -290,6 +318,17 @@ fn screens() -> Vec<(&'static str, Page)> {
         ("role-models", whole().go(workers).keys("enter enter").0),
         ("role-missing", Seat::new(no_models).keys("enter").0),
         ("role-no-gateway", offline.keys("enter").0),
+        ("two-models", several(2).0),
+        (
+            "role-two-models",
+            several(2).keys("enter down down down down").0,
+        ),
+        ("role-eight-models", several(8).keys("enter").0),
+        ("fallback", hermes(whole().go(coordinator)).0),
+        (
+            "role-fallback",
+            hermes(whole().go(coordinator).keys("enter down down")).0,
+        ),
         ("drafts", drafts()),
     ]
 }
@@ -366,6 +405,11 @@ fn the_screens_look_like_this() {
         "role-no-gateway",
         small,
         include_str!("../snapshots/swarm_charter/no-gateway-80x24.txt"),
+    );
+    pretty(
+        "role-fallback",
+        small,
+        include_str!("../snapshots/swarm_charter/fallback-80x24.txt"),
     );
     pretty(
         "drafts",

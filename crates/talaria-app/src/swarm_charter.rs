@@ -27,6 +27,7 @@ use talaria_workflow::{
         file,
         rows::Setting,
     },
+    swarm::route::{Used, hermes_fallbacks},
 };
 
 use crate::{
@@ -138,6 +139,8 @@ enum Work {
     File(FileWork),
     /// Ask the gateway for its models, and Git for the commit.
     Look,
+    /// Ask the gateway what Hermes goes on with when a model fails.
+    Fallbacks,
 }
 
 enum FileWork {
@@ -159,6 +162,7 @@ enum Outcome {
     Draft(Box<Draft>, Option<Snapshot>),
     Saved(Result<Snapshot, String>),
     Seen(Box<LoadedRoutes>, WorksOn),
+    Fallbacks(Vec<Used>),
 }
 
 /// The commit that a swarm would work on.
@@ -332,10 +336,12 @@ impl Charters {
                 *page = Some(Page::Draft(Box::new(editor)));
                 sheet.is_open = is_here;
                 effects.push(sheet.job(places, Work::Look));
+                effects.push(sheet.job(places, Work::Fallbacks));
             }
             (Ok(Outcome::Seen(routes, works_on)), Some(Page::Draft(editor))) => {
                 editor.learn(*routes, works_on);
             }
+            (Ok(Outcome::Fallbacks(used)), Some(Page::Draft(editor))) => editor.fall_back_on(used),
             (Ok(Outcome::Saved(result)), Some(Page::Draft(editor))) => {
                 if let Ok(file) = &result {
                     sheet.last = Some(file.path.clone());
@@ -403,7 +409,7 @@ impl Drafts {
 }
 
 impl Job {
-    pub(crate) async fn run(self, client: Option<Client>) -> Finished {
+    pub(crate) async fn run(self, client: Option<Client>, hermes_home: PathBuf) -> Finished {
         let Self {
             session,
             id,
@@ -416,6 +422,19 @@ impl Job {
                 let routes = LoadedRoutes::load(client.as_ref(), &owner, Some(places.staffing));
                 let (routes, works_on) = tokio::join!(routes, works_on(&session.folder));
                 Ok(Outcome::Seen(Box::new(routes), works_on))
+            }
+            // A configuration that cannot be read is no reason to refuse a run either.
+            Work::Fallbacks => {
+                let service = match client {
+                    Some(_) => crate::settings::discover_service(hermes_home).await,
+                    None => None,
+                };
+                let config = match service {
+                    Some(service) => service.effective_config(&owner.profile).await.ok(),
+                    None => None,
+                };
+                let used = config.as_ref().map(hermes_fallbacks);
+                Ok(Outcome::Fallbacks(used.unwrap_or_default()))
             }
             Work::File(work) => {
                 let is_save = matches!(work, FileWork::Save(..));
@@ -487,7 +506,7 @@ impl FileWork {
 
 /// The name for a new file. One that a charter cannot have could be a path.
 fn stem(draft: &Draft) -> &str {
-    let problems = draft.problems();
+    let problems = draft.problems(&[]);
     let is_bad = problems.iter().any(|(row, _)| *row == Setting::Name);
     if is_bad { "swarm" } else { &draft.name }
 }

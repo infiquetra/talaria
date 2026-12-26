@@ -75,7 +75,10 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
 - **Works on** names the commit that the workers get. It also says how many changed files in your folder are not in that
   commit: the swarm does not see them. Commit first what it should know, and open the draft again to see the new commit.
 - **Coordinator** and **Workers** open a page with the model, the effort and the tools of the role. You choose from the
-  models that the gateway offers and from your tiers. Without a gateway, type `<model> on <provider>`.
+  models that the gateway offers and from your tiers. Without a gateway, type `<model> on <provider>`. A role can have
+  up to eight models: the first one that [can go on](#when-a-model-cannot-go-on) works. When Hermes itself would go on
+  with a model that is not in the list, the row says which one. Add it there, or take it out of the fallbacks in
+  `/models` and open the draft again. `talaria workflow check` cannot tell you this, because it asks no gateway.
 - **Check it** and **Start it** are the two commands that show the charter once more and start the swarm. Enter copies
   one, if your terminal lets programs write to the clipboard. This version starts a swarm only from a shell. The start
   command has the revision of the file in it, so it starts exactly what you see. It appears when nothing is missing.

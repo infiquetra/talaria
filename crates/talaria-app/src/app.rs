@@ -22413,7 +22413,10 @@ fn apply<S: Screen>(
             AppEffect::SwarmCharter(job) => {
                 let service = state.service.as_ref();
                 let client = service.and_then(SessionService::client).cloned();
-                executor.send_later(async move { AppMessage::SwarmCharter(job.run(client).await) });
+                let home = state.hermes_home.clone();
+                executor.send_later(async move {
+                    AppMessage::SwarmCharter(job.run(client, home).await)
+                });
             }
             AppEffect::SwarmCharterOpenEditor(request) => {
                 if let Some((target, result)) = screen.edit_swarm_charter(request) {

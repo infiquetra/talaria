@@ -97,7 +97,7 @@ impl Desk {
         while let Some(effect) = effects.pop_front() {
             match effect {
                 AppEffect::SwarmCharter(job) => {
-                    let done = AppMessage::SwarmCharter(job.run(None).await);
+                    let done = AppMessage::SwarmCharter(job.run(None, PathBuf::new()).await);
                     effects.extend(update(&mut self.state, done));
                 }
                 AppEffect::SwarmCharterOpenEditor(request) => self.request = Some(request),
@@ -194,6 +194,11 @@ impl Desk {
             .clone()
     }
 
+    /// The gateway says what the configuration of the profile is.
+    fn hermes(&mut self, config: &serde_json::Value) {
+        self.hear(Outcome::Fallbacks(hermes_fallbacks(config)));
+    }
+
     fn learn(&mut self) {
         let result: ModelOptionsResult = serde_json::from_value(json!({
             "providers": [
@@ -213,16 +218,20 @@ impl Desk {
             staffing: StaffingTable::parse(STAFFING).ok(),
             zone: DisplayZone { minutes_east: 0 },
         };
+        let works_on = WorksOn {
+            text: "commit 12345678".into(),
+            is_warning: false,
+        };
+        self.hear(Outcome::Seen(Box::new(routes), works_on));
+    }
+
+    fn hear(&mut self, outcome: Outcome) {
         let owner = RowKey {
             profile: "work".into(),
             session_id: "s1".into(),
         };
         let id = self.state.charters.sheets[&owner].id;
-        let works_on = WorksOn {
-            text: "commit 12345678".into(),
-            is_warning: false,
-        };
-        let result = Ok(Outcome::Seen(Box::new(routes), works_on));
+        let result = Ok(outcome);
         let done = Finished { owner, id, result };
         update(&mut self.state, AppMessage::SwarmCharter(done));
     }
@@ -429,21 +438,14 @@ async fn a_role_takes_what_the_gateway_and_the_staffing_table_have() {
     desk.submit(&format!("/swarm {GOAL}")).await;
     desk.learn();
     desk.keys("down down down down enter").await;
-    // Another model is offered when the reader takes one.
-    let has_place = Draft::takes_models(2);
-    let page = |desk: &Desk| {
-        let mut rows = rows(&desk.editor().page().unwrap());
-        let count = rows.len();
-        rows.retain(|row| row != ADD);
-        assert_eq!(rows.len() < count, has_place);
-        rows
-    };
+    let page = |desk: &Desk| rows(&desk.editor().page().unwrap());
     assert_eq!(
         page(&desk),
         [
             "Model|big",
             "|on one",
             "Effort| low  medium [high]",
+            ADD,
             "Tools|file",
             "Price|$1.50/$9.00 per million tokens, in/out",
             "Taken from|this session's model",
@@ -454,27 +456,25 @@ async fn a_role_takes_what_the_gateway_and_the_staffing_table_have() {
     desk.keys("down left left left").await;
     assert_eq!(page(&desk)[2], "Effort|[low] medium  high ");
     assert_eq!(
-        page(&desk)[5],
+        page(&desk)[6],
         "Taken from|this session's model, effort is yours"
     );
     // The tier that is chosen brings its effort.
     desk.keys("up enter").await;
     desk.paste("cheap").await;
     desk.keys("enter").await;
-    assert_eq!(page(&desk)[5], "Taken from|tier cheap");
-    assert_eq!(page(&desk)[4], "Price|not listed");
+    assert_eq!(page(&desk)[6], "Taken from|tier cheap");
+    assert_eq!(page(&desk)[5], "Price|not listed");
     // A model without levels has the one that says so.
     desk.keys("enter").await;
     desk.paste("plain").await;
     desk.keys("enter").await;
     assert_eq!(page(&desk)[2], "Effort|[none] This model has no levels.");
-    assert_eq!(page(&desk)[5], "Taken from|your choice");
+    assert_eq!(page(&desk)[6], "Taken from|your choice");
     desk.keys("down right").await;
     assert_eq!(desk.editor().problems(), 0);
 
-    desk.keys(if has_place { "down down" } else { "down" })
-        .await;
-    desk.keys("enter down").await;
+    desk.keys("down down enter down").await;
     let list = desk.editor().page().unwrap();
     assert_eq!(
         rows(&list),
@@ -488,13 +488,13 @@ async fn a_role_takes_what_the_gateway_and_the_staffing_table_have() {
     space(&mut desk).await;
     desk.keys("esc").await;
     let missing = ["Tools|not set", "!Choose at least one tool."];
-    assert_eq!(page(&desk)[3..5], missing);
+    assert_eq!(page(&desk)[4..6], missing);
     desk.keys("enter").await;
     space(&mut desk).await;
     desk.keys("down").await;
     space(&mut desk).await;
     desk.keys("esc").await;
-    assert_eq!(page(&desk)[3], "Tools|file, terminal");
+    assert_eq!(page(&desk)[4], "Tools|file, terminal");
     desk.keys("esc").await;
     assert!(desk.editor().page().is_none());
     assert_eq!(
@@ -503,8 +503,8 @@ async fn a_role_takes_what_the_gateway_and_the_staffing_table_have() {
     );
 }
 
-/// The best model comes first. A file may have more of them than there is a runner for: each can
-/// be seen, moved and taken out.
+/// The best model comes first. A file may have more steps than there is a runner for: each model
+/// can be seen, moved and taken out.
 #[tokio::test]
 async fn the_models_of_a_role_can_be_moved_and_taken_out() {
     let mut desk = Desk::new();
@@ -542,21 +542,69 @@ async fn the_models_of_a_role_can_be_moved_and_taken_out() {
     assert!(!desk.editor().can_remove());
     assert_eq!(desk.row("Coordinator"), "Coordinator|c on p, effort low");
 
-    // Another one is offered as soon as the reader takes it.
+    // More can be added until there are eight.
     let is_offered = |desk: &Desk| rows(&desk.editor().page().unwrap()).contains(&ADD.into());
-    assert_eq!(is_offered(&desk), Draft::takes_models(2));
-    if is_offered(&desk) {
+    for model in ["d", "e", "f", "g", "h", "i", "j"] {
+        assert!(is_offered(&desk), "{model}");
         desk.keys("down down").await;
         assert!(!desk.editor().can_remove());
         desk.keys("enter").await;
-        desk.paste("d on p").await;
-        desk.keys("enter down right").await;
-        assert_eq!(models(&desk), ["Model|c", "or|d"]);
-        assert!(is_offered(&desk));
-        assert_eq!(desk.editor().problems(), 1);
-        let coordinator = desk.row("Coordinator");
-        assert_eq!(coordinator, "Coordinator|c on p, effort low");
+        desk.paste(&format!("{model} on p")).await;
+        desk.keys("enter").await;
+        assert_eq!(models(&desk).last(), Some(&format!("or|{model}")));
+        // It has no effort yet, and the row says so.
+        assert_eq!(desk.editor().problems(), 2, "{model}");
+        desk.keys("down right up").await;
+        assert_eq!(desk.editor().problems(), 1, "{model}");
     }
+    assert_eq!(models(&desk).len(), 8);
+    assert!(!is_offered(&desk));
+    desk.keys("esc down enter").await;
+    desk.keys("down down ^d enter ^d enter").await;
+    assert_eq!(desk.editor().problems(), 0);
+    let draft = Draft::parse(&desk.file("several.charter.json")).unwrap();
+    let names = draft.roles.coordinator.ladder.iter().flatten();
+    let names: String = names.map(|route| &*route.model).collect();
+    assert_eq!(names, "cdefghij");
+}
+
+/// The run would be refused, so it is said before somebody copies the command, where the model
+/// can be added.
+#[tokio::test]
+async fn a_role_is_told_which_model_hermes_goes_on_with() {
+    let mut desk = Desk::new();
+    desk.submit(&format!("/swarm {GOAL}")).await;
+    desk.learn();
+    assert_eq!(desk.editor().problems(), 0);
+    let hermes = json!({"fallback_providers": [{"model": "plain", "provider": "one"}]});
+    desk.hermes(&hermes);
+    assert_eq!(desk.editor().problems(), 2);
+    let text = "When a model fails, Hermes goes on by itself with plain on one. \
+        Add it to this role, or take it out of the fallbacks in /models.";
+    let told = |desk: &Desk| {
+        let rows = desk.rows();
+        rows.iter()
+            .filter(|row| **row == format!("!{text}"))
+            .count()
+    };
+    assert_eq!(told(&desk), 2);
+    assert_eq!(
+        desk.row("Start it"),
+        "Start it|when the 2 rows above that need you are done"
+    );
+    // The page says it where the model can be added.
+    desk.keys("down down down down enter").await;
+    let page = rows(&desk.editor().page().unwrap());
+    let add = page.iter().position(|row| row == ADD).unwrap();
+    assert_eq!(page[add + 1], format!("!{text}"));
+    desk.keys("down down enter").await;
+    desk.paste("plain").await;
+    desk.keys("enter esc").await;
+    assert_eq!((told(&desk), desk.editor().problems()), (1, 1));
+    // It is no problem any more once Hermes has it no more either.
+    desk.hermes(&json!({}));
+    assert_eq!(desk.editor().problems(), 0);
+    assert!(desk.row("Start it").contains("--charter-revision"));
 }
 
 #[tokio::test]
