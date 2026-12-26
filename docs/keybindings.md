@@ -82,14 +82,14 @@ selected row are at the bottom of the screen.
 |---|---|
 | Up, Down | Move between the rows, or between the drafts of the list. |
 | Enter | Change the row, open a role, add a criterion on "Done means", or copy a command. In a list: open the draft, or the screen of the swarm that runs. |
-| Left, Right | Less or more of a number or of an effort. On a model, when a role has several: move it to an earlier or a later place. |
+| Left, Right | Less or more of a number or of an effort. On a model, when a role has several: move it to an earlier or a later place, also into another step. |
 | 0 to 9 | Type a number. |
 | Space | On the tools of a role: take or leave a tool. |
 | Ctrl+N | Add a criterion. In the list of drafts: start a new draft. |
 | Ctrl+D | Ask to remove the selected criterion or model. Enter confirms. |
 | Ctrl+E | Open the text in your editor. |
 | D | Ask to have a model [write the goal](workflows/swarms.md#let-a-model-write-the-goal). The screen shows the price first, and Enter sends it. An Enter that comes too soon after another key does nothing. When the goal is there: look at it, and Enter puts it into the draft. |
-| Tab | While you write the goal: apply it. In the list of models: choose for this role or for both. |
+| Tab | While you write the goal or a list of files: apply it. In the list of models: choose for this role or for both. |
 | Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes too soon after another key does nothing, and the screen says so. If a row still needs you, go there. |
 | T | Show the two commands that check the charter and start it from a shell. |
 | ? | Show all keys. |

@@ -197,6 +197,30 @@ fn every_setting_has_a_row() {
     }
 }
 
+/// The screen names them, so that a person learns the file from it.
+#[test]
+fn every_row_knows_what_it_is_called_in_the_file() {
+    let mut draft = draft_with(STAFFING);
+    draft.description = "Short.".into();
+    draft.files = Some(Files {
+        allowed: vec!["src/".into()],
+        off_limits: vec!["src/gen/".into()],
+    });
+    let checks = Checks {
+        quick: Some("a".into()),
+        all: Some("b".into()),
+    };
+    draft.verifier = Some(DraftVerifier { checks });
+    let file: Value = serde_json::from_str(&draft.text()).unwrap();
+    let rows = draft.rows();
+    assert_eq!(rows.len(), 15);
+    for row in rows {
+        let key = row.setting.key();
+        let path = format!("/{}", key.replace('.', "/"));
+        assert!(file.pointer(&path).is_some(), "{key}");
+    }
+}
+
 #[test]
 fn a_charter_is_shown_as_it_runs() {
     let route = json!({"model": "m", "provider": "p", "effort": "high", "tier": "strong"});

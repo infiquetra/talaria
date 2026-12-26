@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                     ready to start │
+│┌ Check, always ─────────────────────────────────────────────────────────────┐│
+││cargo test -p talaria-tui                                                   ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+││                                                                            ││
+│└─ verifier.checks.quick ────────────────────────────────────────────────────┘│
+│ Runs on your computer, as you, with code that agents wrote: once at the      │
+│ start, after every join, and up to 8 more times to be sure whose work broke  │
+│ it.                                                                          │
+│ Enter Apply · Ctrl+E Your editor · Esc Cancel                                │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

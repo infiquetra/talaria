@@ -49,7 +49,7 @@ const TOO_SOON: [&str; 2] = [
     "Too soon. Wait a second.",
 ];
 /// The mark of the selection, the longest label and a gap.
-const LABEL: usize = 15;
+const LABEL: usize = 16;
 /// Where a text without a label starts.
 const PROSE: usize = 2;
 
@@ -185,6 +185,8 @@ impl Screen<'_> {
             false => editor.message(),
         };
         let (mut said, style) = match is_warning {
+            // It stands beside the command.
+            true if is_wide && editor.warning() == Some(&message) => (vec![], theme.muted),
             true => (word_wrapped(&message, inner.width), theme.warning),
             false if is_wide => (vec![], theme.muted),
             false => (vec![message], theme.muted),
@@ -376,10 +378,11 @@ impl Screen<'_> {
         put_hints(inner, last, keys, theme, styles, buf);
     }
 
-    /// The box that has the keys: `list`, or what is being typed.
+    /// The box that has the keys: `list`, or what is being typed. Its border says what the selected
+    /// row is called in the file.
     fn draw_front(&self, list: &List, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
         let theme = self.theme;
-        match self.editor.control() {
+        let cursor = match self.editor.control() {
             Some(Control::Text(spot, edit)) => {
                 let mut inside = self.draw_box(&spot.title(), (0, 0), area, buf);
                 if let Some(most) = spot.longest() {
@@ -419,7 +422,17 @@ impl Screen<'_> {
                 self.draw_list(list, away, area, buf);
                 None
             }
+        };
+        if let Some(key) = self.editor.key_in_file().filter(|_| self.is_boxed) {
+            let border = Rect {
+                x: area.x + 2,
+                y: area.bottom() - 1,
+                width: area.width.saturating_sub(4),
+                height: 1,
+            };
+            put(border, 0, &format!(" {key} "), theme.muted, buf);
         }
+        cursor
     }
 
     /// The inside of a box, whose border says how many rows are out of view above and below.
@@ -584,7 +597,10 @@ fn put_ends(area: Rect, row: u16, left: (&str, Style), right: (&str, Style), buf
 /// The keys for what is selected or open, and below them those that always work.
 fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
     let (keys, always): (&[&str], &str) = match editor.control() {
-        Some(Control::Text(Spot::Row(Setting::Goal), _)) => (
+        Some(Control::Text(
+            Spot::Row(Setting::Goal | Setting::MayChange | Setting::OffLimits),
+            _,
+        )) => (
             &[
                 "Tab Apply · Enter New line · Ctrl+E Your editor · Esc Cancel",
                 "Tab Apply · Enter New line · Esc Cancel",
@@ -632,6 +648,13 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
             ],
             "",
         ),
+        Some(Control::Model(picker)) if picker.scopes().len() == 1 => (
+            &[
+                "Enter Apply · Ctrl+U Clear · Esc Cancel",
+                "Enter Apply · Esc Cancel",
+            ],
+            "",
+        ),
         Some(Control::Model(_)) => (
             &[
                 "Enter Apply · Tab Scope · Ctrl+U Clear · Esc Cancel",
@@ -650,12 +673,6 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
                     "↑↓ Move · ←→ Less or more · Enter Type a number",
                     "↑↓ Move · ←→ Less or more",
                 ],
-                Spot::Row(
-                    Setting::MayChange
-                    | Setting::OffLimits
-                    | Setting::EveryCheck
-                    | Setting::LastCheck,
-                ) => &["↑↓ Move"],
                 Spot::Row(Setting::Goal) => &[
                     "↑↓ Move · Enter Change · Ctrl+E Your editor · D Let a model write it",
                     "↑↓ Move · Enter Change · D Let a model write it",
@@ -680,7 +697,9 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
                     "↑↓ Move · Enter Choose · ←→ Move it · ^D Remove",
                     "Enter Choose · ^D Remove",
                 ],
-                Spot::Model(_) => &["↑↓ Move · Enter Choose a model", "Enter Choose"],
+                Spot::Model(_) | Spot::Another(_) | Spot::Stronger => {
+                    &["↑↓ Move · Enter Choose a model", "Enter Choose"]
+                }
                 Spot::Effort(_) => &["↑↓ Move · ←→ Less or more effort", "←→ Effort"],
                 Spot::Tools => &["↑↓ Move · Enter Choose tools", "Enter Choose"],
             },

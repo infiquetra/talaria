@@ -1,0 +1,12 @@
+┌ Swarm charter · approvals-twice ─────┐
+│ ○ Draft · saved, 3f9a2c41            │
+│   Step 1                             │
+│ > Model         small-model-1.1      │
+│                 on provider-two      │
+│   Effort         low [medium] high   │
+│                 + Add a model to     │
+│                 this step            │
+│                                      │
+│                                      │
+│ ↑↓ Move · Enter Choose · Esc Charter │
+└──────────────────────────────────────┘

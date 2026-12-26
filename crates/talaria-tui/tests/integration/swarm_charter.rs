@@ -26,10 +26,11 @@ use talaria_workflow::{
     staffing::{PriceBook, StaffingTable},
     swarm::{
         charter::{
-            draft::{Draft, DraftRoute},
+            draft::{Draft, DraftRoute, DraftVerifier},
             rows::Setting,
         },
         files::Files,
+        land::Checks,
         route::hermes_fallbacks,
     },
 };
@@ -253,6 +254,18 @@ fn changes(draft: &mut Draft, paths: usize) {
     });
 }
 
+/// It changes files, both checks are set, and the workers have two steps.
+fn works(draft: &mut Draft) {
+    changes(draft, 2);
+    let checks = Checks {
+        quick: Some("cargo test -p talaria-tui".into()),
+        all: Some("cargo test --workspace".into()),
+    };
+    draft.verifier = Some(DraftVerifier { checks });
+    let strong = draft.roles.coordinator.ladder[0].clone();
+    draft.roles.worker.ladder.push(strong);
+}
+
 fn wrong(draft: &mut Draft) {
     draft.criteria[2] = CRITERIA[0].into();
     draft.budget.at_once = 40;
@@ -323,6 +336,7 @@ fn screens() -> Vec<(&'static str, Page)> {
     let whole = || Seat::new(|_| ());
     let coordinator = Spot::Row(Setting::Coordinator);
     let workers = Spot::Row(Setting::Workers);
+    let works = || Seat::new(works);
     let elsewhere = whole().row(Setting::AtOnce).keys("right");
     let mut no_commit = whole();
     no_commit.learns(true, "no commit yet");
@@ -379,6 +393,39 @@ fn screens() -> Vec<(&'static str, Page)> {
             Seat::new(|draft| changes(draft, 2)).approves().0,
         ),
         ("files", Seat::new(|draft| changes(draft, 2)).0),
+        ("works", works().0),
+        ("works-end", works().row(Setting::LastCheck).0),
+        ("works-approval", works().approves().0),
+        ("steps", works().go(workers).keys("enter").0),
+        (
+            "steps-stronger",
+            works().go(workers).keys("enter").go(Spot::Stronger).0,
+        ),
+        (
+            "steps-models",
+            works()
+                .go(workers)
+                .keys("enter")
+                .go(Spot::Stronger)
+                .keys("enter")
+                .0,
+        ),
+        (
+            "check-open",
+            works().row(Setting::EveryCheck).keys("enter").0,
+        ),
+        (
+            "last-check-open",
+            works().row(Setting::LastCheck).keys("enter").0,
+        ),
+        (
+            "files-open",
+            works().row(Setting::MayChange).keys("enter").0,
+        ),
+        (
+            "files-gone",
+            works().row(Setting::MayChange).keys("enter ^u tab").0,
+        ),
         ("approval-again", again.approves().0),
         ("starting", whole().approves().keys("enter").0),
         (
@@ -444,7 +491,9 @@ fn screens() -> Vec<(&'static str, Page)> {
             "role-tools",
             whole()
                 .go(workers)
-                .keys("enter down down down enter down")
+                .keys("enter")
+                .go(Spot::Tools)
+                .keys("enter down")
                 .0,
         ),
         ("role-models", whole().go(workers).keys("enter enter").0),
@@ -620,6 +669,31 @@ fn the_screens_look_like_this() {
         include_str!("../snapshots/swarm_charter/fallback-80x24.txt"),
     );
     pretty(
+        "works",
+        wide,
+        include_str!("../snapshots/swarm_charter/works-120x40.txt"),
+    );
+    pretty(
+        "steps",
+        small,
+        include_str!("../snapshots/swarm_charter/steps-80x24.txt"),
+    );
+    pretty(
+        "steps",
+        (40, 12),
+        include_str!("../snapshots/swarm_charter/steps-40x12.txt"),
+    );
+    pretty(
+        "check-open",
+        wide,
+        include_str!("../snapshots/swarm_charter/check-120x40.txt"),
+    );
+    pretty(
+        "check-open",
+        small,
+        include_str!("../snapshots/swarm_charter/check-80x24.txt"),
+    );
+    pretty(
         "drafts",
         small,
         include_str!("../snapshots/swarm_charter/drafts-80x24.txt"),
@@ -630,9 +704,10 @@ fn the_screens_look_like_this() {
 #[test]
 fn every_state_fits_every_size() {
     for (name, page) in &screens() {
+        let is_picker = ["role-models", "steps-models"].contains(name);
         for size in SIZES {
             // The list of models is the one of the whole program, with its own least size.
-            if *name == "role-models" && size.0 <= 40 {
+            if is_picker && size.0 <= 40 {
                 continue;
             }
             let screen = shown(page, size);
@@ -640,16 +715,20 @@ fn every_state_fits_every_size() {
             assert_eq!(rows.len(), usize::from(size.1));
             for row in &rows[1..rows.len() - 1] {
                 let is_framed = row.starts_with(['│', '▌']) && row.ends_with(['│', '▐']);
-                assert!(
-                    is_framed || *name == "role-models",
-                    "{name} {size:?}\n{screen}"
-                );
+                assert!(is_framed || is_picker, "{name} {size:?}\n{screen}");
             }
             assert!(screen.contains("Esc"), "{name} {size:?}\n{screen}");
             assert!(!screen.contains("`"), "{name} {size:?}\n{screen}");
             let keys = ["Enter", "←→", "Space", "↓ Read on", "^A Approve"];
             let has_key = keys.iter().any(|key| screen.contains(key));
-            let has_none = ["goal-open", "empty", "approval-waits", "starting", "asked"];
+            let has_none = [
+                "goal-open",
+                "files-open",
+                "empty",
+                "approval-waits",
+                "starting",
+                "asked",
+            ];
             assert!(
                 has_key || has_none.contains(name),
                 "{name} {size:?}\n{screen}"
@@ -722,7 +801,7 @@ fn nothing_is_said_by_colour_alone() {
         is_plain(cell.fg) && is_plain(cell.bg)
     }));
     let plain = text(&plain);
-    assert!(plain.contains("> Done means   1 "), "{plain}");
+    assert!(plain.contains("> Done means    1 "), "{plain}");
     assert!(plain.contains("● 3 rows need you"), "{plain}");
     assert!(plain.contains("● Criterion 3 says"), "{plain}");
     for look in looks {
@@ -744,7 +823,7 @@ fn the_cursor_is_where_something_is_typed() {
     let screen = shown(&screen.unwrap().1, small);
     let row: Vec<char> = screen.lines().nth(y.into()).unwrap().chars().collect();
     let before: String = row[..x.into()].iter().collect();
-    assert!(before.ends_with("> At once      12"), "{before}");
+    assert!(before.ends_with("> At once       12"), "{before}");
     // At the end of the goal, which has six rows.
     assert_eq!(cursor("goal-open", small), Some((63, 8)));
     assert_eq!(cursor("empty", small), Some((2, 3)));
@@ -795,7 +874,7 @@ fn enter_is_offered_only_where_it_does_something() {
     let mut missing = Seat::new(|draft| draft.roles.worker.tools.clear()).keys("t down");
     let screen = shown(&missing.0, (80, 24));
     assert!(
-        screen.contains("> Start it     when no row needs you"),
+        screen.contains("> Start it      when no row needs you"),
         "{screen}"
     );
     assert!(!screen.contains("Enter"), "{screen}");
@@ -828,7 +907,7 @@ fn a_person_sees_on_one_screen_what_they_approve() {
             assert!(screen.contains(&REVISION[32..]), "{screen}");
             assert!(screen.contains("No progress"), "{screen}");
             // The criteria are only counted where there is no room for them.
-            let is_whole = screen.contains("Done means   1 ");
+            let is_whole = screen.contains("Done means    1 ");
             assert_eq!(
                 is_whole,
                 size.1 == 40 || !is_long && size.1 > 24,
