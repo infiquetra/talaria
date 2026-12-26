@@ -728,6 +728,31 @@ fn a_doubt_stays_until_somebody_who_has_the_file_is_done() {
         }
     }
 }
+/// The coordinator is told only of a way out that it can take, and the worker that it may take it.
+#[test]
+fn a_file_that_no_piece_can_have_is_to_be_put_back() {
+    for (file, can_have) in [("src/b", true), ("src/golden/x", false), ("docs/x", false)] {
+        let mut play = play();
+        hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+        let done = AgentOutcome::Completed(json!({"summary": "Changed."}));
+        let mut end = looked(&["src/a", file], &[], Some("b"), false);
+        end.changed.as_mut().unwrap().since = None;
+        play.end_as("@p p", &done, end);
+        let (hand_out, put_back) = ("Hand out a piece that has these", "No piece can have these");
+        assert_eq!(told(&play).contains(hand_out), can_have, "{file}");
+        assert_eq!(told(&play).contains(put_back), !can_have, "{file}");
+        let turn = coordinator(&play);
+        hands_out(&mut play, &turn, &[writes("q", &["src/a"])]);
+        let brief = &play.running("@q q").prompt;
+        assert!(brief.contains("may be put back as it was when the swarm began"));
+        play.end_as("@q q", &done, looked(&["src/a"], &[file], Some("c"), false));
+        let result = posted(&play, "q").unwrap();
+        for key in ["outside", "in_doubt", "unknown"] {
+            assert_eq!(result.get(key), None, "{result}");
+        }
+    }
+}
+
 /// What was said of this piece when it ended just now.
 fn posted(play: &Play, id: &str) -> Option<Value> {
     let posts = play.actions.iter().filter_map(|action| match action {

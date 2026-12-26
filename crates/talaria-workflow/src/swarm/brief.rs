@@ -403,6 +403,26 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
     out
 }
 
+/// How the work in a folder can be joined after all, although these files there keep it out.
+fn way_out(swarm: &Swarm, files: &[String]) -> String {
+    let rules = swarm.charter.files.as_ref();
+    let can_have = |file: &&String| rules.is_some_and(|rules| rules.admits(file).is_ok());
+    let (_, barred): (Vec<_>, Vec<_>) = files.iter().partition(can_have);
+    let mut out = String::new();
+    if barred.len() < files.len() {
+        out.push_str("Hand out a piece that has these files too, to go on there and put them right, or give the work out again.\n");
+    }
+    if !barred.is_empty() {
+        let barred: Vec<String> = barred.into_iter().cloned().collect();
+        let _ = write!(
+            out,
+            "No piece can have these:\n{}Hand out a piece with files of this one, to go on there. Tell it in the brief to put them back as they were when the swarm began, and to commit that.\n",
+            quoted(&names(&barred), usize::MAX)
+        );
+    }
+    out
+}
+
 /// What a worker is told of a folder in which it changes files.
 fn own_folder(swarm: &Swarm, piece: &Piece, home: Option<&str>) -> String {
     let mut out = format!(
@@ -417,7 +437,7 @@ fn own_folder(swarm: &Swarm, piece: &Piece, home: Option<&str>) -> String {
             quoted(&all_names(files), usize::MAX)
         );
     }
-    out.push_str("Commit your work with git on the branch that you are on. If you change any other file, none of it is joined. If the work needs another file, leave that file alone and say so in `not_done`.\n");
+    out.push_str("Commit your work with git on the branch that you are on. If you change any other file, none of it is joined, unless it is put back. One that was changed before may be put back as it was when the swarm began. If the work needs another file, leave that file alone and say so in `not_done`.\n");
     for other in home
         .into_iter()
         .flat_map(|home| worked_in(&swarm.pieces, home))
@@ -610,15 +630,17 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
         if !result.outside.is_empty() {
             let _ = write!(
                 cards,
-                "It changed files that it may not change, so its work is not joined as it is:\n{}Hand out a piece that may have these files too, to go on there, or give the work out again.\n",
-                quoted(&names(&result.outside), usize::MAX)
+                "It changed files that it may not change, so its work is not joined as it is:\n{}{}",
+                quoted(&names(&result.outside), usize::MAX),
+                way_out(swarm, &result.outside)
             );
         }
         if !result.in_doubt.is_empty() {
             let _ = write!(
                 cards,
-                "An earlier piece left these files there in doubt: it did not finish them, or changed them and may not, or nobody could tell what it did. No piece that has them has finished since, so the work in this folder is not joined as it is:\n{}Hand out a piece with these files, to check them there and put them right.\n",
-                quoted(&names(&result.in_doubt), usize::MAX)
+                "An earlier piece left these files there in doubt: it did not finish them, or changed them and may not, or nobody could tell what it did. No piece that has them has finished since, so the work in this folder is not joined as it is:\n{}{}",
+                quoted(&names(&result.in_doubt), usize::MAX),
+                way_out(swarm, &result.in_doubt)
             );
         }
         if result.spoils {

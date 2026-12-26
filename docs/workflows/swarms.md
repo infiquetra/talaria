@@ -373,10 +373,11 @@ doubt**:
 - nobody could tell what a piece changed. Then all files that were worked on there are in doubt.
 
 The board and the coordinator name these files, and the work stays on its branch. A piece that has them and finishes
-there settles it, also if it only has to look at them. A piece that does not have them does not. Work is not joined
-either if a later piece failed and left commits on top. If a worker leaves several branches that have to be put together
-before they can be compared, Talaria needs Git 2.38 or newer for that. With an older one it cannot tell what was
-changed.
+there settles it, also if it only has to look at them. A piece that does not have them does not. If no piece can have a
+file, because the charter does not allow it, a piece that goes on in that folder can put it back as it was at the start.
+Work is not joined either if a later piece failed and left commits on top. If a worker leaves several branches that have
+to be put together before they can be compared, Talaria needs Git 2.38 or newer for that. With an older one it cannot
+tell what was changed.
 
 Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
 through a link.
