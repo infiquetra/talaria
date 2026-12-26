@@ -47,7 +47,7 @@ signal-hook = "=0.4.5"
 # of them come back one step off. `jsonschema` asks for it too, but that can change.
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 similar = "=2.7.0"
-regress = "=0.10.3"
+regress = "=0.12.0"
 proptest = "=1.11.0"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 zeroize = "=1.9.1"
