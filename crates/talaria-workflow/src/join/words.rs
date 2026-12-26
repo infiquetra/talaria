@@ -17,6 +17,18 @@ pub fn why_aside(name: &str, why: &SetAside) -> String {
     }
 }
 
+/// Why a piece came back that was set aside, when it `needed` the one with that name, or nobody
+/// knows which one.
+pub fn why_back(needed: Option<&str>) -> String {
+    match needed {
+        Some(other) => format!("needed {other}, and the check failed before that was there"),
+        None => {
+            "the check failed with it at first, and passes with it now that the others are there"
+                .into()
+        }
+    }
+}
+
 fn conflicts(name: &str, clashes: &[Clash]) -> String {
     let clash = |clash: &Clash| {
         let by = clash.also_changed_by.iter();
@@ -194,6 +206,7 @@ mod tests {
                 commit: "1".into(),
                 check: Some(check),
                 search: None,
+                came_back: vec![],
                 branch: None,
                 folder: None,
                 left_alone: None,

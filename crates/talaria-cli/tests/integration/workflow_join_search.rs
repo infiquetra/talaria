@@ -13,7 +13,7 @@ use std::{fs, path::PathBuf, process::Stdio};
 /// Passes when no file says that it is bad.
 const NONE_BAD: &str = "! grep -sx bad *.rs";
 const SEARCH: [&str; 3] = ["--check", NONE_BAD, "--find-failing"];
-const MAY_BE_FINE: &str = "Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined before it, or only because work that it needs came later or was set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.\n";
+const MAY_BE_FINE: &str = "Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined, or only because work that it needs is set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.\n";
 const TAKES: &str = "up to 6 more checks, and more if the work of several agents fails. The one that failed took less than a second; one that passes can take longer.";
 
 fn three() -> (Run, Vec<String>) {
@@ -289,6 +289,66 @@ fn the_report_says_that_work_can_need_other_work_and_how_to_join_it() {
     let text = join(&run, &SEARCH, 5);
     assert!(text.contains("(2 of 2 each)\n"), "{text}");
     assert!(text.ends_with(MAY_BE_FINE), "{text}");
+}
+
+#[test]
+fn the_report_says_what_came_back_and_what_it_needed() {
+    let needs = |other: &str| format!("{NONE_BAD} && {{ [ ! -e tests.rs ] || [ -e {other} ]; }}");
+    let agents = [
+        ("docs", "docs.rs", "good\n"),
+        ("tests", "tests.rs", "good\n"),
+        ("broken", "broken.rs", "bad\n"),
+        ("code", "code.rs", "good\n"),
+        ("more", "more.rs", "good\n"),
+    ];
+    // With another one behind the broken one, two can be what it needed.
+    for (agents, line) in [
+        (
+            &agents[..4],
+            "tests: needed code, and the check failed before that was there",
+        ),
+        (
+            &agents[..],
+            "tests: the check failed with it at first, and passes with it now that the others are there",
+        ),
+    ] {
+        let (run, ids) = finished(agents);
+        let check = needs("code.rs");
+        let search = ["--check", &check, "--find-failing"];
+        let text = join(&run, &search, 5);
+        let (of, landed) = (agents.len(), agents.len() - 1);
+        let start = format!("Joined the work of {landed} of {of} agents. The check passed.\n");
+        assert!(text.starts_with(&start), "{text}");
+        let parts = format!(
+            "\n\nSet aside at first, and joined on the second try:\n  {line}\n\nSet aside:\n  broken (1 commit): the check passed without it and failed with it (2 of 2 each), after 1 other\n"
+        );
+        assert!(text.contains(&parts), "{text}");
+        assert!(text.ends_with(&format!("\n\n{MAY_BE_FINE}")), "{text}");
+        adds_up(&text, of);
+        let held = holds(&run, &branch(1));
+        let missing: Vec<_> = (0..of).filter(|&at| !held.contains(&ids[at])).collect();
+        assert_eq!(missing, [2]);
+        // Asked again, it tells the same and checks nothing.
+        let ran = checks(&run);
+        assert_eq!(join(&run, &search, 5), text);
+        assert_eq!(checks(&run), ran);
+    }
+
+    // The check is killed when it runs on that for the first time.
+    let (run, _) = finished(&agents[..4]);
+    let check = format!(
+        "[ -e broken.rs ] || [ ! -e tests.rs ] || [ ! -e code.rs ] || exit 137; {}",
+        needs("code.rs")
+    );
+    let text = join(&run, &["--check", &check, "--find-failing"], 5);
+    let start = "Joined the work of 2 of 4 agents. The check passed.\n";
+    assert!(text.starts_with(start), "{text}");
+    assert!(!text.contains("second try"), "{text}");
+    let end = format!(
+        "\n\n{MAY_BE_FINE}Not all of it was tried again on top of everything that was joined, so it can also need work that came later.\n"
+    );
+    assert!(text.ends_with(&end), "{text}");
+    adds_up(&text, 4);
 }
 
 #[test]

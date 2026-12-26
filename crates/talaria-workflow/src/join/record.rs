@@ -3,8 +3,8 @@
 //! The lines alone say what comes next, so a join that was killed goes on behind the last one.
 
 use super::{
-    pieces::{JoinRequest, Place, SetAside},
-    search::{self, Answers, Step, checks_to_find_one},
+    pieces::{CameBack, JoinRequest, Place, SetAside},
+    search::{self, Answers, Step, checks_to_find_one, comes_back},
 };
 use crate::{
     runner::files::sync_dir,
@@ -36,8 +36,8 @@ pub(super) enum Line {
         merges: Vec<String>,
         tree: String,
     },
-    /// The piece that is next, or one that landed and that the check fails with. The pieces
-    /// behind that are merged again.
+    /// The piece that is next, or one that landed and that the check does not pass with. The
+    /// pieces behind that are merged again.
     SetAside {
         piece: String,
         why: SetAside,
@@ -83,10 +83,11 @@ impl CheckEnd {
 /// The step that comes next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Next {
+    /// Merge the piece with this number in the request.
     Merge(usize),
-    /// Check the result of this many pieces.
+    /// Check the result of so many of the pieces that are done.
     Check(usize),
-    /// Set aside a piece that landed, because the check fails with it.
+    /// Set aside the one at this place among them, because the check does not pass with it.
     SetAside(usize),
     Publish,
     Nothing,
@@ -95,6 +96,8 @@ pub(super) enum Next {
 /// A piece that is done.
 #[derive(Debug)]
 pub(super) struct Done {
+    /// Its number in the request.
+    pub piece: usize,
     pub place: Place,
     pub merges: Vec<String>,
     /// The commit the join had come to with it, and the files of that.
@@ -102,17 +105,30 @@ pub(super) struct Done {
     pub tree: String,
 }
 
+impl Done {
+    /// What the check said with it, when it was set aside for that.
+    fn fails_check(&self) -> Option<Answers> {
+        match &self.place {
+            Place::SetAside(SetAside::FailsCheck(why)) => Some(why.with),
+            _ => None,
+        }
+    }
+}
+
 /// What the lines of a record add up to.
 #[derive(Debug)]
 pub(super) struct State {
     pub request: JoinRequest,
     pub at: u64,
+    /// The pieces of the request in its order, and behind them those that were tried again.
     pub pieces: Vec<Done>,
     pub check_process: Option<u32>,
     /// Every check that ended.
     pub checks: Vec<CheckEnd>,
     /// The tree of the start, when the join looks for the pieces that make the check fail.
     pub search: Option<String>,
+    /// How many checks had ended when the second look began.
+    pub searched: usize,
     pub published: bool,
 }
 
@@ -125,6 +141,7 @@ impl State {
             check_process: None,
             checks: Vec::new(),
             search: None,
+            searched: 0,
             published: false,
         }
     }
@@ -156,6 +173,9 @@ impl State {
 
     /// What the search comes to so far. Every piece is merged.
     pub fn step(&self) -> Step {
+        if self.looks_again() {
+            return Step::Passes;
+        }
         let trees = (0..=self.pieces.len()).map(|pieces| self.tree_with(pieces));
         let all: Vec<(&str, Answers)> = trees.map(|tree| (tree, self.answers(tree))).collect();
         // These are answers for files, and a check can also read the history. So it has to pass
@@ -172,14 +192,99 @@ impl State {
         }
     }
 
-    /// How many checks a search has come to at most when the next piece that fails is found and
-    /// the rest is checked.
+    /// How many checks it has come to at most when the next piece that fails is found, the rest is
+    /// checked, and what was set aside is tried again.
     pub fn most_checks(&self) -> usize {
-        let count = |is: fn(&Place) -> bool| self.pieces.iter().filter(|p| is(&p.place)).count();
-        let found = count(|place| matches!(place, Place::SetAside(SetAside::FailsCheck(_))));
-        let joined = found + count(|place| *place == Place::Landed);
+        let found = self.failing().count();
+        if self.looks_again() {
+            return self.searched + 2 * found;
+        }
+        let landed = self
+            .pieces
+            .iter()
+            .filter(|done| done.place == Place::Landed);
+        let joined = found + landed.count();
         let more = self.answers(self.tree_with(self.pieces.len())).failed > 0;
-        1 + (found + usize::from(more)) * checks_to_find_one(joined)
+        let found = found + usize::from(more);
+        // With only one, the second look finds its answer among those of the search.
+        let again = if found > 1 { 2 * found } else { 0 };
+        1 + found * checks_to_find_one(joined) + again
+    }
+
+    /// The pieces that the search set aside for the check.
+    fn failing(&self) -> impl Iterator<Item = usize> {
+        let searched = self.pieces.iter().take(self.request.pieces.len());
+        let failing = searched.filter(|done| done.fails_check().is_some());
+        failing.map(|done| done.piece)
+    }
+
+    /// Whether the search is over, and what it set aside is tried again.
+    pub fn looks_again(&self) -> bool {
+        self.pieces.len() > self.request.pieces.len()
+    }
+
+    fn tries(&self) -> &[Done] {
+        let tries = self.pieces.get(self.request.pieces.len()..);
+        tries.unwrap_or_default()
+    }
+
+    /// What comes after the search. Work can fail only because work that it needs came later. So
+    /// each piece that was set aside for the check is tried again on top of all that landed, in
+    /// their order and round again, until none of the rest passes there.
+    fn look_again(&self) -> Next {
+        let (tries, last) = (self.tries(), self.pieces.len());
+        let landed = |done: &Done| done.place == Place::Landed;
+        // With nothing new in it there is nothing to check.
+        if tries.last().is_some_and(landed) && self.commit() != self.commit_with(last - 1) {
+            let passed = |check: &CheckEnd| check.passed && check.commit == self.commit();
+            let here = self.checks.iter().any(passed);
+            let more = &self.checks[self.searched..];
+            let enough = more.len() >= 2 * self.failing().count()
+                || more.iter().any(|check| !check.answered());
+            match comes_back(self.answers(self.tree_with(last)), here) {
+                Some(true) => {}
+                None if !enough => return Next::Check(last),
+                Some(false) | None => return Next::SetAside(last - 1),
+            }
+        }
+        let new = tries.iter().rposition(landed).map_or(0, |at| at + 1);
+        let at = tries.last().map_or(0, |done| done.piece);
+        let done = |piece: usize| {
+            let same = |done: &Done| done.piece == piece;
+            tries[new..].iter().any(same) || tries.iter().any(|done| landed(done) && same(done))
+        };
+        let rest = self.failing().filter(|&piece| !done(piece));
+        // Behind the one that was tried last, and then from the front.
+        let next = rest.min_by_key(|&piece| (piece < at, piece));
+        next.map_or(Next::Publish, Next::Merge)
+    }
+
+    /// Whether the check decided for every piece that is set aside for it, as
+    /// [`Search`](super::pieces::Search) has it.
+    pub fn all_tried(&self) -> bool {
+        let open = |done: &Done| done.fails_check().is_some_and(|with| with.failed == 0);
+        !self.tries().iter().any(open)
+    }
+
+    /// The pieces that came back, each with the one it needed.
+    pub fn came_back(&self) -> Vec<CameBack> {
+        let landed = |done: &&Done| done.place == Place::Landed;
+        let tries = self.request.pieces.len()..self.pieces.len();
+        // One without a merge had come in with other work.
+        let came = |at: &usize| !self.pieces[*at].merges.is_empty();
+        let back = tries.filter(came).map(|at| {
+            let (before, piece) = (&self.pieces[..at], self.pieces[at].piece);
+            let failed = |done: &Done| {
+                let fails = done.fails_check();
+                done.piece == piece && fails.is_some_and(|with| with.failed > with.passed)
+            };
+            let since = before.iter().rposition(failed).unwrap_or(0);
+            let new = before[since..].iter().filter(landed);
+            let mut new = new.map(|done| done.piece);
+            let needed = new.next().filter(|_| new.next().is_none());
+            CameBack { piece, needed }
+        });
+        back.collect()
     }
 
     pub fn landed(&self) -> bool {
@@ -213,7 +318,7 @@ impl State {
             (true, _) => match self.step() {
                 Step::Check(pieces) => Next::Check(pieces),
                 Step::Blame(piece) => Next::SetAside(piece),
-                Step::Passes => Next::Publish,
+                Step::Passes => self.look_again(),
                 Step::StartFails | Step::NoLead(_) | Step::MoreThanFiles => Next::Nothing,
             },
         }
@@ -222,15 +327,23 @@ impl State {
     /// Take a line in, when it is of the step that comes next.
     fn add(&mut self, line: Line) -> Result<(), String> {
         let named = |at: usize, piece: &str| piece == self.request.pieces[at].name;
-        match (self.next(), line) {
+        let next = self.next();
+        // The piece it is about, and its place among those that are done.
+        let (number, at) = match next {
+            Next::Merge(piece) => (piece, self.pieces.len()),
+            Next::SetAside(at) => (self.pieces[at].piece, at),
+            _ => (0, 0),
+        };
+        match (next, line) {
             (
-                Next::Merge(at),
+                Next::Merge(_),
                 Line::Landed {
                     piece,
                     merges,
                     tree,
                 },
-            ) if named(at, &piece) => self.pieces.push(Done {
+            ) if named(number, &piece) => self.pieces.push(Done {
+                piece: number,
                 place: Place::Landed,
                 commit: merges
                     .last()
@@ -238,11 +351,12 @@ impl State {
                 merges,
                 tree,
             }),
-            (Next::Merge(at) | Next::SetAside(at), Line::SetAside { piece, why })
-                if named(at, &piece) =>
+            (Next::Merge(_) | Next::SetAside(_), Line::SetAside { piece, why })
+                if named(number, &piece) =>
             {
                 self.pieces.truncate(at);
                 self.pieces.push(Done {
+                    piece: number,
                     place: Place::SetAside(why),
                     merges: Vec::new(),
                     commit: self.commit().to_owned(),
@@ -254,6 +368,9 @@ impl State {
             (_, Line::Searching { tree }) if self.can_search() => self.search = Some(tree),
             (Next::Publish, Line::Published) => self.published = true,
             (_, line) => return Err(format!("{line:?} does not follow here")),
+        }
+        if !self.looks_again() {
+            self.searched = self.checks.len();
         }
         Ok(())
     }
@@ -373,12 +490,18 @@ mod tests {
         together: Vec<(usize, usize)>,
         clash: Vec<(usize, usize)>,
         built_on: Vec<(usize, usize)>,
+        /// The first one fails without the second one.
+        needs: Vec<(usize, usize)>,
+        /// The second one has the files of the first one too, and not its history.
+        copied: Vec<(usize, usize)>,
         /// These change no file, and some of them have a history that the check does not pass.
         empty: Work,
         told: Work,
         start_fails: bool,
-        /// One of so many answers is the wrong one. Zero is none.
+        /// One of so many answers is the wrong one, and one of so many checks has none. Zero is
+        /// none.
         wrong: usize,
+        silent: usize,
     }
     impl World {
         fn any(any: &mut Any) -> Self {
@@ -397,9 +520,29 @@ mod tests {
                 clash: any.pairs(pieces, 6),
                 built_on: any.pairs(pieces, 3),
                 empty,
-                told: Work::new(),
                 start_fails: any.below(12) == 0,
-                wrong: 0,
+                ..Self::default()
+            }
+        }
+        /// Some of the pieces need others, before or behind them, and these can need more.
+        fn needy(any: &mut Any) -> Self {
+            let mut world = Self::any(any);
+            if any.below(2) == 0 {
+                // Among few of them the record can show which one was needed.
+                let pieces = 3 + any.below(3);
+                world = Self {
+                    pieces,
+                    bad: Work::from([any.below(pieces)]),
+                    ..Self::default()
+                };
+            }
+            let pair = |any: &mut Any| (any.below(world.pieces), any.below(world.pieces));
+            let mut needs: Vec<_> = (0..any.below(6)).map(|_| pair(any)).collect();
+            needs.retain(|(one, other)| !world.empty.contains(one) && !world.empty.contains(other));
+            Self {
+                needs,
+                start_fails: false,
+                ..world
             }
         }
         /// What there is with this piece on top of `held`, when it fits.
@@ -418,10 +561,18 @@ mod tests {
         fn passes(&self, held: &Work) -> bool {
             let both = |(one, two): &(usize, usize)| held.contains(one) && held.contains(two);
             let bad = !self.bad.is_disjoint(held) || !self.told.is_disjoint(held);
-            !self.start_fails && !bad && !self.together.iter().any(both)
+            let lacks = |(one, other): &(usize, usize)| held.contains(one) && !held.contains(other);
+            let apart = self.together.iter().any(both) || self.needs.iter().any(lacks);
+            !self.start_fails && !bad && !apart
         }
         fn tree(&self, held: &Work) -> String {
-            format!("{:?}", held.difference(&self.empty).collect::<Vec<_>>())
+            let copied = |piece: &usize| {
+                let mut copies = self.copied.iter();
+                copies.any(|(one, other)| one == piece && held.contains(other))
+            };
+            let new = held.difference(&self.empty);
+            let new: Vec<_> = new.filter(|&piece| !copied(piece)).collect();
+            format!("{new:?}")
         }
         /// The plain way: every piece is checked on top of those that were kept before it.
         fn one_by_one(&self) -> Vec<char> {
@@ -458,8 +609,6 @@ mod tests {
                 },
             );
             let request = state.request.clone();
-            // The commit is the list of the work in it.
-            let held = |commit: &str| -> Work { serde_json::from_str(commit).unwrap() };
             for _ in 0..10_000 {
                 if !state.goes_on(&request) {
                     return state;
@@ -484,7 +633,7 @@ mod tests {
                         }
                     }
                     Next::Check(at) => {
-                        let steady = self.wrong == 0 && self.told.is_empty();
+                        let steady = self.wrong + self.silent == 0 && self.told.is_empty();
                         if state.search.is_some() && steady {
                             // Once more for the commit itself is not in what was said.
                             let passed = state.answers(state.tree_with(at)).passed;
@@ -492,12 +641,13 @@ mod tests {
                             assert!(state.checks.len() < state.most_checks() + again);
                         }
                         let wrong = self.wrong > 0 && any.below(self.wrong) == 0;
-                        let passed = self.passes(&held(state.commit_with(at))) != wrong;
+                        let answers = self.silent == 0 || any.below(self.silent) > 0;
+                        let passed = answers && self.passes(&held(state.commit_with(at))) != wrong;
                         Line::CheckFinished(CheckEnd {
                             commit: state.commit_with(at).to_owned(),
                             tree: state.tree_with(at).to_owned(),
                             passed,
-                            exit: Some(i32::from(!passed)),
+                            exit: answers.then_some(i32::from(!passed)),
                             crashed: false,
                             asked: false,
                             ms: 1,
@@ -508,11 +658,11 @@ mod tests {
                             state.answers(state.tree_with(at)),
                             state.answers(state.tree_with(at + 1)),
                         );
-                        assert!(
-                            without.passed >= without.failed + 2 && with.failed >= with.passed + 2
-                        );
+                        let clear =
+                            without.passed >= without.failed + 2 && with.failed >= with.passed + 2;
+                        assert!(clear || at >= self.pieces);
                         Line::SetAside {
-                            piece: at.to_string(),
+                            piece: state.pieces[at].piece.to_string(),
                             why: SetAside::FailsCheck(Failing {
                                 without,
                                 with,
@@ -531,20 +681,37 @@ mod tests {
             panic!("it never ends: {self:?}");
         }
     }
+    /// The work in a commit, which is the list of it.
+    fn held(commit: &str) -> Work {
+        serde_json::from_str(commit).unwrap()
+    }
+    /// The checks up to the end of the search, and those after it.
+    fn looks(state: &State) -> (&[CheckEnd], &[CheckEnd]) {
+        let again = state.looks_again();
+        let searched = if again {
+            state.searched
+        } else {
+            state.checks.len()
+        };
+        state.checks.split_at(searched)
+    }
+    /// Where the search has put each piece.
     fn places(state: &State) -> Vec<char> {
         let place = |done: &Done| match done.place {
             Place::Landed => 'l',
             Place::SetAside(SetAside::NoSharedHistory) => 'c',
             Place::SetAside(_) => 'f',
         };
-        state.pieces.iter().map(place).collect()
+        let searched = state.pieces.iter().take(state.request.pieces.len());
+        searched.map(place).collect()
     }
-    /// The checks without the one that only asked again for the commit of the branch.
+    /// The checks of the search without the one that only asked again for the commit of the branch.
     fn for_files(state: &State) -> &[CheckEnd] {
-        let (last, before) = state.checks.split_last().unwrap();
+        let (search, _) = looks(state);
+        let (last, before) = search.split_last().unwrap();
         let other = |one: &CheckEnd| one.tree == last.tree && one.commit != last.commit;
         let again = before.iter().any(|one| one.passed && other(one));
-        if again { before } else { &state.checks }
+        if again { before } else { search }
     }
     fn runs(checks: &[CheckEnd]) -> BTreeMap<&str, usize> {
         let mut runs = BTreeMap::new();
@@ -577,6 +744,9 @@ mod tests {
             assert!(runs.values().all(|&runs| runs <= 2) && twice <= 2 * failing);
             let most = 1 + failing * checks_to_find_one(world.pieces);
             assert!(checks.len() <= most, "{} {world:?}", checks.len());
+            // Nothing comes back when nothing needs other work, and to see that takes few checks.
+            assert_eq!(state.came_back(), [], "{world:?}");
+            assert!(looks(&state).1.len() <= failing, "{world:?}");
             blamed += failing;
         }
         assert!(blamed > 500);
@@ -590,8 +760,10 @@ mod tests {
             let mut world = World::any(&mut any);
             world.told = world.empty.clone();
             let state = world.join(&mut any);
-            let whole: Work = serde_json::from_str(state.commit()).unwrap();
-            assert!(!state.published || world.passes(&whole), "{world:?}");
+            assert!(
+                !state.published || world.passes(&held(state.commit())),
+                "{world:?}"
+            );
             published += usize::from(state.published);
             refused += usize::from(state.step() == Step::MoreThanFiles);
         }
@@ -633,18 +805,151 @@ mod tests {
             let wrong = 2 + any.below(10);
             let world = World {
                 wrong,
-                ..World::any(&mut any)
+                ..World::needy(&mut any)
             };
             // Setting a piece aside without a lead of two on both sides fails in there.
             let state = world.join(&mut any);
             let runs = runs(for_files(&state));
             assert!(runs.values().all(|&runs| runs <= 4), "{world:?}");
             if state.published {
-                let last = state.answers(state.tree_with(world.pieces));
+                let last = state.answers(state.tree_with(state.pieces.len()));
                 assert!(last.passed > last.failed, "{world:?}");
                 let here = |check: &CheckEnd| check.passed && check.commit == state.commit();
                 assert!(state.checks.iter().any(here), "{world:?}");
             }
+            for back in state.came_back() {
+                let landed = |done: &&Done| done.piece == back.piece && done.place == Place::Landed;
+                let done = state.pieces.iter().find(landed).unwrap();
+                let answers = state.answers(&done.tree);
+                assert!(answers.passed >= answers.failed + 2, "{world:?}");
+            }
         }
+    }
+
+    #[test]
+    fn work_that_only_needed_other_work_comes_back() {
+        let mut any = Any(4);
+        let (mut back, mut needed) = (0, 0);
+        for _ in 0..1500 {
+            let world = World::needy(&mut any);
+            let state = world.join(&mut any);
+            let landed = |done: &Done| done.place == Place::Landed;
+            assert_eq!(
+                state.published,
+                state.pieces.iter().any(landed),
+                "{world:?}"
+            );
+            if !state.published {
+                continue;
+            }
+            let whole = held(state.commit());
+            assert!(world.passes(&whole), "{world:?}");
+            let places = places(&state);
+            let aside = (0..world.pieces).filter(|&piece| places[piece] == 'f');
+            let aside: Vec<usize> = aside.collect();
+            let most = 2 * aside.len();
+            let again = looks(&state).1.len();
+            assert!(again <= most, "{again} {world:?}");
+            // What is still set aside does not come in, or fails there too.
+            for &piece in aside.iter().filter(|&piece| !whole.contains(piece)) {
+                let with = world.merged(&whole, piece);
+                let fits = with.is_some_and(|with| world.passes(&with));
+                assert!(!fits || again == most, "{piece} {world:?}");
+            }
+            for CameBack { piece, needed: one } in state.came_back() {
+                assert!(aside.contains(&piece) && whole.contains(&piece));
+                back += 1;
+                // Built on other work, one piece brings more than itself.
+                if let (Some(one), true) = (one, world.built_on.is_empty()) {
+                    let landed = |done: &&Done| done.piece == piece && landed(done);
+                    let done = state.pieces.iter().find(landed).unwrap();
+                    let mut without = held(&done.commit);
+                    assert!(without.remove(&one) && !world.passes(&without), "{world:?}");
+                    needed += 1;
+                }
+            }
+        }
+        assert!(back > 200 && needed > 50, "{back} {needed}");
+    }
+
+    #[test]
+    fn the_second_look_says_what_was_needed_when_only_that_was_new() {
+        // The pieces that fail, who needs whom, who came back for what, and how many more checks.
+        let one = |piece, needed| CameBack { piece, needed };
+        for (pieces, bad, needs, back, checks) in [
+            (3, 1, vec![(0, 2)], vec![one(0, Some(2))], 2),
+            // Two came behind it, and nobody knows which one it was.
+            (4, 1, vec![(0, 2)], vec![one(0, None)], 2),
+            // The first one needs the second one, and that needs the last one.
+            (
+                4,
+                2,
+                vec![(0, 1), (1, 3)],
+                vec![one(1, Some(3)), one(0, Some(1))],
+                5,
+            ),
+            // What stands behind the one that came back is tried before what stands before it.
+            (
+                5,
+                3,
+                vec![(0, 1), (1, 4), (2, 4)],
+                vec![one(1, Some(4)), one(2, None), one(0, None)],
+                7,
+            ),
+            // Neither of two passes without the other one.
+            (5, 3, vec![(1, 2), (2, 1)], vec![], 2),
+        ] {
+            let world = World {
+                pieces,
+                bad: Work::from([bad]),
+                needs,
+                ..World::default()
+            };
+            let state = world.join(&mut Any(0));
+            assert_eq!(state.came_back(), back, "{world:?}");
+            assert_eq!(looks(&state).1.len(), checks, "{world:?}");
+        }
+    }
+
+    #[test]
+    fn work_comes_back_only_on_a_commit_that_has_passed_itself() {
+        // The second piece has the files of the first one, so they are known to pass. The first
+        // one brings its history along, and a check can read that.
+        for (told, back, checks) in [(vec![], 1, 1), (vec![0], 0, 2)] {
+            let world = World {
+                pieces: 3,
+                bad: Work::from([2]),
+                needs: vec![(0, 1)],
+                copied: vec![(0, 1)],
+                told: told.into_iter().collect(),
+                ..World::default()
+            };
+            let state = world.join(&mut Any(0));
+            assert_eq!(places(&state), ['f', 'l', 'f']);
+            assert!(state.published && world.passes(&held(state.commit())));
+            assert_eq!(state.came_back().len(), back, "{world:?}");
+            assert_eq!(looks(&state).1.len(), checks, "{world:?}");
+        }
+    }
+
+    #[test]
+    fn a_check_without_an_answer_ends_the_second_look_and_not_the_join() {
+        let mut any = Any(5);
+        let mut ended = 0;
+        for _ in 0..1000 {
+            let world = World {
+                silent: 2 + any.below(10),
+                ..World::needy(&mut any)
+            };
+            let state = world.join(&mut any);
+            let whole = held(state.commit());
+            assert!(!state.published || world.passes(&whole), "{world:?}");
+            let again = looks(&state).1;
+            if let Some(silent) = again.iter().position(|check| !check.answered()) {
+                assert!(state.published && silent + 1 == again.len(), "{world:?}");
+                ended += 1;
+            }
+        }
+        assert!(ended > 50, "{ended}");
     }
 }

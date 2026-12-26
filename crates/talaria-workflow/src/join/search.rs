@@ -80,10 +80,47 @@ pub(super) fn step(all: &[(&str, Answers)]) -> Step {
     }
 }
 
+/// Whether a piece that was set aside comes back, by the answers for it on top of all that landed,
+/// and whether the check has passed on that very commit. `None` while that is open. To come back
+/// contradicts what was found before, so it takes a lead of two. To fail again does not.
+pub(super) fn comes_back(answers: Answers, here: bool) -> Option<bool> {
+    // Two failures leave no lead for the other answer.
+    if answers.failed > answers.passed || answers.failed > 1 {
+        return Some(false);
+    }
+    (answers.lead() && here).then_some(true)
+}
+
 /// How many more checks it takes at most to find the one of `pieces` that makes the check fail
 /// and to check the rest. When there are more of them it takes more.
 pub fn checks_to_find_one(pieces: usize) -> usize {
     let halving = pieces.max(1).next_power_of_two().ilog2() as usize;
     // The start, both answers once more, and the rest.
     1 + halving + 2 + usize::from(pieces > 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_come_back_takes_a_lead_of_two_and_a_pass_on_the_commit_itself() {
+        let (back, aside) = (Some(true), Some(false));
+        for (passed, failed, here, expected) in [
+            (0, 0, false, None),
+            (0, 1, false, aside),
+            (1, 0, true, None),
+            (1, 1, true, None),
+            (2, 0, true, back),
+            (2, 0, false, None),
+            (2, 1, true, None),
+            (3, 1, true, back),
+            (1, 2, true, aside),
+            // With four answers no lead is left to come.
+            (2, 2, true, aside),
+        ] {
+            let answers = Answers { passed, failed };
+            assert_eq!(comes_back(answers, here), expected, "{answers:?} {here}");
+        }
+    }
 }

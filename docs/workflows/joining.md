@@ -144,14 +144,29 @@ Set aside:
   half of the work in the order of the join, then half of what is left, until one agent's work makes the
   difference. It sets that aside, joins what comes after it again and checks the whole, until that passes.
   Work that conflicted with what is gone now gets another try. Each check runs in a new folder.
+- **A second try.** Work can fail only because work that it needs came later, such as tests that finished
+  before the code they test. So when the check passes on the rest, Talaria tries what it set aside for the
+  check again, on top of everything that was joined: one agent's work at a time, in the order of the join.
+  Work is joined after all when the check passes with it twice, and then the others get another try. This
+  ends when the check passes with none of them, or without an answer. The rest is joined either way. The report
+  names what came back:
+
+  ```text
+  Set aside at first, and joined on the second try:
+    tests: needed code, and the check failed before that was there
+  ```
+
+  It can name what was needed only when that is the one thing that was joined in between. Else it says that
+  the check passes with it now that the others are there.
 - **How long it takes.** One failing piece of work among 30 takes 10 checks with the first one, and three of
-  them take up to 26. The same files are checked again only before work is set aside for them. Talaria says
-  which check runs, such as `Check 3, up to 10`. The second number grows when more work fails.
-- **Work that is set aside may be fine by itself.** The check does not run on it alone, but on top of the
-  work before it. So it can fail only together with that work: then the later of the two is named. It can
-  also fail only because work that it needs came later or was set aside, such as tests that finished before
-  the code they test, or two halves of one change. The report says so. To join it, give the command again
-  with `--skip` for the work that is really broken, and only that.
+  them take up to 28. The same files are checked again only before work is set aside for them or comes back.
+  The second try takes at most two checks for each piece of work that was set aside, and none if it is only
+  one. Talaria says which check runs, such as `Check 3, up to 10`. The second number grows when more work
+  fails.
+- **Work that is set aside may be fine by itself.** The check does not run on it alone, but on top of other
+  work. So it can fail only together with that work: then the later of the two is named. It can also fail
+  only because work that it needs is set aside too, such as the other half of one change. The report says so.
+  To join it, give the command again with `--skip` for the work that is really broken, and only that.
 - **Work that is built on work that fails** is judged for itself. If it brings the failure in, it is set
   aside as well, and the report names the work it is built on that was set aside before it. If it mends the
   failure, both are in the branch.

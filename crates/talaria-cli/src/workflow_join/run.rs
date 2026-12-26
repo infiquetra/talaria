@@ -9,6 +9,7 @@ use talaria_workflow::join::{
     Answers, CheckResult, Checking, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger,
     NotJoined, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed,
     join_pieces, more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
+    why_back,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -361,6 +362,14 @@ fn report(
         );
     }
 
+    if !joined.came_back.is_empty() {
+        text.push_str("\nSet aside at first, and joined on the second try:\n");
+    }
+    for back in &joined.came_back {
+        let name = |piece: usize| safe(&request.pieces[piece].name);
+        let why = why_back(back.needed.map(name).as_deref());
+        let _ = writeln!(text, "  {}: {why}", name(back.piece));
+    }
     let mut title = "\nSet aside:\n";
     for (number, (piece, place)) in request.pieces.iter().zip(&joined.pieces).enumerate() {
         if let Place::SetAside(why) = place {
@@ -406,7 +415,10 @@ fn report(
     let mut notes: Vec<String> = Vec::new();
     let fails = |place: &Place| matches!(place, Place::SetAside(SetAside::FailsCheck(_)));
     if joined.pieces.len() > 1 && joined.pieces.iter().any(fails) {
-        notes.push("Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined before it, or only because work that it needs came later or was set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.".into());
+        notes.push("Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined, or only because work that it needs is set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.".into());
+    }
+    if joined.search.is_some_and(|search| !search.all_tried) {
+        notes.push("Not all of it was tried again on top of everything that was joined, so it can also need work that came later.".into());
     }
     let steady = joined.search.is_none_or(|search| search.unsteady == 0);
     let told = |end| matches!(end, SearchEnd::NoLead(_) | SearchEnd::MoreThanFiles);
