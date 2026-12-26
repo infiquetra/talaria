@@ -28,7 +28,7 @@ use talaria_workflow::{
     hivecode_plan::revision,
     join::quoted,
     runner::{
-        Refusal, RunStatus,
+        ESTIMATED_COST, Refusal, RunStatus,
         runs::{charter_runs, summarize_run},
         runs_dir,
     },
@@ -885,7 +885,9 @@ where
         profile: session.owner.profile.clone(),
         commit: commit.into(),
     });
-    let Launched { run, warnings } = launch.await;
+    let Launched { run, mut warnings } = launch.await;
+    // The approval said what it may cost.
+    warnings.retain(|line| !line.starts_with(ESTIMATED_COST));
     let refused = match run {
         Ok(run) => return Ok((run, warnings)),
         Err(refused) => refused,

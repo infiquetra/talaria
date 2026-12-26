@@ -53,6 +53,8 @@ use super::{
     starts::{AnyFolder, Starts},
 };
 
+/// How the line starts that says, before a run, what it may cost.
+pub const ESTIMATED_COST: &str = "Estimated cost: ";
 /// What the manifest's `approval_policy.mode` of `finite-only` means, in plain words.
 const APPROVAL_POLICY_SOURCE: &str = "workflow agents' turns are sent as finite turns: a command \
      that needs approval is refused at once unless the Hermes profile allows it, and no approval \
@@ -352,7 +354,7 @@ async fn preflight(
     let estimate =
         estimate_run_cost(priced.as_ref().unwrap_or(&table), &roster, budget.tokens).to_string();
     output.diagnostic(format!(
-        "Estimated cost: {}",
+        "{ESTIMATED_COST}{}",
         match roles {
             Some(_) => estimate.replace("unpriced tiers", "unpriced roles"),
             None => estimate,

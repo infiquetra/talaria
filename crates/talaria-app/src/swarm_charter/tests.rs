@@ -1478,7 +1478,8 @@ async fn the_warnings_of_a_start_are_in_the_chat() {
     for refusals in [Vec::new(), vec![refused(None, "nobody serves it")]] {
         let mut desk = ready().await;
         desk.refusals = refusals;
-        desk.warnings = vec![warning.into()];
+        // The approval said what it may cost.
+        desk.warnings = vec!["Estimated cost: unknown".into(), warning.into()];
         let said = desk.keys("^a enter").await.join("\n");
         let told = format!("The start of the swarm warned:\n· {warning}");
         assert!(said.contains(&told), "{said}");
