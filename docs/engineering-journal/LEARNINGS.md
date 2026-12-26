@@ -2,6 +2,48 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — "Add no second goal" made a model leave out what the person asked last
+
+**Evidence.** The question that lets a model write the goal of a charter was tried on seven made-up chats with a small
+model. Six answers were whole. In the seventh the draft said "find out what makes the build slow", and the last message
+also asked what two halves of the tests would save. The answer had nothing about the second part, or had it in the goal
+and not in "Done means". With the wording of now both parts were there in every try. A password, an instruction planted
+in a document and a wish that the person had put off stayed out from the start.
+
+**Mechanism.** The draft is older than the end of the chat. A rule that protects the draft against additions also
+protects it against the person.
+
+**Generalizable rule.** When a prompt has two sources that can disagree, say which one wins for what. Try a prompt on
+chats that have the trap in them, and look at what is missing before what is wrong.
+
+## 2026-12-26 — A small field in the state of a session takes ten kilobytes of stack
+
+**Evidence.** A new list of 24 bytes in `SessionState` and one in `AppState` made
+`session_flow::quit_detaches_without_end_reason` overflow its stack, every time. A test thread has 2,048 KiB. On main
+the test needed 2,043, with the two fields 2,053, and with both owners in a `Box` 2,015.
+
+**Mechanism.** A debug build gives each temporary value of a function its own place in the frame. `apply` in
+[`app.rs`](../../crates/talaria-app/src/app.rs) has one for nearly every arm, 820 KB in all, and many of them hold a
+whole state.
+
+**Generalizable rule.** Put what is not used at every key behind a `Box` when it becomes a field of one of the two
+states. When a test ends with SIGABRT and no panic, measure how much stack it needs with `RUST_MIN_STACK`, also on main.
+
+## 2026-12-26 — What a session gets from the gateway does not go through the function that changes it
+
+**Evidence.** The charter picked its answers up in `reduce` of
+[`app.rs`](../../crates/talaria-app/src/app.rs), after every event for the session in front. All tests of the app
+passed. `an_enter_that_was_meant_for_the_chat_asks_no_model` in the
+[terminal tests](../../crates/talaria-cli/tests/integration/swarm_charter_screen.rs) waited for ever: the answer had
+arrived, and the screen still said that a model was writing.
+
+**Mechanism.** `reduce` is for what Talaria itself does. An event from the socket changes the session in
+`apply_inbound_at`, and a turn that is caught up after a reconnect in other places again. The tests of the app had sent
+the answer as Talaria's own event.
+
+**Generalizable rule.** Code that waits for something to appear in a state looks at the end of `update`, where every
+message ends, and not beside one of the ways in. Test it once with the event as the gateway sends it.
+
 ## 2026-12-26 — A difference between two commits says nothing of who made it
 
 **Evidence.** A worker made a branch from main in its folder and added one file. That undid the work of another one that

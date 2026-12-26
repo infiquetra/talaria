@@ -226,7 +226,8 @@ pub struct SessionState {
     pub(crate) queued_admissions_ignored: usize,
     /// The tool name `tool.generating` reported, until the call starts or the turn ends.
     pub(crate) drafting: Option<String>,
-    pub(crate) side: SideTasks,
+    /// In a box, because a debug build has many copies of this state on one stack.
+    pub(crate) side: Box<SideTasks>,
     pub(crate) history_truncated: bool,
     /// Admissions this session is showing or waiting to draw.
     ///
@@ -356,7 +357,7 @@ impl SessionState {
             unknown: Vec::new(),
             queued_admissions_ignored: 0,
             drafting: None,
-            side: SideTasks::default(),
+            side: Box::default(),
             history_truncated: false,
             queue: crate::queue::QueueState::default(),
             background: BackgroundWork::default(),
