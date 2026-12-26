@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — The models to choose from are not the models that a run may use
+
+**Evidence.** The charter screen has two answers of `model.options`. The one for the list asks with `explicit_only`, and
+Hermes then leaves out every provider that it signed in to by itself, for example with the token of another program. A
+run asks without it. A tier with such a provider works, and is not in the list.
+
+**Mechanism.** Both answers have the same shape, and "not in the catalogue" reads like "not possible". For the list the
+short answer is right: a person sees what they set up.
+
+**Generalizable rule.** Before a screen says that something will be refused, look at what the refusing code asks, and
+use its question and its rule. An answer that is good enough to choose from can be too short to forbid with.
+
 ## 2026-12-26 — Rules that hear the time only from other events stand still between them
 
 **Evidence.** A swarm learned the time from the ends of its turns. A piece whose limit was over after ten minutes started
@@ -73,6 +85,29 @@ the fact, so whoever acts on it later acts on something that may no longer be tr
 
 **Generalizable rule.** Delete only at the moment when you know that you may. Write the mark that others believe
 after the last step. After a kill restore, name what cannot be restored, and leave the deleting to a person.
+
+## 2026-12-25 — A step that can fail before the work begins has to report like the work
+
+**Evidence.** The charter screen saves every change, one save at a time. With the drafts folder gone, the draft said
+"saving" for ever and no later change was written (`a_draft_that_cannot_be_saved_stays_until_it_is` in the
+[tests of the service](../../crates/talaria-app/src/swarm_charter/tests.rs)).
+
+**Mechanism.** The save had its own result, and the draft waited for it. Opening the folder came before the save and
+failed with the general error of the job, which only the chat showed.
+
+**Generalizable rule.** When something waits for a result, every way out of the job has to give that result. Test the
+failure of the first step, not only that of the step with the name.
+
+## 2026-12-25 — The test terminal takes the colour of an underline for inverse text
+
+**Evidence.** Pictures of a real screen, made from the cells of the `vt100` crate, showed all text dark on light. The
+program had sent `ESC[38;5;7;49m ESC[58;5;7m`, which has no inverse in it.
+
+**Mechanism.** `ESC[58;…m` sets the colour of an underline. `vt100` 0.16 does not know 58 and reads what follows as
+attributes of their own: 5 is blink, and 7 is inverse.
+
+**Generalizable rule.** Do not conclude anything about colours or inverse text from this emulator before you have looked
+at the bytes. For a picture, take `ESC[58;…m` out first.
 
 ## 2026-12-25 — A missing folder does not mean that there is nothing left to lose
 

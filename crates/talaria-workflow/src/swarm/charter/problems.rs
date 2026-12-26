@@ -1,0 +1,243 @@
+//! What keeps a draft from being started, for somebody who sees rows and not a file. The reader
+//! finds the problems of the file, and this only says them with other words.
+
+use talaria_core::text::grouped;
+
+use super::{
+    CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_ROUTES,
+    draft::{Draft, DraftRole, DraftRoute},
+    rows::Setting,
+};
+use crate::{
+    staffing::{Roster, unusable},
+    swarm::route::{Used, same_model},
+};
+
+/// What a problem of a role is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Model,
+    /// A model that has to be there too.
+    Another,
+    Effort,
+    Tools,
+}
+
+/// A model that Hermes itself goes on with when another one fails.
+#[derive(Clone, Debug)]
+pub struct Fallback {
+    pub used: Used,
+    /// The gateway lists the provider by this name. Hermes takes several names for some.
+    pub is_known: bool,
+}
+
+/// What the gateway says of a start, which the file does not.
+#[derive(Clone, Debug, Default)]
+pub struct Gateway {
+    pub fallbacks: Vec<Fallback>,
+    /// `None` as long as nobody knows which models there are.
+    pub roster: Option<Roster>,
+}
+
+impl Gateway {
+    /// Why a run cannot use the model of `route`, by the rule of the run itself.
+    pub fn refuses(&self, route: &DraftRoute) -> Option<&'static str> {
+        let (model, provider) = (&route.model, &route.provider);
+        let is_set = !model.is_empty() && !provider.is_empty();
+        let roster = self.roster.as_ref().filter(|_| is_set)?;
+        unusable(&roster.availability(provider, model, roster.taken_at()))
+    }
+}
+
+/// Each row that has a problem once, with all that is wrong there.
+pub(super) fn of(draft: &Draft, gateway: &Gateway) -> Vec<(Setting, String)> {
+    let mut rows: Vec<(Setting, String)> = Vec::new();
+    for (setting, _, text) in each(draft, gateway) {
+        match rows.iter_mut().find(|(row, _)| *row == setting) {
+            None => rows.push((setting, text)),
+            Some((_, said)) if said.contains(&text) => {}
+            Some((_, said)) => *said = format!("{said} {text}"),
+        }
+    }
+    rows.sort_by_key(|(setting, _)| *setting);
+    rows
+}
+
+pub(super) fn of_role(draft: &Draft, role: Setting, gateway: &Gateway) -> Vec<(Part, String)> {
+    let mut parts = Vec::new();
+    for (setting, part, text) in each(draft, gateway) {
+        if setting == role && !parts.contains(&(part, text.clone())) {
+            parts.push((part, text));
+        }
+    }
+    parts
+}
+
+fn each(draft: &Draft, gateway: &Gateway) -> impl Iterator<Item = (Setting, Part, String)> {
+    let roles = [
+        (Setting::Coordinator, &draft.roles.coordinator),
+        (Setting::Workers, &draft.roles.worker),
+    ];
+    let refused =
+        roles.map(|(setting, role)| Some((setting, Part::Model, refused(role, gateway)?)));
+    let lacking =
+        roles.map(|(setting, role)| Some((setting, Part::Another, lacks(role, gateway)?)));
+    let problems = draft.check().err().unwrap_or_default();
+    let problems = problems.into_iter().map(|problem| {
+        // The reader names the key first, such as `roles.worker.ladder.effort`.
+        let key = problem.split('`').nth(1).unwrap_or_default();
+        let part = match key.rsplit('.').next() {
+            Some("effort") => Part::Effort,
+            Some("tools") => Part::Tools,
+            _ => Part::Model,
+        };
+        let (setting, text) = plain(draft, key).unwrap_or((Setting::Name, problem));
+        (setting, part, text)
+    });
+    problems.chain(refused.into_iter().chain(lacking).flatten())
+}
+
+/// A run is refused when it can use none of the models of a role. One of several is passed over.
+fn refused(role: &DraftRole, gateway: &Gateway) -> Option<String> {
+    let routes: Vec<_> = role.ladder.iter().flatten().collect();
+    let whys = routes.iter().map(|route| gateway.refuses(route));
+    let whys = whys.collect::<Option<Vec<_>>>()?;
+    match (&routes[..], &whys[..]) {
+        ([], _) => None,
+        ([route], [why]) => Some(format!(
+            "The gateway does not offer {} on {}: {why}. Choose another.",
+            route.model, route.provider
+        )),
+        _ => Some("The gateway offers none of these models. Choose another.".into()),
+    }
+}
+
+/// The rule by which a run is refused, except for a role that has no model yet.
+fn lacks(role: &DraftRole, gateway: &Gateway) -> Option<String> {
+    let routes = || role.ladder.iter().flatten();
+    routes().next()?;
+    let is_listed = |fallback: &&Fallback| {
+        let Used { model, provider } = &fallback.used;
+        routes().any(|route| match fallback.is_known {
+            true => same_model((&route.model, &route.provider), (model, provider)),
+            // It may be the provider of this route by another name.
+            false => same_model((&route.model, ""), (model, "")),
+        })
+    };
+    let lacking = gateway
+        .fallbacks
+        .iter()
+        .filter(|fallback| !is_listed(fallback));
+    let lacking: Vec<_> = lacking
+        .map(|Fallback { used, .. }| format!("{} on {}", used.model, used.provider))
+        .collect();
+    let them = match lacking.len() {
+        0 => return None,
+        1 => "it",
+        _ => "them",
+    };
+    Some(format!(
+        "When a model fails, Hermes goes on by itself with {}. Add {them} to this role, or take {them} out of the fallbacks in /models.",
+        lacking.join(" or ")
+    ))
+}
+
+fn plain(draft: &Draft, key: &str) -> Option<(Setting, String)> {
+    let (group, rest) = key.split_once('.').unwrap_or((key, ""));
+    let (setting, text) = match (group, rest) {
+        ("goal", _) if draft.goal.trim().is_empty() => {
+            (Setting::Goal, "Say what the swarm should find out.".into())
+        }
+        ("goal", _) => {
+            let most = grouped(GOAL_LIMIT);
+            let text = format!("Make it shorter: at most {most} characters.");
+            (Setting::Goal, text)
+        }
+        ("criteria", _) => (Setting::DoneMeans, criteria(&draft.criteria)),
+        ("name", _) => (
+            Setting::Name,
+            "Use 1 to 64 letters, digits, dots, dashes or underscores, and no dot at the start."
+                .into(),
+        ),
+        ("description", _) => (
+            Setting::Description,
+            "Say in one line what it is for.".into(),
+        ),
+        ("roles", rest) => {
+            let (name, rest) = rest.split_once('.')?;
+            let roles = &draft.roles;
+            let (setting, role) = match name {
+                "coordinator" => (Setting::Coordinator, &roles.coordinator),
+                _ => (Setting::Workers, &roles.worker),
+            };
+            (setting, in_role(role, rest).into())
+        }
+        ("budget", name) => {
+            let setting = match name {
+                "at_once" => Setting::AtOnce,
+                "tokens" => Setting::Tokens,
+                "turns" => Setting::Turns,
+                "held_back" => Setting::KeptBack,
+                "stall" => Setting::NoProgress,
+                _ => return None,
+            };
+            (setting, format!("Choose {}.", setting.range()?))
+        }
+        _ => return None,
+    };
+    Some((setting, text))
+}
+
+fn criteria(criteria: &[String]) -> String {
+    if criteria.is_empty() {
+        return "Say when it is done: add a criterion.".into();
+    }
+    if criteria.len() > CRITERIA {
+        return format!("At most {CRITERIA} criteria.");
+    }
+    for (at, text) in criteria.iter().enumerate() {
+        let number = at + 1;
+        if text.trim().is_empty() {
+            return format!("Criterion {number} is empty.");
+        }
+        if let Some(same) = criteria[..at].iter().position(|other| other == text) {
+            return format!(
+                "Criterion {number} says the same as criterion {}.",
+                same + 1
+            );
+        }
+    }
+    let is_long = |text: &String| text.chars().count() > CRITERION_LIMIT;
+    let number = criteria.iter().position(is_long).unwrap_or_default() + 1;
+    let most = grouped(CRITERION_LIMIT);
+    format!("Criterion {number} is too long: at most {most} characters.")
+}
+
+fn in_role(role: &DraftRole, key: &str) -> &'static str {
+    match key {
+        "tools" if role.tools.is_empty() => "Choose at least one tool.",
+        "tools" => "A tool is there twice or is no tool. Choose them again.",
+        "ladder.effort" => "Choose an effort.",
+        _ => models(role),
+    }
+}
+
+fn models(role: &DraftRole) -> &'static str {
+    let models: Vec<_> = role.ladder.iter().flatten().collect();
+    let is_there = |at: usize| {
+        fn names(route: &DraftRoute) -> (&str, &str) {
+            (&route.model, &route.provider)
+        }
+        let is_same = |other: &&DraftRoute| same_model(names(other), names(models[at]));
+        models[..at].iter().any(is_same)
+    };
+    if role.ladder.len() > 1 {
+        "A model for a second try is not possible yet. Take it out."
+    } else if models.len() > MOST_ROUTES {
+        "Too many models. Take some out."
+    } else if (1..models.len()).any(is_there) {
+        "A model is there twice. Take one out."
+    } else {
+        "Choose a model."
+    }
+}

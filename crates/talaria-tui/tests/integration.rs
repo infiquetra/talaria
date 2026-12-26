@@ -17,6 +17,8 @@ mod status_support;
 #[path = "support/stopwatch.rs"]
 mod stopwatch;
 mod support;
+#[path = "integration/swarm_charter.rs"]
+mod swarm_charter;
 #[path = "integration/swarm_comb.rs"]
 mod swarm_comb;
 #[path = "integration/swarm_lists.rs"]

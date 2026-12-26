@@ -106,6 +106,8 @@ mod second_opinion;
 mod stream_args;
 #[path = "integration/stream_process.rs"]
 mod stream_process;
+#[path = "integration/swarm_charter_screen.rs"]
+mod swarm_charter_screen;
 #[path = "integration/update_cmd.rs"]
 mod update_cmd;
 #[path = "integration/usage_cmd.rs"]

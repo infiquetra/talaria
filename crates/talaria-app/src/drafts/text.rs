@@ -14,9 +14,9 @@ pub(crate) fn clean_text(text: &str, multiline: bool) -> String {
         .collect()
 }
 
-pub(crate) struct TextEdit {
-    pub(crate) text: String,
-    pub(crate) caret: usize,
+pub struct TextEdit {
+    pub text: String,
+    pub caret: usize,
 }
 
 impl TextEdit {

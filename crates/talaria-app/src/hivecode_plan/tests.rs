@@ -125,7 +125,7 @@ async fn from_plan_reviews_json_from_either_root_and_requires_exact_revision_app
         match fixture.state.view().hivecode_plan {
             Some(Surface::Choose { plan, .. }) => assert_eq!(plan.name, "parser"),
             Some(Surface::Edit(view)) => assert_eq!(view.editor.plan().name, "parser"),
-            None => panic!("import did not open the plan: {:?}", notices(&effects)),
+            _ => panic!("import did not open the plan: {:?}", notices(&effects)),
         }
         let chat_key = if matches!(
             fixture.state.view().hivecode_plan,
@@ -186,7 +186,7 @@ async fn from_plan_accepts_markdown_as_review_input_for_the_active_session() {
                 .unwrap()
                 .contains(task)
         ),
-        None => {
+        _ => {
             let (session, text) =
                 prompt(&effects).expect("Markdown must open review or seed a lead turn");
             assert_eq!(session, "import-session");

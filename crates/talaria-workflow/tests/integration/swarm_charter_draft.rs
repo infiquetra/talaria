@@ -3,11 +3,16 @@
 use serde_json::{Value, json};
 use talaria_workflow::{
     engine::Effort,
-    staffing::StaffingTable,
-    swarm::charter::{
-        draft::{Draft, DraftRoute},
-        file,
-        rows::{Row, Setting},
+    staffing::{Roster, StaffingTable},
+    swarm::{
+        charter::{
+            MOST_ROUTES,
+            draft::{Draft, DraftRoute},
+            file,
+            problems::{Fallback, Gateway, Part},
+            rows::{Row, Setting},
+        },
+        route::hermes_fallbacks,
     },
 };
 
@@ -74,6 +79,10 @@ fn one_sentence_is_a_whole_draft() {
     assert_eq!(ready.tokens, 500_000);
     assert_eq!(ready.charter.goal, GOAL);
     assert_eq!(missing(&draft), []);
+    // One that was made of a longer goal has nothing in it that the goal does not say.
+    let long = Draft::new(&format!("{GOAL}\nChange nothing."), &session(), None);
+    let about = shown(&long.rows()).pop().unwrap();
+    assert_eq!(about, "Description|the beginning of the goal");
     // The reader is told where the route came from.
     let kept: Value = serde_json::from_str(&draft.text()).unwrap();
     assert_eq!(kept["roles"]["worker"]["ladder"][0][0]["tier"], "cheap");
@@ -306,4 +315,273 @@ fn the_name_follows_the_goal_until_somebody_writes_another() {
         (draft.name.as_str(), draft.description.as_str()),
         ("mine", "My own.")
     );
+}
+
+/// What the screen says at the rows, and how many problems the file has.
+fn told(draft: &Draft) -> (Vec<(Setting, String)>, usize) {
+    let found = draft.check().err().map_or(0, |problems| problems.len());
+    (draft.problems(&Gateway::default()), found)
+}
+
+#[test]
+fn a_problem_is_said_at_its_row_in_plain_words() {
+    assert_eq!(told(&draft_with(STAFFING)), (vec![], 0));
+    let (problems, _) = told(&Draft::new("", &DraftRoute::default(), None));
+    let model = "Choose a model. Choose an effort.";
+    let expected = [
+        (Setting::Goal, "Say what the swarm should find out."),
+        (Setting::Coordinator, model),
+        (Setting::Workers, model),
+        (Setting::Description, "Say in one line what it is for."),
+    ];
+    let expected = expected.map(|(setting, text)| (setting, text.to_owned()));
+    assert_eq!(problems, expected);
+
+    // Each change breaks one row.
+    type Change = fn(&mut Draft);
+    let cases: [(Change, Setting, &str); 17] = [
+        (
+            |draft| draft.goal = "x".repeat(20_001),
+            Setting::Goal,
+            "Make it shorter: at most 20,000 characters.",
+        ),
+        (
+            |draft| draft.criteria.clear(),
+            Setting::DoneMeans,
+            "Say when it is done: add a criterion.",
+        ),
+        (
+            |draft| draft.criteria[1] = " ".into(),
+            Setting::DoneMeans,
+            "Criterion 2 is empty.",
+        ),
+        (
+            |draft| draft.criteria[2] = draft.criteria[0].clone(),
+            Setting::DoneMeans,
+            "Criterion 3 says the same as criterion 1.",
+        ),
+        (
+            |draft| draft.criteria[0] = "x".repeat(1_001),
+            Setting::DoneMeans,
+            "Criterion 1 is too long: at most 1,000 characters.",
+        ),
+        (
+            |draft| draft.criteria = (0..51).map(|at| at.to_string()).collect(),
+            Setting::DoneMeans,
+            "At most 50 criteria.",
+        ),
+        (
+            |draft| draft.roles.coordinator.ladder.clear(),
+            Setting::Coordinator,
+            "Choose a model.",
+        ),
+        (
+            |draft| draft.roles.worker.ladder[0][0].provider.clear(),
+            Setting::Workers,
+            "Choose a model.",
+        ),
+        (
+            |draft| draft.roles.worker.ladder[0][0].tier = Some(String::new()),
+            Setting::Workers,
+            "Choose a model.",
+        ),
+        (
+            |draft| draft.roles.worker.tools.clear(),
+            Setting::Workers,
+            "Choose at least one tool.",
+        ),
+        (
+            |draft| draft.roles.worker.tools.push("a b".into()),
+            Setting::Workers,
+            "A tool is there twice or is no tool. Choose them again.",
+        ),
+        (
+            |draft| draft.budget.at_once = 40,
+            Setting::AtOnce,
+            "Choose 1 to 16.",
+        ),
+        (
+            |draft| draft.budget.tokens = None,
+            Setting::Tokens,
+            "Choose 1 or more.",
+        ),
+        (
+            |draft| draft.budget.turns = 1,
+            Setting::Turns,
+            "Choose 2 to 500.",
+        ),
+        (
+            |draft| draft.budget.held_back = 0.51,
+            Setting::KeptBack,
+            "Choose 0 to 50%.",
+        ),
+        (
+            |draft| draft.budget.stall = 0,
+            Setting::NoProgress,
+            "Choose 1 to 50.",
+        ),
+        (
+            |draft| draft.name = ".x y".into(),
+            Setting::Name,
+            "Use 1 to 64 letters, digits, dots, dashes or underscores, and no dot at the start.",
+        ),
+    ];
+    for (change, setting, text) in cases {
+        let mut draft = draft_with(STAFFING);
+        change(&mut draft);
+        assert_eq!(told(&draft), (vec![(setting, text.to_owned())], 1));
+    }
+}
+
+#[test]
+fn a_number_has_the_limits_that_the_file_has() {
+    use Setting::{AtOnce, KeptBack, NoProgress, Tokens, Turns};
+    assert_eq!(Setting::Goal.limits(), None);
+    for setting in [AtOnce, Tokens, Turns, KeptBack, NoProgress] {
+        let (least, most) = setting.limits().unwrap();
+        let has = |number: u64| {
+            let mut draft = draft_with(STAFFING);
+            draft.set_number(setting, number);
+            assert_eq!(draft.number(setting), Some(number), "{setting:?}");
+            draft.check().is_ok()
+        };
+        assert!(has(least) && has(most), "{setting:?}");
+        assert!(least == 0 || !has(least - 1), "{setting:?}");
+        assert!(most == u64::MAX || !has(most + 1), "{setting:?}");
+    }
+}
+
+/// The screen offers another model for a role up to that number.
+#[test]
+fn a_role_may_have_as_many_models_as_the_reader_takes() {
+    let with = |models: usize| {
+        let mut draft = draft_with(STAFFING);
+        let route = |at| DraftRoute {
+            model: format!("m{at}"),
+            ..session()
+        };
+        draft.roles.worker.ladder = vec![(0..models).map(route).collect()];
+        draft
+    };
+    let problem = |draft: &Draft| told(draft).0.pop().unwrap().1;
+    assert!(with(MOST_ROUTES).check().is_ok());
+    assert!(with(MOST_ROUTES + 1).check().is_err());
+
+    assert_eq!(problem(&with(100)), "Too many models. Take some out.");
+    // Hermes writes some models in two ways, and both are the same one.
+    for (one, other) in [("m0", "m0"), ("vendor/m.1", "M-1")] {
+        let mut twice = with(2);
+        twice.roles.worker.ladder[0][0].model = one.into();
+        twice.roles.worker.ladder[0][1].model = other.into();
+        assert_eq!(problem(&twice), "A model is there twice. Take one out.");
+    }
+    let mut steps = with(1);
+    steps.roles.worker.ladder.push(vec![session()]);
+    assert_eq!(
+        problem(&steps),
+        "A model for a second try is not possible yet. Take it out."
+    );
+}
+
+/// Hermes goes on by itself with the fallbacks in its own configuration, and a run is refused as
+/// long as a role does not list them. The file says nothing of that, so its check does not either.
+#[test]
+fn a_role_needs_the_models_that_hermes_goes_on_with() {
+    let hermes = |entries: Value, is_known: bool| {
+        let models = hermes_fallbacks(&json!({"fallback_providers": entries}));
+        let known = models.into_iter().map(|used| Fallback { used, is_known });
+        Gateway {
+            fallbacks: known.collect(),
+            roster: None,
+        }
+    };
+    let entry = |model: &str, provider: &str| json!({"model": model, "provider": provider});
+    let draft = draft_with(STAFFING);
+    let told = |draft: &Draft, hermes: &Gateway| {
+        draft.check().unwrap();
+        draft.problems(hermes)
+    };
+    assert_eq!(told(&draft, &hermes(json!([]), true)), []);
+
+    // The workers list this one, however Hermes writes it. The coordinator does not.
+    let small = hermes(json!([entry("Vendor/small", "two")]), true);
+    let text = "When a model fails, Hermes goes on by itself with Vendor/small on two. \
+        Add it to this role, or take it out of the fallbacks in /models.";
+    assert_eq!(
+        told(&draft, &small),
+        [(Setting::Coordinator, text.to_owned())]
+    );
+    assert_eq!(
+        draft.role_problems(Setting::Coordinator, &small),
+        [(Part::Another, text.to_owned())]
+    );
+    assert_eq!(draft.role_problems(Setting::Workers, &small), []);
+    let mut both = draft.clone();
+    let worker = both.roles.worker.ladder[0][0].clone();
+    both.roles.coordinator.ladder[0].push(worker);
+    assert_eq!(told(&both, &small), []);
+
+    let two = hermes(json!([entry("x", "p"), entry("y", "q")]), true);
+    let text = "When a model fails, Hermes goes on by itself with x on p or y on q. \
+        Add them to this role, or take them out of the fallbacks in /models.";
+    let expected = [Setting::Coordinator, Setting::Workers].map(|role| (role, text.to_owned()));
+    assert_eq!(told(&draft, &two), expected);
+
+    // This may be the provider of the workers by another name, so it is no problem.
+    let alias = hermes(json!([entry("small", "other-name")]), false);
+    let roles: Vec<_> = told(&draft, &alias).into_iter().map(|(at, _)| at).collect();
+    assert_eq!(roles, [Setting::Coordinator]);
+
+    // A role without a model has something else to do first.
+    let mut empty = draft;
+    empty.roles.worker.ladder.clear();
+    assert_eq!(
+        empty.role_problems(Setting::Workers, &two),
+        [(Part::Model, "Choose a model.".to_owned())]
+    );
+}
+
+/// A run is refused when the gateway can use none of the models of a role, and only then.
+#[test]
+fn a_role_needs_a_model_that_the_gateway_offers() {
+    let options = json!({"providers": [
+        {"slug": "one", "name": "One", "models": ["strong-model", "dear"], "unavailable_models": ["dear"]},
+        {"slug": "two", "name": "Two", "models": ["small"], "authenticated": false},
+    ]});
+    let roster = Roster::from_model_options(&options, "work", time::OffsetDateTime::UNIX_EPOCH);
+    let gateway = Gateway {
+        fallbacks: vec![],
+        roster: Some(roster.unwrap()),
+    };
+    let mut draft = draft_with(STAFFING);
+    let text =
+        "The gateway does not offer small on two: provider is not signed in. Choose another.";
+    assert_eq!(
+        draft.problems(&gateway),
+        [(Setting::Workers, text.to_owned())]
+    );
+    assert_eq!(
+        draft.role_problems(Setting::Workers, &gateway),
+        [(Part::Model, text.to_owned())]
+    );
+    assert_eq!(draft.problems(&Gateway::default()), []);
+
+    let mut add = |model: &str, provider: &str| {
+        draft.roles.worker.ladder[0].push(DraftRoute {
+            model: model.into(),
+            provider: provider.into(),
+            ..session()
+        });
+        let why = gateway.refuses(draft.roles.worker.ladder[0].last().unwrap());
+        (why, draft.problems(&gateway).pop().map(|(_, text)| text))
+    };
+    let text = "The gateway offers none of these models. Choose another.".to_owned();
+    for (model, provider, why) in [
+        ("dear", "one", "model is not available to this account"),
+        ("odd", "one", "model is not offered"),
+        ("strong-model", "three", "provider is not configured"),
+    ] {
+        assert_eq!(add(model, provider), (Some(why), Some(text.clone())));
+    }
+    assert_eq!(add("strong-model", "one"), (None, None));
 }

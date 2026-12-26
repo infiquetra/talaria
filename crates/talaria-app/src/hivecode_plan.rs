@@ -102,6 +102,8 @@ pub enum Surface<'a> {
         selected: Mode,
     },
     Edit(View<'a>),
+    /// The charter of a swarm has the same place on the screen.
+    Charter(&'a crate::swarm_charter::Page),
 }
 
 impl Surface<'_> {

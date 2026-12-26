@@ -1,0 +1,613 @@
+//! The screen for the charter of a swarm, in every state and at every size.
+
+use crate::swarm_view::{pretty_eq, resolved, text};
+use hermes_contract::schemas::ModelOptionsResult;
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use serde_json::json;
+use std::path::PathBuf;
+use talaria_app::{
+    app::{InputCode, InputKey},
+    swarm_charter::{
+        Drafts, Editor, Entry, LoadedRoutes, Page, Session, Snapshot, Spot, Step, WorksOn,
+    },
+};
+use talaria_core::{
+    directory::rows::RowKey,
+    models::{Catalog, DisplayZone},
+};
+use talaria_tui::{swarm_charter::draw, theme::ColorDepth};
+use talaria_workflow::{
+    engine::Effort,
+    staffing::{PriceBook, StaffingTable},
+    swarm::{
+        charter::{
+            draft::{Draft, DraftRoute},
+            rows::Setting,
+        },
+        route::hermes_fallbacks,
+    },
+};
+
+const GOAL: &str = "This folder is the source of Talaria, a Rust terminal client. Its fleet view \
+    lists all sessions of a gateway. For a session that waits for approvals it asks the gateway \
+    which approvals wait, and two such requests for one session should be at least 2 seconds \
+    apart. Now and then two of them go out about 1 millisecond apart. Find out how that can \
+    happen. Nothing may be changed; this is only about finding the cause.";
+const CRITERIA: [&str; 3] = [
+    "The exact order of events that leads to two requests right after each other is described \
+     step by step.",
+    "The function and the lines that cause it are named with file and line number, and quoted.",
+    "The smallest change that would prevent it is described in words, with the reason why no \
+     request that is needed gets lost.",
+];
+const REVISION: &str = "3f9a2c417be0d85596e1f2a90c4478d3b1650e7fa28c9d34e05b7716ac82f4d9";
+const STAFFING: &str = "[defaults]\ntier = 'cheap'\n[tiers.cheap]\nmodel = 'small-model-1.1'\n\
+    provider = 'provider-two'\neffort = 'medium'\n";
+const SIZES: [(u16, u16); 7] = [
+    (120, 40),
+    (110, 30),
+    (80, 24),
+    (60, 20),
+    (50, 16),
+    (40, 12),
+    (32, 8),
+];
+
+struct Seat(Page);
+
+impl Seat {
+    fn new(change: impl FnOnce(&mut Draft)) -> Self {
+        let route = DraftRoute {
+            model: "strong-model-2".into(),
+            provider: "provider-one".into(),
+            effort: Some(Effort::High),
+            tier: None,
+        };
+        let staffing = StaffingTable::parse(STAFFING).ok();
+        let mut draft = Draft::new(GOAL, &route, staffing.as_ref());
+        draft.name = "approvals-twice".into();
+        draft.criteria = CRITERIA.map(str::to_owned).into();
+        change(&mut draft);
+        let session = Session {
+            owner: RowKey {
+                profile: "work".into(),
+                session_id: "s1".into(),
+            },
+            folder: "/home/me/code/talaria".into(),
+            home: Some("/home/me".into()),
+            route,
+        };
+        let editor = Editor::new(draft, Some(file("approvals-twice")), session);
+        let mut seat = Self(Page::Draft(Box::new(editor)));
+        seat.learns(true, "commit c33f5142. 3 changed files here are not in it.");
+        seat
+    }
+
+    fn editor(&mut self) -> &mut Editor {
+        match &mut self.0 {
+            Page::Draft(editor) => editor,
+            Page::Drafts(_) => unreachable!(),
+        }
+    }
+
+    fn at(&mut self) -> Spot {
+        self.editor().selected()
+    }
+
+    fn learns(&mut self, is_online: bool, works_on: &str) {
+        let result = json!({"providers": [
+            {"slug": "provider-one", "name": "Provider one", "authenticated": true,
+             "is_current": true, "is_user_defined": false, "source": "built-in",
+             "total_models": 1, "models": ["strong-model-2"],
+             "capabilities": {"strong-model-2": {"reasoning": true, "fast": false,
+                 "reasoning_efforts": ["low", "medium", "high", "xhigh"]}}},
+            {"slug": "provider-two", "name": "Provider two", "authenticated": true,
+             "is_current": false, "is_user_defined": false, "source": "built-in",
+             "total_models": 1, "models": ["small-model-1.1"],
+             "capabilities": {"small-model-1.1": {"reasoning": true, "fast": false,
+                 "reasoning_efforts": ["low", "medium", "high"]}}},
+        ]});
+        let result: ModelOptionsResult = serde_json::from_value(result).unwrap();
+        let prices = json!({"profile": "work", "prices": {"provider-one": {
+            "strong-model-2": {"input": "$1.50", "output": "$9.00"}}}});
+        let routes = LoadedRoutes {
+            catalog: is_online.then(|| Catalog::from_result(&result)),
+            prices: PriceBook::from_snapshot(&prices),
+            staffing: StaffingTable::parse(STAFFING).ok(),
+            zone: DisplayZone { minutes_east: 0 },
+        };
+        let works_on = WorksOn {
+            text: works_on.into(),
+            is_warning: works_on.contains("changed"),
+            is_missing: works_on.contains("no commit"),
+        };
+        self.editor().learn(routes, works_on);
+    }
+
+    fn key(&mut self, key: &str) -> Step {
+        let (ctrl, name) = key
+            .strip_prefix('^')
+            .map_or((false, key), |key| (true, key));
+        let code = match name {
+            "up" => InputCode::Up,
+            "down" => InputCode::Down,
+            "left" => InputCode::Left,
+            "right" => InputCode::Right,
+            "enter" => InputCode::Enter,
+            "esc" => InputCode::Esc,
+            "tab" => InputCode::Tab,
+            _ => InputCode::Char(name.chars().next().unwrap()),
+        };
+        self.editor().key(InputKey {
+            code,
+            ctrl,
+            alt: false,
+            shift: false,
+            super_key: false,
+            other: false,
+        })
+    }
+
+    fn keys(mut self, keys: &str) -> Self {
+        for key in keys.split_whitespace() {
+            self.key(key);
+        }
+        self
+    }
+
+    /// Down to `spot`, from the top.
+    fn go(mut self, spot: Spot) -> Self {
+        while self.at() != spot {
+            let before = self.at();
+            self.key("down");
+            assert_ne!(self.at(), before, "{spot:?} is not there");
+        }
+        self
+    }
+
+    fn row(self, setting: Setting) -> Self {
+        self.go(Spot::Row(setting))
+    }
+
+    /// What was changed is written, or is not.
+    fn saves(mut self, result: Result<Snapshot, String>) -> Self {
+        self.editor().start_saving().unwrap();
+        self.editor().finish_saving(result);
+        self
+    }
+}
+
+fn file(name: &str) -> Snapshot {
+    Snapshot {
+        path: PathBuf::from(format!(
+            "/home/me/.config/talaria/drafts/{name}.charter.json"
+        )),
+        revision: REVISION.into(),
+    }
+}
+
+fn no_models(draft: &mut Draft) {
+    for role in [&mut draft.roles.coordinator, &mut draft.roles.worker] {
+        role.ladder.clear();
+    }
+}
+
+/// The coordinator has a list of so many models.
+fn several(draft: &mut Draft, models: usize) {
+    let names = [
+        ("strong-model-2", "provider-one"),
+        ("small-model-1.1", "provider-two"),
+    ];
+    let more = (3..).map(|at| (format!("model-{at}"), "provider-three".to_owned()));
+    let names = names.map(|(model, provider)| (model.to_owned(), provider.to_owned()));
+    let routes = names.into_iter().chain(more);
+    let routes = routes.map(|(model, provider)| DraftRoute {
+        model,
+        provider,
+        effort: Some(Effort::High),
+        tier: None,
+    });
+    draft.roles.coordinator.ladder = vec![routes.take(models).collect()];
+}
+
+fn wrong(draft: &mut Draft) {
+    draft.criteria[2] = CRITERIA[0].into();
+    draft.budget.at_once = 40;
+    draft.budget.tokens = None;
+}
+
+fn drafts() -> Page {
+    let entry = |name: &str, goal: &str, is_ready, age: &str| Entry {
+        path: PathBuf::new(),
+        name: name.into(),
+        goal: goal.into(),
+        is_ready,
+        age: age.into(),
+    };
+    Page::Drafts(Drafts {
+        folder: "~/.config/talaria/drafts".into(),
+        entries: vec![
+            entry("approvals-twice", GOAL, true, "2 min ago"),
+            entry(
+                "slow-start",
+                "Find out why the first screen takes 900 ms.",
+                false,
+                "3 h ago",
+            ),
+            entry(
+                "from-elsewhere",
+                "from-elsewhere.charter.json cannot be edited here: it has more in it",
+                false,
+                "4 days ago",
+            ),
+        ],
+        selected: 0,
+        notice: None,
+    })
+}
+
+/// Every state that a person can bring the screen to.
+fn screens() -> Vec<(&'static str, Page)> {
+    let whole = || Seat::new(|_| ());
+    let coordinator = Spot::Row(Setting::Coordinator);
+    let workers = Spot::Row(Setting::Workers);
+    let elsewhere = whole().row(Setting::AtOnce).keys("right");
+    let mut no_commit = whole();
+    no_commit.learns(true, "no commit yet");
+    let mut offline = Seat::new(no_models).keys("enter");
+    offline.learns(false, "commit c33f5142");
+    let several = |models| Seat::new(|draft| several(draft, models)).go(coordinator);
+    let hermes = |mut seat: Seat| {
+        let one = json!({"model": "small-model-1.1", "provider": "provider-two"});
+        let config = json!({"fallback_providers": [one]});
+        seat.editor().start_needs(hermes_fallbacks(&config), None);
+        seat
+    };
+    let empty = || {
+        let session = Session {
+            owner: RowKey {
+                profile: "work".into(),
+                session_id: "s1".into(),
+            },
+            folder: "/".into(),
+            home: None,
+            route: DraftRoute::default(),
+        };
+        let draft = Draft::new("", &DraftRoute::default(), None);
+        Editor::new(draft, None, session)
+    };
+    vec![
+        ("complete", whole().0),
+        ("complete-role", whole().go(coordinator).0),
+        ("complete-end", whole().go(Spot::Start).0),
+        ("copied", whole().go(Spot::Start).keys("enter").0),
+        ("no-commit", no_commit.row(Setting::AtOnce).0),
+        ("empty", Page::Draft(Box::new(empty()))),
+        (
+            "asked",
+            Seat(Page::Draft(Box::new(empty()))).keys("W h y esc").0,
+        ),
+        ("goal-open", whole().keys("enter").0),
+        (
+            "criterion-open",
+            whole().go(Spot::Criterion(1)).keys("enter").0,
+        ),
+        ("remove", whole().go(Spot::Criterion(1)).keys("^d").0),
+        ("number-open", whole().row(Setting::AtOnce).keys("1 2").0),
+        (
+            "number-refused",
+            whole().row(Setting::AtOnce).keys("4 0 enter").0,
+        ),
+        ("missing", Seat::new(no_models).0),
+        ("wrong", Seat::new(wrong).0),
+        ("saving", whole().row(Setting::AtOnce).keys("right").0),
+        (
+            "changed-elsewhere",
+            elsewhere.saves(Ok(file("approvals-twice-2"))).0,
+        ),
+        (
+            "not-saved",
+            whole()
+                .row(Setting::AtOnce)
+                .keys("right")
+                .saves(Err(
+                    "Cannot save the charter: No space left on device".into()
+                ))
+                .0,
+        ),
+        ("role", whole().go(workers).keys("enter down").0),
+        (
+            "role-tools",
+            whole()
+                .go(workers)
+                .keys("enter down down down enter down")
+                .0,
+        ),
+        ("role-models", whole().go(workers).keys("enter enter").0),
+        ("role-missing", Seat::new(no_models).keys("enter").0),
+        ("role-no-gateway", offline.keys("enter").0),
+        ("two-models", several(2).0),
+        (
+            "role-two-models",
+            several(2).keys("enter down down down down").0,
+        ),
+        ("role-eight-models", several(8).keys("enter").0),
+        ("fallback", hermes(whole().go(coordinator)).0),
+        (
+            "role-fallback",
+            hermes(whole().go(coordinator)).keys("enter").0,
+        ),
+        ("drafts", drafts()),
+    ]
+}
+
+fn show(page: &Page, (width, height): (u16, u16)) -> (Buffer, Option<(u16, u16)>) {
+    let styles = resolved(ColorDepth::TrueColor).views;
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    let cursor = draw(page, area, &mut buffer, &styles);
+    (buffer, cursor)
+}
+
+fn shown(page: &Page, size: (u16, u16)) -> String {
+    text(&show(page, size).0)
+}
+
+/// Whether the screen says `words`, over the ends of its rows.
+fn says(screen: &str, words: &str) -> bool {
+    let is_frame = |c: char| "│┌┐└┘─".contains(c) || c.is_whitespace();
+    let bare = |text: &str| text.chars().filter(|c| !is_frame(*c)).collect::<String>();
+    bare(screen).contains(&bare(words))
+}
+
+#[test]
+fn the_screens_look_like_this() {
+    let screens = screens();
+    let look = |name: &str, size| {
+        let (_, page) = screens.iter().find(|(at, _)| *at == name).unwrap();
+        shown(page, size)
+    };
+    let (wide, small) = ((120, 40), (80, 24));
+    let pretty = |name, size, expected| pretty_eq(&look(name, size), expected);
+    pretty(
+        "complete",
+        wide,
+        include_str!("../snapshots/swarm_charter/complete-120x40.txt"),
+    );
+    pretty(
+        "complete",
+        small,
+        include_str!("../snapshots/swarm_charter/complete-80x24.txt"),
+    );
+    pretty(
+        "complete-end",
+        small,
+        include_str!("../snapshots/swarm_charter/end-80x24.txt"),
+    );
+    pretty(
+        "complete",
+        (40, 12),
+        include_str!("../snapshots/swarm_charter/complete-40x12.txt"),
+    );
+    pretty(
+        "wrong",
+        wide,
+        include_str!("../snapshots/swarm_charter/wrong-120x40.txt"),
+    );
+    pretty(
+        "role",
+        wide,
+        include_str!("../snapshots/swarm_charter/role-120x40.txt"),
+    );
+    pretty(
+        "role",
+        small,
+        include_str!("../snapshots/swarm_charter/role-80x24.txt"),
+    );
+    pretty(
+        "goal-open",
+        small,
+        include_str!("../snapshots/swarm_charter/goal-80x24.txt"),
+    );
+    pretty(
+        "role-no-gateway",
+        small,
+        include_str!("../snapshots/swarm_charter/no-gateway-80x24.txt"),
+    );
+    pretty(
+        "role-fallback",
+        small,
+        include_str!("../snapshots/swarm_charter/fallback-80x24.txt"),
+    );
+    pretty(
+        "drafts",
+        small,
+        include_str!("../snapshots/swarm_charter/drafts-80x24.txt"),
+    );
+}
+
+/// Whatever the size, a person sees where they are and how to leave.
+#[test]
+fn every_state_fits_every_size() {
+    for (name, page) in &screens() {
+        for size in SIZES {
+            // The list of models is the one of the whole program, with its own least size.
+            if *name == "role-models" && size.0 <= 40 {
+                continue;
+            }
+            let screen = shown(page, size);
+            let rows: Vec<_> = screen.lines().collect();
+            assert_eq!(rows.len(), usize::from(size.1));
+            for row in &rows[1..rows.len() - 1] {
+                let is_framed = row.starts_with(['│', '▌']) && row.ends_with(['│', '▐']);
+                assert!(
+                    is_framed || *name == "role-models",
+                    "{name} {size:?}\n{screen}"
+                );
+            }
+            assert!(screen.contains("Esc"), "{name} {size:?}\n{screen}");
+            assert!(!screen.contains("`"), "{name} {size:?}\n{screen}");
+            let keys = ["Enter", "←→", "Space"];
+            let has_key = keys.iter().any(|key| screen.contains(key));
+            assert!(
+                has_key || ["goal-open", "empty", "asked"].contains(name),
+                "{name} {size:?}\n{screen}"
+            );
+        }
+        let too_small = shown(page, (31, 7));
+        assert!(too_small.contains("Resize"), "{too_small}");
+    }
+}
+
+/// Every row can be reached, and it is in view with what is wrong with it.
+#[test]
+fn the_selected_row_is_in_view() {
+    for size in SIZES {
+        let mut seat = Seat::new(|draft| {
+            wrong(draft);
+            no_models(draft);
+        });
+        while seat.at() != Spot::Row(Setting::Goal) {
+            seat.key("up");
+        }
+        let mut problems = 0;
+        loop {
+            let at = seat.at();
+            let list = seat.editor().charter();
+            let item = list
+                .items
+                .iter()
+                .find(|item| item.spot == Some(at))
+                .unwrap();
+            let screen = shown(&seat.0, size);
+            let mark = format!("> {}", item.label);
+            assert!(screen.contains(&mark), "{at:?} {size:?}\n{screen}");
+            if let Some(problem) = &item.problem {
+                problems += 1;
+                // The smallest screen has room for its beginning.
+                let words = if size.1 > 8 { problem } else { "● " };
+                assert!(says(&screen, words), "{at:?} {size:?}\n{screen}");
+            }
+            seat.key("down");
+            if seat.at() == at {
+                break;
+            }
+        }
+        assert_eq!(problems, 5);
+    }
+}
+
+/// A person who sees no colours finds the selected row and what is wrong as well.
+#[test]
+fn nothing_is_said_by_colour_alone() {
+    let screens = screens();
+    let (_, page) = screens.iter().find(|(name, _)| *name == "wrong").unwrap();
+    let area = Rect::new(0, 0, 80, 24);
+    let mut looks = [ColorDepth::None, ColorDepth::Ansi16, ColorDepth::TrueColor]
+        .map(|depth| {
+            let mut buffer = Buffer::empty(area);
+            draw(page, area, &mut buffer, &resolved(depth).views);
+            buffer
+        })
+        .into_iter();
+    let plain = looks.next().unwrap();
+    assert!(plain.content.iter().all(|cell| {
+        let is_plain = |color| matches!(color, Color::Reset);
+        is_plain(cell.fg) && is_plain(cell.bg)
+    }));
+    let plain = text(&plain);
+    assert!(plain.contains("> Done means   1 "), "{plain}");
+    assert!(plain.contains("● 3 rows need you"), "{plain}");
+    assert!(plain.contains("● Criterion 3 says"), "{plain}");
+    for look in looks {
+        assert_eq!(text(&look), plain);
+    }
+}
+
+#[test]
+fn the_cursor_is_where_something_is_typed() {
+    let screens = screens();
+    let cursor = |name: &str, size| {
+        let (_, page) = screens.iter().find(|(at, _)| *at == name).unwrap();
+        show(page, size).1
+    };
+    let small = (80, 24);
+    // Behind the 12 of `At once`, which is the last row in view.
+    let (x, y) = cursor("number-open", small).unwrap();
+    let screen = screens.iter().find(|(name, _)| *name == "number-open");
+    let screen = shown(&screen.unwrap().1, small);
+    let row: Vec<char> = screen.lines().nth(y.into()).unwrap().chars().collect();
+    let before: String = row[..x.into()].iter().collect();
+    assert!(before.ends_with("> At once      12"), "{before}");
+    // At the end of the goal, which has six rows.
+    assert_eq!(cursor("goal-open", small), Some((63, 8)));
+    assert_eq!(cursor("empty", small), Some((2, 3)));
+    assert_eq!(
+        cursor("role-no-gateway", (32, 8)).map(|(_, y)| y < 8),
+        Some(true)
+    );
+    for name in ["complete", "role", "remove", "missing", "drafts"] {
+        assert_eq!(cursor(name, small), None, "{name}");
+    }
+}
+
+/// A charter can come from anybody. What it says cannot move the cursor or hide a part of it.
+#[test]
+fn a_text_with_control_characters_is_only_text() {
+    let mut seat = Seat::new(|draft| {
+        draft.goal = "One\u{1b}[2J two\u{202e}three\tfour".into();
+        draft.criteria[0] = "A\u{7}B".into();
+        draft.roles.worker.ladder[0][0].model = "m\u{1b}]0;x\u{7}".into();
+    });
+    for _ in 0..2 {
+        let screen = shown(&seat.0, (120, 40));
+        let is_odd = |c: char| c != '\n' && c.is_control() || c == '\u{202e}';
+        assert!(!screen.contains(is_odd), "{screen}");
+        assert!(screen.contains("three"), "{screen}");
+        seat.key("enter");
+    }
+}
+
+/// The count says how much is too much before the file does.
+#[test]
+fn a_goal_that_is_too_long_is_counted() {
+    let mut seat = Seat::new(|draft| draft.goal = "word ".repeat(4_100)).keys("enter");
+    let screen = shown(&seat.0, (80, 24));
+    assert!(screen.contains("20,500 of 20,000 characters"), "{screen}");
+    seat.key("esc");
+    let screen = shown(&seat.0, (80, 24));
+    assert!(screen.contains("● 1 row needs you"), "{screen}");
+}
+
+/// Without a command to start with there is none to copy, so no key is offered for it.
+#[test]
+fn enter_is_offered_only_where_it_does_something() {
+    let mut whole = Seat::new(|_| {}).keys("s");
+    assert!(shown(&whole.0, (80, 24)).contains("Enter Copy the command"));
+    assert!(matches!(whole.key("enter"), Step::Copy(_)));
+
+    let mut missing = Seat::new(|draft| draft.roles.worker.tools.clear()).keys("s");
+    let screen = shown(&missing.0, (80, 24));
+    assert!(
+        screen.contains("> Start it     when the row above that"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Enter"), "{screen}");
+    assert_eq!(missing.key("enter"), Step::None);
+    missing.key("up");
+    assert!(shown(&missing.0, (80, 24)).contains("Enter Copy the command"));
+}
+
+/// What went wrong is there in full, also the name of the file that a person has to look for.
+#[test]
+fn a_message_has_as_many_rows_as_it_needs() {
+    let name = "find-out-why-two-approval-requests-go-out-2";
+    let page = Seat::new(|_| ()).row(Setting::AtOnce).keys("right");
+    let page = page.saves(Ok(file(name))).0;
+    for size in [(120, 40), (80, 24), (40, 12)] {
+        let screen = shown(&page, size);
+        let words = format!("Yours is now in {name}.charter.json");
+        assert!(says(&screen, &words), "{screen}");
+        assert!(screen.contains("> At once"), "{screen}");
+    }
+}

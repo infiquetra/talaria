@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                    not started yet │
+│┌ Charter ───────────────────────────────────────────────────────────────────┐│
+││  At once      4 agents at the same time                                    ││
+││  Tokens       500,000 tokens                                               ││
+││  Turns        60 turns                                                     ││
+││  Kept back    the last 75,000 tokens for the final answer (15%)            ││
+││  No progress  asks you after 4 rounds without progress                     ││
+││                                                                            ││
+││  Name         approvals-twice                                              ││
+││  Description  the beginning of the goal                                    ││
+││                                                                            ││
+││  Check it     talaria workflow check                                       ││
+││               ~/.config/talaria/drafts/approvals-twice.charter.json        ││
+││> Start it     talaria workflow run                                         ││
+││               ~/.config/talaria/drafts/approvals-twice.charter.json        ││
+││               --charter-revision                                           ││
+││               3f9a2c417be0d85596e1f2a90c4478d3b1650e7fa28c9d34e05b7716ac82f││
+││               4d9 --cwd ~/code/talaria --profile work                      ││
+│└───────────────────────────────────────────────────────────────── ↑ 17 rows ┘│
+│ Run it in a shell. It starts the swarm, which costs tokens.                  │
+│ ↑↓ Move · Enter Copy the command                                             │
+│ S How to start · ? All keys · Esc Chat                                       │
+└──────────────────────────────────────────────────────────────────────────────┘

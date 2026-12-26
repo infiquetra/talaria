@@ -1,0 +1,706 @@
+//! The charters that a person writes for a swarm. A session has one sheet: the list of the drafts,
+//! or one draft, whose file is written again at every change.
+
+mod editor;
+#[cfg(test)]
+mod tests;
+
+pub use crate::drafts::{
+    checklist::Checklist, folder::Snapshot, route_picker::RoutePicker, routes::LoadedRoutes,
+    text::TextEdit,
+};
+pub use editor::{Control, Editor, Item, List, Spot, State, Step};
+
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use hermes_client::Client;
+use talaria_core::{
+    directory::rows::RowKey, review::parse_status_v2, rewind::text::relative_age, text::sanitize,
+};
+use talaria_workflow::{
+    hivecode_plan::revision,
+    join::quoted,
+    staffing::{Roster, StaffingTable},
+    swarm::charter::{
+        draft::{Draft, DraftRoute},
+        file,
+        problems::Gateway,
+        rows::Setting,
+    },
+    swarm::route::{Used, hermes_fallbacks},
+};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::{
+    app::{AppEffect, AppMessage, InputCode, InputKey, notice_lines},
+    drafts::{
+        folder::{Folder, Kind},
+        routes::load_roster,
+    },
+    profiles_editor::RawEdit,
+    worktree::GitRunner,
+};
+pub(crate) use editor::read_effort;
+
+static CHARTER: Kind = Kind {
+    ending: ".charter.json",
+    of: "swarm",
+    noun: "charter",
+    formats: ".charter.json",
+};
+/// The list has the ones that were changed last.
+const MOST_DRAFTS: usize = 100;
+const GIT: Duration = Duration::from_secs(5);
+
+pub enum Input {
+    Key(InputKey),
+    Paste(String),
+    /// The external editor finished.
+    EditorReturned {
+        target: EditorTarget,
+        result: RawEdit,
+    },
+}
+
+/// The text that an external editor was opened for. What it returns goes nowhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorTarget {
+    pub owner: RowKey,
+    pub sheet: u64,
+    pub spot: Spot,
+    pub original: String,
+}
+
+pub struct EditorRequest {
+    pub target: EditorTarget,
+    pub noun: &'static str,
+    pub text: String,
+}
+
+pub enum Page {
+    Drafts(Drafts),
+    Draft(Box<Editor>),
+}
+
+pub struct Drafts {
+    pub folder: String,
+    pub entries: Vec<Entry>,
+    pub selected: usize,
+    pub notice: Option<String>,
+}
+
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    /// Its first line, or why the file cannot be edited here.
+    pub goal: String,
+    pub is_ready: bool,
+    pub age: String,
+}
+
+/// Who writes a charter, and what it starts with.
+#[derive(Clone)]
+pub struct Session {
+    pub owner: RowKey,
+    /// Where the swarm will work.
+    pub folder: PathBuf,
+    pub home: Option<PathBuf>,
+    /// The model that the person talks to.
+    pub route: DraftRoute,
+}
+
+#[derive(Clone)]
+struct Places {
+    drafts: PathBuf,
+    staffing: PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct Charters {
+    places: Option<Places>,
+    sheets: HashMap<RowKey, Sheet>,
+    count: u64,
+}
+
+struct Sheet {
+    session: Session,
+    /// Another one for each draft and each list, so that a late answer cannot reach the next.
+    id: u64,
+    page: Option<Page>,
+    is_open: bool,
+    /// The draft that this session had open last.
+    last: Option<PathBuf>,
+}
+
+pub struct Job {
+    session: Session,
+    id: u64,
+    places: Places,
+    work: Work,
+}
+
+enum Work {
+    File(FileWork),
+    /// Ask the gateway for its models, and Git for the commit.
+    Look,
+    /// Ask the gateway for what a run asks before it starts.
+    Start,
+}
+
+enum FileWork {
+    List,
+    New(String),
+    /// What somebody typed: a path or a goal.
+    Named(String),
+    Open(PathBuf),
+    Save(Option<Snapshot>, Box<Draft>),
+}
+
+pub struct Finished {
+    owner: RowKey,
+    id: u64,
+    result: Result<Outcome, String>,
+}
+
+enum Outcome {
+    Drafts(Vec<Entry>),
+    Draft(Box<Draft>, Option<Snapshot>),
+    Saved(Result<Snapshot, String>),
+    Seen(Box<LoadedRoutes>, WorksOn),
+    /// What Hermes goes on with when a model fails, and the models that a run would find.
+    Start(Vec<Used>, Option<Roster>),
+}
+
+/// The commit that a swarm would work on.
+pub struct WorksOn {
+    pub text: String,
+    pub is_warning: bool,
+    /// There is none, so a swarm could not start.
+    pub is_missing: bool,
+}
+
+/// Nothing that a person wrote in an external editor is dropped without a word.
+pub(crate) fn lost(input: Input) -> Vec<AppEffect> {
+    match input {
+        Input::EditorReturned { result, .. } => {
+            let notice = lost_edit(result);
+            notice.iter().map(|text| notice_lines(text)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn lost_edit(result: RawEdit) -> Option<String> {
+    const LOST: &str = "The charter changed while the editor was open. The edit was not applied.";
+    match result {
+        RawEdit::Changed(_) => Some(LOST.into()),
+        RawEdit::Failed(why) => Some(why),
+        RawEdit::Unchanged => None,
+    }
+}
+
+impl Charters {
+    pub(crate) fn setup(&mut self, home: &Path) -> io::Result<()> {
+        let drafts = std::path::absolute(talaria_workflow::roster_envelope::drafts_dir(home)?)?;
+        Folder::open(&drafts, &CHARTER)?;
+        self.places = Some(Places {
+            drafts,
+            staffing: StaffingTable::default_path(home),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn view(&self, owner: &RowKey) -> Option<&Page> {
+        let sheet = self.sheets.get(owner).filter(|sheet| sheet.is_open)?;
+        sheet.page.as_ref()
+    }
+
+    /// `/swarm`: a goal starts a draft, a path copies a charter, and nothing lists the drafts.
+    pub(crate) fn command(&mut self, session: Session, argument: &str) -> Vec<AppEffect> {
+        let Some(places) = &self.places else {
+            return vec![notice_lines("The drafts folder is unavailable.")];
+        };
+        let sheet = self
+            .sheets
+            .entry(session.owner.clone())
+            .or_insert_with(|| Sheet {
+                session: session.clone(),
+                id: 0,
+                page: None,
+                is_open: false,
+                last: None,
+            });
+        let argument = argument.trim();
+        if let Some(Page::Draft(editor)) = &mut sheet.page
+            && editor.is_unsaved()
+        {
+            let notice = match argument {
+                "" => "This draft is not saved yet.",
+                _ => {
+                    "This draft is not saved yet, so your new one was not started. ↑ in the chat brings back what you typed."
+                }
+            };
+            editor.notice = Some(notice.into());
+            sheet.is_open = true;
+            let save = sheet.save(places);
+            return save.into_iter().chain([AppEffect::Redraw]).collect();
+        }
+        sheet.session = session;
+        let work = match argument {
+            "" => FileWork::List,
+            _ => FileWork::Named(argument.into()),
+        };
+        self.count += 1;
+        sheet.id = self.count;
+        vec![sheet.job(places, Work::File(work))]
+    }
+
+    pub(crate) fn input(&mut self, owner: &RowKey, input: Input) -> Vec<AppEffect> {
+        let (Some(places), Some(sheet)) = (&self.places, self.sheets.get_mut(owner)) else {
+            return lost(input);
+        };
+        let id = sheet.id;
+        let step = match (&mut sheet.page, input) {
+            (Some(page), Input::Key(key)) if sheet.is_open => match page {
+                Page::Drafts(drafts) => drafts.key(key),
+                Page::Draft(editor) => editor.key(key),
+            },
+            (Some(Page::Draft(editor)), Input::Paste(text)) if sheet.is_open => {
+                editor.paste(&text);
+                Step::None
+            }
+            (Some(Page::Draft(editor)), Input::EditorReturned { target, result })
+                if target.owner == *owner && target.sheet == id =>
+            {
+                editor.returned(target.spot, &target.original, result);
+                Step::None
+            }
+            (_, input) => return lost(input),
+        };
+        let mut effects = vec![AppEffect::Redraw];
+        match step {
+            Step::None => {}
+            Step::Close => sheet.is_open = false,
+            Step::Copy(text) => effects.push(AppEffect::CopyText(text)),
+            Step::Edit(spot, text) => {
+                if let Some(Page::Draft(editor)) = &sheet.page {
+                    let target = EditorTarget {
+                        owner: owner.clone(),
+                        sheet: id,
+                        spot,
+                        original: editor.text(spot),
+                    };
+                    let noun = spot.noun();
+                    let request = EditorRequest { target, noun, text };
+                    effects.push(AppEffect::SwarmCharterOpenEditor(request));
+                }
+            }
+            Step::Open(path) => {
+                let work = path.map_or(FileWork::New(String::new()), FileWork::Open);
+                self.count += 1;
+                sheet.id = self.count;
+                effects.push(sheet.job(places, Work::File(work)));
+            }
+        }
+        effects.extend(sheet.save(places));
+        effects
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        foreground: Option<&RowKey>,
+        finished: Finished,
+    ) -> Vec<AppEffect> {
+        let is_here = foreground == Some(&finished.owner);
+        let (Some(places), Some(sheet)) = (&self.places, self.sheets.get_mut(&finished.owner))
+        else {
+            return Vec::new();
+        };
+        if sheet.id != finished.id {
+            return Vec::new();
+        }
+        let mut effects = vec![AppEffect::Redraw];
+        match (finished.result, &mut sheet.page) {
+            (Ok(Outcome::Drafts(entries)), page) => {
+                let last = sheet.last.as_ref();
+                let selected = entries.iter().position(|entry| Some(&entry.path) == last);
+                *page = Some(Page::Drafts(Drafts {
+                    folder: shell_path(&places.drafts, sheet.session.home.as_deref()),
+                    entries,
+                    selected: selected.unwrap_or(0),
+                    notice: None,
+                }));
+                sheet.is_open = is_here;
+            }
+            (Ok(Outcome::Draft(draft, file)), page) => {
+                sheet.last = file.as_ref().map(|file| file.path.clone());
+                let editor = Editor::new(*draft, file, sheet.session.clone());
+                *page = Some(Page::Draft(Box::new(editor)));
+                sheet.is_open = is_here;
+                effects.push(sheet.job(places, Work::Look));
+                effects.push(sheet.job(places, Work::Start));
+            }
+            (Ok(Outcome::Seen(routes, works_on)), Some(Page::Draft(editor))) => {
+                editor.learn(*routes, works_on);
+            }
+            (Ok(Outcome::Start(used, roster)), Some(Page::Draft(editor))) => {
+                editor.start_needs(used, roster);
+            }
+            (Ok(Outcome::Saved(result)), Some(Page::Draft(editor))) => {
+                if let Ok(file) = &result {
+                    sheet.last = Some(file.path.clone());
+                }
+                let is_saved = result.is_ok();
+                if let (Err(error), false, true) = (&result, sheet.is_open, is_here) {
+                    let text = format!(
+                        "{error}\nThe last change of the charter is only here. /swarm opens it again."
+                    );
+                    effects.push(notice_lines(&text));
+                }
+                editor.finish_saving(result);
+                if is_saved {
+                    effects.extend(sheet.save(places));
+                }
+            }
+            (Err(error), Some(Page::Drafts(drafts))) if sheet.is_open => {
+                drafts.notice = Some(error);
+            }
+            (Err(error), _) if is_here => effects.push(notice_lines(&error)),
+            _ => {}
+        }
+        effects
+    }
+
+    /// Writes what no file has yet, before the program ends. `messages` has the results of the
+    /// saves that run already. What else was in it is in `others`, also when this is stopped before
+    /// its end.
+    pub(crate) async fn settle(
+        &mut self,
+        messages: &mut UnboundedReceiver<AppMessage>,
+        others: &mut Vec<AppMessage>,
+    ) {
+        let mut jobs: Vec<Job> = Vec::new();
+        let mut is_last = false;
+        loop {
+            let finished = if let Some(job) = jobs.pop() {
+                job.run(None, PathBuf::new()).await
+            } else if self.editors().any(Editor::is_saving) {
+                match messages.recv().await {
+                    Some(AppMessage::SwarmCharter(finished)) => finished,
+                    Some(other) => {
+                        others.push(other);
+                        continue;
+                    }
+                    None => break,
+                }
+            } else if let (false, Some(places)) = (is_last, &self.places) {
+                // One that failed before is tried once more.
+                is_last = true;
+                let sheets = self.sheets.values_mut();
+                jobs.extend(files(sheets.filter_map(|sheet| sheet.save(places))));
+                continue;
+            } else {
+                break;
+            };
+            jobs.extend(files(self.finish(None, finished)));
+        }
+    }
+
+    /// Puts every text that could not be saved in the first of `folders` that takes it, and says
+    /// where it is.
+    pub(crate) fn rescue(&self, folders: &[PathBuf]) -> String {
+        let mut told = String::new();
+        for (draft, why) in self.editors().filter_map(Editor::unsaved) {
+            let (name, text) = (stem(draft), draft.text());
+            let put = |folder: &PathBuf| -> io::Result<PathBuf> {
+                let mut file = tempfile::Builder::new()
+                    .prefix(&format!("{name}-"))
+                    .suffix(CHARTER.ending)
+                    .tempfile_in(folder)?;
+                file.write_all(text.as_bytes())?;
+                file.as_file().sync_all()?;
+                Ok(file.keep()?.1)
+            };
+            let place = match folders.iter().find_map(|folder| put(folder).ok()) {
+                Some(path) => format!("in {}", path.to_string_lossy().escape_debug()),
+                None => text
+                    .lines()
+                    .fold("only here:".into(), |text: String, line| {
+                        text + "\n" + &sanitize(line)
+                    }),
+            };
+            told += &format!("The charter {name} is not saved. {why}\nIts text is {place}\n");
+        }
+        told
+    }
+
+    fn editors(&self) -> impl Iterator<Item = &Editor> {
+        self.sheets.values().filter_map(|sheet| match &sheet.page {
+            Some(Page::Draft(editor)) => Some(&**editor),
+            _ => None,
+        })
+    }
+}
+
+/// The work on files that `effects` ask for.
+fn files(effects: impl IntoIterator<Item = AppEffect>) -> impl Iterator<Item = Job> {
+    effects.into_iter().filter_map(|effect| match effect {
+        AppEffect::SwarmCharter(job) if matches!(job.work, Work::File(_)) => Some(job),
+        _ => None,
+    })
+}
+
+impl Sheet {
+    fn job(&self, places: &Places, work: Work) -> AppEffect {
+        AppEffect::SwarmCharter(Job {
+            session: self.session.clone(),
+            id: self.id,
+            places: places.clone(),
+            work,
+        })
+    }
+
+    /// One save at a time. What changes meanwhile is saved after it.
+    fn save(&mut self, places: &Places) -> Option<AppEffect> {
+        let Some(Page::Draft(editor)) = &mut self.page else {
+            return None;
+        };
+        let (file, draft) = editor.start_saving()?;
+        Some(self.job(places, Work::File(FileWork::Save(file, Box::new(draft)))))
+    }
+}
+
+impl Drafts {
+    fn key(&mut self, key: InputKey) -> Step {
+        self.notice = None;
+        let last = self.entries.len().saturating_sub(1);
+        match (key.ctrl, key.code) {
+            (false, InputCode::Up) => self.selected = self.selected.saturating_sub(1),
+            (false, InputCode::Down) => self.selected = (self.selected + 1).min(last),
+            (false, InputCode::Esc) => return Step::Close,
+            (false, InputCode::Enter) => {
+                if let Some(entry) = self.entries.get(self.selected) {
+                    return Step::Open(Some(entry.path.clone()));
+                }
+            }
+            (true, InputCode::Char('n')) => return Step::Open(None),
+            _ => {}
+        }
+        Step::None
+    }
+}
+
+impl Job {
+    pub(crate) async fn run(self, client: Option<Client>, hermes_home: PathBuf) -> Finished {
+        let Self {
+            session,
+            id,
+            places,
+            work,
+        } = self;
+        let owner = session.owner.clone();
+        let result = match work {
+            Work::Look => {
+                let routes = LoadedRoutes::load(client.as_ref(), &owner, Some(places.staffing));
+                let (routes, works_on) = tokio::join!(routes, works_on(&session.folder));
+                Ok(Outcome::Seen(Box::new(routes), works_on))
+            }
+            // A configuration that cannot be read is no reason to refuse a run either.
+            Work::Start => {
+                let used = async {
+                    client.as_ref()?;
+                    let service = crate::settings::discover_service(hermes_home).await?;
+                    let config = service.effective_config(&owner.profile).await.ok()?;
+                    Some(hermes_fallbacks(&config))
+                };
+                let roster = load_roster(client.as_ref(), &owner.profile);
+                let (used, roster) = tokio::join!(used, roster);
+                Ok(Outcome::Start(used.unwrap_or_default(), roster))
+            }
+            Work::File(work) => {
+                let is_save = matches!(work, FileWork::Save(..));
+                let done = move || work.run(&session, &places);
+                let done = tokio::task::spawn_blocking(done).await;
+                let done = done
+                    .unwrap_or_else(|_| Err("Talaria could not finish with the charter.".into()));
+                match done {
+                    // Whatever went wrong, the draft has to hear that it is not saved.
+                    Err(error) if is_save => Ok(Outcome::Saved(Err(error))),
+                    done => done,
+                }
+            }
+        };
+        Finished { owner, id, result }
+    }
+}
+
+impl FileWork {
+    fn run(self, session: &Session, places: &Places) -> Result<Outcome, String> {
+        let folder = Folder::open(&places.drafts, &CHARTER)
+            .map_err(|error| format!("Cannot open the drafts folder: {error}"))?;
+        let unread = |error| format!("Cannot read the charter: {error}");
+        let start = |goal: &str| {
+            let staffing = StaffingTable::load(&places.staffing).ok();
+            let draft = Draft::new(goal, &session.route, staffing.as_ref());
+            // An empty one gets its file with the first change.
+            let file = match goal {
+                "" => None,
+                _ => Some(folder.save(None, stem(&draft), draft.text().as_bytes())?),
+            };
+            Ok(Outcome::Draft(Box::new(draft), file))
+        };
+        // Byte for byte, so that it keeps the revision that `workflow check` shows for it.
+        let import = |path: &Path| {
+            let bytes = folder.read_import(&session.folder, path)?;
+            let draft = parse(path, &bytes)?;
+            let file = folder.save(None, stem(&draft), &bytes)?;
+            Ok(Outcome::Draft(Box::new(draft), Some(file)))
+        };
+        let open = |path: PathBuf| {
+            let bytes = folder.read(&path).map_err(unread)?;
+            let revision = revision(&bytes);
+            let draft = parse(&path, &bytes)?;
+            let file = Snapshot { path, revision };
+            Ok(Outcome::Draft(Box::new(draft), Some(file)))
+        };
+        match self {
+            Self::New(goal) => start(&goal),
+            Self::Named(text) => match named(&text, session) {
+                None => start(&text),
+                Some(path) if path.parent() == Some(&places.drafts) => open(path),
+                Some(path) => import(&path),
+            },
+            Self::List => {
+                let files = folder.list(MOST_DRAFTS).map_err(unread)?;
+                let entry = |(path, changed)| entry(&folder, path, changed);
+                let entries: Vec<_> = files.into_iter().map(entry).collect();
+                if entries.is_empty() {
+                    start("")
+                } else {
+                    Ok(Outcome::Drafts(entries))
+                }
+            }
+            Self::Open(path) => open(path),
+            Self::Save(last, draft) => {
+                let saved = folder.save(last.as_ref(), stem(&draft), draft.text().as_bytes())?;
+                Ok(Outcome::Saved(Ok(saved)))
+            }
+        }
+    }
+}
+
+/// The path that `text` is. A goal can end like one, so with a space in it the file has to be
+/// there.
+fn named(text: &str, session: &Session) -> Option<PathBuf> {
+    let path = Path::new(text);
+    let path = match (path.strip_prefix("~"), &session.home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    };
+    let is_path = file::is_charter_path(&path)
+        && (!text.contains(char::is_whitespace) || session.folder.join(&path).exists());
+    is_path.then_some(path)
+}
+
+/// The name for a new file. One that a charter cannot have could be a path.
+fn stem(draft: &Draft) -> &str {
+    let problems = draft.problems(&Gateway::default());
+    let is_bad = problems.iter().any(|(row, _)| *row == Setting::Name);
+    if is_bad { "swarm" } else { &draft.name }
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn parse(path: &Path, bytes: &[u8]) -> Result<Draft, String> {
+    let refused = |why| format!("{} cannot be edited here: {why}", file_name(path));
+    let text = std::str::from_utf8(bytes).map_err(|_| refused("it is not UTF-8".into()))?;
+    Draft::parse(text).ok_or_else(|| {
+        let why = file::parse(text, None).err().unwrap_or_default();
+        refused(why.into_iter().next().unwrap_or("it has more in it".into()))
+    })
+}
+
+fn entry(folder: &Folder, path: PathBuf, changed: SystemTime) -> Entry {
+    let bytes = folder.read(&path).map_err(|error| error.to_string());
+    let draft = bytes.and_then(|bytes| parse(&path, &bytes));
+    let (goal, is_ready) = match &draft {
+        Ok(draft) => (&draft.goal, draft.check().is_ok()),
+        Err(error) => (error, false),
+    };
+    let since = |time: SystemTime| time.duration_since(SystemTime::UNIX_EPOCH);
+    let now = since(SystemTime::now()).unwrap_or_default().as_millis();
+    let changed = since(changed).unwrap_or_default().as_secs_f64();
+    Entry {
+        name: file_name(&path).replace(CHARTER.ending, ""),
+        goal: goal.lines().next().unwrap_or("no goal yet").into(),
+        is_ready,
+        age: relative_age(changed, now as u64),
+        path,
+    }
+}
+
+async fn works_on(folder: &Path) -> WorksOn {
+    const STATUS: [&str; 5] = [
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--branch",
+        "--untracked-files=all",
+    ];
+    let warning = |text| WorksOn {
+        text,
+        is_warning: true,
+        is_missing: false,
+    };
+    let missing = |text| WorksOn {
+        is_missing: true,
+        ..warning(text)
+    };
+    let out = GitRunner::from_env()
+        .run_read_only(folder, &STATUS, GIT)
+        .await;
+    let out = match out {
+        Err(_) => return warning("not known, because Git gave no answer".into()),
+        Ok(out) if out.status != 0 => {
+            let why = out.stderr.lines().next().unwrap_or_default();
+            let why = why.trim_start_matches("fatal: ");
+            return missing(format!("no commit. Git: {why}"));
+        }
+        Ok(out) => parse_status_v2(out.stdout.as_bytes()).ok(),
+    };
+    let Some((Some(commit), changed)) = out.map(|(head, files)| (head.oid, files.len())) else {
+        return missing("no commit yet".into());
+    };
+    let commit = commit.get(..8).unwrap_or(&commit);
+    match changed {
+        0 => WorksOn {
+            text: format!("commit {commit}"),
+            is_warning: false,
+            is_missing: false,
+        },
+        1 => warning(format!(
+            "commit {commit}. 1 changed file here is not in it."
+        )),
+        many => warning(format!(
+            "commit {commit}. {many} changed files here are not in it."
+        )),
+    }
+}
+
+/// A path that a shell reads, as short as a person writes it.
+fn shell_path(path: &Path, home: Option<&Path>) -> String {
+    let shown = talaria_core::workspace::display_path(path, home);
+    match shown.strip_prefix("~/") {
+        Some(rest) => format!("~/{}", quoted(rest)),
+        None if shown == "~" => shown,
+        None => quoted(&shown),
+    }
+}
