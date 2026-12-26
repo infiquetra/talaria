@@ -47,17 +47,44 @@ the objects of the project through `objects/info/alternates`
 branches without the stash, and it includes the project's configuration. The work is merged in a linked worktree beside
 it as before, and only one of the two is there at a time. The check and all that it starts carry `TALARIA_CHECK`
 ([`mark.rs`](../../crates/talaria-workflow/src/join/mark.rs)). A join that goes on after a kill ends what still has it.
+On Linux a process whose environment is gone counts as well if it began after the check and works in its folder. A
+process group is ended by its number only while its first process is the one that was noted, and the note goes away with
+the check.
+
+The folder is known by its number on the disk, or by a random label in it that is also noted beside it. What neither shows
+to be the folder of the check stays, and the check runs beside it. A link or a file in its place still stops the join.
 
 **Rationale.** The command is written by a person and runs code that agents wrote. Neither knows that the folder shares a
-stash and a configuration with the project.
+stash and a configuration with the project. A check runs as the person, so it could forge the label as it could forge the
+number before. It gains nothing: what it could make Talaria remove, it can remove itself. The notes protect what somebody
+put there without that intent.
 
 **Consequence.** A check that relied on changing the project's branches or settings no longer does that. The command that
 Talaria names to remove the files after a failed check is `rm -rf` and no longer `git worktree remove`.
 
 **Rejected.** `git clone --shared`: it takes the branches as remote ones, so `git diff main` fails. Waiting for the check
-of a killed join: nothing ends it, and nobody is told.
+of a killed join: nothing ends it, and nobody is told. Including the person's files for a place by their path: a file that
+they include in turn then counts in another order, and the hooks of the project come along.
 
 **Revisit when.** Somebody needs a check that writes to the project.
+
+### A model writes only the goal of a charter, as a side question
+
+**Decision.** D on the charter sends the whole chat and the draft with `prompt.btw`
+([`goal.rs`](../../crates/talaria-workflow/src/swarm/charter/goal.rs)). The answer is a goal and its criteria in two
+headings. It is shown beside the draft and gets in only with Enter, which exchanges the two. An answer that is no such
+goal, that came too late or that this window did not ask for goes to the chat, as every side answer does. The price is
+on the screen before the question is sent, and the guard of the start holds for that Enter too.
+
+**Rationale.** What a swarm lacks is what was said in the chat. A side question reads the chat, has no tools, adds
+nothing to it and works while a turn runs, so nothing has to be cleaned up afterwards. Models, limits and files are
+choices of the person with a cost or a risk, and they are quick to set by hand.
+
+**Rejected.** A turn in the chat, which changes the chat and can use tools. A session of its own, which does not have the
+chat. JSON for the answer: two headings can be read by a person too, also when Talaria cannot read them. Taking the goal
+and each criterion one by one: they are written for each other.
+
+**Revisit when.** Hermes can stop a side question, or says which model answers it.
 
 ### A piece of a swarm answers for all that differs from where it began
 

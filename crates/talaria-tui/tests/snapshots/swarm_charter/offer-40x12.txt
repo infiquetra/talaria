@@ -1,0 +1,12 @@
+┌ Swarm charter · approvals-twice ─────┐
+│ ○ Draft · saved, 3f9a2c41            │
+│   About $0.09: strong-model-2 on     │
+│   provider-one, effort high, reads   │
+│   this chat (48,200 tokens). Hermes  │
+│   may take another model. You        │
+│   cannot stop it. Your draft         │
+│   changes only when you say so.      │
+│                                      │
+│ Let a model write the goal?          │
+│ Enter Send, costs tokens · Esc Back  │
+└──────────────────────────────────────┘

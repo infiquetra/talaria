@@ -52,14 +52,19 @@ and asks. In a script, say `--yes`. The check has no time limit.
 
 **The check gets a repository of its own,** with all files of the joined commit. It has your branches and tags, but not
 your stash, and it reads your Git configuration. So `git diff main` works there, and what the check does with Git, such
-as a commit, `git stash` or `git config`, stays there and goes with the folder. Git variables such as `GIT_DIR` are taken
-out of its environment.
+as a commit, `git stash` or `git config`, stays there and goes with the folder. What your own configuration says for the
+place of the project, with `[includeIf "gitdir:…"]`, is copied into the one of that repository, except for hooks and
+filters. Git variables such as `GIT_DIR` are taken out of its environment.
 
 **What the check started ends with it,** also what has a process group of its own, as below `timeout 900 …` or a server
 that a test started. Talaria finds it by the variable `TALARIA_CHECK`, which everything that the check starts inherits.
-On macOS programs of the system do not show it, so one of those that left the group can stay. If something that is left
-from an earlier check still holds the folder, or if the folder cannot be removed, the check gets another one, such as
-`checkout-2`, and Talaria says so.
+Many servers, such as Redis and PostgreSQL, write over that variable. On Linux Talaria ends such a server if it began
+after the check and has the folder of the check or a file in it open. Your own shell or editor that you open there while
+the check runs is left alone. On macOS a server that wrote over the variable, or a program of the system, can stay if it
+left the group.
+
+If something that is left from an earlier check still holds the folder, if the folder cannot be removed, or if Talaria
+cannot tell that it is its own, the check gets another one, such as `checkout-2`, and Talaria says why.
 
 When the check starts, Talaria says which file its output goes to. The check cannot ask you anything. If
 it tries to on the terminal, as `sudo` or `ssh` do for a password, it is ended and has failed, and the
@@ -122,7 +127,9 @@ records are in `joins/<number>/` in the run's folder: `join.jsonl` with the fini
 In that folder Talaria opens and removes only what the join made. When a link, or a file or folder that
 is not the join's, is in the place of something it needs, Talaria leaves it alone, names it and refuses
 with exit code 2. It looks again after the check, because the check can have put it there. Move it away
-and give the same command again.
+and give the same command again. Only a folder in the place of `checkout` does not stop the join: the
+check runs beside it, and Talaria says that you can delete it yourself if you need nothing in it. Talaria
+knows its own folder again after a restart, and when you copied it or got it back from a backup.
 
 Talaria merges only what Git can merge by itself. When the repository's own configuration names a merge
 program (`merge.<name>.driver`), it refuses, because an agent could have written that. Move it to your

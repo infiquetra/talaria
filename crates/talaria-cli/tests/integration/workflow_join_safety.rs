@@ -110,14 +110,18 @@ fn a_link_in_place_of_anything_a_join_keeps_costs_nobody_a_file_or_folder() {
     refused(&run, &again, &folder, "a file and not a folder");
     assert_eq!(fs::read_to_string(&folder).unwrap(), "keep");
     fs::remove_file(&folder).unwrap();
+    // A folder can have come there by a copy or a backup, so the join goes on beside it.
     fs::rename(other.0.join("1/checkout"), &folder).unwrap();
-    let what = "not the folder this join made, or its .git was changed";
-    refused(&run, &again, &folder, what);
+    let output = run.join_run(RUN, &again);
+    let said = err(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}{}", out(&output));
+    let note = format!(
+        "it runs in {0}-2, because {0} is not the folder this join made",
+        folder.display()
+    );
+    assert!(said.contains(&note), "{said}");
     fs::rename(&folder, other.0.join("1/checkout")).unwrap();
     other.assert_whole("the folder");
-    // With everything back in its place the join goes on.
-    fs::rename(&kept, &folder).unwrap();
-    join(&run, &again[..2], 0);
 }
 
 #[test]

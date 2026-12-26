@@ -769,7 +769,7 @@ const LINE_ENDS: [char; 7] = [
 
 /// A text that Talaria did not write, with a mark before every line. No line of it can then pass
 /// for one of Talaria's own or for the words of someone else.
-fn lines(text: &str) -> String {
+pub(super) fn lines(text: &str) -> String {
     let mut out = String::new();
     for line in text.trim_end().replace("\r\n", "\n").split(LINE_ENDS) {
         out.push('>');

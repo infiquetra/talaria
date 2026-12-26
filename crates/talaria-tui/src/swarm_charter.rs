@@ -114,12 +114,16 @@ fn draw_page(
     cursor
 }
 
-/// How many rows of an open approval are below the screen. Nobody approves those. `None` if there
-/// is no approval, or no room for one.
+/// How many rows of an open approval are below the screen. Nobody approves those. `None` if nothing
+/// is there that an Enter could pay for, or no room for it.
 pub fn rows_below(page: &Page, area: Rect) -> Option<usize> {
     let Page::Draft(editor) = page else {
         return None;
     };
+    // The price is the first that it says.
+    if let Some(Control::Ask) = editor.control() {
+        return fits(area).then_some(0);
+    }
     let (_, away) = editor.approval(false).filter(|_| fits(area))?;
     let styles = ViewStyles::default();
     let screen = Screen {
@@ -176,7 +180,10 @@ impl Screen<'_> {
             put_hints(inner, row, keys, theme, styles, buf);
         }
         let is_wide = is_boxed && area.width >= WIDE;
-        let (message, is_warning) = editor.message();
+        let (message, is_warning) = match self.is_too_soon {
+            true => (fit(&TOO_SOON, inner.width).into(), true),
+            false => editor.message(),
+        };
         let (mut said, style) = match is_warning {
             true => (word_wrapped(&message, inner.width), theme.warning),
             false if is_wide => (vec![], theme.muted),
@@ -212,11 +219,11 @@ impl Screen<'_> {
         };
         match page {
             Some(page) => {
-                self.draw_list(&editor.charter(), left, buf);
+                self.draw_list(&editor.charter(), None, left, buf);
                 self.draw_front(&page, right, buf)
             }
             None => {
-                self.draw_list(&editor.inspector(), right, buf);
+                self.draw_list(&editor.inspector(), None, right, buf);
                 self.draw_front(&editor.charter(), left, buf)
             }
         }
@@ -236,6 +243,10 @@ impl Screen<'_> {
                 "▲ Not saved · the last change is only here".to_owned(),
                 theme.warning,
             ),
+        };
+        let left = match self.editor.news() {
+            Some(news) if self.editor.state() != State::NotSaved => news.into(),
+            _ => left,
         };
         let needs = match self.editor.problems() {
             _ if self.editor.state() == State::New => (String::new(), theme.muted),
@@ -329,7 +340,7 @@ impl Screen<'_> {
                 width: RIGHT,
                 ..around
             };
-            self.draw_list(&editor.afterwards(), right, buf);
+            self.draw_list(&editor.afterwards(), None, right, buf);
         }
         for (row, line) in (room.y..).zip(&shown.lines) {
             buf.set_line(room.x, row, line, room.width);
@@ -396,12 +407,16 @@ impl Screen<'_> {
                 draw_typed_route(&picker.view(), &scope, inside, buf, theme)
             }
             Some(Control::Number(typed)) => {
-                let (row, inside) = self.draw_list(list, area, buf);
+                let (row, inside) = self.draw_list(list, None, area, buf);
                 let column = LABEL + display_width(typed);
                 Some((inside.x + column as u16, inside.y + row))
             }
-            _ => {
-                self.draw_list(list, area, buf);
+            control => {
+                let away = match control {
+                    Some(Control::Look(away)) => Some(*away),
+                    _ => None,
+                };
+                self.draw_list(list, away, area, buf);
                 None
             }
         }
@@ -432,24 +447,34 @@ impl Screen<'_> {
         Block::bordered().inner(area)
     }
 
-    /// The row of the selected entry on the screen, and the inside of the box.
-    fn draw_list(&self, list: &List, area: Rect, buf: &mut Buffer) -> (u16, Rect) {
+    /// The row of the selected entry on the screen, and the inside of the box. With so many rows
+    /// `away` it is a text to read, and nothing of it is cut.
+    fn draw_list(
+        &self,
+        list: &List,
+        away: Option<usize>,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> (u16, Rect) {
         let mut inside = area;
         if self.is_boxed {
             inside = Block::bordered().inner(area);
         }
         let height = usize::from(inside.height);
         let mut rows = self.rows(list, inside.width, None, None);
-        if rows.lines.len() > height {
+        if rows.lines.len() > height && away.is_none() {
             rows = self.rows(list, inside.width, Some(height), Some(SHORT_GOAL));
         }
         let last = rows.lines.len().saturating_sub(height);
-        let first = rows.end.saturating_sub(height).min(rows.start);
+        let first = match away {
+            Some(away) => away.min(last),
+            None => rows.end.saturating_sub(height).min(rows.start),
+        };
         self.draw_box(&list.title, (first, last - first), area, buf);
         for (row, line) in (inside.y..inside.bottom()).zip(&rows.lines[first..]) {
             buf.set_line(inside.x, row, line, inside.width);
         }
-        ((rows.start - first) as u16, inside)
+        (rows.start.saturating_sub(first) as u16, inside)
     }
 
     /// All rows of `list`, or with a `height` that has no room for them, those that let every
@@ -460,6 +485,7 @@ impl Screen<'_> {
         let mut lines = Vec::new();
         let (mut start, mut end) = (0, 0);
         let mut is_in_view = false;
+        let is_front = matches!(self.editor.control(), Some(Control::Ask | Control::Look(_)));
         for item in &list.items {
             if item.is_apart && !lines.is_empty() {
                 lines.push(Line::default());
@@ -495,7 +521,7 @@ impl Screen<'_> {
             let style = match (is_selected, item.is_warning) {
                 (true, _) => theme.selected,
                 (_, true) => theme.warning,
-                _ if list.items.iter().all(|item| item.spot.is_none()) => theme.muted,
+                _ if !is_front && list.items.iter().all(|item| item.spot.is_none()) => theme.muted,
                 _ => theme.normal,
             };
             let label_style = if is_selected {
@@ -591,6 +617,21 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
         ),
         // It has its own.
         Some(Control::Approve(..)) => (&[], ""),
+        Some(Control::Ask) => (
+            &[
+                "Enter Send, costs tokens · Esc Back",
+                "Enter Send · Esc Back",
+            ],
+            "",
+        ),
+        Some(Control::Look(_)) => (
+            &[
+                "Enter Put it in · ↑↓ Read · D Ask again · Esc Back",
+                "Enter Put it in · ↑↓ Read · Esc Back",
+                "Enter Put it in · Esc Back",
+            ],
+            "",
+        ),
         Some(Control::Model(_)) => (
             &[
                 "Enter Apply · Tab Scope · Ctrl+U Clear · Esc Cancel",
@@ -615,6 +656,12 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
                     | Setting::EveryCheck
                     | Setting::LastCheck,
                 ) => &["↑↓ Move"],
+                Spot::Row(Setting::Goal) => &[
+                    "↑↓ Move · Enter Change · Ctrl+E Your editor · D Let a model write it",
+                    "↑↓ Move · Enter Change · D Let a model write it",
+                    "Enter Change · D By a model",
+                    "Enter Change",
+                ],
                 Spot::Row(_) => &[
                     "↑↓ Move · Enter Change · Ctrl+E Your editor",
                     "Enter Change",

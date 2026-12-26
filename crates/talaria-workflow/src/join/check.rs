@@ -9,7 +9,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::mark::{GRACE, Mark};
+use super::mark::{GRACE, Mark, start_of};
 
 /// How often to look whether the check has ended or is to stop.
 const LOOK: Duration = Duration::from_millis(50);
@@ -58,6 +58,7 @@ pub(crate) fn run(
         }
     }
     let mut child = shell.spawn().map_err(cannot)?;
+    let mark = &mark.since(start_of(child.id()).as_deref());
     let noted = started(child.id());
     let ended = loop {
         match child.try_wait() {

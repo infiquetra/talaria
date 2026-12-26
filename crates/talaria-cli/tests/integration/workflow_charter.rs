@@ -144,7 +144,7 @@ Coordinator  scripted-model on scripted, effort high
              tools file
 Workers      scripted-model on scripted, effort low
              tools file, terminal
-At once      2 agents at the same time
+At once      2 agents: 2 workers, or the coordinator and 1
 Tokens       100,000 tokens
 Turns        60 turns
 Kept back    the last 15,000 tokens for the final answer (15%)
@@ -191,7 +191,7 @@ Coordinator  scripted-model on scripted, effort high
              tools file
 Workers      model not set, effort not set
              tools file
-At once      2 agents at the same time
+At once      2 agents: 2 workers, or the coordinator and 1
 Tokens       not set
 Turns        60 turns
 Kept back    the last 15% of the tokens for the final answer

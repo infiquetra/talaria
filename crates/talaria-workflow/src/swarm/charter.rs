@@ -4,6 +4,7 @@
 
 pub mod draft;
 pub mod file;
+pub mod goal;
 pub mod problems;
 pub mod rows;
 

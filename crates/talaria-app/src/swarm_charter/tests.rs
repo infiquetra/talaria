@@ -1,4 +1,6 @@
 //! The screen is driven as a person does it: a command, keys, and the files that come of them.
+mod goal;
+
 use super::*;
 use crate::{
     app::{AppMessage, AppState, UserAction, update},
@@ -10,7 +12,7 @@ use serde_json::json;
 use std::{collections::VecDeque, os::unix::fs::PermissionsExt, process::Command};
 use talaria_core::{
     models::{Catalog, DisplayZone},
-    session::{SessionId, SessionState},
+    session::{Effect, SessionId, SessionState},
 };
 
 const GOAL: &str = "Find out why two approval requests go out 1 ms apart.";
@@ -26,6 +28,8 @@ struct Desk {
     refusals: Vec<Refusal>,
     /// What every start warns of.
     warnings: Vec<String>,
+    /// The side questions that were sent.
+    asked: Vec<String>,
 }
 
 impl Desk {
@@ -71,6 +75,7 @@ impl Desk {
             launches: Vec::new(),
             refusals: Vec::new(),
             warnings: Vec::new(),
+            asked: Vec::new(),
         };
         desk.git(&["init", "-q"]);
         desk.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
@@ -138,6 +143,10 @@ impl Desk {
                 AppEffect::WorkflowOpen(run) => seen.push(format!("opened: {}", run.display())),
                 AppEffect::Redraw => {}
                 AppEffect::Send(_) => panic!("a charter sends nothing"),
+                AppEffect::Side {
+                    effect: Effect::AskSide { question, .. },
+                    ..
+                } => self.asked.push(question),
                 _ => {}
             }
         }
@@ -266,7 +275,11 @@ impl Desk {
 
     /// The gateway answers, and so does Git.
     fn learn(&mut self) {
-        let result: ModelOptionsResult = serde_json::from_value(options()).unwrap();
+        self.learn_from(options());
+    }
+
+    fn learn_from(&mut self, options: serde_json::Value) {
+        let result: ModelOptionsResult = serde_json::from_value(options).unwrap();
         let routes = LoadedRoutes {
             catalog: Some(Catalog::from_result(&result)),
             prices: catalog_prices("work", Some(result)),
@@ -453,15 +466,24 @@ async fn a_number_outside_its_limits_is_not_taken() {
     );
     assert_eq!(desk.row("At once"), "At once|40   1 to 16");
     desk.keys("back enter").await;
-    assert_eq!(desk.row("At once"), "At once|4 agents at the same time");
+    assert_eq!(
+        desk.row("At once"),
+        "At once|4 agents: 4 workers, or the coordinator and 3"
+    );
     for _ in 0..20 {
         desk.keys("right").await;
     }
-    assert_eq!(desk.row("At once"), "At once|16 agents at the same time");
+    assert_eq!(
+        desk.row("At once"),
+        "At once|16 agents: 16 workers, or the coordinator and 15"
+    );
     for _ in 0..20 {
         desk.keys("left").await;
     }
-    assert_eq!(desk.row("At once"), "At once|1 agent at a time");
+    assert_eq!(
+        desk.row("At once"),
+        "At once|1 agent at a time: the coordinator or a worker"
+    );
     // Less never means more, also of a number that is smaller than a step.
     desk.keys("down 3 0 0 0 0 enter left").await;
     assert_eq!(desk.row("Tokens"), "Tokens|30,000 tokens");
@@ -1249,7 +1271,7 @@ async fn a_start_takes_two_keys_and_exactly_the_approved_file() {
             "|tools file",
             "Workers|small on two, effort low",
             "|tools file, terminal",
-            "At once|4 agents at the same time",
+            "At once|4 agents: 4 workers, or the coordinator and 3",
             "Tokens|500,000 tokens",
             "Turns|60 turns",
             "Kept back|the last 75,000 tokens for the final answer (15%)",

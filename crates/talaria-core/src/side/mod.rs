@@ -7,9 +7,9 @@ pub mod text;
 pub use classify::{Submission, classify};
 pub use reduce::btw_command;
 pub use text::{
-    NO_SESSION_NOTICE, QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE, SIDE_USAGE,
-    clean_output, format_duration, shell_outcome_text, shell_refusal_text, side_outcome_text,
-    side_refusal_text, side_timeout_notice,
+    GOAL_QUESTION, NO_SESSION_NOTICE, QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE,
+    SIDE_USAGE, clean_output, format_duration, shell_outcome_text, shell_refusal_text,
+    side_outcome_text, side_refusal_text, side_timeout_notice,
 };
 
 use std::collections::BTreeSet;
@@ -52,6 +52,9 @@ pub struct SideTasks {
     pub unconfirmed: Vec<(RequestId, String)>,
     pub timed_out: BTreeSet<String>,
     pub last_request_id: u64,
+    /// How the questions of this window for a goal ended. They are here and not in the chat, because
+    /// the charter that asked comes first. The chat gets what it does not take.
+    pub goals: Vec<(RequestId, SideCell)>,
 }
 
 /// How a shell command ended.

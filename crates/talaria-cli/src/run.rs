@@ -1226,7 +1226,7 @@ const CONFIRMATION_GUARD: Duration = Duration::from_millis(250);
 /// a longer time than this, a held Enter counts when it comes again.
 const HELD_KEY: Duration = Duration::from_millis(750);
 
-/// An Enter that was meant for something else starts no swarm.
+/// An Enter that was meant for something else starts no swarm and asks no model.
 #[derive(Default)]
 struct StartGuard {
     /// Since when a whole approval is on the screen, with nothing before it.
@@ -1237,19 +1237,24 @@ struct StartGuard {
     is_too_soon: bool,
 }
 
-/// The charter whose approval is open, if there is one.
+/// The charter that asks for something that costs tokens, if one does.
 fn approval_of<'a>(view: &View<'a>) -> Option<&'a swarm_charter::Editor> {
+    use swarm_charter::Control::{Approve, Ask};
     match view.hivecode_plan {
         Some(PlanSurface::Charter(swarm_charter::Page::Draft(editor))) => {
-            matches!(editor.control(), Some(swarm_charter::Control::Approve(..))).then_some(editor)
+            matches!(editor.control(), Some(Approve(..) | Ask)).then_some(editor)
         }
         _ => None,
     }
 }
 
-/// Whether Enter would start the swarm, and `area` has no row below it.
+/// Whether Enter would start the swarm or ask the model, and `area` has no row below it.
 fn is_whole_approval(view: &View<'_>, area: ratatui::layout::Rect) -> bool {
-    approval_of(view).is_some_and(|editor| editor.can_start().is_some())
+    let is_ready = |editor: &swarm_charter::Editor| {
+        matches!(editor.control(), Some(swarm_charter::Control::Ask))
+            || editor.can_start().is_some()
+    };
+    approval_of(view).is_some_and(is_ready)
         && matches!(view.hivecode_plan, Some(PlanSurface::Charter(page))
             if talaria_tui::swarm_charter::rows_below(page, area) == Some(0))
 }
@@ -17890,6 +17895,7 @@ mod tests {
             folder: "/work".into(),
             home: None,
             route: route.clone(),
+            context: None,
         };
         let file = Snapshot {
             path: "/drafts/why.charter.json".into(),
@@ -17986,6 +17992,7 @@ mod tests {
             folder: "/work".into(),
             home: None,
             route: route(1),
+            context: None,
         };
         let mut editor = Editor::new(draft, Some(file), session);
         let commit = || WorksOn {

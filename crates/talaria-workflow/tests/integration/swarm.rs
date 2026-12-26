@@ -327,6 +327,7 @@ async fn at_once_counts_every_working_agent_and_a_worker_has_one_piece_at_a_time
     assert_eq!(result(outcome)["status"], "done");
     assert!(backend.max_in_flight() <= 2, "{}", backend.max_in_flight());
     let mut busy: Vec<(talaria_workflow::engine::CallId, String)> = Vec::new();
+    let mut most_workers = 0;
     for event in &events {
         match event {
             EngineEvent::AgentStarted { request, .. } => {
@@ -336,11 +337,15 @@ async fn at_once_counts_every_working_agent_and_a_worker_has_one_piece_at_a_time
                     "{member} has two sessions"
                 );
                 busy.push((request.call_id.clone(), member));
+                let workers = busy.iter().filter(|(_, m)| m != "coordinator").count();
+                most_workers = most_workers.max(workers);
             }
             EngineEvent::AgentFinished { call_id, .. } => busy.retain(|(id, _)| id != call_id),
             _ => {}
         }
     }
+    // The coordinator has no place of its own while it waits for them.
+    assert_eq!(most_workers, 2);
 }
 
 /// Every reply that cannot be used is told to the coordinator, and three in a row end the swarm.

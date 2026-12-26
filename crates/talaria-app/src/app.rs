@@ -1146,7 +1146,8 @@ pub struct AppState {
     pub(crate) workflow_runs_dir: PathBuf,
     pub hivecode: crate::hivecode::HivecodeService,
     planner: crate::hivecode_plan::Planner,
-    pub(crate) charters: crate::swarm_charter::Charters,
+    /// In a box, because a debug build has many copies of this state on one stack.
+    pub(crate) charters: Box<crate::swarm_charter::Charters>,
     opinion: Option<Box<Opinion>>,
     hivecode_requests: std::collections::HashMap<SessionId, u64>,
     /// Where the per-session switch is saved; none in tests.
@@ -1747,7 +1748,7 @@ impl AppState {
             skin_preview: None,
             hivecode: crate::hivecode::HivecodeService::default(),
             planner: crate::hivecode_plan::Planner::default(),
-            charters: crate::swarm_charter::Charters::default(),
+            charters: Box::default(),
             opinion: None,
             hivecode_requests: std::collections::HashMap::new(),
             hivecode_file: None,
@@ -5044,6 +5045,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
+    effects.extend(goal_answers(state));
     if state.charters.has_news() {
         let owner = plan_owner(state);
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
@@ -9213,6 +9215,68 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
     effects
 }
 
+fn charter_input(state: &mut AppState, input: crate::swarm_charter::Input) -> Vec<AppEffect> {
+    let Some(owner) = plan_owner(state) else {
+        return crate::swarm_charter::lost(input);
+    };
+    let mut effects = state.charters.input(&owner, input);
+    if let Some(question) = state.charters.question.take() {
+        effects.extend(ask_for_goal(state, &owner, question));
+    }
+    effects
+}
+
+/// Ask the model of the chat in front for the goal of its charter.
+fn ask_for_goal(state: &mut AppState, owner: &RowKey, question: String) -> Vec<AppEffect> {
+    if let Some(session_id) = reclaimed_foreground(state) {
+        state.charters.asked(owner, None);
+        let fetch = request_reclaimed_recovery(state, session_id);
+        return fetch.into_iter().collect();
+    }
+    let started_ms = state.now_ms;
+    let effects = reduce(
+        state,
+        Event::SideAsked {
+            question,
+            started_ms,
+        },
+    );
+    let side = state.opened.as_ref().map(|opened| opened.state.side());
+    let request = side.and_then(|side| side.pending.last());
+    let request = request.map(|row| row.request_id);
+    state.charters.asked(owner, request);
+    effects
+}
+
+/// The charter in front gets what became of its question for a goal, and the chat what the charter
+/// does not take.
+fn goal_answers(state: &mut AppState) -> Vec<AppEffect> {
+    let Some(owner) = foreground_row(state) else {
+        return Vec::new();
+    };
+    let Some(opened) = &mut state.opened else {
+        return Vec::new();
+    };
+    let goals = std::mem::take(&mut opened.state.side_mut().goals);
+    let mut is_changed = !goals.is_empty();
+    for (request, cell) in goals {
+        if let Some(cell) = state.charters.answered(&owner, request, cell) {
+            opened.state.insert_final(Cell::Side(cell));
+        }
+    }
+    let pending = &opened.state.side().pending;
+    let is_asked = |request| pending.iter().any(|row| row.request_id == request);
+    is_changed |= state.charters.gives_up(&owner, is_asked);
+    if !is_changed {
+        return Vec::new();
+    }
+    let mut effects = vec![AppEffect::Redraw];
+    if state.pager_open {
+        effects.push(AppEffect::Transcript(TranscriptAction::Changed));
+    }
+    effects
+}
+
 fn refresh_fleet_warning_count(state: &mut AppState) {
     if let Some(fleet) = state.fleet.as_mut() {
         let count = state
@@ -9831,10 +9895,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let reply = state.planner.input(&owner, input);
             planner_reply(state, reply)
         }
-        UserAction::SwarmCharter(input) => match plan_owner(state) {
-            Some(owner) => state.charters.input(&owner, input),
-            None => crate::swarm_charter::lost(input),
-        },
+        UserAction::SwarmCharter(input) => charter_input(state, input),
         UserAction::VoiceRecord if state.client_voice_config.backend == "client-bridge" => {
             if state.switching {
                 return Vec::new();
@@ -10981,6 +11042,8 @@ fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     };
     let (model, provider) = session_model(state).unwrap_or_default();
     let effort = state.effort.as_deref();
+    let usage = state.opened.as_ref().map(|opened| opened.state.usage());
+    let context = usage.and_then(|usage| usage.context_used);
     let session = crate::swarm_charter::Session {
         owner,
         folder,
@@ -10991,6 +11054,7 @@ fn swarm_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
             effort: effort.and_then(crate::swarm_charter::read_effort),
             tier: None,
         },
+        context: context.and_then(|tokens| tokens.try_into().ok()),
     };
     state.charters.command(session, argument)
 }
