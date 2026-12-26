@@ -498,6 +498,7 @@ fn a_commit_a_join_claims_and_does_not_have_is_missing() {
         commit: run.base.clone(),
         check: None,
         search: None,
+        came_back: vec![],
         branch: Some(branch(1)),
         folder: None,
         left_alone: None,

@@ -60,6 +60,9 @@ impl Drop for HeldRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
     New,
+    /// New, and the record of the join with this number is of no use. It cannot be read, or another
+    /// version joined the same work in another order.
+    Unusable(u32),
     CutShort,
     /// The check failed, and the join goes on with looking for the work that makes it fail.
     CheckFailed,
@@ -159,16 +162,20 @@ fn find(
         },
         progress,
     };
+    let mut progress = Progress::New;
     for &number in numbers.iter().rev().filter(|_| go_on) {
         let slot = at(number, Progress::CutShort);
         free(on_the_way(&slot.records.join(record::FILE)))?;
-        // A record that cannot be read is of no use for this join, and stays as it is.
-        let Ok(Some((state, _))) = record::read(&slot.records) else {
-            continue;
+        // One that is of no use for this join stays as it is.
+        let state = match record::read(&slot.records) {
+            Ok(Some((state, _))) if state.request.same_work(&slot.request) => state,
+            Ok(Some((state, _))) if !state.request.same_pieces(&slot.request) => continue,
+            Ok(None) => continue,
+            _ => {
+                progress = Progress::Unusable(number);
+                continue;
+            }
         };
-        if !state.request.same_work(&slot.request) {
-            continue;
-        }
         // Git forgets a commit that nothing holds after some weeks.
         let gone = || no_commit(&request.repo, &[state.commit()]).map_err(failed);
         if branch.is_empty() && gone()?.is_some() {
@@ -199,5 +206,5 @@ fn find(
     {
         number += 1;
     }
-    Ok(at(number, Progress::New))
+    Ok(at(number, progress))
 }

@@ -8,12 +8,14 @@ use crate::{
     workflow_join_cli::{RUN, Run, commit, err, git, out},
     workflow_join_safety::on_terminal,
 };
+use serde_json::Value;
 use std::{fs, path::PathBuf, process::Stdio};
 
 /// Passes when no file says that it is bad.
 const NONE_BAD: &str = "! grep -sx bad *.rs";
 const SEARCH: [&str; 3] = ["--check", NONE_BAD, "--find-failing"];
-const MAY_BE_FINE: &str = "Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined before it, or only because work that it needs came later or was set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.\n";
+const MAY_BE_FINE: &str = "Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined, or only because work that it needs is set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.\n";
+const CONFLICTED: &str = "Work that conflicted on the second try may only have needed work that came later. To try it without the conflict, give the command again with --skip for the work that it conflicts with.\n";
 const TAKES: &str = "up to 6 more checks, and more if the work of several agents fails. The one that failed took less than a second; one that passes can take longer.";
 
 fn three() -> (Run, Vec<String>) {
@@ -292,6 +294,186 @@ fn the_report_says_that_work_can_need_other_work_and_how_to_join_it() {
 }
 
 #[test]
+fn the_report_says_what_came_back_and_what_it_needed() {
+    let needs = |other: &str| format!("{NONE_BAD} && {{ [ ! -e tests.rs ] || [ -e {other} ]; }}");
+    let agents = [
+        ("docs", "docs.rs", "good\n"),
+        ("tests", "tests.rs", "good\n"),
+        ("broken", "broken.rs", "bad\n"),
+        ("code", "code.rs", "good\n"),
+        ("more", "more.rs", "good\n"),
+    ];
+    // With another one behind the broken one, two can be what it needed.
+    for (agents, line) in [
+        (
+            &agents[..4],
+            "tests: needed code, and the check failed before that was there",
+        ),
+        (
+            &agents[..],
+            "tests: the check failed with it at first, and passes with it now that the others are there",
+        ),
+    ] {
+        let (run, ids) = finished(agents);
+        let check = needs("code.rs");
+        let search = ["--check", &check, "--find-failing"];
+        let text = join(&run, &search, 5);
+        let (of, landed) = (agents.len(), agents.len() - 1);
+        let start = format!("Joined the work of {landed} of {of} agents. The check passed.\n");
+        assert!(text.starts_with(&start), "{text}");
+        let parts = format!(
+            "\n\nSet aside at first, and joined on the second try:\n  {line}\n\nSet aside:\n  broken (1 commit): the check passed without it and failed with it (2 of 2 each), after 1 other\n"
+        );
+        assert!(text.contains(&parts), "{text}");
+        assert!(text.ends_with(&format!("\n\n{MAY_BE_FINE}")), "{text}");
+        adds_up(&text, of);
+        let held = holds(&run, &branch(1));
+        let missing: Vec<_> = (0..of).filter(|&at| !held.contains(&ids[at])).collect();
+        assert_eq!(missing, [2]);
+        // Asked again, it tells the same and checks nothing.
+        let ran = checks(&run);
+        assert_eq!(join(&run, &search, 5), text);
+        assert_eq!(checks(&run), ran);
+    }
+
+    // The check is killed when it runs on that for the first time.
+    let (run, _) = finished(&agents[..4]);
+    let check = format!(
+        "[ -e broken.rs ] || [ ! -e tests.rs ] || [ ! -e code.rs ] || exit 137; {}",
+        needs("code.rs")
+    );
+    let text = join(&run, &["--check", &check, "--find-failing"], 5);
+    let start = "Joined the work of 2 of 4 agents. The check passed.\n";
+    assert!(text.starts_with(start), "{text}");
+    assert!(!text.contains("second try"), "{text}");
+    let end = format!(
+        "\n\n{MAY_BE_FINE}Not all of it was tried again on top of everything that was joined, so it can also need work that came later.\n"
+    );
+    assert!(text.ends_with(&end), "{text}");
+    adds_up(&text, 4);
+}
+
+#[test]
+fn a_conflict_on_the_second_try_is_the_reason_that_is_given() {
+    let mut run = Run::new();
+    let mut ids = Vec::new();
+    let works = [
+        ("docs", vec![("docs.rs", "good\n")]),
+        (
+            "tests",
+            vec![("tests.rs", "good\n"), ("shared.rs", "tests\n")],
+        ),
+        ("broken", vec![("broken.rs", "bad\n")]),
+        ("code", vec![("code.rs", "good\n")]),
+        ("other", vec![("shared.rs", "other\n")]),
+    ];
+    let agents: Vec<_> = works.iter().map(|(name, _)| run.agent(name)).collect();
+    for (agent, (_, files)) in agents.iter().zip(&works) {
+        for (file, text) in files {
+            fs::write(agent.tree.join(file), text).unwrap();
+        }
+        git(&agent.tree, &["add", "-A"]);
+        git(&agent.tree, &["commit", "-q", "-m", "work"]);
+        ids.push(git(&agent.tree, &["rev-parse", "HEAD"]));
+        run.complete(agent);
+    }
+    run.end("completed");
+    let check = format!("{NONE_BAD} && {{ [ ! -e tests.rs ] || [ -e code.rs ]; }}");
+    let search = ["--check", &check, "--find-failing"];
+    let text = join(&run, &search, 5);
+    let line = "\n  tests (1 commit): the check passed without it and failed with it (2 of 2 each), after 1 other; on the second try it conflicts in shared.rs (also changed by other), so it was not checked there\n";
+    assert!(text.contains(line), "{text}");
+    // What can be wrong with the other work is not said of this.
+    let other = MAY_BE_FINE.replacen("Work", "Other work", 1);
+    assert!(
+        text.ends_with(&format!("\n\n{CONFLICTED}{other}")),
+        "{text}"
+    );
+    adds_up(&text, 5);
+    assert_eq!(join(&run, &search, 5), text);
+
+    // Doing what it says joins that work.
+    let text = join(&run, &[&search[..], &["--skip", "other"]].concat(), 5);
+    let back = "\n  tests: needed code, and the check failed before that was there\n";
+    assert!(text.contains(back) && !text.contains("conflict"), "{text}");
+    let held = holds(&run, &branch(2));
+    let held: Vec<bool> = ids.iter().map(|id| held.contains(id)).collect();
+    assert_eq!(held, [true, true, false, true, false]);
+}
+
+#[test]
+fn work_built_on_work_that_comes_back_comes_back_too() {
+    for (docs, joined, back) in [("good\n", 3, "docs"), ("bad\n", 2, "parser")] {
+        let mut run = Run::new();
+        let work = [
+            ("parser", "good\n"),
+            ("docs", docs),
+            ("broken", "bad\n"),
+            ("code", "good\n"),
+        ];
+        let agents = work.map(|(name, _)| run.agent(name));
+        for (agent, (name, text)) in agents.iter().zip(work) {
+            if name == "docs" {
+                git(&agent.tree, &["merge", "-q", &agents[0].branch]);
+            }
+            fs::write(agent.tree.join(format!("{name}.rs")), text).unwrap();
+            git(&agent.tree, &["add", "-A"]);
+            git(&agent.tree, &["commit", "-q", "-m", "work"]);
+            run.complete(agent);
+        }
+        run.end("completed");
+        let check = format!("{NONE_BAD} && {{ [ ! -e parser.rs ] || [ -e code.rs ]; }}");
+        let search = ["--check", &check, "--find-failing"];
+        let text = join(&run, &search, 5);
+        let start = format!("Joined the work of {joined} of 4 agents. The check passed.\n");
+        assert!(text.starts_with(&start), "{text}");
+        // It is named once, whether the work it is built on came in with it or by itself.
+        let parts = format!(
+            "\n\nSet aside at first, and joined on the second try:\n  {back}: needed code, and the check failed before that was there\n\nSet aside:\n"
+        );
+        assert!(text.contains(&parts), "{text}");
+        assert!(!text.contains("built on"), "{text}");
+        adds_up(&text, 4);
+        assert_eq!(join(&run, &search, 5), text);
+
+        // A version that joined the same work in another order was cut short.
+        let file = run.dir.join("joins/1/join.jsonl");
+        let record = fs::read_to_string(&file).unwrap();
+        let mut first: Value = serde_json::from_str(record.lines().next().unwrap()).unwrap();
+        let pieces = first["request"]["pieces"].as_array_mut().unwrap();
+        pieces.swap(0, 1);
+        fs::write(&file, format!("{first}\n")).unwrap();
+        let output = run.join_run(RUN, &[&search[..], &["--yes"]].concat());
+        assert!(err(&output).starts_with("Talaria cannot use the record of join 1, "));
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{first}\n"));
+        assert!(run.dir.join("joins/2").exists());
+    }
+}
+
+#[test]
+fn a_finished_join_whose_record_another_version_made_is_not_repeated_without_a_word() {
+    let (run, _) = three();
+    join(&run, &SEARCH, 5);
+    let said = "Talaria cannot use the record of join 1, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n";
+    let again = || err(&run.join_run(RUN, &[&SEARCH[..], &["--yes"]].concat()));
+    assert_eq!(again(), "");
+    // Before there was a second try, the branch came right after the search.
+    let file = run.dir.join("joins/1/join.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let tried = lines.len() - 3..lines.len() - 1;
+    let named = |line: &&str| line.contains("fixer");
+    assert!(lines[tried.clone()].iter().all(named), "{text}");
+    lines.drain(tried);
+    fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let first = git(&run.repo, &["rev-parse", &branch(1)]);
+    assert!(again().starts_with(said));
+    assert_eq!(git(&run.repo, &["rev-parse", &branch(1)]), first);
+    assert_eq!(again(), "");
+    assert!(run.dir.join("joins/2").exists() && !run.dir.join("joins/3").exists());
+}
+
+#[test]
 fn a_check_that_reads_more_than_the_files_makes_no_branch_that_it_failed_on() {
     let mut run = Run::new();
     let (first, wip, last) = (run.agent("first"), run.agent("wip"), run.agent("last"));
@@ -403,10 +585,16 @@ fn work_built_on_work_that_fails_is_set_aside_with_it_and_counted_once() {
     assert!(text.starts_with(start), "{text}");
     // The work that holds the first one's is checked before it. The second one's conflicted with
     // both, and fits without them.
-    let first =
-        "\n  parser (1 commit): the check passed without it and failed with it (2 of 2 each)\n";
-    let built = "\n  docs (1 commit): the check passed without it and failed with it (2 of 2 each); it is built on parser\n";
-    assert!(text.contains(first) && text.contains(built), "{text}");
+    let failed = "(1 commit): the check passed without it and failed with it (2 of 2 each)";
+    let (first, built) = (
+        format!("\n  parser {failed}"),
+        format!("\n  docs {failed}; it is built on parser"),
+    );
+    let again = "; on the second try it conflicts in same.rs (also changed by rival), so it was not checked there\n";
+    for work in [&first, &built] {
+        assert!(text.contains(&format!("{work}{again}")), "{text}");
+    }
+    assert!(text.ends_with(CONFLICTED), "{text}");
     adds_up(&text, 3);
 
     let only = [&search[..], &["--skip", "rival"]].concat();
@@ -415,7 +603,9 @@ fn work_built_on_work_that_fails_is_set_aside_with_it_and_counted_once() {
     assert_eq!(output.status.code(), Some(1), "{}", err(&output));
     let start = "No agent's work could be joined, so no branch was made.\n";
     assert!(text.starts_with(start), "{text}");
-    assert!(text.contains(first) && text.contains(built), "{text}");
+    for work in [&first, &built] {
+        assert!(text.contains(&format!("{work}\n")), "{text}");
+    }
     adds_up(&text, 3);
     // Asked again, it tells the same and checks nothing.
     assert_eq!(join(&run, &only, 1), text);

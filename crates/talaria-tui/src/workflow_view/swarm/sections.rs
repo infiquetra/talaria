@@ -11,6 +11,7 @@ use ratatui::{
     widgets::Block,
 };
 use talaria_workflow::{
+    journal::AttentionCause,
     progress::{
         AgentNode, RunState,
         swarm::{Piece, Round, Standing},
@@ -177,6 +178,11 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
     text.say(&capital(&ask.reason), text.paint.theme.warning);
     if !ask.held.is_empty() {
         text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
+    }
+    if ask.cause == AttentionCause::NoRoute {
+        text.plain(
+            "After you signed in, answer rerun. After you added credit, stop the run and resume it. For a model that the role does not list, start a new run.",
+        );
     }
     text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
 }

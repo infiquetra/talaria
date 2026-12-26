@@ -2,6 +2,23 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-26
+
+### A swarm without an open model asks its coordinator first, then the person
+
+**Decision.** When every model of a role is closed, its pieces wait. The coordinator hears it once and can answer a
+piece itself or give it up. Then the swarm asks the person with the cause `no_route`, and goes on by itself at the first
+known end of a limit. That is recorded as `reopened`.
+
+**Rationale.** A turn that waits in the queue for hours looks like work. The coordinator may know a cheaper way, and a
+limit that ends at night needs nobody. The end of the limit is part of the question, so a resume that comes later goes on
+at once, and the journal never says that a person decided.
+
+**Rejected.** Asking for every limit: many end within a minute, so five minutes are waited for in silence. Adding a model
+to an open swarm: its charter is what was approved.
+
+**Revisit when.** People ask to change the models of a swarm that is open.
+
 ## 2026-12-25
 
 ### A swarm takes the first open route of its role, and Hermes' own fallbacks must be on the list
@@ -359,10 +376,50 @@ almost always the machine, and then the next tree has the same trouble. Calling 
 runs in every case: see [the learning](LEARNINGS.md#2026-12-25--count-what-a-stopping-rule-does-with-answers-at-random).
 
 **What it costs.** Work that needs later work is judged without it, and set aside when a check falls between the
-two. The report says that this can be so, and `--skip` joins it.
+two. That is why it [gets a second try](#work-that-was-set-aside-for-the-check-gets-a-second-try).
 
-**Revisit when.** People have five or more failing pieces in one join, want to know which two fail together, or
-lose work that only needed other work.
+**Revisit when.** People have five or more failing pieces in one join, or want to know which two fail together.
+
+### Work that was set aside for the check gets a second try
+
+**Decision.** When the check passes on what the search left, each piece that was set aside for it is merged again,
+alone, on top of all that landed. It stays when the check passes there with a lead of two, one of them on that very
+commit. One failure is enough to leave it out, because that agrees with what the search found. The pieces are tried
+in the order of the join and round again, until none of the rest passes. There are at most twice as many checks as
+pieces set aside. The steps are lines of the record like all others, so a join that was killed goes on there.
+
+**Work that is built on other work** is tried before it, because the join has it first. When it comes back it brings
+that work along, and the report names only the one that was tried. When it fails there too, what it is built on is
+tried by itself.
+
+**No answer ends the tries, not the join.** The check has already passed on what landed. If it is killed or wants
+to ask something now, nothing comes back for that, and the branch is made. The report says that not all was tried.
+
+**Rationale.** Counted on the record's rules without a repository, 3,000 joins of 30 pieces in each row:
+
+| Set aside | Search, average and most | Second try, average and most |
+| --- | --- | --- |
+| 1 broken | 9.9, 10 | 0, 0 |
+| 2 broken | 17.0, 18 | 1.0, 1 |
+| 5 broken | 36.5, 42 | 4.0, 4 |
+| 2, broken work and work that needs other work | 17.1, 18 | 1.4, 2 |
+| 5, the same | 36.8, 42 | 6.0, 10 |
+
+The last piece that was set aside is known to fail on top of the rest, since those are the files the search
+checked before it blamed it. So a single one costs nothing. All work that needed one later piece came back.
+
+**Rejected.** *Last piece first.* In a model with 20 kinds of random joins, 2,000 of each, it never brought back more
+than the order of the join and never took fewer checks. The last one is known to fail, so to come to it last saves a
+check. *One round.* With needs that form chains it brings back 52 to 68% of what can come, and going round 58 to
+73%, for less than two checks more. *The same search over what was set aside.* It takes 1.6 to 3.9 times as many
+checks, and with two or more broken pieces and such chains it brings back less. *Looking for the piece that was
+needed.* That takes up to five more checks for each piece among 30. So the report names it only when one piece landed
+in between, which is rare in a large join: 2 of 1,490 times with 30 pieces.
+
+**What it costs.** Two pieces that each need the other one, beside a broken one, both stay out: neither passes
+alone. Checking everything but one piece finds them when exactly one is broken.
+
+**Revisit when.** People lose both halves of one change.
 
 ### The macOS suite runs in five parts
 

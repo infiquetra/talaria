@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — Rules that hear the time only from other events stand still between them
+
+**Evidence.** A swarm learned the time from the ends of its turns. A piece whose limit was over after ten minutes started
+after three hours, when another piece ended. A turn that was started early and slept until its limit ended kept a seat
+from work that could go on. `a_piece_starts_when_its_limit_ends_whatever_else_runs` in the
+[swarm's tests](../../crates/talaria-workflow/tests/integration/swarm_no_route.rs) failed on that code.
+
+**Mechanism.** The rules read no clock, so that a replay comes to the same. Nothing told them that a moment they waited
+for had come. Now they say which moment that is, and whoever runs them records it as an event of its own.
+
+**Generalizable rule.** If a replayed state machine waits for a time, make the time a recorded input. Do not hide the wait
+in the work that it starts.
+
 ## 2026-12-25 — A missing folder does not mean that there is nothing left to lose
 
 **Evidence.** An agent committed on no branch, and its folder was then deleted or moved with `mv`. `workflow
@@ -35,6 +48,20 @@ set-aside changes of a worktree are in its own data in `.git/worktrees`, which g
 **Generalizable rule.** Git's refusal to delete protects only what `git status` can see. Look yourself for what
 it cannot see before you delete, and read its standard error too. Keep what nothing brings back, and name what
 can still be restored.
+
+## 2026-12-25 — Compare two ways on the cases that can tell them apart
+
+**Evidence.** A join tries work again that it had set aside for the check. In a model of 30 pieces with separate
+pairs, where one needs the other, one round over that work brought back as much as going round until nothing
+changes: 50.9% both, and one round took fewer checks. With needs that form chains, one round brought back 60% and
+going round 68% (two broken pieces, four needs among six pieces). `the_second_look_says_what_was_needed_when_only_that_was_new` in
+`crates/talaria-workflow/src/join/record.rs` holds such a chain.
+
+**Mechanism.** In separate pairs nothing that comes back can help anything else that is set aside. The model had no
+case in which a second round could matter, so it could only show what that costs.
+
+**Generalizable rule.** Before you drop a step because a model says that it brings nothing, name a case in which it
+would, and check that the model makes such cases.
 
 ## 2026-12-25 — A missing number and a number in the past are two facts
 

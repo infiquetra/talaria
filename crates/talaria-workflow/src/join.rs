@@ -30,14 +30,14 @@ mod words;
 pub use crate::worktree::{Commit, FolderContents};
 pub(crate) use pieces::busy;
 pub use pieces::{
-    CheckResult, Checking, Clash, Failing, JoinRequest, Joined, NotJoined, Piece, Place, Search,
-    SearchEnd, SetAside, join_pieces,
+    CameBack, CheckResult, Checking, Clash, Failing, JoinRequest, Joined, NotJoined, Piece, Place,
+    Search, SearchEnd, SetAside, join_pieces,
 };
 pub use run::{HeldRun, Progress, Slot, at_work, slot};
 pub(crate) use run::{new_slot, start_slot};
 pub use search::{Answers, checks_to_find_one};
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
-pub use words::{check_failed, more_checks, quoted, saved_note, search_takes, why_aside};
+pub use words::{check_failed, more_checks, quoted, saved_note, search_takes, why_aside, why_back};
 
 /// Why there is no plan.
 #[derive(Debug, PartialEq, Eq)]

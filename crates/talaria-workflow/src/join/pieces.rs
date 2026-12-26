@@ -72,6 +72,16 @@ impl JoinRequest {
                 ..self.clone()
             }
     }
+
+    /// Whether that is so but for the order of the pieces.
+    pub(super) fn same_pieces(&self, other: &Self) -> bool {
+        let [one, other] = [self, other].map(|request| {
+            let mut request = request.clone();
+            request.pieces.sort_by(|a, b| a.name.cmp(&b.name));
+            request
+        });
+        one.same_work(&other)
+    }
 }
 
 /// A file two sides changed, under a name one of them has it.
@@ -110,6 +120,9 @@ pub struct Failing {
     pub built_on: Vec<String>,
     /// What the check printed when it failed with it. In the record it is a name in that folder.
     pub log: PathBuf,
+    /// Why the check did not run on it when it was tried again. The record has that apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<Clash>,
 }
 
 /// Where a piece is.
@@ -144,6 +157,18 @@ pub struct Search {
     pub checks: usize,
     /// How many times it gave both answers for the same files. It is not reliable then.
     pub unsteady: usize,
+    /// Whether the check decided for every piece that is set aside for it, also on top of all
+    /// that was joined. It does not when the checks for that ran out, or one had no answer.
+    pub all_tried: bool,
+}
+
+/// A piece the search had set aside, and with which the check passes on top of the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameBack {
+    pub piece: usize,
+    /// The one other piece that was joined since the check had failed with it. `None` when there
+    /// are more of them, so that nobody knows which one it needed.
+    pub needed: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +203,8 @@ pub struct Joined {
     pub check: Option<CheckResult>,
     /// `None` when nobody looked for pieces that make the check fail.
     pub search: Option<Search>,
+    /// In the order they came back in.
+    pub came_back: Vec<CameBack>,
     /// `None` when the check failed, or no piece landed.
     pub branch: Option<String>,
     /// The join's folder, when it is still there: after a failed check, for looking at it, or
@@ -375,12 +402,16 @@ fn run(
         let number = record.state.checks.len();
         look(records, number)?;
         let next = record.state.next();
-        if let Next::Merge(pieces) | Next::Check(pieces) = next {
-            let commit = record.state.commit_with(pieces);
-            if holds.as_deref() != Some(commit) {
-                folder.make(commit)?;
-                holds = Some(commit.to_owned());
-            }
+        let commit = match next {
+            Next::Merge(_) => Some(record.state.commit()),
+            Next::Check(pieces) => Some(record.state.commit_with(pieces)),
+            _ => None,
+        };
+        if let Some(commit) = commit
+            && holds.as_deref() != Some(commit)
+        {
+            folder.make(commit)?;
+            holds = Some(commit.to_owned());
         }
         let line = match (next, &request.check) {
             (Next::Merge(piece), _) => {
@@ -419,10 +450,12 @@ fn run(
                     asked: status.is_none(),
                     ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 };
-                unanswered = record.state.search.is_some() && !end.answered();
+                // While it tries again what was set aside, that only ends the tries.
+                let looks = record.state.search.is_some() && !record.state.looks_again();
+                unanswered = looks && !end.answered();
                 Line::CheckFinished(end)
             }
-            (Next::SetAside(piece), _) => set_aside(&record.state, piece),
+            (Next::SetAside(at), _) => set_aside(&record.state, at),
             (Next::Nothing, _) => Line::Searching {
                 tree: tree_of(&request.repo, &request.start).map_err(failed)?,
             },
@@ -452,8 +485,8 @@ fn result(
         _ => SearchEnd::Found,
     });
     // The last one, unless what is left had passed before it.
-    let decided = |check: &&CheckEnd| {
-        search != Some(SearchEnd::Found) || check.tree == state.tree_with(state.pieces.len())
+    let decided = |check: &CheckEnd| {
+        search != Some(SearchEnd::Found) || (check.passed && check.commit == state.commit())
     };
     let check = state.checks.iter().enumerate().filter(|_| state.landed());
     let check = check.rev().find(|(_, check)| decided(check));
@@ -488,7 +521,9 @@ fn result(
             end,
             checks: state.checks.len(),
             unsteady: trees.len(),
+            all_tried: state.all_tried(),
         }),
+        came_back: state.came_back(),
         branch: state.published.then(|| state.request.branch.clone()),
         folder: left.then(|| folder.path().to_owned()),
         left_alone: left_alone.map(|found| format!("{} is {}", found.path.display(), found.what)),
@@ -570,20 +605,21 @@ fn merge(
     })
 }
 
-/// Set a piece aside that the check fails with.
-fn set_aside(state: &State, number: usize) -> Line {
-    let before = state.pieces[..number].iter();
-    let with = state.tree_with(number + 1);
-    // It ended with an answer that led by two, so the last run failed.
+/// Set the piece aside that is at the place `at` of those that are done, for the check.
+fn set_aside(state: &State, at: usize) -> Line {
+    let before = state.pieces[..at].iter();
+    let with = state.tree_with(at + 1);
+    // A search ends with an answer that leads by two, so the last run failed.
     let log = state.checks.iter().rposition(|check| check.tree == with);
     Line::SetAside {
-        piece: state.request.pieces[number].name.clone(),
+        piece: state.request.pieces[state.pieces[at].piece].name.clone(),
         why: SetAside::FailsCheck(Failing {
-            without: state.answers(state.tree_with(number)),
+            without: state.answers(state.tree_with(at)),
             with: state.answers(with),
             after: before.filter(|done| done.place == Place::Landed).count(),
             built_on: Vec::new(),
             log: log_name(log.unwrap_or_default()).into(),
+            conflicts: Vec::new(),
         }),
     }
 }
@@ -641,9 +677,9 @@ fn own_changes(request: &JoinRequest, tip: &str) -> Result<HashSet<Vec<u8>>, Str
 /// Create the branch, once it is certain that everything that landed is part of it.
 fn publish(folder: &JoinFolder, state: &State) -> Result<(), NotJoined> {
     let request = &state.request;
-    let landed = request.pieces.iter().zip(&state.pieces);
-    let landed = landed.filter(|(_, done)| done.place == Place::Landed);
-    for (piece, _) in landed {
+    let landed = state.pieces.iter();
+    let landed = landed.filter(|done| done.place == Place::Landed);
+    for piece in landed.map(|done| &request.pieces[done.piece]) {
         if !is_in(request, piece, state.commit()).map_err(NotJoined::Failed)? {
             return Err(NotJoined::Failed(format!(
                 "{} was merged and is not part of the joined commit {}",
@@ -665,7 +701,8 @@ fn is_in(request: &JoinRequest, piece: &Piece, commit: &str) -> Result<bool, Str
     Ok(rev_list(&request.repo, &tips, &[commit])?.is_empty())
 }
 
-/// Where each piece is in the end. One that was set aside can have come in with another.
+/// Where each piece is in the end. One that was set aside can have come in with another, or by
+/// itself later.
 fn places(state: &State, records: &Path) -> Result<Vec<Place>, String> {
     let JoinRequest { repo, pieces, .. } = &state.request;
     let place = |(piece, done): (&Piece, &Done)| {
@@ -681,8 +718,14 @@ fn places(state: &State, records: &Path) -> Result<Vec<Place>, String> {
             let holds = |tip: &String| brings.contains(tip) && !piece.tips.contains(tip);
             let on = pieces.iter().filter(|other| other.tips.iter().any(holds));
             why.built_on = on.map(|other| other.name.clone()).collect();
+            let last = state.pieces.iter().rfind(|tried| tried.piece == done.piece);
+            if let Some(Place::SetAside(SetAside::Conflict(clashes))) = last.map(|done| &done.place)
+            {
+                why.conflicts.clone_from(clashes);
+            }
         }
         Ok(place)
     };
+    // The first try of each is at its own number.
     pieces.iter().zip(&state.pieces).map(place).collect()
 }

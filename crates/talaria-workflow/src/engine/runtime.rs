@@ -320,6 +320,10 @@ struct State<'a> {
     /// The person is asked what the open swarm does now, and what they decided.
     asking: Option<BoxFuture<'static, Answered>>,
     answered: Option<Answered>,
+    /// The time that the open swarm waits for.
+    clock: Option<(i64, BoxFuture<'static, i64>)>,
+    /// It is this time by now.
+    time: Option<i64>,
     /// Why the run opens no more swarms.
     no_swarms: Option<Refusal>,
     /// Why the budget kept an agent from work in this execution.
@@ -625,10 +629,8 @@ impl<'a> State<'a> {
             actions.extend(match told {
                 Told::Budget(left) => self.change_budget(*left),
                 Told::Answer(answer, source) => self.answer(*answer, *source),
-                Told::Resumed => {
-                    self.resume_routes();
-                    Vec::new()
-                }
+                Told::Time(at_ms) => self.pass(*at_ms),
+                Told::Resumed => self.resume_routes(),
             });
         }
         // Every recorded turn was handed out again, and what comes now is new. This is before the
@@ -637,7 +639,7 @@ impl<'a> State<'a> {
             // A swarm that this execution opened knows of no route yet.
             let rules = self.swarm.as_ref().map(|open| &open.rules);
             if rules.is_some_and(Swarm::waits_for_a_person) {
-                self.resume_routes();
+                actions.extend(self.resume_routes());
             }
         }
         if self.is_past_the_record()
@@ -650,12 +652,14 @@ impl<'a> State<'a> {
         actions
     }
     /// The routes of the open swarm that only a person can open are tried again.
-    fn resume_routes(&mut self) {
-        if let Some(open) = &mut self.swarm {
-            open.rules.resumed();
-            let swarm = open.number;
-            self.emit(EngineEvent::SwarmResumed { swarm });
-        }
+    fn resume_routes(&mut self) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.resumed();
+        self.emit(EngineEvent::SwarmResumed { swarm });
+        actions
     }
     /// Whether every recorded delivery was handed out again.
     fn is_past_the_record(&self) -> bool {
@@ -688,6 +692,25 @@ impl<'a> State<'a> {
             source,
         });
         actions
+    }
+    fn pass(&mut self, at_ms: i64) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.passed(at_ms);
+        self.emit(EngineEvent::SwarmTime { swarm, at_ms });
+        actions
+    }
+    /// Wait for the time that the open swarm waits for, once the record says nothing more.
+    fn watch(&mut self) {
+        let open = self.swarm.as_ref().filter(|open| open.broke.is_none());
+        let at = open.and_then(|open| open.rules.opens_at());
+        let at = at.filter(|_| self.is_past_the_record());
+        if self.clock.as_ref().map(|(at, _)| *at) != at {
+            self.clock = at.map(|at| (at, self.backend.reach(at)));
+            self.time = None;
+        }
     }
     /// Ask the person, unless the record has the answer or they were asked already.
     fn ask(&mut self) {
@@ -786,6 +809,7 @@ impl<'a> State<'a> {
             }
         }
         self.ask();
+        self.watch();
         // A swarm that may start nothing more rejects as soon as its running turns have ended.
         let drained = !self
             .pending
@@ -805,6 +829,7 @@ impl<'a> State<'a> {
         {
             // A resume asks again.
             (self.asking, self.answered) = (None, None);
+            (self.clock, self.time) = (None, None);
             if name == "BudgetExhaustedError" {
                 self.emit(EngineEvent::SwarmPaused {
                     swarm: open.number,
@@ -861,6 +886,12 @@ impl<'a> State<'a> {
             (self.asking, self.answered) = (None, Some(answered));
             progress = true;
         }
+        if let Some((_, clock)) = &mut self.clock
+            && let Poll::Ready(at_ms) = clock.as_mut().poll(cx)
+        {
+            (self.clock, self.time) = (None, Some(at_ms));
+            progress = true;
+        }
         progress
     }
     /// Hand out the next outcome: `Some(None)` when a swarm took it and the script gets nothing.
@@ -877,6 +908,12 @@ impl<'a> State<'a> {
                 self.act(actions);
                 return Some(Ok(None));
             }
+        }
+        if let Some(at_ms) = self.time.take() {
+            let mut actions = self.pass(at_ms);
+            actions.extend(self.told());
+            self.act(actions);
+            return Some(Ok(None));
         }
         let mut index = self.aborted();
         if index.is_none() && self.ordered_replay {
@@ -1268,6 +1305,8 @@ pub async fn run(
         resumed: false,
         asking: None,
         answered: None,
+        clock: None,
+        time: None,
         no_swarms: None,
         over_budget: None,
         fatal: None,
@@ -1479,7 +1518,8 @@ async fn execute(
             }
             continue;
         }
-        if state.asking.is_none() && !state.pending.iter().any(Option::is_some) {
+        let waits = state.asking.is_some() || state.clock.is_some();
+        if !waits && !state.pending.iter().any(Option::is_some) {
             return failure(
                 "Error",
                 "workflow is waiting on a promise with no host work",

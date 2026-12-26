@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use talaria_workflow::{
     engine::{AgentOutcome, AgentRequest, CutShort},
-    journal::{Manifest, RecordLine},
+    journal::{Manifest, RecordLine, ResolutionSource},
     swarm::{
+        Decision,
         board::{Line, Post},
         charter::Charter,
         route::{TurnEnd, Used},
@@ -292,6 +293,14 @@ impl Teller {
         }));
         let reason = format!("agent failed: {failure}");
         self.end(minute, label, 1_000, AgentOutcome::Failed { reason });
+    }
+
+    /// A model opened that the swarm waited for.
+    pub fn reopens(&mut self, minute: f64) {
+        let source = ResolutionSource::Reopened;
+        let actions = self.swarm.answered(Decision::Rerun, source);
+        self.follow(minute, None, actions);
+        self.moment(minute, "reopened");
     }
 
     /// Hermes used this model for the turn that ends next.

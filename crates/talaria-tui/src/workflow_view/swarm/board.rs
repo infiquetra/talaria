@@ -17,7 +17,7 @@ use ratatui::{
 use talaria_workflow::{
     progress::swarm_view::{Kind, Listed, Only, SwarmKey, piece_of},
     swarm::{
-        SwarmOutcome,
+        Decision, SwarmOutcome,
         board::{self, Post},
         route::because,
         state::PieceOutcome,
@@ -311,7 +311,7 @@ impl Told {
             ),
             Post::Answered { answer, .. } => {
                 let who = if line.by == "you" { "You" } else { "Talaria" };
-                let about = sections::verdict(*answer).to_owned();
+                let about = said(line, *answer).to_owned();
                 (who.into(), "answered", Some(Tone::Normal), about)
             }
             Post::Closed { reason, .. } => (
@@ -336,6 +336,14 @@ impl Told {
 
     fn style(&self, paint: Paint<'_>) -> Style {
         self.tone.map_or(paint.new_work(), |tone| paint.tone(tone))
+    }
+}
+
+/// What was decided. The runner lets a swarm go on only when a model has opened.
+fn said(line: &board::Line, answer: Decision) -> &'static str {
+    match answer {
+        Decision::Rerun if line.by != "you" => "A model is open again.",
+        answer => sections::verdict(answer),
     }
 }
 
@@ -443,7 +451,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             text.plain(OUTSIDE);
         }
         Post::Asked(ask) => sections::asks(ask, text),
-        Post::Answered { answer, .. } => text.plain(sections::verdict(*answer)),
+        Post::Answered { answer, .. } => text.plain(said(line, *answer)),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
         Post::Unknown => {
             text.plain("A later version of Talaria wrote this line, and this one cannot read it.");
