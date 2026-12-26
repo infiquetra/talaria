@@ -217,9 +217,15 @@ Folders without a file in them and named pipes do not keep a worktree, because G
 It also stays when its turn can run again on a resume, because it was stopped or no agent got its
 prompt, and when somebody else sent a message into its session before Hermes ended the session for
 Talaria. When Hermes does not confirm that end, or when Talaria has missed something of the session, for
-example after a longer break in the connection, it cannot tell, and the worktree stays too. A message
-sent after the removal is refused by Hermes, which says that the chat's working folder no longer exists.
-The transcript can still be read.
+example after a longer break in the connection, it cannot tell, and the worktree stays too. The same
+holds when a turn failed and something is still running in its session, or Talaria could not find that
+out. A message sent after the removal is refused by Hermes, which says that the chat's working folder no
+longer exists. The transcript can still be read.
+
+When a piece [goes on with another model](swarms.md#when-a-model-cannot-go-on), every try is a turn of
+its own. If the one that was cut off left work, its worktree stays, also when the piece is done. If not,
+the worktree goes, and the next try is not told of its branch. A turn that was given back before an agent
+got its prompt keeps its unused worktree.
 
 Talaria removes a worktree at this one moment only, when its turn has just ended. What stays then is
 not removed later in the run or by a resume, even when it is unchanged by now, because somebody may be

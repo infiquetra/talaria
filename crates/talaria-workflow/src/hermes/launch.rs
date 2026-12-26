@@ -18,6 +18,11 @@ pub trait WorktreeProvider: Send + Sync + 'static {
     fn remove_untouched(&self, _call: &CallId) -> Result<(), String> {
         Err("this provider removes no worktrees".into())
     }
+    /// Whether the branch that this call worked on is still there. It counts as there when nobody
+    /// can tell.
+    fn has_branch(&self, _call: &CallId) -> bool {
+        true
+    }
 }
 #[derive(Clone)]
 pub struct ExplicitLaunch {

@@ -493,8 +493,14 @@ impl Index {
         history.intent().map(|(_, launch, _, _)| launch.clone())
     }
     /// Every swarm turn that was started, and whether it is over. One that was stopped or that
-    /// has no answer can run again when the run is resumed.
+    /// has no answer can run again when the run is resumed, unless the swarm has gone on without
+    /// it.
     pub(super) fn swarm_turns(&self) -> BTreeMap<CallId, bool> {
+        let heard = |item: &Item| match item {
+            Item::Ended { call, .. } => Some(call.clone()),
+            _ => None,
+        };
+        let heard: BTreeSet<CallId> = self.swarms.items.iter().filter_map(heard).collect();
         let over = |history: &CallHistory| {
             let last = history.last().map(|line| &line.record);
             matches!(last, Some(Record::CallFinished { outcome, .. })
@@ -503,7 +509,10 @@ impl Index {
         };
         let turns = self.swarms.keys.iter();
         turns
-            .map(|(call, key)| (call.clone(), self.calls.get(key).is_some_and(over)))
+            .map(|(call, key)| {
+                let is_over = heard.contains(call) || self.calls.get(key).is_some_and(over);
+                (call.clone(), is_over)
+            })
             .collect()
     }
 }

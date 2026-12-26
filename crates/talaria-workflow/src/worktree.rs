@@ -33,6 +33,9 @@ impl WorktreeProvider for GitWorktrees {
     fn remove_untouched(&self, call: &CallId) -> Result<(), String> {
         self.remove_untouched_and(call, &mut |_, _| {})
     }
+    fn has_branch(&self, call: &CallId) -> bool {
+        self.branch_is_there(call).unwrap_or(true)
+    }
 }
 
 /// The branch that an isolated call's worktree is on.

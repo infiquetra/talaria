@@ -62,6 +62,12 @@ impl GitWorktrees {
             .unwrap_or_else(Some)
     }
 
+    pub(crate) fn branch_is_there(&self, call: &CallId) -> Result<bool, String> {
+        let mut state = self.lock();
+        let branch = self.branch(&format!("{}-{}", call.digest, call.occurrence));
+        Self::branch_exists(&self.repo(&mut state)?, &branch)
+    }
+
     /// The record of this call's worktree.
     fn record_of(&self, repo: &Path, call: &CallId) -> Result<Sidecar, String> {
         let file = self.folder_of(call).with_extension("json");
@@ -258,6 +264,7 @@ mod tests {
             );
             let known = git(&self.repo, &["worktree", "list", "--porcelain"]);
             assert_eq!(known.matches("worktree ").count(), 1, "{known}");
+            assert!(!self.provider.has_branch(&call()));
             assert_eq!(self.outside(), "mine");
         }
         fn is_kept(&self) {
@@ -739,6 +746,7 @@ mod tests {
                 (worktrees.matches("worktree ").count(), f.left().1)
             };
             let before = known();
+            assert_eq!(f.provider.has_branch(&call()), before.1 != "main", "{what}");
             let kept = f.provider.why_it_stays(&call());
             assert_eq!(kept.is_some(), there, "{what}: {kept:?}");
             assert_eq!(known(), before, "{what}");
@@ -882,6 +890,16 @@ mod tests {
         assert_eq!(names, ["a-0.json"]);
         assert!(branches.contains("talaria/wf/run1/a-0"), "{branches}");
         assert!(f.provider.is_registered(&f.tree));
+    }
+
+    /// Whoever goes on with the work rather hears of a branch that is gone than not of work.
+    #[test]
+    fn a_branch_counts_as_there_when_git_cannot_tell() {
+        let f = fixture();
+        assert_eq!(f.remove(), Ok(()));
+        assert!(!f.provider.has_branch(&call()));
+        fs::rename(f.repo.join(".git"), f.repo.join("away")).unwrap();
+        assert!(f.provider.has_branch(&call()));
     }
 
     /// Only the end of a turn asks who else is in its session, so only that removes a folder.

@@ -1,6 +1,6 @@
 #![cfg(feature = "fake-gateway")]
 //! What becomes of the copies of the project that a swarm's members work in, with real Git.
-use super::swarm_journal::*;
+use super::{swarm_fallback, swarm_journal::*};
 use crate::support::harness::*;
 use futures_util::future::BoxFuture;
 use std::{
@@ -14,6 +14,7 @@ use talaria_workflow::{
     hermes::WorktreeProvider,
     journal::{
         AdmissionGate, GateDecision, GateReason, PortError, Record, RecordLine, ResolvedLaunch,
+        SettledTurn,
         fake_gateway::{FakeGateway, ScriptRule},
     },
     worktree::GitWorktrees,
@@ -51,6 +52,9 @@ impl WorktreeProvider for Folders {
         assert!(!self.broken, "the removal broke");
         self.git.remove_untouched(call)
     }
+    fn has_branch(&self, call: &CallId) -> bool {
+        self.git.has_branch(call)
+    }
 }
 
 struct Run {
@@ -76,13 +80,19 @@ fn new_run(work: Work, broken: bool) -> Run {
     let script = source(&format!(
         "const answer = {SWARM};\nawait agent('Look.', {{label: 'alone', isolation: 'worktree'}});\nreturn answer.answer;"
     ));
-    let mut harness = swarm_run(&script, one_worker());
+    run_of(script, one_worker(), work, broken)
+}
+fn run_of(script: String, rules: Vec<ScriptRule>, work: Work, broken: bool) -> Run {
+    let mut harness = swarm_run(&script, rules);
     let repo = harness.temp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     std::fs::write(repo.join("code.txt"), "1").unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "first"]);
+    // Uncommitted work is saved with this.
+    let launch = serde_json::json!({"cwd": repo}).to_string();
+    std::fs::write(harness.path().join("launch.json"), launch).unwrap();
     let id = harness.dir.run_id().as_str().to_owned();
     let folders = Arc::new(Folders {
         git: GitWorktrees::new(harness.path().to_owned(), repo.clone(), id),
@@ -341,4 +351,201 @@ async fn a_folder_that_a_killed_run_did_not_remove_stays() {
             assert_eq!(harness.gateway.stats().admissions, 4, "{turn}");
         }
     }
+}
+
+/// What the turn with this label is told of the work that was begun before it.
+fn begun(run: &Run, label: &str) -> Option<String> {
+    let told = |line: RecordLine| match line.record {
+        Record::Engine {
+            event: Some(EngineEvent::AgentStarted { request, .. }),
+            ..
+        } if request.label == label => Some(request.prompt),
+        _ => None,
+    };
+    let briefs = run.harness.records().into_iter().filter_map(told);
+    let brief = briefs.last().unwrap_or_else(|| panic!("no {label}"));
+    let begun = brief.split("## What was begun before").nth(1)?;
+    Some(begun.split("\n## ").next().unwrap().to_owned())
+}
+
+/// The limit stops a worker in the middle of its piece, and the next model goes on with it.
+/// `work` is what the first one had done.
+fn cut_off(work: Work) -> Run {
+    let rules = swarm_fallback::answers();
+    run_of(swarm_fallback::script(), rules, work, false)
+}
+/// Let the run end. The second try has to be told of the first one's branch if that is still
+/// there, and of nothing if it is gone. The result says which it is, and what the commands show
+/// that the second one is told.
+async fn ends_after_the_limit(run: &Run) -> Option<String> {
+    let ran = run.harness.run_with(&run.script, Purse).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    let is_there = run.left().contains(&"@p p".to_owned());
+    let begun = begun(run, "@p p (try 2)");
+    assert_eq!(begun.is_some(), is_there, "{begun:?}");
+    let begun = begun?;
+    let commands = begun
+        .split('`')
+        .filter_map(|text| text.strip_prefix("git "));
+    let shown = commands.map(|args| git(&run.repo, &args.split(' ').collect::<Vec<_>>()));
+    Some(shown.collect())
+}
+/// Kill the run behind each line from the start of the first try to that of the second, before
+/// or after what follows from that line, and let another runner end it.
+async fn killed_around_the_limit(work: Work) -> Vec<Option<String>> {
+    let whole = cut_off(work);
+    let mut ends = vec![ends_after_the_limit(&whole).await];
+    let records = whole.harness.records();
+    let start = |of: &str| {
+        let is = |line: &RecordLine| matches!(&line.record, Record::CallIntent { label, .. } if label == of);
+        records.iter().position(is).unwrap()
+    };
+    for line in start("@p p")..=start("@p p (try 2)") {
+        for followed in [false, true] {
+            let run = cut_off(work);
+            // The first line is written before an execution counts its lines.
+            let lines = line + usize::from(followed);
+            let ended = drive(&run.harness, &run.script, lines).await;
+            assert!(ended.is_none(), "{line}");
+            if followed {
+                // The run went on to the next line, which was not written.
+                let journal = records_path(&run.harness.dir);
+                let text = std::fs::read_to_string(&journal).unwrap();
+                let last = text.trim_end().rfind('\n').unwrap();
+                std::fs::write(&journal, &text[..=last]).unwrap();
+            }
+            run.harness.gateway.new_client();
+            ends.push(ends_after_the_limit(&run).await);
+        }
+    }
+    ends
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_model_is_not_told_of_a_branch_that_is_gone() {
+    let ends = killed_around_the_limit(|_, _| {}).await;
+    assert_eq!(ends[0], None);
+    // A turn that was under way when the runner was killed keeps its branch, with nothing on it.
+    let there = ends.iter().flatten();
+    assert!(there.clone().count() > 5, "{ends:?}");
+    assert!(there.clone().all(String::is_empty), "{ends:?}");
+    // It is gone after a kill between the removal and the end of the turn, and after that line.
+    let gone = ends.iter().rposition(Option::is_some).unwrap() + 1;
+    assert!(ends.len() - gone > 3, "{ends:?}");
+}
+#[tokio::test(start_paused = true)]
+async fn the_next_model_finds_what_was_committed() {
+    let ends = killed_around_the_limit(|request, folder| {
+        if request.label == "@p p" {
+            git(
+                folder,
+                &["commit", "-q", "--allow-empty", "-m", "half of it"],
+            );
+        }
+    });
+    for shown in ends.await {
+        assert!(
+            shown
+                .as_ref()
+                .is_some_and(|shown| shown.contains("half of it")),
+            "{shown:?}"
+        );
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn the_next_model_finds_what_was_not_committed() {
+    let ends = killed_around_the_limit(|request, folder| {
+        if request.label == "@p p" {
+            std::fs::write(folder.join("code.txt"), "half of it").unwrap();
+        }
+    });
+    for shown in ends.await {
+        assert!(
+            shown
+                .as_ref()
+                .is_some_and(|shown| shown.contains("+half of it")),
+            "{shown:?}"
+        );
+    }
+}
+
+/// Two models in a row are cut off. The first had committed something and the second had not. The
+/// third takes over what there is.
+#[tokio::test(start_paused = true)]
+async fn what_a_try_left_is_there_until_the_piece_is_done() {
+    let script = swarm_fallback::script().replace(
+        "{model: 'two', provider: 'b', effort: 'low'}",
+        "{model: 'half', provider: 'c', effort: 'low'}, {model: 'two', provider: 'b', effort: 'low'}",
+    );
+    let mut rules = swarm_fallback::answers();
+    let mut second = rules[1].clone();
+    second.label = Some("@p p (try 2)".into());
+    second.model = Some("half".into());
+    rules[2].label = Some("@p p (try 3)".into());
+    rules.push(second);
+    let work: Work = |request, folder| match &*request.label {
+        "@p p" => drop(git(
+            folder,
+            &["commit", "-q", "--allow-empty", "-m", "half of it"],
+        )),
+        "@p p (try 3)" => {
+            let half = [
+                "log",
+                "--branches=talaria/wf",
+                "--format=%h",
+                "--grep=half of it",
+            ];
+            git(folder, &["merge", "-q", &git(folder, &half)]);
+        }
+        _ => {}
+    };
+    let run = run_of(script, rules, work, false);
+    let ran = run.harness.run_with(&run.script, Purse).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    assert_eq!(run.left(), ["@p p", "@p p (try 3)"]);
+    let begun = begun(&run, "@p p (try 3)").unwrap();
+    assert!(begun.contains("- Try 1 ran"), "{begun}");
+    assert_eq!(begun.matches("- Try").count(), 1, "{begun}");
+}
+
+/// Has no room in the budget to start an agent again.
+#[derive(Clone)]
+struct NoRestart;
+impl AdmissionGate for NoRestart {
+    fn acquire(
+        &self,
+        request: &AgentRequest,
+        launch: &ResolvedLaunch,
+        reason: GateReason,
+    ) -> BoxFuture<'static, GateDecision> {
+        Purse.acquire(request, launch, reason)
+    }
+    fn budget(&self) -> BudgetSnapshot {
+        Purse.budget()
+    }
+    fn authorise_restart(
+        &self,
+        _: &AgentRequest,
+        _: &ResolvedLaunch,
+        _: &SettledTurn,
+        _: u32,
+        _: u32,
+        _: u32,
+    ) -> bool {
+        false
+    }
+}
+/// The worker ran out of context. Talaria looks at its session before it asks for another start,
+/// and nothing is at work there.
+#[tokio::test(start_paused = true)]
+async fn the_folder_of_a_worker_that_is_not_started_again_goes() {
+    let run = cut_off(|_, _| {});
+    let mut rules = swarm_fallback::answers();
+    rules[1].meta["failure_reason"] = "context_overflow".into();
+    rules[3].model = Some("one".into());
+    run.harness.gateway.set_rules(rules);
+    let ran = run.harness.run_with(&run.script, NoRestart).await;
+    assert_eq!(result(ran.outcome)["pieces"][0]["outcome"], "failed");
+    assert_eq!(run.harness.gateway.stats().sessions, 3);
+    assert_eq!(run.left(), Vec::<String>::new());
 }

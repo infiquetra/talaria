@@ -202,7 +202,7 @@ A turn that cannot be started, because nobody is signed in or because its provid
 queue, is given back and goes on with another model too. When a better placed model opens again, new work starts there.
 
 - **Nothing is lost.** The next try is told on which branches the commits and the uncommitted work of the one before
-  are. It works in a new folder.
+  are, if it left any. It works in a new folder.
 - **It is one piece.** The coordinator sees one result and how many tries it took. A try ends no round.
 - **A try counts** as a turn unless it failed before it used a token. An answer always counts. The last turn stays with
   the coordinator.

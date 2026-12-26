@@ -597,14 +597,14 @@ fn a_move_of_a_later_version_can_be_read() {
 // The same on the real journal.
 
 const LADDER: &str = "[[{model: 'one', provider: 'a', effort: 'high'}, {model: 'two', provider: 'b', effort: 'low'}]]";
-fn script() -> String {
+pub(super) fn script() -> String {
     source(&format!(
         "return await swarm({{charter: {{goal: 'Find it.', criteria: ['It is named.']}},
           roles: {{coordinator: {{tools: ['file'], ladder: {LADDER}}}, worker: {{tools: ['file'], ladder: {LADDER}}}}}}})"
     ))
 }
 /// `one` stops in the middle of the piece, and everything after it is done by `two`.
-fn answers() -> Vec<ScriptRule> {
+pub(super) fn answers() -> Vec<ScriptRule> {
     let on = |model: &str, mut rule: ScriptRule| {
         rule.model = Some(model.into());
         rule.meta = json!({"model": model, "provider": if model == "one" { "a" } else { "b" }});

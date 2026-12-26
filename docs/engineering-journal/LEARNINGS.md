@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — Two changes that merge without a conflict can contradict each other
+
+**Evidence.** One change removes the worktree of a swarm's turn with its branch when nobody changed anything. Another
+one tells the next model on which branch the turn before it left its work. Merged, they told it of a branch that was
+gone. No line was in conflict, and no test failed, because the tests of the limits had no Git and those with Git had no
+limit. `the_next_model_is_not_told_of_a_branch_that_is_gone` in the
+[swarm's tests](../../crates/talaria-workflow/tests/integration/swarm_worktrees.rs) has both and failed.
+
+**Mechanism.** A name in a record outlives what it names, and the code that deletes does not know who names it.
+
+**Generalizable rule.** When a change deletes something, look in every branch that is to be merged for what names it.
+Ask whether it is there at the place where it is named, and test the two together.
+
 ## 2026-12-25 — What a stopped deletion leaves looks like somebody's work
 
 **Evidence.** `git worktree remove` was stopped after it had deleted some files, once by Ctrl+C in the terminal and

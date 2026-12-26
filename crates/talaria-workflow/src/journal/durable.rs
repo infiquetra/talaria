@@ -337,8 +337,16 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         let can_be_unpaid =
             end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.spare.is_some());
         end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
-        // Only what was cut off is gone on with.
-        if end.failure.is_some() && launch.isolation.is_some() && history.had_session() {
+        // Only what was cut off is gone on with. If there is nothing, its branch is gone by now.
+        let is_there = || {
+            let worktrees = self.resolver.worktrees();
+            worktrees.is_none_or(|worktrees| worktrees.has_branch(&turn.call_id))
+        };
+        if end.failure.is_some()
+            && launch.isolation.is_some()
+            && history.had_session()
+            && is_there()
+        {
             let run_id = self.journal.dir().run_id().as_str();
             end.branch = Some(crate::worktree::call_branch_name(run_id, &turn.call_id));
         }
@@ -390,17 +398,17 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         turns: u32,
         outcome: AgentOutcome,
     ) -> Result<AgentOutcome, JournalError> {
-        self.finish_call_after(key, attempt, turns, outcome, true)
+        self.finish_call_after(key, attempt, turns, outcome, None)
             .await
     }
-    /// `sweep` is false when the caller has just swept the route itself.
+    /// `quiet` says whether the call's route is, when the caller has just looked at it itself.
     async fn finish_call_after(
         &self,
         key: &str,
         attempt: u32,
         turns: u32,
         outcome: AgentOutcome,
-        sweep: bool,
+        quiet: Option<bool>,
     ) -> Result<AgentOutcome, JournalError> {
         if matches!(outcome, AgentOutcome::Abort { .. }) {
             return Ok(outcome);
@@ -432,16 +440,16 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         };
         if let Ok(ended) = &finished {
             // Only a failed call can leave work behind on its route.
-            if sweep
-                && matches!(
-                    ended,
-                    AgentOutcome::Failed { .. } | AgentOutcome::FailedWithReport { .. }
-                )
-            {
-                // The outcome is recorded; the caller's scheduler permit is already dropped.
-                let _ = self.route_busy(key).await;
-            }
-            let seen = self.detach_session(key).await;
+            let failed = matches!(
+                ended,
+                AgentOutcome::Failed { .. } | AgentOutcome::FailedWithReport { .. }
+            );
+            // The outcome is recorded; the caller's scheduler permit is already dropped.
+            let is_quiet = match quiet {
+                Some(quiet) => quiet,
+                None => !failed || self.route_busy(key).await.is_none(),
+            };
+            let seen = self.detach_session(key).await.filter(|_| is_quiet);
             if let Some(removal) = seen.and_then(|seen| self.removal(key, seen)) {
                 // The end of the run says what stays, and why.
                 let _ = tokio::task::spawn_blocking(removal).await;
@@ -1449,7 +1457,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                                     "{why}, so the agent was not restarted"
                                                 ),
                                             },
-                                            false,
+                                            Some(false),
                                         )
                                         .await;
                                 }
@@ -1494,7 +1502,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                         attempt,
                                         turns.len() as u32,
                                         outcome,
-                                        false,
+                                        Some(true),
                                     )
                                     .await;
                             }
