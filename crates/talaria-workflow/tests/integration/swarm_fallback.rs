@@ -10,7 +10,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use talaria_workflow::{
     engine::{AgentOutcome, AgentRequest, BudgetSnapshot, EngineEvent},
     journal::{
-        AdmissionGate, GateDecision, GateReason, Record, ResolvedLaunch, SettledTurn,
+        AdmissionGate, GateDecision, GateReason, Record, ResolutionSource, ResolvedLaunch,
+        SettledTurn,
         fake_gateway::{FakeGateway, FakeOutcome, ScriptRule},
     },
     schedule::{Scheduler, SchedulerConfig},
@@ -19,7 +20,7 @@ use talaria_workflow::{
         format_timestamp,
     },
     swarm::{
-        SwarmOutcome,
+        Decision, SwarmOutcome,
         board::Post,
         charter::Charter,
         route::{Spare, TurnEnd, Used},
@@ -27,13 +28,14 @@ use talaria_workflow::{
     },
 };
 
-const HOUR: i64 = 3_600_000;
+pub(super) const HOUR: i64 = 3_600_000;
+const MINUTE: i64 = 60_000;
 
-fn route(model: &str, provider: &str) -> Value {
+pub(super) fn route(model: &str, provider: &str) -> Value {
     json!({"model": model, "provider": provider, "effort": "high"})
 }
 /// Every role may use `one` of `a`, and after it `two` of `b` and `three` of `c`.
-fn charter(budget: Value) -> Charter {
+pub(super) fn charter(budget: Value) -> Charter {
     let role = json!({"tools": ["file"], "ladder": [[route("one", "a"), route("two", "b"), route("three", "c")]]});
     Charter::parse(&json!({
         "charter": {"goal": "Find it.", "criteria": ["It is named."]},
@@ -43,30 +45,30 @@ fn charter(budget: Value) -> Charter {
     .unwrap()
 }
 /// A failure with Hermes' code, at a time in milliseconds.
-fn stopped(at_ms: i64, failure: &str) -> TurnEnd {
+pub(super) fn stopped(at_ms: i64, failure: &str) -> TurnEnd {
     TurnEnd {
         at_ms,
         failure: Some(failure.into()),
         ..TurnEnd::default()
     }
 }
-fn at(at_ms: i64) -> TurnEnd {
+pub(super) fn at(at_ms: i64) -> TurnEnd {
     TurnEnd {
         at_ms,
         ..TurnEnd::default()
     }
 }
 
-struct Play {
-    swarm: Swarm,
-    actions: Vec<Action>,
-    running: Vec<AgentRequest>,
+pub(super) struct Play {
+    pub swarm: Swarm,
+    pub actions: Vec<Action>,
+    pub running: Vec<AgentRequest>,
 }
 impl Play {
-    fn new(budget: Value) -> Self {
+    pub fn new(budget: Value) -> Self {
         Self::with(charter(budget), None)
     }
-    fn with(charter: Charter, left: Option<BudgetSnapshot>) -> Self {
+    pub fn with(charter: Charter, left: Option<BudgetSnapshot>) -> Self {
         let (swarm, actions) = Swarm::open_with(1, vec![], charter, left);
         let mut play = Self {
             swarm,
@@ -76,7 +78,7 @@ impl Play {
         play.take(actions);
         play
     }
-    fn take(&mut self, actions: Vec<Action>) {
+    pub fn take(&mut self, actions: Vec<Action>) {
         for action in &actions {
             if let Action::Start(request) = action {
                 self.running.push(request.as_ref().clone());
@@ -84,7 +86,7 @@ impl Play {
         }
         self.actions = actions;
     }
-    fn end_as(&mut self, label: &str, outcome: &AgentOutcome, end: TurnEnd) {
+    pub fn end_as(&mut self, label: &str, outcome: &AgentOutcome, end: TurnEnd) {
         let place = self.running.iter().position(|r| r.label == label);
         let place = place.unwrap_or_else(|| panic!("{label} does not run: {:?}", self.on()));
         let turn = self.running.remove(place).swarm.unwrap();
@@ -92,39 +94,39 @@ impl Play {
         let actions = self.swarm.update(turn.session, outcome);
         self.take(actions);
     }
-    fn says(&mut self, label: &str, says: Value, at_ms: i64) {
+    pub fn says(&mut self, label: &str, says: Value, at_ms: i64) {
         self.end_as(label, &AgentOutcome::Completed(says), at(at_ms));
     }
-    fn plans(&mut self, label: &str, pieces: &[&str], at_ms: i64) {
+    pub fn plans(&mut self, label: &str, pieces: &[&str], at_ms: i64) {
         let pieces: Vec<Value> = pieces
             .iter()
             .map(|id| piece(id, &format!("@{id}"), &[]))
             .collect();
         self.says(label, json!({"plan": "Look.", "pieces": pieces}), at_ms);
     }
-    fn reports(&mut self, label: &str, at_ms: i64) {
+    pub fn reports(&mut self, label: &str, at_ms: i64) {
         self.says(
             label,
             json!({"summary": "It is there.", "not_done": []}),
             at_ms,
         );
     }
-    fn fails(&mut self, label: &str, end: TurnEnd) {
+    pub fn fails(&mut self, label: &str, end: TurnEnd) {
         let reason = "Hermes: the usage limit is reached".into();
         self.end_as(label, &AgentOutcome::Failed { reason }, end);
     }
     /// What runs, and on which model.
-    fn on(&self) -> Vec<(&str, &str)> {
+    pub fn on(&self) -> Vec<(&str, &str)> {
         self.running
             .iter()
             .map(|r| (&*r.label, r.model.as_deref().unwrap_or_default()))
             .collect()
     }
-    fn running(&self, label: &str) -> &AgentRequest {
+    pub fn running(&self, label: &str) -> &AgentRequest {
         self.running.iter().find(|r| r.label == label).unwrap()
     }
     /// The lines about a change of model: whose, from, to and why.
-    fn moved(&self) -> Vec<(String, String, String, String)> {
+    pub fn moved(&self) -> Vec<(String, String, String, String)> {
         let model = |route: &_| json!(route)["model"].as_str().unwrap().to_owned();
         let moved = self.actions.iter().filter_map(|action| match action {
             Action::Post {
@@ -148,14 +150,19 @@ impl Play {
         });
         moved.collect()
     }
-    fn result(&self) -> &Value {
+    pub fn result(&self) -> &Value {
         match self.actions.last() {
             Some(Action::Close(closed)) => &closed.result,
             other => panic!("{other:?}"),
         }
     }
 }
-fn moved(whose: &str, from: &str, to: &str, why: &str) -> (String, String, String, String) {
+pub(super) fn moved(
+    whose: &str,
+    from: &str,
+    to: &str,
+    why: &str,
+) -> (String, String, String, String) {
     (whose.into(), from.into(), to.into(), why.into())
 }
 
@@ -363,7 +370,11 @@ fn a_failure_without_tokens_is_not_tried_again_on_the_same_model() {
             play.fails(&label, end);
         }
         assert_eq!(on, ["one", "two", "three"], "{failure}");
-        assert!(play.on()[0].0.starts_with("coordinator #2"));
+        // The coordinator has the same models. If they are closed, nobody can go on.
+        // A limit without a known end may be over, so that is tried once more.
+        let is_closed = failure == "auth" || failure == "rate_limit" && until_ms.is_some();
+        assert_eq!(play.running.is_empty(), is_closed, "{failure}");
+        assert_eq!(play.swarm.asking().is_some(), is_closed, "{failure}");
     }
 }
 
@@ -400,10 +411,10 @@ fn a_piece_waits_for_a_limited_model_that_it_has_not_tried() {
         until_ms: Some(until),
         ..stopped(at_ms, "rate_limit")
     };
-    play.fails("@p p", limited(2, 5 * HOUR));
-    play.fails("@p p (try 2)", limited(3, 4 * HOUR));
-    play.fails("@p p (try 3)", limited(4, 3 * HOUR));
-    play.fails("@q q", limited(5, 5 * HOUR));
+    play.fails("@p p", limited(2, 4 * MINUTE + 1));
+    play.fails("@p p (try 2)", limited(3, 4 * MINUTE));
+    play.fails("@p p (try 3)", limited(4, 3 * MINUTE));
+    play.fails("@q q", limited(5, 4 * MINUTE + 1));
     assert!(
         play.on().contains(&("@q q (try 2)", "three")),
         "{:?}",
@@ -453,7 +464,7 @@ proptest! {
             "budget": {"turns": turns, "at_once": at_once, "stall": stall},
         })).unwrap();
         let mut play = Play::with(charter.clone(), None);
-        let (mut paid, mut now, mut named) = (0, 0, 0);
+        let (mut paid, mut now, mut named, mut asks) = (0, 0, 0, 0);
         let (mut all, mut deliveries) = (vec![play.actions.clone()], Vec::new());
         let mut steps = steps.into_iter();
         loop {
@@ -462,8 +473,22 @@ proptest! {
                 break;
             }
             if play.running.is_empty() {
-                prop_assert!(play.swarm.asking().is_some(), "nothing runs");
-                break;
+                let Some(ask) = play.swarm.asking().cloned() else {
+                    prop_assert!(false, "nothing runs");
+                    break;
+                };
+                // Goes on twice, and then the person has enough.
+                asks += 1;
+                let answer = match (asks, ask.until_ms) {
+                    (3.., _) => (Decision::Fail, ResolutionSource::Operator),
+                    (_, Some(_)) if asks == 1 => (Decision::Rerun, ResolutionSource::Reopened),
+                    _ => (Decision::Rerun, ResolutionSource::Operator),
+                };
+                deliveries.push(Err(answer));
+                let actions = play.swarm.answered(answer.0, answer.1);
+                play.take(actions);
+                all.push(play.actions.clone());
+                continue;
             }
             prop_assert!(play.running.len() <= at_once);
             prop_assert!(paid + play.running.len() as u32 <= turns);
@@ -491,13 +516,20 @@ proptest! {
                 }
             };
             paid += u32::from(!end.unpaid);
-            deliveries.push((place.session, outcome.clone(), end.clone()));
+            deliveries.push(Ok((place.session, outcome.clone(), end.clone())));
             play.end_as(&turn.label, &outcome, end);
             all.push(play.actions.clone());
         }
         let (mut again, first) = Swarm::open(1, vec![], charter);
         let mut replayed = vec![first];
-        for (session, outcome, end) in deliveries {
+        for delivery in deliveries {
+            let (session, outcome, end) = match delivery {
+                Ok(end) => end,
+                Err((answer, source)) => {
+                    replayed.push(again.answered(answer, source));
+                    continue;
+                }
+            };
             // As a journal line gives it back.
             again.read_end(serde_json::from_value(json!(end)).unwrap());
             replayed.push(again.update(session, &outcome));
@@ -544,17 +576,17 @@ fn work_that_was_only_given_back_waits_for_the_first_model_that_opens() {
         ..stopped(1, failure)
     };
     assert_eq!(spare(&play), Some(Spare::Moves));
-    play.fails("coordinator #1", given_back("rate_limit", Some(3 * HOUR)));
+    play.fails("coordinator #1", given_back("rate_limit", Some(3 * MINUTE)));
     assert_eq!(spare(&play), Some(Spare::Moves));
     play.fails(
         "coordinator #1 (try 2)",
-        given_back("rate_limit", Some(2 * HOUR)),
+        given_back("rate_limit", Some(2 * MINUTE)),
     );
     assert_eq!(play.on(), [("coordinator #1 (try 3)", "three")]);
     assert_eq!(spare(&play), Some(Spare::Moves));
     play.fails(
         "coordinator #1 (try 3)",
-        given_back("rate_limit", Some(4 * HOUR)),
+        given_back("rate_limit", Some(4 * MINUTE)),
     );
     // Now it is known which one opens first, and there it waits.
     assert_eq!(play.on(), [("coordinator #1 (try 4)", "two")]);
@@ -596,8 +628,8 @@ fn a_move_of_a_later_version_can_be_read() {
 
 // The same on the real journal.
 
-const LADDER: &str = "[[{model: 'one', provider: 'a', effort: 'high'}, {model: 'two', provider: 'b', effort: 'low'}]]";
-fn script() -> String {
+pub(super) const LADDER: &str = "[[{model: 'one', provider: 'a', effort: 'high'}, {model: 'two', provider: 'b', effort: 'low'}]]";
+pub(super) fn script() -> String {
     source(&format!(
         "return await swarm({{charter: {{goal: 'Find it.', criteria: ['It is named.']}},
           roles: {{coordinator: {{tools: ['file'], ladder: {LADDER}}}, worker: {{tools: ['file'], ladder: {LADDER}}}}}}})"
@@ -627,7 +659,7 @@ fn answers() -> Vec<ScriptRule> {
         ),
     ]
 }
-fn posts(harness: &Harness) -> Vec<Value> {
+pub(super) fn posts(harness: &Harness) -> Vec<Value> {
     let lines = board(harness);
     let lines = lines.split(|b| *b == b'\n').filter(|line| !line.is_empty());
     lines
@@ -825,7 +857,7 @@ async fn a_model_that_hermes_took_by_itself_is_on_the_board() {
     assert_eq!(outside[0]["role"], "coordinator");
 }
 
-fn models(harness: &Harness) -> Vec<(String, String)> {
+pub(super) fn models(harness: &Harness) -> Vec<(String, String)> {
     let records = harness.records().into_iter();
     let calls = records.filter_map(|line| match line.record {
         Record::CallIntent { label, launch, .. } => Some((label, launch.model)),
@@ -909,11 +941,13 @@ async fn a_model_that_cannot_be_used_does_not_keep_a_run_from_one_that_opens_aga
     ));
     let mut limited = rule("@p p", "the limit is reached", 0, None);
     limited.outcome = FakeOutcome::Failed;
-    limited.meta = json!({"failure_reason": "rate_limit", "failure_resets_at": 4_000_000_000_i64});
+    limited.meta = json!({"failure_reason": "rate_limit", "failure_resets_at": seconds() + 200.0});
     let rules = vec![
         rule("coordinator #1", &plan(&[piece("p", "@p", &[])]), 0, None),
         limited,
-        rule("coordinator #2", &done("It is there."), 0, None),
+        rule("coordinator #2", &plan(&[]), 0, None),
+        rule("@p p (try 3)", &found("There."), 0, None),
+        rule("coordinator #3", &done("It is there."), 0, None),
     ];
     let mut harness = swarm_run(&script, rules);
     harness.resolver.tiers.insert("good".into(), "one".into());
@@ -921,7 +955,7 @@ async fn a_model_that_cannot_be_used_does_not_keep_a_run_from_one_that_opens_aga
     let ran = harness.run_with(&script, Purse).await;
     let result = result(ran.outcome);
     assert_eq!(result["status"], "done", "{result}");
-    assert_eq!(result["pieces"][0]["outcome"], "failed", "{result}");
+    assert_eq!(result["pieces"][0]["outcome"], "completed", "{result}");
 }
 
 /// Lets a turn start once and gives its restart back.
@@ -1053,7 +1087,7 @@ async fn a_new_budget_starts_work_on_a_model_that_the_resume_opened() {
     }
 }
 
-fn seconds() -> f64 {
+pub(super) fn seconds() -> f64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.unwrap().as_secs_f64()
 }

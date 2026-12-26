@@ -11,6 +11,7 @@ use ratatui::{
     widgets::Block,
 };
 use talaria_workflow::{
+    journal::AttentionCause,
     progress::{
         AgentNode, RunState,
         swarm::{Piece, Round, Standing},
@@ -173,10 +174,20 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
 }
 
 /// What the swarm wants the person to decide.
-pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
+pub(super) fn asks(ask: &Asked, facts: &Facts<'_>, text: &mut Text<'_>) {
     text.say(&capital(&ask.reason), text.paint.theme.warning);
     if !ask.held.is_empty() {
         text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
+    }
+    if ask.cause == AttentionCause::NoRoute {
+        text.plain(
+            "Sign in or add credit, and then answer rerun. For a model that the role does not list, start a new run.",
+        );
+        if let Some(open) = ask.until_ms.and_then(|at| facts.since_start(at)) {
+            text.plain(&format!(
+                "It goes on by itself {open} after the start of the run."
+            ));
+        }
     }
     text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
 }
@@ -334,7 +345,7 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
         let question = facts.board.question(facts.agents).filter(|_| is_asking);
         if let Some((ask, episode)) = question {
             text.section("Needs you");
-            asks(ask, text);
+            asks(ask, facts, text);
             text.quiet("Answer it in the fleet view, or with this command:");
             text.plain(&facts.state.resolve_command(&ask.key, episode));
         }

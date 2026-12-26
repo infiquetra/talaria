@@ -63,6 +63,9 @@ pub struct Asked {
     pub cause: AttentionCause,
     /// Why, in plain words.
     pub reason: String,
+    /// When it goes on by itself, because a model opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
     /// The pieces that start if the swarm goes on.
     pub held: Vec<String>,
 }

@@ -478,6 +478,45 @@ fn a_change_of_model_is_told_in_plain_words() {
     );
 }
 
+/// The person reads why nothing goes on, what helps, and that it can go on by itself.
+#[test]
+fn a_swarm_without_a_model_says_what_helps() {
+    let mut charter = story::charter("Find it.", &["It is known."], 2);
+    let other = Route::Tier("other".into());
+    charter.roles.worker.ladder[0].push(other);
+    let mut told = story::Teller::open("beside", charter);
+    let piece = json!([{"piece": "p1", "worker": "@heron", "title": "Look", "from": "goal",
+        "needs": [], "why": "Because.", "brief": "Look.", "done_when": "It is seen."}]);
+    let first = story::plans("Look.", json!([]), piece);
+    told.end(1.0, "coordinator #1", 1_000, first);
+    let until = story::START_MS + 2 * 3_600_000;
+    told.cut_off(2.0, "@heron p1", "rate_limit", Some(until));
+    told.cut_off(3.0, "@heron p1 (try 2)", "auth", None);
+    let waits = story::plans("It can wait.", json!([]), json!([]));
+    told.end(4.0, "coordinator #2", 1_000, waits);
+    told.reopens(120.0);
+    let told = told.stop();
+    let mut seat = on(Tab::Board, &told, "coordinator #2", (160, 40));
+    seat.press(End);
+    let beside = inspector(&seat).join(" ");
+    for part in [
+        "No model of the worker is open",
+        "its sign-in does not work",
+        "Sign in or add credit",
+        "goes on by itself 2h00m after the start",
+        "Waits to start: p1",
+    ] {
+        assert!(beside.contains(part), "{part}: {beside}");
+    }
+    let seat = on(Tab::Board, &told, "reopened", (160, 40));
+    let rows = list(&seat);
+    let row = row_with(&rows, "answered");
+    assert!(
+        row.contains("Talaria") && row.contains("A model is open again."),
+        "{row}"
+    );
+}
+
 #[test]
 fn a_line_of_a_later_version_is_shown_and_has_a_page() {
     let mut told = shutdown();

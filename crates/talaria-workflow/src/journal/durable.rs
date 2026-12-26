@@ -987,7 +987,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                 parked.detail
                             ),
                             // A swarm asks for itself, and never for a call.
-                            (ResolutionSource::Policy, _) | (_, AttentionCause::Stalled) => {
+                            (ResolutionSource::Policy | ResolutionSource::Reopened, _)
+                            | (_, AttentionCause::Stalled | AttentionCause::NoRoute) => {
                                 "on_unknown is fail".into()
                             }
                             (_, AttentionCause::Unknown) => {

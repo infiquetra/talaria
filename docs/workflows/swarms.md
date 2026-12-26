@@ -185,8 +185,7 @@ queue, is given back and goes on with another model too. When a better placed mo
 - **A try counts** as a turn unless it failed before it used a token. An answer always counts. The last turn stays with
   the coordinator.
 - **The coordinator falls back in the same way**, in the same round.
-- **When no model is left**, the piece has failed: it failed on some, and only you can open the others. It waits for a
-  limit to end only on a model that it has not tried. New work waits for the model that opens first.
+- **When a piece failed on open models**, it has failed, and the coordinator decides.
 - **When nobody is signed in** to any of the models, the run ends as with one model. Put that right and resume it.
 
 Hermes has a list of its own, `fallback_providers` in its configuration, and goes on with it without asking. A session
@@ -196,6 +195,30 @@ its roles does not list. Add the model to the role, so that you approve it like 
 stands there with a provider that the gateway does not know by that name. If a turn ends on
 a model that its role does not list, the board shows it. A model that Hermes used only in the middle of a turn cannot be
 seen.
+
+### When no model is open
+
+If every model that a role lists is closed, its work waits, and nothing of it fails. This is for roles with more than one
+model; a role with one goes on as before.
+
+1. A limit that ends within five minutes is waited for in the queue, without a word to anybody.
+2. If workers have no model, the coordinator hears it once, with the reasons and times. It can answer a piece itself,
+   give it up with `drop`, or let it wait.
+3. When nothing else is running, the swarm asks you, with cause `no_route`. If the coordinator itself has no model, it
+   asks at once; what runs, runs on.
+
+The question names each model, why it is closed and until when. If a limit ends at a known time, the swarm goes on by
+itself then, and the journal says `reopened` and not that you answered. Otherwise:
+
+| What you do | Effect |
+| --- | --- |
+| Sign in or add credit, then answer `rerun` | Every model is tried again, the best one first |
+| The same, then stop and resume the run | The resume tries again without an answer |
+| `fail` | The swarm is stuck, exit 5. You get every result so far |
+| `abort` | The run ends, exit 3. A resume asks again |
+
+You cannot add a model to a swarm that is open, because its charter is fixed. For that, start a new run. With
+`--on-unknown fail` the swarm waits for a limit with a known end, and otherwise ends as with `fail`.
 
 ## When it goes in circles
 
@@ -392,8 +415,8 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `result` | `piece`, `outcome`, `summary`, `not_done`, and `saved_branch` if there is one |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
-| `asked` | `key`, `cause` (`stalled`), `reason`, and `held` with the pieces that wait |
-| `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` |
+| `asked` | `key`, `cause` (`stalled` or `no_route`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
+| `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
 | `closed` | `outcome`, `reason`, `answer` |
 
 A line has no time of its own. It happened when the call in `after` ended. What a larger budget started on a resume has

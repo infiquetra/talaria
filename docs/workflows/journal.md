@@ -29,7 +29,7 @@ append has passed `sync_data`. Concurrent requests share syncs. Any write failur
 | `call_resolved` | key, attempt, episode, resolution, source | Durable answer before any resolution RPC. |
 | `call_finished` | key, attempt, outcome, turns | Durable result before returning to the engine. |
 | `host_started` | key, episode, swarm, cause, reason | A [swarm](swarms.md#when-it-goes-in-circles) asks the person. Nothing follows for the key but its answer. |
-| `host_finished` | key, episode, resolution, source | The answer: `rerun`, `fail` or `abort`. After `abort`, which only ended an execution, the next one asks again with the next episode. |
+| `host_finished` | key, episode, resolution, source | The answer: `rerun`, `fail` or `abort`. The source is `operator`, `policy`, or `reopened` when a swarm [waited for a model](swarms.md#when-no-model-is-open) and one opened. After `abort`, which only ended an execution, the next one asks again with the next episode. |
 | `run_finished` | outcome, summary | Final counts for encountered keys; closes this execution. |
 
 Call outcomes are tagged objects: `{"kind":"completed","value":...}` (or `value_ref`),

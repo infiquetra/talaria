@@ -214,6 +214,8 @@ mod swarm_fallback;
 mod swarm_final_turn;
 #[path = "integration/swarm_journal.rs"]
 mod swarm_journal;
+#[path = "integration/swarm_no_route.rs"]
+mod swarm_no_route;
 #[path = "integration/swarm_order.rs"]
 mod swarm_order;
 #[path = "integration/swarm_random.rs"]

@@ -2,6 +2,23 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-26
+
+### A swarm without an open model asks its coordinator first, then the person
+
+**Decision.** When every model of a role is closed, its pieces wait. The coordinator hears it once and can answer a
+piece itself or give it up. Then the swarm asks the person with the cause `no_route`, and goes on by itself at the first
+known end of a limit. That is recorded as `reopened`.
+
+**Rationale.** A turn that waits in the queue for hours looks like work. The coordinator may know a cheaper way, and a
+limit that ends at night needs nobody. The end of the limit is part of the question, so a resume that comes later goes on
+at once, and the journal never says that a person decided.
+
+**Rejected.** Asking for every limit: many end within a minute, so five minutes are waited for in silence. Adding a model
+to an open swarm: its charter is what was approved.
+
+**Revisit when.** People ask to change the models of a swarm that is open.
+
 ## 2026-12-25
 
 ### A swarm takes the first open route of its role, and Hermes' own fallbacks must be on the list

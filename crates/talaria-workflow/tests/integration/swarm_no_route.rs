@@ -1,0 +1,360 @@
+#![cfg(feature = "fake-gateway")]
+//! No model of a role is open: the coordinator hears of it once, then the person is asked, and the
+//! swarm goes on by itself when a limit ends.
+use super::{
+    swarm_fallback::{HOUR, Play, models, posts, route, seconds, stopped},
+    swarm_journal::*,
+};
+use crate::support::harness::*;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use talaria_workflow::{
+    engine::RunOutcome,
+    journal::{
+        NewManifest, OnUnknown, Record, Resolution, ResolutionSource,
+        fake_gateway::{FakeGateway, FakeOutcome, ScriptRule},
+    },
+    swarm::{Decision, board::Post, charter::Charter, route::TurnEnd, state::Action},
+};
+
+/// The coordinator has two models of its own, and the workers `one` and `two`.
+fn charter(budget: Value) -> Charter {
+    let role = |routes: Value| json!({"tools": ["file"], "ladder": [routes]});
+    Charter::parse(&json!({
+        "charter": {"goal": "Find it.", "criteria": ["It is named."]},
+        "roles": {
+            "coordinator": role(json!([route("lead", "x"), route("deputy", "y")])),
+            "worker": role(json!([route("one", "a"), route("two", "b")])),
+        },
+        "budget": budget,
+    }))
+    .unwrap()
+}
+fn limited(at_ms: i64, until_ms: i64) -> TurnEnd {
+    TurnEnd {
+        until_ms: Some(until_ms),
+        ..stopped(at_ms, "rate_limit")
+    }
+}
+/// `one` is limited for two hours and `two` for three, and nobody works on `p` any more.
+fn all_limited(budget: Value) -> Play {
+    let mut play = Play::with(charter(budget), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", limited(2, 2 * HOUR));
+    play.fails("@p p (try 2)", limited(3, 3 * HOUR));
+    play
+}
+fn asked(play: &Play) -> Option<Value> {
+    play.swarm.asking().map(|ask| json!(ask))
+}
+fn reopened() -> ResolutionSource {
+    serde_json::from_value(json!("reopened")).unwrap()
+}
+const TOLD: &str = "## No model is open for your workers";
+
+#[test]
+fn the_coordinator_hears_once_that_no_model_is_open_and_then_the_person_is_asked() {
+    let mut play = all_limited(json!({}));
+    // The piece has not failed, and it does not wait in the queue.
+    assert_eq!(play.on(), [("coordinator #2", "lead")]);
+    let turn = play.running("coordinator #2");
+    assert!(turn.prompt.contains(TOLD), "{}", turn.prompt);
+    assert!(
+        turn.prompt.contains(
+            "one on a, effort high: its usage limit is reached, until 1970-01-01 02:00 UTC"
+        )
+    );
+    assert!(turn.prompt.contains("### p by @p, waiting"));
+    assert!(turn.schema.as_ref().unwrap()["properties"]["drop"].is_object());
+    assert_eq!(asked(&play), None);
+
+    play.says("coordinator #2", json!({"plan": "It can wait."}), 4);
+    assert!(play.running.is_empty());
+    let ask = asked(&play).unwrap();
+    assert_eq!(ask["cause"], "no_route");
+    assert_eq!(ask["held"], json!(["p"]));
+    assert_eq!(ask["until_ms"], 2 * HOUR);
+    let reason = ask["reason"].as_str().unwrap();
+    for part in [
+        "no model of the worker is open",
+        "two on b, effort high: its usage limit is reached, until 1970-01-01 03:00 UTC",
+    ] {
+        assert!(reason.contains(part), "{reason}");
+    }
+
+    // The limit of the first ends. That is no answer of a person, and the same piece goes on.
+    let actions = play.swarm.answered(Decision::Rerun, reopened());
+    play.take(actions);
+    assert!(
+        matches!(&play.actions[0], Action::Post { by, post: Post::Answered { .. } } if by == "runner")
+    );
+    assert_eq!(play.on(), [("@p p (try 3)", "one")]);
+    play.reports("@p p (try 3)", 2 * HOUR + 5);
+    let brief = &play.running("coordinator #3").prompt;
+    assert!(brief.contains("### p by @p, completed"));
+    assert!(!brief.contains(TOLD));
+}
+
+#[test]
+fn a_person_can_have_every_model_tried_again_or_end_the_swarm() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", stopped(2, "auth"));
+    play.fails("@p p (try 2)", limited(3, 3 * HOUR));
+    play.says("coordinator #2", json!({"plan": "wait"}), 4);
+    let ask = asked(&play).unwrap();
+    assert!(
+        ask["reason"]
+            .as_str()
+            .unwrap()
+            .contains("one on a, effort high: its sign-in does not work")
+    );
+    let actions = play
+        .swarm
+        .answered(Decision::Rerun, ResolutionSource::Operator);
+    play.take(actions);
+    assert_eq!(play.on(), [("@p p (try 3)", "one")]);
+    // Nothing was put right. The coordinator has had its say, so the person is asked at once.
+    play.fails("@p p (try 3)", stopped(5, "auth"));
+    play.fails("@p p (try 4)", limited(6, 3 * HOUR));
+    assert!(play.running.is_empty(), "{:?}", play.on());
+    let second = asked(&play).unwrap();
+    assert_ne!(second["key"], ask["key"]);
+    let actions = play
+        .swarm
+        .answered(Decision::Fail, ResolutionSource::Operator);
+    play.take(actions);
+    assert_eq!(play.result()["status"], "stuck");
+    assert!(
+        play.result()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("you ended it")
+    );
+}
+
+#[test]
+fn the_coordinator_can_give_up_what_waits() {
+    let mut play = all_limited(json!({}));
+    let says = json!({"plan": "I looked myself.", "drop": ["p", "made-up"], "done": true, "answer": "It is there."});
+    play.says("coordinator #2", says, 4);
+    assert_eq!(play.result()["status"], "done");
+    let piece = &play.result()["pieces"][0];
+    assert_eq!(piece["outcome"], "skipped");
+    assert!(
+        piece["summary"].as_str().unwrap().contains("given up"),
+        "{piece}"
+    );
+}
+
+#[test]
+fn a_coordinator_without_a_model_has_the_person_asked_at_once() {
+    let mut play = Play::with(charter(json!({"at_once": 3})), None);
+    play.plans("coordinator #1", &["p", "q"], 1);
+    play.reports("@p p", 2);
+    play.fails("coordinator #2", stopped(3, "auth"));
+    play.fails("coordinator #2 (try 2)", stopped(4, "billing"));
+    let ask = asked(&play).unwrap();
+    assert!(
+        ask["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no model of the coordinator is open")
+    );
+    assert_eq!(ask.get("until_ms"), None, "nobody knows when");
+    // What runs, runs on.
+    assert_eq!(play.on(), [("@q q", "one")]);
+    play.reports("@q q", 5);
+    assert!(play.running.is_empty());
+    let actions = play
+        .swarm
+        .answered(Decision::Rerun, ResolutionSource::Operator);
+    play.take(actions);
+    assert_eq!(play.on(), [("coordinator #2 (try 3)", "lead")]);
+    let brief = &play.running[0].prompt;
+    assert!(brief.contains("### p by @p, completed") && brief.contains("### q by @q, completed"));
+}
+
+/// A limit of a minute is no reason to call a person.
+#[test]
+fn a_limit_that_ends_soon_is_waited_for() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p", "q"], 1);
+    play.fails("@p p", limited(2, 60_000));
+    play.fails("@p p (try 2)", limited(3, 3 * HOUR));
+    assert_eq!(asked(&play), None);
+    assert!(play.on().contains(&("@q q", "one")), "{:?}", play.on());
+}
+
+/// The models are open and still nothing works: that is for the coordinator, as before.
+#[test]
+fn a_piece_that_failed_on_open_models_has_failed() {
+    let mut play = Play::with(charter(json!({})), None);
+    play.plans("coordinator #1", &["p"], 1);
+    play.fails("@p p", stopped(2, "timeout"));
+    play.fails("@p p (try 2)", stopped(3, "timeout"));
+    let brief = &play.running("coordinator #2").prompt;
+    assert!(brief.contains("### p by @p, failed"));
+    assert!(!brief.contains(TOLD));
+}
+
+/// Nothing may be asked when no answer could start anything.
+#[test]
+fn before_a_final_turn_nobody_is_asked() {
+    let mut play = all_limited(json!({"turns": 5}));
+    play.says("coordinator #2", json!({"plan": "wait"}), 4);
+    assert_eq!(asked(&play), None);
+    let (label, _) = play.on()[0];
+    assert_eq!(label, "coordinator #3");
+    assert!(
+        play.running[0]
+            .prompt
+            .contains("## This is your final turn")
+    );
+}
+
+// On the real journal.
+
+fn script() -> String {
+    let ladder = |a: &str, b: &str| {
+        format!(
+            "[[{{model: '{a}', provider: '{a}', effort: 'high'}}, {{model: '{b}', provider: '{b}', effort: 'high'}}]]"
+        )
+    };
+    source(&format!(
+        "return await swarm({{charter: {{goal: 'Find it.', criteria: ['It is named.']}},
+          roles: {{coordinator: {{tools: ['file'], ladder: {}}}, worker: {{tools: ['file'], ladder: {}}}}}}})",
+        ladder("lead", "deputy"),
+        ladder("one", "two")
+    ))
+}
+/// Both models stop the piece with this code. Whoever tries again has an answer.
+fn answers(failure: &str, resets_at: Option<f64>) -> Vec<ScriptRule> {
+    let stops = |label: &str| {
+        let mut rule = rule(label, "it stopped", 0, None);
+        rule.outcome = FakeOutcome::Failed;
+        rule.meta = json!({"failure_reason": failure});
+        if let Some(at) = resets_at {
+            rule.meta["failure_resets_at"] = json!(at);
+        }
+        rule
+    };
+    vec![
+        rule("coordinator #1", &plan(&[piece("p", "@p", &[])]), 0, None),
+        stops("@p p"),
+        stops("@p p (try 2)"),
+        rule("coordinator #2", &plan(&[]), 0, None),
+        rule("@p p (try 3)", &found("There."), 0, None),
+        rule("coordinator #3", &done("It is there."), 0, None),
+    ]
+}
+fn finishes(harness: &Harness) -> Vec<Value> {
+    let records = harness.records().into_iter();
+    let records = records.filter(|line| matches!(line.record, Record::HostFinished { .. }));
+    records.map(|line| json!(line)).collect()
+}
+
+/// Nobody has to be there when a limit ends. A run that is killed at any line comes to the same.
+#[tokio::test(start_paused = true)]
+async fn a_swarm_goes_on_by_itself_when_a_limit_ends() {
+    let script = script();
+    let rules = || answers("rate_limit", Some(seconds() + 3_600.0));
+    let whole = swarm_run(&script, rules());
+    let ran = whole.run_with(&script, Purse).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    let finished = finishes(&whole);
+    assert_eq!(finished.len(), 1);
+    assert_eq!(
+        (&finished[0]["resolution"], &finished[0]["source"]),
+        (&json!("rerun"), &json!("reopened"))
+    );
+    let kinds = |harness: &Harness| -> Vec<Value> {
+        let lines = posts(harness).into_iter();
+        lines
+            .map(|line| json!([line["type"], line["by"], line["piece"]]))
+            .collect()
+    };
+    let wanted = kinds(&whole);
+    assert!(!wanted.iter().any(|line| line[1] == "you"), "{wanted:?}");
+    for kill in 1..whole.records().len() {
+        let harness = swarm_run(&script, rules());
+        if drive(&harness, &script, kill).await.is_none() {
+            let ran = harness.run_with(&script, Purse).await;
+            assert_eq!(result(ran.outcome)["status"], "done", "{kill}");
+        }
+        assert_eq!(kinds(&harness), wanted, "{kill}");
+        assert_eq!(finishes(&harness).len(), 1, "{kill}");
+        let calls = models(&harness).into_iter();
+        let mut often: BTreeMap<_, u32> = BTreeMap::new();
+        calls.for_each(|call| *often.entry(call).or_default() += 1);
+        assert!(often.values().all(|n| *n == 1), "{kill}: {often:?}");
+    }
+}
+
+/// The person signs in and resumes the run. That is the answer.
+#[tokio::test(start_paused = true)]
+async fn a_resume_after_a_sign_in_needs_no_answer() {
+    let script = script();
+    let harness = swarm_run(&script, answers("auth", None));
+    let gateway = harness.gateway.clone();
+    let ended = Until::Ended("coordinator #2", 1);
+    let killed = drive_until(&harness, &script, ended, gateway, Purse);
+    assert!(killed.await.is_none());
+    let ran = harness.run_with(&script, Purse).await;
+    assert_eq!(result(ran.outcome)["status"], "done");
+    assert_eq!(
+        models(&harness)
+            .iter()
+            .filter(|(label, _)| label == "@p p (try 3)")
+            .count(),
+        1
+    );
+}
+
+/// `--on-unknown fail` is for what nobody can wait for. A limit ends by itself.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_never_asks_waits_for_a_limit_and_ends_without_one() {
+    let script = script();
+    for (failure, resets_at, status) in [
+        ("rate_limit", Some(seconds() + 3_600.0), "done"),
+        ("auth", None, "stuck"),
+    ] {
+        let never_asks = NewManifest {
+            on_unknown: OnUnknown::Fail,
+            ..manifest()
+        };
+        let mut harness = Harness::new_with(&script, never_asks);
+        harness.gateway = FakeGateway::new().with_script(answers(failure, resets_at));
+        let ran = harness.run_with(&script, Purse).await;
+        assert_eq!(result(ran.outcome)["status"], status, "{failure}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_person_answers_through_the_journal() {
+    let script = script();
+    let harness = swarm_run(&script, answers("auth", None));
+    let answers = async {
+        until_recorded(&harness.dir, || {
+            harness
+                .records()
+                .iter()
+                .any(|line| matches!(line.record, Record::HostStarted { .. }))
+        })
+        .await;
+        let started = harness
+            .records()
+            .into_iter()
+            .find_map(|line| match line.record {
+                Record::HostStarted { key, .. } => Some(key),
+                _ => None,
+            });
+        harness
+            .dir
+            .request_resolution(&started.unwrap(), 0, 0, Resolution::Rerun)
+            .unwrap();
+    };
+    let ran = beside(answers, harness.run_with(&script, Purse)).await;
+    assert!(matches!(&ran.outcome, RunOutcome::Completed { .. }));
+    assert_eq!(finishes(&harness)[0]["source"], "operator");
+}
