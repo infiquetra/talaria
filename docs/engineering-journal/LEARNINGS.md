@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — A difference between two commits says nothing of who made it
+
+**Evidence.** A worker made a branch from main in its folder and added one file. That undid the work of another one that
+had landed before it began. `a_worker_that_goes_back_takes_no_landed_work_away` in
+`crates/talaria-workflow/src/worktree/git/land.rs` goes through the ways into this.
+
+**Mechanism.** Its work was compared only with the commit that it began at. Going back to an older commit looks there
+like a change of every file that others had changed since.
+
+**Generalizable rule.** Before a difference counts as somebody's change, compare with the last commit that both sides
+share as well.
+
 ## 2026-12-26 — What a killed runner started can still be at work beside the next one
 
 **Evidence.** A kill test lost the work of a piece once in some hundred runs. With one name for the temporary index,

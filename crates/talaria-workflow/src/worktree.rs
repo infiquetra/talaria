@@ -10,7 +10,7 @@ pub(crate) use git::{
     Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
     different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
-pub(crate) use git::{LandedWork, names_between};
+pub(crate) use git::{LandedWork, NOTHING_IN_COMMON, own_changes};
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
 pub use provenance::{Start, Without};
 pub use report::read_report_file;

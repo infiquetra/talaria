@@ -302,7 +302,7 @@ fn a_piece_that_changed_nothing_is_done_at_once() {
     let told = told(&play);
     for part in [
         "held no change when it ended",
-        "on another branch or in the stash",
+        "on another branch, in the stash of its folder or in a file that Git ignores",
         "is talaria/wf/r/x-0.",
     ] {
         assert!(told.contains(part), "{part}: {told}");

@@ -570,6 +570,11 @@ pub enum EngineEvent {
         /// What it has so far, as [`EngineEvent::SwarmClosed`] would have given it to the script.
         result: Value,
     },
+    /// Finished work could not be joined, so the swarm ended. A resume tries it again.
+    SwarmNotJoined {
+        swarm: u32,
+        reason: String,
+    },
     /// The swarm ended and the script got its result.
     SwarmClosed {
         swarm: u32,

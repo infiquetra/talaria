@@ -413,7 +413,7 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
 /// What a worker is told of a folder in which it changes files.
 fn own_folder(swarm: &Swarm, piece: &Piece) -> String {
     let mut out = format!(
-        "The folder you are in is a copy of the project for your piece, with all work that was joined when it began. The others have copies of their own. Name files by their path inside the project. If a text below gives a full path to another copy, it means the same file in yours.\nYou may change these files, and nobody else does while you work:\n{}",
+        "The folder you are in is a copy of the project for your piece, with all work that was joined when it began. The others have copies of their own. Stay on the branch that is checked out. Name files by their path inside the project. If a text below gives a full path to another copy, it means the same file in yours.\nYou may change these files, and nobody else does while you work:\n{}",
         quoted(&all_names(&piece.files), usize::MAX)
     );
     let off_limits = swarm.charter.files.as_ref().map(|files| &files.off_limits);
@@ -639,7 +639,7 @@ fn landed(out: &mut String, piece: &Piece, result: &PieceResult) {
             });
             writeln!(
                 out,
-                "Its folder held no change when it ended, so there was nothing to join. If it says that it changed something, that is on another branch or in the stash of its folder.{branch}"
+                "Its folder held no change when it ended, so there was nothing to join. If it says that it changed something, that is on another branch, in the stash of its folder or in a file that Git ignores.{branch}"
             )
         }
         (None, None) => Ok(()),

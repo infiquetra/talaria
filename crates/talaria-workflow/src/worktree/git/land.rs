@@ -6,70 +6,22 @@
 //!
 //! Every commit takes its date from the work, so the same landing gives the same commits.
 
-use super::{join::rev_list, merge::branch_tip, save::identity, *};
-use crate::swarm::land::{Answer, End, Landed, Landing, Work};
-use std::{
-    collections::BTreeMap,
-    sync::atomic::{AtomicU64, Ordering},
+use super::{
+    changed::{Changes, NOTHING_IN_COMMON, changes, clash, own_changes},
+    join::rev_list,
+    merge::branch_tip,
+    save::identity,
+    *,
 };
+use crate::swarm::land::{Answer, End, Landed, Landing, Work};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The mode of a commit of another repository in the place of a folder.
 const REPOSITORY: &str = "160000";
 /// How many commits of a worker the message of the joined one lists.
 const SUBJECTS: usize = 50;
-
-/// What `git diff-tree` says of a file: its mode and its object before and after.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Change {
-    old_mode: String,
-    mode: String,
-    object: String,
-}
-type Changes = BTreeMap<Vec<u8>, Change>;
-
-/// How the files of two commits differ. A file that moved is gone in one place and new in another.
-fn changes(repo: &Path, from: &str, to: &str) -> Result<Changes, String> {
-    let args = [
-        "diff-tree",
-        "-r",
-        "-z",
-        "--raw",
-        "--no-renames",
-        "--no-abbrev",
-        from,
-        to,
-    ];
-    let told = checked(repo, &args.map(OsStr::new))?;
-    let mut fields = told
-        .split(|&byte| byte == 0)
-        .filter(|field| !field.is_empty());
-    let mut changes = Changes::new();
-    while let (Some(what), Some(path)) = (fields.next(), fields.next()) {
-        let what = String::from_utf8_lossy(what);
-        let mut words = what.trim_start_matches(':').split(' ');
-        let (Some(old_mode), Some(mode), _, Some(object)) =
-            (words.next(), words.next(), words.next(), words.next())
-        else {
-            return Err(format!("git told {what:?} of a changed file"));
-        };
-        let change = Change {
-            old_mode: old_mode.into(),
-            mode: mode.into(),
-            object: object.into(),
-        };
-        changes.insert(path.to_vec(), change);
-    }
-    Ok(changes)
-}
-
-/// Whether one path is the other or lies in it.
-fn meet(one: &[u8], other: &[u8]) -> bool {
-    let holds = |folder: &[u8], path: &[u8]| {
-        path.strip_prefix(folder)
-            .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
-    };
-    holds(one, other) || holds(other, one)
-}
+/// What the reflog says of a branch that a landing moved.
+const MOVED: &str = "talaria: join the work of a swarm";
 
 fn shown<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> String {
     let names: Vec<String> = paths
@@ -127,26 +79,40 @@ impl GitWorktrees {
         observe: Observe<'_>,
     ) -> Result<End, String> {
         let not_landed = |why: String| Ok(End::NotLanded { why });
-        let own = changes(repo, &work.base, &work.all)?;
-        // Git keeps only the id of its commit, and nobody else has that.
-        let is_repository =
-            |change: &Change| change.mode == REPOSITORY && change.old_mode != REPOSITORY;
-        let repositories: Vec<_> = own.iter().filter(|(_, new)| is_repository(new)).collect();
-        if !repositories.is_empty() {
+        let Some(own) = own_changes(repo, &work.base, &work.all)? else {
+            return not_landed(NOTHING_IN_COMMON.into());
+        };
+        let (own, unseen) = (own.changes, own.unseen);
+        // Git keeps only the id of its commit, and maybe nobody else has that.
+        for (is_new, what) in [
+            (
+                true,
+                "it made a Git repository of its own inside the project, whose files cannot be joined",
+            ),
+            (
+                false,
+                "it changed the commit of a submodule, and nobody can tell whether anybody else has that commit",
+            ),
+        ] {
+            let mut these = (own.iter())
+                .filter(|(_, new)| new.mode == REPOSITORY && (new.old_mode != REPOSITORY) == is_new)
+                .map(|(path, _)| path)
+                .peekable();
+            if these.peek().is_some() {
+                return not_landed(format!("{what}: {}", shown(these)));
+            }
+        }
+        if !unseen.is_empty() {
             return not_landed(format!(
-                "it made a Git repository of its own inside the project, whose files cannot be joined: {}",
-                shown(repositories.into_iter().map(|(path, _)| path))
+                "it went back to an older commit than the one it began at, and others had changed the same files in between: {}",
+                shown(unseen.iter())
             ));
         }
-        let landed = changes(repo, &work.base, tip)?;
-        let clash = own
-            .keys()
-            .filter(|path| landed.keys().any(|other| meet(path, other)));
-        let clash: Vec<_> = clash.collect();
+        let clash = clash(&own, &changes(repo, &work.base, tip)?);
         if !clash.is_empty() {
             return not_landed(format!(
                 "others changed the same files since it began: {}",
-                shown(clash.into_iter())
+                shown(clash.iter())
             ));
         }
         let tree = self.tree_with(repo, tip, &own, observe)?;
@@ -155,7 +121,9 @@ impl GitWorktrees {
             "log",
             "-1",
             "--no-show-signature",
-            "--format=%cI",
+            // In words Git cannot read every date again that it can hold.
+            "--date=raw",
+            "--format=@%cd",
             &work.all,
         ]
         .map(OsStr::new);
@@ -203,7 +171,7 @@ impl GitWorktrees {
         git(&["read-tree", tip], b"")?;
         observe()?;
         let tree = git(&["update-index", "-z", "--index-info"], &lines)
-            .and_then(|_| git(&["write-tree"], b""));
+            .and_then(|_| git(&["write-tree", "--missing-ok"], b""));
         observe()?;
         let _ = fs::remove_file(&index);
         let _ = fs::remove_file(index.with_extension("index.lock"));
@@ -228,7 +196,12 @@ impl GitWorktrees {
             let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
             run_with(folder, &args, &[("GIT_INDEX_FILE", index.as_os_str())]).and_then(success)
         };
-        let looks = ["diff", "--quiet", "--no-ext-diff"];
+        let looks = [
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            "--ignore-submodules=dirty",
+        ];
         let others = ["ls-files", "--others", "--exclude-standard", "-z"];
         let is_same = git(&["read-tree", &all])
             .and_then(|_| git(&looks))
@@ -243,11 +216,11 @@ impl GitWorktrees {
     fn message(&self, repo: &Path, tip: &str, work: &Work, swarm: u32) -> Result<String, String> {
         let one_line = |text: &str| text.replace(char::is_control, " ");
         let mut message = format!(
-            "{}\n\nPiece {} by {} {}\n",
+            "{}\n\nPiece {} by {} in swarm {swarm} of workflow run {}.\n",
             one_line(&work.title),
             work.piece,
             work.worker,
-            self.made_by(swarm)
+            self.run_id
         );
         let commits = rev_list(repo, &[&work.all], &[&work.base, tip])?;
         if !commits.is_empty() {
@@ -264,12 +237,19 @@ impl GitWorktrees {
     }
 
     /// Let the swarm's branch hold `tip`, and return its name. A branch that somebody else moved
-    /// or has checked out is left alone, and another one is made.
+    /// or uses is left alone, and another one is made.
     fn hold(&self, repo: &Path, landing: &Landing, tip: &str) -> Result<String, String> {
         let point = |short: &str, old: &str| {
             let name = format!("refs/heads/{short}");
-            let why = "talaria: join the work of a swarm";
-            let args = ["update-ref", "-m", why, &name, tip, old];
+            let args = [
+                "update-ref",
+                "--create-reflog",
+                "-m",
+                MOVED,
+                &name,
+                tip,
+                old,
+            ];
             let moved = checked(repo, &args.map(OsStr::new)).map(drop);
             // A runner that was killed can have done it in this moment.
             moved.or_else(|why| match branch_tip(repo, short)? {
@@ -293,9 +273,9 @@ impl GitWorktrees {
         Err("there is no name left for the branch of the swarm".into())
     }
 
-    /// Whether this branch, which is `at` that commit, may be moved: nobody has it checked out, and
-    /// what it has on top of the recorded tip was made by a landing of this swarm. A runner that was
-    /// killed can have done that and not noted it. All of it is made anew from the folders.
+    /// Whether this branch, which is `at` that commit, may be moved: nobody uses it, and it is at the
+    /// recorded tip or where a landing put it. A runner that was killed can have done that and not
+    /// noted it, and then all of it is made anew from the folders.
     fn is_free(
         &self,
         repo: &Path,
@@ -303,31 +283,22 @@ impl GitWorktrees {
         at: &str,
         landing: &Landing,
     ) -> Result<bool, String> {
-        let grown = ["merge-base", "--is-ancestor", &landing.tip, at].map(OsStr::new);
-        if !run(repo, &grown)?.status.success() || is_checked_out(repo, name)? {
+        if is_in_use(repo, name)? {
             return Ok(false);
         }
-        let range = format!("{}..{at}", landing.tip);
-        let log = [
+        let name = format!("refs/heads/{name}");
+        let newest = [
             "log",
+            "-1",
+            "--walk-reflogs",
             "--no-show-signature",
-            "--format=%B%x00",
-            &range,
+            "--format=%H %gs",
+            &name,
             "--",
-        ]
-        .map(OsStr::new);
-        let messages = text(repo, &log)?;
-        let mut messages = messages
-            .split('\0')
-            .map(str::trim)
-            .filter(|one| !one.is_empty());
-        let made_by = self.made_by(landing.swarm);
-        Ok(messages.all(|message| message.lines().any(|line| line.ends_with(&made_by))))
-    }
-
-    /// How the line ends that names the maker in the message of a joined commit.
-    fn made_by(&self, swarm: u32) -> String {
-        format!("in swarm {swarm} of workflow run {}.", self.run_id)
+        ];
+        Ok(at == landing.tip
+            || text(repo, &newest.map(OsStr::new))
+                .is_ok_and(|line| line == format!("{at} {MOVED}")))
     }
 
     /// How the names of the branches with the joined work of this run's swarms begin.
@@ -386,16 +357,40 @@ impl GitWorktrees {
     }
 }
 
-fn is_checked_out(repo: &Path, branch: &str) -> Result<bool, String> {
+/// Whether a folder has this branch checked out, or will have it again when a rebase or a bisect ends.
+fn is_in_use(repo: &Path, branch: &str) -> Result<bool, String> {
+    let name = format!("refs/heads/{branch}");
     let listed = checked(repo, &["worktree", "list", "--porcelain"].map(OsStr::new))?;
-    let line = format!("branch refs/heads/{branch}");
-    Ok(listed
+    let line = format!("branch {name}");
+    if listed
         .split(|&byte| byte == b'\n')
-        .any(|one| one == line.as_bytes()))
+        .any(|one| one == line.as_bytes())
+    {
+        return Ok(true);
+    }
+    // Git lists the folder without a branch meanwhile, and only these files name it.
+    let common = GitWorktrees::common(repo)?;
+    let linked = fs::read_dir(common.join("worktrees"));
+    let linked = linked.into_iter().flatten().flatten();
+    let mut places = linked.map(|entry| entry.path()).chain([common]);
+    Ok(places.any(|place| {
+        let files = [
+            "rebase-merge/head-name",
+            "rebase-merge/update-refs",
+            "rebase-apply/head-name",
+            "BISECT_START",
+        ];
+        files.iter().any(|file| {
+            let told = fs::read(place.join(file)).unwrap_or_default();
+            let mut lines = told.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii);
+            lines.any(|line| line == name.as_bytes() || line == branch.as_bytes())
+        })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::changed::meet;
     use super::*;
     use crate::swarm::files::Home;
     use crate::{engine::AgentRequest, swarm::SwarmTurn};
@@ -577,6 +572,192 @@ mod tests {
                 git(&play.repo, &["show", &format!("{}:{file}", landed.tip)]),
                 text
             );
+        }
+    }
+
+    fn why(landed: &Landed) -> &str {
+        match &landed.pieces[0].end {
+            End::NotLanded { why } => why,
+            End::Landed { .. } => "",
+        }
+    }
+
+    /// Work has landed, and the next worker goes back to an older commit in one of these ways. That
+    /// takes nothing away, and what it may have changed without knowing the other work stays out.
+    #[test]
+    fn a_worker_that_goes_back_takes_no_landed_work_away() {
+        const UNSEEN: &str = "it went back to an older commit than the one it began at, and others had changed the same files in between: ";
+        let ways: [&[&str]; 9] = [
+            &["checkout", "-q", "-b", "NEW", "main"],
+            &["checkout", "-q", "--detach", "main"],
+            &["reset", "-q", "--hard", "main"],
+            &["reset", "-q", "--hard", "work"],
+            &["reset", "-q", "--soft", "main"],
+            &["merge", "-q", "--no-edit", "main"],
+            &["rebase", "-q", "main"],
+            &["rebase", "-q", "--force-rebase", "--onto", "main", "HEAD~1"],
+            &["checkout", "-q", "--orphan", "NEW"],
+        ];
+        // The files that each worker changes, and which of them others had changed.
+        let workers = [
+            (&["ui/c"][..], ""),
+            (&["ui/e", "a"], "`a`"),
+            (&["b"], "`b`"),
+            (&["ui/d/x"], "`ui/d/x`"),
+        ];
+        for way in ways {
+            let mut play = play();
+            let start = play.tip.clone();
+            // An earlier try, that is not finished.
+            let earlier = begins(&play, 1);
+            write(&earlier, "other", "earlier\n");
+            commit_all(&earlier, "earlier");
+            git(&earlier, &["branch", "work"]);
+            let first = begins(&play, 2);
+            write(&first, "a", "one\n");
+            write(&first, "new", "one\n");
+            fs::remove_file(first.join("b")).unwrap();
+            fs::remove_file(first.join("ui/d")).unwrap();
+            write(&first, "ui/d/y", "one\n");
+            commit_all(&first, "one");
+            play.lands(vec![ends(&play, 2, &start)]);
+            let base = play.tip.clone();
+            let mut works = Vec::new();
+            for (number, (files, _)) in (3..).zip(workers) {
+                let folder = begins(&play, number);
+                let own = format!("own-{number}");
+                let way = way
+                    .iter()
+                    .map(|word| if *word == "NEW" { own.as_str() } else { *word });
+                git(&folder, &way.collect::<Vec<_>>());
+                for file in files {
+                    let place = folder.join(file);
+                    if let Some(there) = place.parent().filter(|there| there.is_file()) {
+                        fs::remove_file(there).unwrap();
+                    }
+                    write(&folder, file, "two\n");
+                }
+                commit_all(&folder, "two");
+                works.push(ends(&play, number, &base));
+            }
+            let landed = play.lands(works);
+            // A merge keeps the line of commits that has the other work, and so does a rebase that
+            // has nothing to do.
+            let has_left = way.contains(&"--onto") || !["merge", "rebase"].contains(&way[0]);
+            let mut expected = std::collections::BTreeMap::from([
+                ("a", "one"),
+                ("new", "one"),
+                ("other", "start"),
+                ("ui/c", "start"),
+                ("ui/d/y", "one"),
+            ]);
+            for (at, (files, unseen)) in workers.into_iter().enumerate() {
+                let why = match &landed.pieces[at].end {
+                    End::NotLanded { why } => why.as_str(),
+                    End::Landed { .. } => "",
+                };
+                let reason = match unseen {
+                    _ if way.contains(&"--orphan") => NOTHING_IN_COMMON.into(),
+                    "" => String::new(),
+                    unseen if has_left => format!("{UNSEEN}{unseen}"),
+                    _ => String::new(),
+                };
+                assert_eq!(why, reason, "{way:?} {files:?}");
+                if reason.is_empty() {
+                    expected.extend(files.iter().map(|file| (*file, "two")));
+                    if way.contains(&"work") {
+                        expected.insert("other", "earlier");
+                    }
+                }
+            }
+            let names = git(&play.repo, &["ls-tree", "-r", "--name-only", &play.tip]);
+            let names: Vec<&str> = names.lines().collect();
+            assert_eq!(
+                names,
+                expected.keys().copied().collect::<Vec<_>>(),
+                "{way:?}"
+            );
+            for (name, text) in expected {
+                let there = git(&play.repo, &["show", &format!("{}:{name}", play.tip)]);
+                assert_eq!(there, text, "{way:?} {name}");
+            }
+        }
+    }
+
+    /// Nobody can tell whether the commit that a submodule is at now is anywhere else, also when the
+    /// project says that Git shall not tell of it.
+    #[test]
+    fn another_commit_of_a_submodule_does_not_land() {
+        let mut play = play();
+        let module = play.repo.join("ui/module");
+        fs::create_dir(&module).unwrap();
+        git(&module, &["init", "-q"]);
+        commit_all(&module, "module");
+        let rules = "[submodule \"m\"]\n\tpath = ui/module\n\turl = ./m\n\tignore = all\n";
+        write(&play.repo, ".gitmodules", rules);
+        commit_all(&play.repo, "module");
+        play.tip = git(&play.repo, &["rev-parse", "HEAD"]);
+        let start = play.tip.clone();
+        let folder = begins(&play, 1);
+        let inside = folder.join("ui/module");
+        git(&inside, &["init", "-q"]);
+        commit_all(&inside, "more");
+        write(&folder, "a", "one\n");
+        let landed = play.lands(vec![ends(&play, 1, &start)]);
+        assert_eq!(
+            why(&landed),
+            "it changed the commit of a submodule, and nobody can tell whether anybody else has that commit: `ui/module`"
+        );
+        assert_eq!(play.tip, start);
+    }
+
+    /// A partial clone lacks the content of files that nobody opened.
+    #[test]
+    fn a_file_whose_content_is_not_there_stops_no_landing() {
+        let mut play = play();
+        write(&play.repo, "far", "far away\n");
+        commit_all(&play.repo, "far");
+        play.tip = git(&play.repo, &["rev-parse", "HEAD"]);
+        let start = play.tip.clone();
+        let folder = begins(&play, 1);
+        write(&folder, "a", "one\n");
+        commit_all(&folder, "one");
+        let work = ends(&play, 1, &start);
+        let lacks = git(&play.repo, &["rev-parse", "HEAD:far"]);
+        let (place, file) = lacks.split_at(2);
+        fs::remove_file(play.repo.join(".git/objects").join(place).join(file)).unwrap();
+        let landed = play.lands(vec![work]);
+        assert_eq!(why(&landed), "");
+        assert_eq!(
+            git(&play.repo, &["rev-parse", &format!("{}:far", play.tip)]),
+            lacks
+        );
+    }
+
+    #[test]
+    fn work_of_any_date_lands_with_that_date() {
+        let mut play = play();
+        for (number, date) in [(1, "0 +0000"), (2, "7258118400 -0730"), (3, "99999 +1400")] {
+            let folder = begins(&play, number);
+            write(&folder, "a", &format!("{number}\n"));
+            git(&folder, &["add", "-A"]);
+            let date = format!("@{date}");
+            let env = [("GIT_COMMITTER_DATE", OsStr::new(&date))];
+            let commit = [
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "x",
+            ];
+            success(run_with(&folder, &commit.map(OsStr::new), &env).unwrap()).unwrap();
+            let base = play.tip.clone();
+            let landed = play.lands(vec![ends(&play, number, &base)]);
+            assert_eq!(why(&landed), "");
+            let shown = ["show", "-s", "--date=raw", "--format=@%cd @%ad", &play.tip];
+            assert_eq!(git(&play.repo, &shown), format!("{date} {date}"));
         }
     }
 
@@ -765,6 +946,142 @@ mod tests {
             }
             let goes_on = ["deleted", ""].contains(&use_it.unwrap_or_default());
             assert_eq!(now == old, goes_on && number > 1, "{number}: {old} {now}");
+        }
+    }
+
+    /// A landing that nobody noted moved the branch, and then a person did this to it. Their commit
+    /// stays on it, and so does what they are in the middle of.
+    #[test]
+    fn a_branch_that_a_person_went_on_with_is_not_moved() {
+        type Do = fn(&Path, &Path, &str);
+        let checkout: Do = |repo, look, branch| {
+            git(
+                repo,
+                &["worktree", "add", "-q", look.to_str().unwrap(), branch],
+            );
+        };
+        // What they did, and whether the branch is free again.
+        let ways: [(&str, Do, bool); 8] = [
+            ("nothing", |_, _, _| {}, true),
+            (
+                "copied a message",
+                |_, look, branch| {
+                    write(look, "theirs", "x\n");
+                    git(look, &["add", "-A"]);
+                    git(look, &["commit", "-q", "-C", branch]);
+                    git(look, &["checkout", "-q", "--detach"]);
+                },
+                false,
+            ),
+            (
+                "amended",
+                |_, look, _| {
+                    write(look, "theirs", "x\n");
+                    git(look, &["add", "-A"]);
+                    git(look, &["commit", "-q", "--amend", "--no-edit"]);
+                    git(look, &["checkout", "-q", "--detach"]);
+                },
+                false,
+            ),
+            (
+                "rebases",
+                |_, look, _| {
+                    let todo = [
+                        "-c",
+                        "sequence.editor=echo break >",
+                        "rebase",
+                        "-q",
+                        "-i",
+                        "HEAD~1",
+                    ];
+                    git(look, &todo);
+                },
+                false,
+            ),
+            (
+                "rebases another way",
+                |repo, look, branch| {
+                    write(look, "a", "theirs\n");
+                    git(look, &["commit", "-qam", "theirs"]);
+                    let args = [
+                        "-c",
+                        "user.name=T",
+                        "-c",
+                        "user.email=t@example.invalid",
+                        "rebase",
+                        "--apply",
+                        "--onto",
+                        "main~1",
+                        "HEAD~1",
+                    ]
+                    .map(OsStr::new);
+                    assert!(!run(look, &args).unwrap().status.success());
+                    // Back where the landing had put it, as Talaria would have done it.
+                    let at = format!("{branch}@{{1}}");
+                    git(
+                        repo,
+                        &[
+                            "update-ref",
+                            "-m",
+                            MOVED,
+                            &format!("refs/heads/{branch}"),
+                            &at,
+                        ],
+                    );
+                },
+                false,
+            ),
+            (
+                "bisects",
+                |_, look, _| {
+                    git(look, &["bisect", "start", "-q", "HEAD", "HEAD~1"]);
+                    git(look, &["checkout", "-q", "--detach"]);
+                },
+                false,
+            ),
+            (
+                "lost the log",
+                |repo, look, branch| {
+                    git(look, &["checkout", "-q", "--detach"]);
+                    fs::remove_file(repo.join(".git/logs/refs/heads").join(branch)).unwrap();
+                },
+                false,
+            ),
+            (
+                "looked at it",
+                |_, look, _| {
+                    git(look, &["checkout", "-q", "--detach"]);
+                },
+                true,
+            ),
+        ];
+        for (what, act, is_free) in ways {
+            let mut play = play();
+            write(&play.repo, "a", "second\n");
+            commit_all(&play.repo, "second");
+            play.tip = git(&play.repo, &["rev-parse", "HEAD"]);
+            let start = play.tip.clone();
+            for number in [1, 2] {
+                let folder = begins(&play, number);
+                write(&folder, ["ui/c", "b"][number - 1], "new\n");
+            }
+            let killed = play.landing(vec![ends(&play, 1, &start)]);
+            let branch = play.provider.land(&killed).unwrap().branch.unwrap();
+            let look = play.temp.path().join("look");
+            if what != "nothing" {
+                checkout(&play.repo, &look, &branch);
+            }
+            act(&play.repo, &look, &branch);
+            let theirs = git(&play.repo, &["rev-parse", &branch]);
+            play.lands(vec![ends(&play, 2, &start)]);
+            let now = git(&play.repo, &["rev-parse", &branch]);
+            assert_eq!(now != theirs, is_free, "{what}");
+            let expected = if is_free {
+                branch.clone()
+            } else {
+                format!("{branch}-2")
+            };
+            assert_eq!(play.branch.as_deref(), Some(expected.as_str()), "{what}");
         }
     }
 

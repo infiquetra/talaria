@@ -60,27 +60,29 @@ The end of an approved Hyper plan adds the engine event `work_join`, whose `step
 assignments or `checking`. It is for whoever watches the run: the join keeps its own record under `joins/`, and a
 resume reads that and not this event. Older versions of Talaria cannot read a journal that has it.
 
-A [swarm](swarms.md) adds eight engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
-`swarm_paused` with what it had when the budget ended it, `swarm_budget` when a resume gave the run
-another budget, `swarm_answered` when the swarm was told what the person decided, `swarm_resumed` when a resume
-opened the routes again that only a person can open, `swarm_time` with `at_ms` when a limit ended that work
-waited for, and `swarm_landed` when finished work was joined. That one is written when the landing is over, with an
-answer for each of its pieces ([the board](swarms.md#the-board) has the same fields). Before it nothing has happened, and
-a resume lands the same work again. `tip` in `swarm_opened` is the commit that a swarm changes files from.
-`left` in `swarm_opened` and `swarm_budget`, and `budget` in the `agent_finished` of a swarm's turn, hold what the
-budget read at that moment. The swarm goes on by these numbers, so a replay hands out the recorded ones. If
-the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and
-`changes` holds the first reading and each that differs from the one before it, with how many readings came before.
-`answers` lists the journal lines of the answers that the script had by then, because an agent can have one on each
-route it was tried on.
+A [swarm](swarms.md) adds nine engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
+`swarm_paused` with what it had when the budget ended it, `swarm_budget` when a resume gave the run another budget,
+`swarm_answered` when the swarm was told what the person decided, `swarm_resumed` when a resume opened the routes again
+that only a person can open, `swarm_time` with `at_ms` when a limit ended that work waited for, and `swarm_landed` when
+finished work was joined. That one is written when the landing is over, with an answer for each of its pieces ([the
+board](swarms.md#the-board) has the same fields). Before it nothing has happened, and a resume lands the same work
+again. `swarm_not_joined` has the `reason` when Git could not do it at all: the swarm ends, and a resume tries again.
+`tip` in `swarm_opened` is the commit that a swarm changes files from. `left` in `swarm_opened` and `swarm_budget`, and
+`budget` in the `agent_finished` of a swarm's turn, hold what the budget read at that moment. The swarm goes on by these
+numbers, so a replay hands out the recorded ones. If the script read its budget since the swarm before, `swarm_opened`
+has a `budget` too: `reads` says how often, and `changes` holds the first reading and each that differs from the one
+before it, with how many readings came before. `answers` lists the journal lines of the answers that the script had by
+then, because an agent can have one on each route it was tried on.
 
 If a role lists more than one route, the `agent_finished` of a swarm's turn has an `end` too: `at_ms`, and for a turn
 that could not go on `failure` (Hermes' `failure_reason`, or `not_usable`), `until_ms`, `unpaid` when no model worked on
 it, `given_back` when it only waited for its route, and the `branch` with its commits if that is still there. The swarm
 chooses its next route by these and reads no clock. `outside` names a model that Hermes used and the role does not list;
-that is there with one route as well. So is `changed` for a turn that may change files: the `files` that differ from the commit that its piece began at (if they
-are too many, the folder that the piece may change instead), `all` with the commit that has everything, also what was not
-committed, and `unknown` with the reason if there can be more. `saved_branch` there has what a worker that was done had not committed.
+that is there with one route as well. So is `changed` for a turn that may change files: the `files` that differ from the
+commit that its piece began at, without those that are as they were at an older commit that its worker went back to (if
+they are too many, the folder that the piece may change instead), `all` with the commit that has everything, also what
+was not committed, and `unknown` with the reason if there can be more. `saved_branch` there has what a worker that was
+done had not committed.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
 `piece`, and, if the role lists several routes, `others`: it is given back when its route is limited, and does not wait

@@ -359,7 +359,10 @@ may lead out of the project, and `.git` is refused. An approval shows the paths 
 - **All of it or nothing.** What counts is how the files in the folder of the piece differ, when it is done, from how
   they were when it began, committed or not. If any other file is in that difference, or Git cannot tell, nothing of it
   is joined. How the worker got there makes no difference: it may commit, amend, rebase or merge, and a file that it put
-  back is no change. What it leaves on another branch or in the stash is not joined.
+  back is no change. What it leaves on another branch, in the stash or in a file that Git ignores is not joined.
+- **A worker may go back to an older commit,** such as your main branch. A file that is still as it was there is no change,
+  so the work that others had joined stays. If it changed a file that others had changed in between, its work is not
+  joined, because it may never have seen theirs. The same holds if its commits have none in common with the project.
 - **Work that is not finished is not joined:** that of a worker that failed or was cut short. The board and the
   coordinator name the commit that has it. Its files are free, and a later piece that has them can take that work over
   with `git merge`.
@@ -369,16 +372,19 @@ The joined work is on the branch `talaria/swarm/<run-id>-<swarm>`, which moves o
 commit has the title of the piece, the subjects of the worker's own commits and the branch that has them. Your
 checkout and your branches stay as they are, and nothing is pushed.
 
-- **If you check that branch out, or commit on it,** while the swarm works, it stays as it is. The next work goes to a new
-  branch with `-2` behind the name, which has everything that was joined before. The result names the one that counts.
-- **If you delete it,** nothing is lost: the next work that is joined makes it again with everything. If nothing more is
-  joined, `git branch <name> <commit>` with the `commit` of the result brings it back.
+- **If you check that branch out, commit on it, or rebase or bisect it** while the swarm works, it stays as it is. The
+  next work goes to a new branch with `-2` behind the name, which has everything that was joined before. The result
+  names the one that counts.
+- **If you delete it,** nothing is lost, unless you also clean up Git's store with `git gc --prune=now`: the next work
+  that is joined makes it again with everything. If nothing more is joined, `git branch <name> <commit>` with the
+  `commit` of the result brings it back.
 
 **No check runs on the joined work yet.** The result says so. Look at the branch and run your tests before you merge it.
 
 Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
 through a link. A new folder that looks like build output, such as `__pycache__`, counts for nothing. A Git repository
-that a worker makes inside the project cannot be joined.
+that a worker makes inside the project cannot be joined, nor another commit of a submodule: nobody can tell whether
+anybody else has that commit.
 
 To watch this without a gateway, a key or tokens, start the example from a checkout of Talaria. Three scripted workers
 change files, one of them leaves its ground, and the run is killed in the middle:
@@ -387,9 +393,9 @@ change files, one of them leaves its ground, and the run is killed in the middle
 cargo run -p talaria-workflow --features fake-gateway --example swarm_files
 ```
 
-When you have merged the branch, [`talaria worktrees prune`](worktrees.md) removes the folders whose work is in it,
-unless somebody changed one since. [`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone and
-names its branch.
+When you have merged the branch, [`talaria workflow worktrees prune`](worktrees.md) removes the folders whose work is in
+it, unless somebody changed one since. [`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone
+and names its branch.
 
 ## When it goes in circles
 
@@ -466,8 +472,8 @@ resume then goes on where it stopped:
   it refused the session, its queue was full or the provider is out of credit.
 
 A swarm that changes files can end early in a third way: **finished work could not be joined**, for example because the
-disk is full. That is `WorkNotJoinedError`, exit 1. Put it right and resume the run: it goes on with joining that work, and
-no agent works again for it.
+disk is full. That is `WorkNotJoinedError`, exit 1, also when the script catches the error. Put it right and resume the
+run: it goes on with joining that work, and no agent works again for it.
 
 A gateway that cannot be reached is another matter. As for every agent, Talaria tries again for two minutes and then
 ends the run with exit 3. A resume goes on from there too.

@@ -41,8 +41,17 @@ fn landings(folder: &Path) -> Vec<Value> {
 
 /// A swarm whose coordinator says `plans` in its turns and then is done.
 fn swarm(allowed: &str, plans: &[Value], works: Vec<(&str, InFolder)>) -> (Harness, RunRequest) {
+    swarm_of("return await SWARM;", allowed, plans, works)
+}
+/// The same in this script.
+fn swarm_of(
+    script: &str,
+    allowed: &str,
+    plans: &[Value],
+    works: Vec<(&str, InFolder)>,
+) -> (Harness, RunRequest) {
     let body = writing_swarm().replace("allowed: ['src/']", allowed);
-    let (h, request) = swarm_harness(&format!("return await {body};"));
+    let (h, request) = swarm_harness(&script.replace("SWARM", &body));
     for (n, pieces) in plans.iter().enumerate() {
         let turn = format!("Coordinator turn {}", n + 1);
         h.wire.answer(&turn, &swarm_plan(pieces.clone(), false, ""));
@@ -398,6 +407,79 @@ fn whatever_a_worker_does_with_git_its_files_land() {
         assert_eq!(ended.joined(file), None);
     }
 }
+/// The same in a whole run: a worker with one file goes back to where the swarm began.
+#[test]
+fn a_worker_that_goes_back_to_the_main_branch_takes_nothing_away() {
+    type Way = (&'static str, fn(&Path), &'static str);
+    let ways: [Way; 5] = [
+        (
+            "branch",
+            |f| drop(git(f, &["checkout", "-q", "-b", "fix", "main"])),
+            "",
+        ),
+        (
+            "detached",
+            |f| drop(git(f, &["checkout", "-q", "--detach", "main"])),
+            "",
+        ),
+        (
+            "reset",
+            |f| drop(git(f, &["reset", "-q", "--hard", "main"])),
+            "",
+        ),
+        (
+            "both",
+            |f| {
+                git(f, &["reset", "-q", "--hard", "main"]);
+                commit_file(f, "src/a.txt", "again\n");
+            },
+            "it went back to an older commit than the one it began at, and others had changed the same files in between: `src/a.txt`",
+        ),
+        (
+            "orphan",
+            |f| drop(git(f, &["checkout", "-q", "--orphan", "alone"])),
+            "nobody knows all that it changed: its commits have none in common",
+        ),
+    ];
+    let mut pieces = vec![writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"])];
+    let mut works: Vec<(&str, InFolder)> = vec![(
+        "You are @one",
+        Box::new(|f| commit_file(f, "src/a.txt", "one\n")),
+    )];
+    for (name, way, _) in ways {
+        let file = format!("src/{name}");
+        let mut own = vec![file.as_str()];
+        // It has the file of the first piece after all others are done with theirs.
+        if name == "both" {
+            own.push("src/a.txt");
+        }
+        let mut piece = writes(swarm_piece(name, &format!("@{name}"), "x"), &own);
+        piece["needs"] = json!(["p1"]);
+        pieces.push(piece);
+        let who: &'static str = Box::leak(format!("You are @{name}, ").into_boxed_str());
+        let work = move |f: &Path| {
+            way(f);
+            commit_file(f, &file, "new\n");
+        };
+        works.push((who, Box::new(work)));
+    }
+    let started = swarm(SRC, &[json!(pieces)], works);
+    git(&started.1.cwd, &["branch", "-f", "-M", "main"]);
+    let ended = runs(started);
+    assert_eq!(ended.joined("src/a.txt").unwrap(), "one\n");
+    for (at, (name, _, why)) in ways.iter().enumerate() {
+        let piece = ended.piece(at + 1);
+        let text = ended.joined(&format!("src/{name}"));
+        match *why {
+            "" => assert_eq!(text.as_deref(), Some("new\n"), "{piece}"),
+            why => {
+                let told = piece["not_landed"].as_str().unwrap_or_default();
+                assert!(told.starts_with(why) && text.is_none(), "{piece}");
+            }
+        }
+    }
+}
+
 fn put(folder: &Path, file: &str) {
     let path = folder.join(file);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -564,44 +646,53 @@ fn submitted(h: &Harness) -> usize {
     ids.len()
 }
 
-/// What cannot even be tried ends the run and loses nothing: a resume goes on with the landing.
+/// What cannot even be tried ends the run and loses nothing, whatever the script
+/// makes of the error: a resume goes on with the landing.
 #[test]
 fn a_landing_that_git_cannot_do_is_done_by_a_resume() {
-    let (h, request) = swarm(
-        SRC,
-        &[json!([writes(
-            swarm_piece("p1", "@one", "x"),
-            &["src/a.txt"]
-        )])],
-        vec![(
-            "You are @one",
-            Box::new(|f| {
-                put(f, "src/a.txt");
-                // It is in the place of the folder for the swarm's branches.
-                git(f, &["branch", "talaria/swarm"]);
-            }),
-        )],
-    );
-    let repo = request.cwd.clone();
-    let worker = Worker::start(Start::New(request), services(&h.wire, true));
-    let folder = run_folder(&worker);
-    let (exit, _) = worker.finish();
-    assert_eq!(exit.code, 1, "{:?}", exit.problems);
-    let outcome = outcome_file(&folder).to_string();
-    assert!(
-        outcome.contains("WorkNotJoinedError") && outcome.contains("Nothing is lost"),
-        "{outcome}"
-    );
-    assert!(landings(&folder).is_empty());
-    let turns = sessions(&h);
-    git(&repo, &["branch", "-D", "talaria/swarm"]);
-    let id = folder.file_name().unwrap().to_str().unwrap().to_owned();
-    let (exit, _) = Worker::start(Start::Resume(h.resume(&id)), services(&h.wire, true)).finish();
-    assert_eq!(exit.code, 0, "{:?}", exit.problems);
-    let result = outcome_file(&folder)["result"].clone();
-    assert!(result["pieces"][0]["landed"].is_string(), "{result}");
-    // Only the coordinator's last turn was still to come.
-    assert_eq!(sessions(&h), turns + 1);
+    for script in [
+        "return await SWARM;",
+        "try { return await SWARM; } catch (e) { return 'caught ' + e.name; }",
+        "const [one] = await parallel([() => SWARM]); return one;",
+    ] {
+        let (h, request) = swarm_of(
+            script,
+            SRC,
+            &[json!([writes(
+                swarm_piece("p1", "@one", "x"),
+                &["src/a.txt"]
+            )])],
+            vec![(
+                "You are @one",
+                Box::new(|f| {
+                    put(f, "src/a.txt");
+                    // It is in the place of the folder for the swarm's branches.
+                    git(f, &["branch", "talaria/swarm"]);
+                }),
+            )],
+        );
+        let repo = request.cwd.clone();
+        let worker = Worker::start(Start::New(request), services(&h.wire, true));
+        let folder = run_folder(&worker);
+        let (exit, _) = worker.finish();
+        assert_eq!(exit.code, 1, "{:?}", exit.problems);
+        let outcome = outcome_file(&folder).to_string();
+        assert!(
+            outcome.contains("WorkNotJoinedError") && outcome.contains("Nothing is lost"),
+            "{outcome}"
+        );
+        assert!(landings(&folder).is_empty());
+        let turns = sessions(&h);
+        git(&repo, &["branch", "-D", "talaria/swarm"]);
+        let id = folder.file_name().unwrap().to_str().unwrap().to_owned();
+        let (exit, _) =
+            Worker::start(Start::Resume(h.resume(&id)), services(&h.wire, true)).finish();
+        assert_eq!(exit.code, 0, "{:?}", exit.problems);
+        let result = outcome_file(&folder)["result"].clone();
+        assert!(result["pieces"][0]["landed"].is_string(), "{result}");
+        // Only the coordinator's last turn was still to come.
+        assert_eq!(sessions(&h), turns + 1);
+    }
 }
 
 /// A swarm of the version before did not record where it began.

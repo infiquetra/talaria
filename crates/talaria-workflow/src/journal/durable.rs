@@ -97,8 +97,9 @@ fn changed(
             None => "HEAD".into(),
         };
         let all = crate::worktree::commit_named(&folder, &all)?;
-        let files = crate::worktree::names_between(&folder, start, &all)?;
-        let (files, are_all) = fitting(files, &home.files, off_limits);
+        let own = crate::worktree::own_changes(&folder, start, &all)?;
+        let own = own.ok_or(crate::worktree::NOTHING_IN_COMMON)?;
+        let (files, are_all) = fitting(own.files().collect(), &home.files, off_limits);
         let skipped = saved.skipped.first();
         Ok::<_, String>(Changed {
             files,

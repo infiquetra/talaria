@@ -12,7 +12,7 @@ use std::{
 
 mod aside;
 mod changed;
-pub(crate) use changed::names_between;
+pub(crate) use changed::{NOTHING_IN_COMMON, own_changes};
 mod expiry;
 mod join;
 mod land;

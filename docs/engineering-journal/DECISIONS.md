@@ -12,12 +12,19 @@ swarm's joined work, whole or not at all. Every turn starts at the newest joined
 the changed files alone, without a merge or a checkout ([`land.rs`](../../crates/talaria-workflow/src/worktree/git/land.rs)).
 A landing is one line of the journal, a list of pieces with an answer for each.
 
+A worker can go back to an older commit, such as the main branch. So a file counts as changed only if it is neither as it
+was where the piece began nor as it was at the last commit that both lines share. If others changed such a file between
+those two, the piece does not land ([`changed.rs`](../../crates/talaria-workflow/src/worktree/git/changed.rs)).
+
 **Rationale.** Nobody else can change a piece's files while it works, so there is nothing to merge. The commits that a
 worker made can bring anything along; the files at the end cannot. This replaces the rules for files in doubt, for
 commits from elsewhere, for side branches and for going on in the folder of an earlier piece.
 
-**Consequence.** The commits of the workers are not in the result; its message lists their subjects and their branch. Work
-on another branch or in the stash is not joined. A swarm that was recorded with the earlier rules is not resumed.
+**Consequence.** The commits of the workers are not in the result; its message lists their subjects and their branch.
+Work on another branch, in the stash or in an ignored file is not joined. Another commit of a submodule is refused,
+because nobody can tell whether anybody else has it. A branch is moved only if it is at the recorded commit or if its
+reflog says that Talaria moved it last, and never while somebody uses it. A swarm that was recorded with the earlier
+rules is not resumed.
 
 **Rejected.** Merging the worker's branch: a revert of something foreign would then remove it for everybody.
 

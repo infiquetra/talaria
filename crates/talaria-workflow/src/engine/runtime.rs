@@ -883,6 +883,12 @@ impl<'a> State<'a> {
                     result: open.rules.so_far(&message),
                 });
             }
+            if name == NOT_JOINED {
+                self.emit(EngineEvent::SwarmNotJoined {
+                    swarm: open.number,
+                    reason: message.clone(),
+                });
+            }
             self.reject(open.id, name, message.clone());
             self.no_swarms = Some((name, message));
         }
