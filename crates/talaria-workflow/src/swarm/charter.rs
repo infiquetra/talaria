@@ -68,13 +68,32 @@ pub struct Roles {
     pub worker: Role,
 }
 impl Roles {
-    /// The routes of the coordinator, or of the workers.
-    pub(crate) fn of(&self, is_lead: bool) -> &[Route] {
-        match is_lead {
-            true => self.coordinator.routes(),
-            false => self.worker.routes(),
+    /// The routes that work on this step can take, best first.
+    pub(crate) fn of(&self, step: Step) -> &[Route] {
+        match step.is_lead {
+            true => self.coordinator.step(step.step),
+            false => self.worker.step(step.step),
         }
     }
+
+    pub(crate) fn on<'a>(&'a self, steps: &'a [Step]) -> impl Iterator<Item = &'a Route> + Clone {
+        steps.iter().flat_map(|step| self.of(*step))
+    }
+}
+
+/// A step of the ladder of the coordinator, or of the workers. Work goes from one route to another
+/// only within its step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Step {
+    pub is_lead: bool,
+    pub step: usize,
+}
+
+/// Where a route is in the ladder of its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub step: usize,
+    pub at: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,13 +138,19 @@ impl Route {
 }
 
 impl Role {
-    pub(crate) fn routes(&self) -> &[Route] {
-        self.ladder.first().map_or(&[], Vec::as_slice)
+    fn step(&self, step: usize) -> &[Route] {
+        self.ladder.get(step).map_or(&[], Vec::as_slice)
+    }
+
+    /// The places of all routes, step by step.
+    pub(crate) fn places(&self) -> impl Iterator<Item = Place> + '_ {
+        let steps = self.ladder.iter().enumerate();
+        steps.flat_map(|(step, routes)| (0..routes.len()).map(move |at| Place { step, at }))
     }
 
     /// An agent call on one of this role's routes. The caller fills in who asks what.
-    pub(crate) fn request(&self, route: usize, label: String, prompt: String) -> AgentRequest {
-        let (tier, model, provider, effort) = match self.routes().get(route) {
+    pub(crate) fn request(&self, place: Place, label: String, prompt: String) -> AgentRequest {
+        let (tier, model, provider, effort) = match self.step(place.step).get(place.at) {
             None => (None, None, None, None),
             Some(Route::Tier(tier)) => (Some(tier.clone()), None, None, None),
             Some(Route::Full {
@@ -220,12 +245,12 @@ impl Charter {
             ("worker", &self.roles.worker),
         ];
         let calls = roles.into_iter().flat_map(|(name, role)| {
-            (0..role.routes().len()).map(move |at| {
-                let label = match at {
+            role.places().map(move |place| {
+                let label = match place.at {
                     0 => name.into(),
                     at => format!("{name}{FALLBACK}{at}"),
                 };
-                role.request(at, label, String::new())
+                role.request(place, label, String::new())
             })
         });
         calls.collect()
