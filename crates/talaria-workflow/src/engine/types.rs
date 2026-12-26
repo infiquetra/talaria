@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     journal::ResolutionSource,
     schedule::BudgetKind,
-    swarm::{Asked, Decision, SwarmOutcome, SwarmTurn, charter::Charter},
+    swarm::{Asked, Decision, SwarmOutcome, SwarmTurn, charter::Charter, route::TurnEnd},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +110,8 @@ pub struct SwarmReplay {
     pub delivered: Vec<ReplayEntry>,
     /// What the budget read at each of these ends.
     pub budgets: Vec<Option<BudgetSnapshot>>,
+    /// What else was recorded with each of them.
+    pub ends: Vec<Option<Box<TurnEnd>>>,
     /// What else the swarms were told, in order: which swarm, and how many turns had ended before.
     pub told: Vec<(u32, usize, Told)>,
     /// Every call that was started. Until all swarms are open again, a call that is not among them
@@ -121,6 +123,8 @@ pub struct SwarmReplay {
 pub enum Told {
     Budget(BudgetSnapshot),
     Answer(Decision, ResolutionSource),
+    /// The run was resumed, so routes that only a person can open are tried again.
+    Resumed,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -135,9 +139,14 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome>;
     fn budget(&self) -> BudgetSnapshot;
     /// Whether a new swarm may open. `routes` has one call for each of its roles, to check and
-    /// never to start. A recorded swarm is not asked for again.
+    /// never to start; those of one role stand together. A recorded swarm is not asked for again.
     fn admit_swarm(&self, _routes: &[AgentRequest]) -> Result<(), String> {
         needs_budget(&self.budget())
+    }
+    /// What is known of a turn of a swarm that just ended, besides its outcome. `role` has a call
+    /// for each route that its role lists.
+    fn turn_end(&self, _turn: &AgentRequest, _role: &[AgentRequest]) -> Option<TurnEnd> {
+        None
     }
     /// Ask the person what a swarm does now. `Err` says why the run ends instead. Where nobody can
     /// be asked, the swarm ends with what it has.
@@ -455,6 +464,9 @@ pub enum EngineEvent {
         /// What the budget read when a turn of a swarm ended: the swarm goes on by it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         budget: Option<BudgetSnapshot>,
+        /// What else the swarm went on by: when it was, and why the turn could not go on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Box<TurnEnd>>,
     },
     ChildStarted {
         workflow_path: Vec<String>,
@@ -488,6 +500,10 @@ pub enum EngineEvent {
     SwarmBudget {
         swarm: u32,
         left: BudgetSnapshot,
+    },
+    /// The run was resumed while the open swarm had routes closed that only a person can open.
+    SwarmResumed {
+        swarm: u32,
     },
     /// The open swarm was told what the person decided.
     SwarmAnswered {

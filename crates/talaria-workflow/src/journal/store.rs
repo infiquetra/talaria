@@ -348,6 +348,7 @@ impl RunJournal {
             EngineEvent::SwarmOpened { .. }
                 | EngineEvent::SwarmBudget { .. }
                 | EngineEvent::SwarmAnswered { .. }
+                | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::AgentFinished { .. }
         ) && self.index.lock().map_err(io_error)?.swarms.any()
         {
@@ -526,6 +527,18 @@ impl RunJournal {
     pub(crate) fn swarm_turns(&self) -> Result<BTreeMap<CallId, bool>, JournalError> {
         self.check()?;
         Ok(self.index.lock().map_err(io_error)?.swarm_turns())
+    }
+    /// Everything recorded of a call of a swarm, and the key it has. One whose route could not be
+    /// used has none.
+    pub(crate) fn turn_history(&self, call: &CallId) -> Option<(String, CallHistory)> {
+        let index = self.index.lock().ok()?;
+        let key = index.swarms.key(call)?.clone();
+        let history = index.calls.get(&key)?.clone();
+        Some((key, history))
+    }
+    /// The charter of the swarm with this number.
+    pub(crate) fn swarm_charter(&self, number: u32) -> Option<crate::swarm::charter::Charter> {
+        self.index.lock().ok()?.swarms.charter(number).cloned()
     }
     pub(crate) fn execution(&self) -> u32 {
         self.index.lock().map(|i| i.execution).unwrap_or_default()

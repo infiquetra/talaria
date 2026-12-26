@@ -1677,3 +1677,115 @@ fn retry_wire_uses_only_the_existing_finished_record_tag() {
     let record = json!({"t":"call_retry_finished", "key":"a".repeat(32), "attempt":0, "outcome":{"kind":"failed","reason":"rate_limit"},"turns":1});
     assert!(serde_json::from_value::<Record>(record).is_err());
 }
+
+/// A turn of a swarm that has another route open.
+fn with_another_route(n: u32) -> AgentRequest {
+    let mut request = request(n);
+    request.swarm = Some(Box::new(crate::swarm::SwarmTurn {
+        swarm: 1,
+        session: n,
+        member: "@one".into(),
+        piece: Some("p".into()),
+        spare: Some(crate::swarm::route::Spare::Moves),
+    }));
+    request
+}
+fn given_back(d: GateDecision) -> (&'static str, Option<i64>) {
+    match d {
+        GateDecision::GiveBack { failure, until_ms } => (failure, until_ms),
+        _ => panic!("expected to be given back"),
+    }
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_queued_turn_with_another_route_is_given_back_when_its_provider_is_limited() {
+    let mut c = Context::new(data(), 10).await;
+    let one = ProviderLimits { max_in_flight: 1 };
+    c.table.providers.insert("alpha".into(), one);
+    let mut limited = data();
+    limited["providers"][0]["limit"] =
+        json!({"scope":"account","resets_at":"2026-10-22T16:05:00Z"});
+    c.source.push("fixture", Ok(limited));
+    let (s, _) = c.start().await;
+    let l = launch("fixture", "alpha");
+    let working = permit(s.acquire(&request(0), &l, GateReason::Fresh).await);
+    let mut waits = s.acquire(&request(1), &l, GateReason::Fresh);
+    let mut goes = s.acquire(&with_another_route(2), &l, GateReason::Fresh);
+    // For room alone it waits like every other.
+    assert!(poll!(&mut waits).is_pending());
+    assert!(poll!(&mut goes).is_pending());
+    let last = SettledTurn {
+        turn: 0,
+        outcome: "failed".into(),
+        final_text: None,
+        result_meta: json!({"failure_reason":"rate_limit"}),
+        usage: None,
+    };
+    // Nor does one that failed try the same route again.
+    assert!(!s.retry_after_failure(&with_another_route(0), &l, &last, 0));
+    settle_tasks().await;
+    assert_eq!(given_back(goes.await).0, "rate_limit");
+    assert!(poll!(&mut waits).is_pending());
+    drop(working);
+    // The roster was read again by now, and knows the end of the limit.
+    let next = s.acquire(&with_another_route(3), &l, GateReason::Fresh);
+    let until = Some(1_792_685_100_000);
+    assert_eq!(given_back(next.await), ("rate_limit", until));
+    assert_eq!(s.limited_until_ms(&l), until);
+    assert_eq!(s.limited_until_ms(&launch("fixture", "beta")), None);
+    c.step(300).await;
+    drop(permit(waits.await));
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn only_what_a_limit_or_an_empty_account_keeps_is_given_back() {
+    for (failure, wanted) in [("overloaded", None), ("billing", Some(("billing", None)))] {
+        let c = Context::new(data(), 10).await;
+        c.source.push("fixture", Ok(data()));
+        let (s, _) = c.start().await;
+        let l = launch("fixture", "alpha");
+        let last = SettledTurn {
+            turn: 0,
+            outcome: "failed".into(),
+            final_text: None,
+            result_meta: json!({"failure_reason": failure}),
+            usage: None,
+        };
+        s.retry_after_failure(&with_another_route(0), &l, &last, 0);
+        settle_tasks().await;
+        let mut turn = s.acquire(&with_another_route(1), &l, GateReason::Fresh);
+        match wanted {
+            None => assert!(poll!(&mut turn).is_pending(), "{failure}"),
+            Some(wanted) => assert_eq!(given_back(turn.await), wanted, "{failure}"),
+        }
+    }
+}
+
+/// The limit of one model says nothing about another one, which waits out the pause as before.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn another_model_of_a_limited_provider_is_not_given_back() {
+    let mut two = data();
+    two["providers"][0]["models"] = json!(["m", "other"]);
+    let c = Context::new(two.clone(), 10).await;
+    c.source.push("fixture", Ok(two.clone()));
+    c.source.push("fixture", Ok(two));
+    let (s, _) = c.start().await;
+    let l = launch("fixture", "alpha");
+    let mut other = l.clone();
+    other.model = "other".into();
+    let last = SettledTurn {
+        turn: 0,
+        outcome: "failed".into(),
+        final_text: None,
+        result_meta: json!({"failure_reason":"rate_limit"}),
+        usage: None,
+    };
+    s.retry_after_failure(&with_another_route(0), &l, &last, 0);
+    settle_tasks().await;
+    let same = s.acquire(&with_another_route(1), &l, GateReason::Fresh);
+    // The pause of the lane is all that is known.
+    let pause = Some(1_792_684_860_000);
+    assert_eq!(given_back(same.await), ("rate_limit", pause));
+    let mut waits = s.acquire(&with_another_route(2), &other, GateReason::Fresh);
+    assert!(poll!(&mut waits).is_pending());
+    c.step(60).await;
+    drop(permit(waits.await));
+}

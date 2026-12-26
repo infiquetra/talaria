@@ -35,6 +35,11 @@ impl WorktreeProvider for GitWorktrees {
     }
 }
 
+/// The branch that an isolated call's worktree is on.
+pub(crate) fn call_branch_name(run_id: &str, call: &crate::engine::CallId) -> String {
+    format!("talaria/wf/{run_id}/{}-{}", call.digest, call.occurrence)
+}
+
 /// The branch an isolated call's saved work goes to: its worktree branch with `-saved`.
 pub fn saved_branch_name(run_id: &str, digest: &str, occurrence: u32) -> String {
     format!("talaria/wf/{run_id}/{digest}-{occurrence}{SAVED_SUFFIX}")

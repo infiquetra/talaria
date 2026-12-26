@@ -82,6 +82,18 @@ set-aside changes of a worktree are in its own data in `.git/worktrees`, which g
 it cannot see before you delete, and read its standard error too. Keep what nothing brings back, and name what
 can still be restored.
 
+## 2026-12-25 — A missing number and a number in the past are two facts
+
+**Evidence.** A limit whose end had passed was stored as a limit without a known end, so it closed a model for the rest
+of the run. Three sequences led there: a queue that paused for longer than the limit, a run killed before the failure was
+handed on, and a clock that was wrong for one turn (`swarm_fallback.rs`). In the same way "no tokens" stood for "did not
+run": a provider that was down was tried again without end, and answers without usage cost no turn.
+
+**Mechanism.** A filter dropped the value that did not fit, and the next step read its absence as a fact of its own.
+
+**Generalizable rule.** Pass on what was said and compare it where it is used. Give each reason for an empty value a
+name, and test the loop that ends only if the value is there.
+
 ## 2026-12-25 — A command that was cleaned for the terminal is another command
 
 **Evidence.** The end of a Hyper run cleaned every line it printed, also the one with a command to copy. A check

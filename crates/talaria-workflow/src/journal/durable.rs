@@ -1,10 +1,13 @@
 use super::{replay::CallHistory, *};
 use crate::{
     engine::{
-        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, Isolation,
+        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, CallId, Isolation,
         RecoveredReport,
     },
-    swarm::Asked,
+    swarm::{
+        Asked, SwarmTurn,
+        route::{NOT_USABLE, TurnEnd, Used, same_model},
+    },
 };
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -72,6 +75,8 @@ struct Inner<P, T, L, G> {
     retry: RetryPolicy,
     retried: std::sync::Mutex<std::collections::BTreeSet<String>>,
     queued: std::sync::Mutex<std::collections::BTreeSet<(String, u32)>>,
+    /// The turns of a swarm that ended without a start, because another route is open.
+    given_back: std::sync::Mutex<std::collections::BTreeMap<CallId, TurnEnd>>,
     /// Closes once the newest call has joined the admission queue, or needs no place in it.
     newest: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
 }
@@ -99,6 +104,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate>
                 retry,
                 retried: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 queued: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                given_back: std::sync::Mutex::default(),
                 newest: std::sync::Mutex::new(None),
             }),
         }
@@ -200,6 +206,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             if let (Some(call), AgentOutcome::Failed { reason }) = (&turn, &outcome) {
                 match inner.journal.turn_answered(call) {
                     Ok(true) => {}
+                    Ok(false) if inner.gave_back(call).is_some() => {}
                     Ok(false) => {
                         return AgentOutcome::NotStarted {
                             reason: reason.clone(),
@@ -223,15 +230,17 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     }
     fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
         crate::engine::needs_budget(&self.budget())?;
-        routes.iter().try_for_each(|request| {
-            let refused =
-                |error| format!("the route of the {} cannot be used: {error}", request.label);
-            self.inner
-                .resolver
-                .resolve(request)
-                .map(|_| ())
-                .map_err(refused)
-        })
+        let check = |request: &AgentRequest| self.inner.resolver.resolve(request).map(|_| ());
+        let (problems, _) = crate::swarm::charter::usable(routes, check);
+        match problems.first() {
+            None => Ok(()),
+            Some((label, error)) => {
+                Err(format!("the route of the {label} cannot be used: {error}"))
+            }
+        }
+    }
+    fn turn_end(&self, turn: &AgentRequest, role: &[AgentRequest]) -> Option<TurnEnd> {
+        self.inner.turn_end(turn, role)
     }
 }
 fn abort_journal(e: JournalError) -> AgentOutcome {
@@ -251,6 +260,117 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             return Ok(Ok(launch));
         }
         Ok(self.resolver.resolve(request))
+    }
+    /// Whether any route of this turn's role can be used. If none can, a person has to put that
+    /// right first, and the turn runs on a resume.
+    fn has_usable_route(&self, turn: &SwarmTurn) -> bool {
+        let charter = self.journal.swarm_charter(turn.swarm);
+        let role = charter.as_ref().map(|charter| match turn.piece {
+            Some(_) => &charter.roles.worker,
+            None => &charter.roles.coordinator,
+        });
+        role.is_some_and(|role| {
+            let mut calls =
+                (0..role.routes().len()).map(|at| role.request(at, String::new(), String::new()));
+            calls.any(|call| self.resolver.resolve(&call).is_ok())
+        })
+    }
+    /// How this turn of a swarm ended without a start, for another route to go on with.
+    fn gave_back(&self, call: &CallId) -> Option<TurnEnd> {
+        let given_back = self.given_back.lock().ok()?;
+        given_back.get(call).cloned()
+    }
+    /// End a turn that cannot start on its route, although the swarm has another one open.
+    async fn give_back(
+        &self,
+        request: &AgentRequest,
+        (key, attempt): (&str, u32),
+        (failure, until_ms): (&str, Option<i64>),
+        reason: String,
+    ) -> Result<AgentOutcome, JournalError> {
+        let end = TurnEnd {
+            failure: Some(failure.into()),
+            until_ms,
+            unpaid: true,
+            given_back: failure != NOT_USABLE,
+            ..TurnEnd::default()
+        };
+        self.given_back
+            .lock()
+            .map_err(io_error)?
+            .insert(request.call_id.clone(), end);
+        self.finish_call(key, attempt, 0, AgentOutcome::Failed { reason })
+            .await
+    }
+    /// What a swarm goes on by after this turn, from what Hermes said about it.
+    fn turn_end(&self, turn: &AgentRequest, role: &[AgentRequest]) -> Option<TurnEnd> {
+        let given_back = self.gave_back(&turn.call_id);
+        let was_started = given_back.is_none();
+        let mut end = TurnEnd {
+            at_ms: super::now_ms(),
+            ..given_back.unwrap_or_default()
+        };
+        let Some((_, history)) = self.journal.turn_history(&turn.call_id) else {
+            return Some(end);
+        };
+        let (_, launch, _, _) = history.intent()?;
+        let settled = history.turns(self.journal.dir().path()).ok()?;
+        let text =
+            |last: &SettledTurn, field: &str| last.result_meta[field].as_str().map(str::to_owned);
+        // The run can have been killed before anybody heard of this end.
+        if let Some(line) = history.last().filter(|_| was_started) {
+            end.at_ms = line.at_ms;
+            end.earlier = history.execution != self.journal.execution();
+        }
+        if was_started
+            && let Some(last) = settled.last().filter(|last| last.outcome != "completed")
+            && let Some(failure) = text(last, "failure_reason")
+        {
+            let resets_at = last.result_meta["failure_resets_at"].as_f64();
+            let resets_at = resets_at.map(|seconds| (seconds * 1000.0) as i64);
+            end.until_ms = resets_at.or_else(|| self.gate.limited_until_ms(launch));
+            end.failure = Some(failure);
+        }
+        // An earlier attempt of the same call may have worked, and this one not.
+        let used = history.used_tokens();
+        // An answer without tokens is an answer. A role with one route goes on as it always did.
+        let can_be_unpaid =
+            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.spare.is_some());
+        end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
+        // Only what was cut off is gone on with.
+        if end.failure.is_some() && launch.isolation.is_some() && history.had_session() {
+            let run_id = self.journal.dir().run_id().as_str();
+            end.branch = Some(crate::worktree::call_branch_name(run_id, &turn.call_id));
+        }
+        end.outside = settled.iter().find_map(|last| {
+            let used = Used {
+                model: text(last, "model")?,
+                provider: text(last, "provider")?,
+            };
+            (!self.is_listed(&used, launch, role)).then_some(used)
+        });
+        Some(end)
+    }
+    fn is_listed(&self, used: &Used, launch: &ResolvedLaunch, role: &[AgentRequest]) -> bool {
+        let is = |model: &str, provider: &str| {
+            same_model((model, provider), (&used.model, &used.provider))
+        };
+        // A route that cannot be used now is on the list all the same.
+        let named = |call: &AgentRequest| match (&call.model, &call.provider) {
+            (Some(model), Some(provider)) => is(model, provider),
+            _ => self.resolver.resolve(call).is_ok_and(|launch| {
+                is(
+                    &launch.model,
+                    launch.provider.as_deref().unwrap_or_default(),
+                )
+            }),
+        };
+        // A launch that leaves the provider open says nothing about it.
+        let own = match &launch.provider {
+            Some(provider) => is(&launch.model, provider),
+            None => is(&launch.model, &used.provider),
+        };
+        own || role.iter().any(named)
     }
     /// A gate refusal ends the call as stopped when the budget caused it. Nothing may follow a
     /// skipped finish, and a swarm's turn has to run on a later resume, so it fails instead.
@@ -616,6 +736,14 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     } else {
                         h.attempt()
                     };
+                if request
+                    .swarm
+                    .as_ref()
+                    .is_some_and(|turn| turn.spare.is_some() && self.has_usable_route(turn))
+                {
+                    let why = (NOT_USABLE, None);
+                    return self.give_back(&request, (&key, attempt), why, reason).await;
+                }
                 return self
                     .finish_call(&key, attempt, 0, AgentOutcome::Failed { reason })
                     .await;
@@ -718,6 +846,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     .remove(&(key.clone(), attempt));
                 permit = match decision {
                     GateDecision::Proceed(p) => Some(p),
+                    GateDecision::GiveBack { failure, until_ms } => {
+                        let (why, id) = ((failure, until_ms), (&*key, attempt));
+                        return self.give_back(&request, id, why, GIVEN_BACK.into()).await;
+                    }
                     GateDecision::Skip => {
                         return self
                             .finish_call(&key, attempt, 0, self.skipped(&request))
@@ -970,6 +1102,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 }
                 match decision {
                     GateDecision::Proceed(p) => permit = Some(p),
+                    GateDecision::GiveBack { failure, until_ms } => {
+                        let (why, id) = ((failure, until_ms), (&*key, attempt));
+                        return self.give_back(&request, id, why, GIVEN_BACK.into()).await;
+                    }
                     GateDecision::Abort { reason } => return Ok(AgentOutcome::Abort { reason }),
                     GateDecision::Skip if reason == GateReason::Fresh => {
                         return self
@@ -1910,10 +2046,13 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
             "model",
             "provider",
             "failure_reason",
+            "failure_resets_at",
             "error",
         ] {
             if let Some(v) = result.get(field) {
-                if matches!(field, "failure_reason" | "error") && !v.is_string() {
+                if matches!(field, "failure_reason" | "error") && !v.is_string()
+                    || field == "failure_resets_at" && !v.is_number()
+                {
                     continue;
                 }
                 meta.insert(
@@ -1945,6 +2084,9 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
     }
 }
 
+/// Why a turn that never started ended, when the swarm goes on with another route.
+const GIVEN_BACK: &str =
+    "not started, because its route is limited; the swarm goes on with another one";
 /// Starts every journal note about work found on a route the run was not following; the run
 /// result lists these.
 pub const ROUTE_WARNING: &str = "runner: untracked work: ";
