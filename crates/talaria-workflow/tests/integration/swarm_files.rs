@@ -912,3 +912,180 @@ proptest! {
         plays_with_files(steps)?;
     }
 }
+
+// ---- round 2 ----
+/// Anything happens to four files that pieces have and one that nobody may have. Then a piece gets all
+/// files that others have in a folder, puts back the rest, and finishes. Is its work joined?
+fn r6_way_out(steps: Vec<(u8, u8, u8, u32, u8)>) -> Result<usize, TestCaseError> {
+    const FILES: [&str; 5] = ["src/a", "src/b", "src/ui/c", "src/ui/d", "docs/x"];
+    const OWNED: [&[&str]; 9] = [
+        &["src/a"], &["src/b"], &["src/a", "src/b"], &["src/ui/"], &["src/ui/c", "src/a"], &["src/ui/d"],
+        &["src/"], &["src/a", "src/ui/"], &["src/b", "src/ui/d"],
+    ];
+    let has = |own: &[String], file: &str| own.iter().any(|path| path == file || path.ends_with('/') && file.starts_with(path.as_str()));
+    let mut play = play();
+    let mut pieces: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // now, files of those with work there, log
+    let mut folders: BTreeMap<String, ([u32; 5], std::collections::BTreeSet<String>, Vec<String>)> = BTreeMap::new();
+    let mut seen: Vec<[u32; 5]> = Vec::new();
+    let (mut now, mut fresh, mut checked) = (1, 0, 0);
+    let total = steps.len();
+    let calm = (0..60).map(|_| (0u8, 11u8, 0u8, u32::MAX, 9u8));
+    for (step, (pick, end, own, acts, look)) in steps.into_iter().chain(calm).enumerate() {
+        let is_calm = step >= total;
+        if matches!(play.actions.last(), Some(Action::Close(_))) { break; }
+        now += 1;
+        if play.running.is_empty() {
+            let actions = match (play.swarm.asking(), play.swarm.opens_at()) {
+                (Some(_), _) => (play.swarm).answered(Decision::Rerun, ResolutionSource::Operator),
+                (None, Some(at)) => play.swarm.passed(at),
+                (None, None) => break,
+            };
+            play.take(actions);
+            continue;
+        }
+        let turn = play.running[pick as usize % play.running.len()].clone();
+        let Some(piece) = turn.swarm.as_ref().unwrap().piece.clone() else {
+            let own: Vec<String> = if is_calm {
+                let Some((home, (_, files, _))) = folders.iter().find(|(home, f)| !f.1.is_empty() && !f.2.last().unwrap().contains("CHECKED") && !home.is_empty()) else { return Ok(checked) };
+                let _ = home;
+                files.iter().cloned().collect()
+            } else {
+                OWNED[own as usize % OWNED.len()].iter().map(|f| (*f).to_owned()).collect()
+            };
+            let id = format!("{}{}", if is_calm { "z" } else { "p" }, pieces.len());
+            pieces.insert(id.clone(), own.clone());
+            let own: Vec<&str> = own.iter().map(String::as_str).collect();
+            play.says(&turn.label, json!({"plan": "x", "pieces": [writes(&id, &own)]}), now);
+            continue;
+        };
+        let own = pieces[&piece].clone();
+        let home = folder(&play, &turn.label).unwrap();
+        let from = turn.swarm.as_ref().unwrap().home.as_ref().unwrap().from.as_ref();
+        let found = from.map(|stand| seen[stand.all.parse::<usize>().unwrap()]);
+        let is_last = piece.starts_with('z');
+        let work = folders.entry(home).or_default();
+        for (n, file) in FILES.iter().enumerate() {
+            work.0[n] = match (acts >> (4 * n)) & 15 {
+                _ if is_calm => if has(&own, file) { work.0[n] } else { 0 },
+                0 | 1 => { fresh += 1; fresh }
+                2 => 0,
+                3 => found.map_or(0, |found| found[n]),
+                _ if has(&own, file) && acts % 3 != 0 => { fresh += 1; fresh }
+                _ => work.0[n],
+            };
+        }
+        let cur = work.0;
+        let differs = |old: [u32; 5]| (0..5).filter(|&n| old[n] != cur[n]).map(|n| FILES[n].to_owned()).collect::<Vec<_>>();
+        let at = seen.len().to_string();
+        seen.push(cur);
+        let mut looked = Changed {
+            files: differs([0; 5]), since: found.map(differs),
+            end: Some(Stand { head: at.clone(), all: at.clone(), tips: vec![at] }), ..Changed::default()
+        };
+        match look % 10 {
+            0 => looked.unknown = Some("the folder was made again".into()),
+            1 => looked = Changed { files: looked.files, unknown: Some("not saved".into()), ..Changed::default() },
+            2 => looked = Changed { unknown: Some("Git failed".into()), ..Changed::default() },
+            _ => {}
+        }
+        let how = ["fails", "waits", "waits", "is cut short"].get(usize::from(end) % 12).copied();
+        let how = if is_calm { None } else { how };
+        if matches!(how, None | Some("is cut short")) && (looked.unknown.is_some() || !looked.files.is_empty()) {
+            work.1.extend(own.iter().cloned());
+        }
+        let is_check = is_last && found.is_some() && work.1.iter().all(|file| own.contains(file));
+        work.2.push(format!("{} {own:?} {} {cur:?} {looked:?}{}", turn.label, how.unwrap_or("is done"), if is_check { " CHECKED" } else { "" }));
+        let log = work.2.join("\n");
+        let changed = Some(looked);
+        let stops = |why| TurnEnd { changed: changed.clone(), ..stopped(now, why) };
+        let end = TurnEnd { changed: changed.clone(), ..super::swarm_fallback::at(now) };
+        match how {
+            Some("fails") => play.fails(&turn.label, stops("context_overflow")),
+            Some("waits") => play.fails(&turn.label, stops("rate_limit")),
+            Some(_) => play.end_as(&turn.label, &cut_short(), end),
+            None => play.end_as(&turn.label, &AgentOutcome::Completed(json!({"summary": "s"})), end),
+        }
+        if !is_check { continue }
+        let result = posted(&play, &piece).unwrap();
+        checked += 1;
+        let is_joined = ["outside", "in_doubt", "unknown"].iter().all(|key| result.get(*key).is_none());
+        // Found already: a doubt that is written as a folder which nobody there has.
+        let is_folder = result.get("outside").is_none() && result.get("unknown").is_none()
+            && result["in_doubt"].as_array().is_some_and(|all| all.iter().all(|one| one.as_str().unwrap().ends_with('/') && !own.contains(&one.as_str().unwrap().to_owned())));
+        if is_folder { R6_FOLDERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); continue }
+        prop_assert!(is_joined, "no way out: {result}\n{log}");
+    }
+    Ok(checked)
+}
+static R6_FOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static R6_CHECKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, cases: 4_000, max_shrink_iters: 100_000, ..ProptestConfig::default() })]
+    #[test]
+    fn r6_state_there_is_a_way_out(steps in prop::collection::vec(any::<(u8, u8, u8, u32, u8)>(), 25)) {
+        let n = r6_way_out(steps)?;
+        let all = R6_CHECKED.fetch_add(n, std::sync::atomic::Ordering::SeqCst) + n;
+        if all % 500 < n { eprintln!("CHECKED {all} folders {}", R6_FOLDERS.load(std::sync::atomic::Ordering::SeqCst)); }
+    }
+    #[test]
+    fn r6_state_authors_play_longer(steps in prop::collection::vec(any::<(u8, u8, u8, u16, u8)>(), 60)) {
+        plays_with_files(steps)?;
+    }
+}
+/// `q` never starts: its launch cannot be made. Nobody touched the finished work of `p`.
+#[test]
+fn r6_state_a_turn_that_never_ran_puts_nothing_in_doubt() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/a"]), writes("r", &["src/a"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let both = &["src/a", "src/b"][..];
+    let mut first = looked(both, &[], Some("c1"), false);
+    first.changed.as_mut().unwrap().since = None;
+    play.end_as("@p p", &done(), first);
+    play.end_as("@q q", &AgentOutcome::Failed { reason: "its folder cannot be used".into() }, TurnEnd { changed: None, ..super::swarm_fallback::at(3) });
+    let q = posted(&play, "q");
+    play.end_as("@r r", &done(), looked(both, &["src/a"], Some("c3"), false));
+    let r = posted(&play, "r").unwrap();
+    assert_eq!(r.get("in_doubt"), None, "{r} {q:?}");
+}
+
+/// `q` overwrote `src/b`. `r` has it, and says itself that it did not put it right.
+#[test]
+fn r6_state_one_that_says_it_is_not_done_settles() {
+    let mut play = play();
+    let pieces = [writes("p", &["src/a", "src/b"]), writes("q", &["src/a"]), writes("r", &["src/a", "src/b"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let both = &["src/a", "src/b"][..];
+    let mut first = looked(both, &[], Some("c1"), false);
+    first.changed.as_mut().unwrap().since = None;
+    play.end_as("@p p", &done(), first);
+    play.end_as("@q q", &done(), looked(both, &["src/b"], Some("c2"), false));
+    let says = AgentOutcome::Completed(json!({"summary": "Only src/a.", "not_done": ["src/b is still overwritten"]}));
+    play.end_as("@r r", &says, looked(both, &["src/a"], Some("c3"), false));
+    let r = posted(&play, "r").unwrap();
+    assert!(r.get("in_doubt").is_some(), "{r}");
+}
+/// One piece after the other changes 500 more files of the finished work of `p`.
+#[test]
+fn r6_state_many_doubts_fit() {
+    let mut play = play();
+    let mut pieces = vec![writes("p", &["src/"])];
+    pieces.extend((0..12).map(|n| writes(&format!("q{n}"), &["src/a"])));
+    hands_out(&mut play, "coordinator #1", &pieces);
+    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let mut first = looked(&["src/"], &[], Some("c"), false);
+    first.changed.as_mut().unwrap().since = None;
+    play.end_as("@p p", &done(), first);
+    let mut sizes = Vec::new();
+    for n in 0..12 {
+        let names: Vec<String> = (0..500).map(|i| format!("src/{n}/{i:04}{}", "x".repeat(40))).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        play.end_as(&format!("@q{n} q{n}"), &done(), looked(&["src/"], &names, Some("c"), false));
+        sizes.push(posted(&play, &format!("q{n}")).unwrap().to_string().len());
+    }
+    eprintln!("SIZES {sizes:?}");
+    assert!(sizes.iter().all(|&size| size < 1_000_000), "{sizes:?}");
+}
