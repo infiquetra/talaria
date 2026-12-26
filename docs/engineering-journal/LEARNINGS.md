@@ -2,6 +2,40 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-25 — A missing folder does not mean that there is nothing left to lose
+
+**Evidence.** An agent committed on no branch, and its folder was then deleted or moved with `mv`. `workflow
+worktrees prune --apply` and `remove` found no folder, asked nothing, and ran `git worktree remove` on its path.
+After that nothing named the commit any more.
+`what_only_git_still_has_of_a_missing_folder_is_named_and_keeps_it` in the
+[commands' tests](../../crates/talaria-workflow/src/worktree/git/manage.rs) failed on that code.
+
+**Mechanism.** Every question was put to the folder, and without a folder each check was left out. HEAD, its log,
+the index and the refs of a worktree are not in the folder but in `.git/worktrees`, and Git can read them with
+`--git-dir` alone.
+
+**Generalizable rule.** When a check cannot be made because something is missing, find out where else the answer
+is before you treat it as passed.
+
+## 2026-12-25 — `git status` says nothing of much that the removal of a worktree deletes
+
+**Evidence.** With Git 2.43, each of these left `git status` empty, and `workflow worktrees prune` and `remove`
+deleted it without a word: a file in the folder of a submodule that is not set up, a change to a file marked
+`--assume-unchanged`, the changes `git merge --autostash` had set aside, a commit that only a ref under
+`refs/worktree/` held, a worktree in `target/`, and a repository made around tracked files. For a folder it may
+not open, `git status` only warns on standard error and ends with 0. `git worktree remove` then deletes one
+half and stops. `work_that_git_status_does_not_show_keeps_a_folder_and_force_names_it` and
+`a_warning_of_git_status_keeps_a_folder` in the
+[commands' tests](../../crates/talaria-workflow/src/worktree/git/manage.rs) failed on that code.
+
+**Mechanism.** `git worktree remove` without `--force` asks the same status. For Git a submodule is one entry,
+its commit, and without a repository in the folder there is nothing to compare that commit with. Refs, logs and
+set-aside changes of a worktree are in its own data in `.git/worktrees`, which goes with the folder.
+
+**Generalizable rule.** Git's refusal to delete protects only what `git status` can see. Look yourself for what
+it cannot see before you delete, and read its standard error too. Keep what nothing brings back, and name what
+can still be restored.
+
 ## 2026-12-25 — A missing number and a number in the past are two facts
 
 **Evidence.** A limit whose end had passed was stored as a limit without a known end, so it closed a model for the rest
