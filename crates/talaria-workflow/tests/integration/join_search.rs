@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use talaria_workflow::join::{
-    Answers, Failing, JoinRequest, Joined, NotJoined, Piece, Place, SearchEnd, SetAside,
+    Answers, CameBack, Failing, JoinRequest, Joined, NotJoined, Piece, Place, SearchEnd, SetAside,
     join_pieces,
 };
 use tokio_util::sync::CancellationToken;
@@ -96,10 +96,12 @@ fn failing(f: &Fixture, after: usize, log: usize, built_on: &[&str]) -> Place {
         after,
         built_on: built_on.iter().map(|&name| name.to_owned()).collect(),
         log: f.records().join(format!("check-{log}.log")),
+        conflicts: vec![],
     }))
 }
 /// Every piece is in the branch or set aside, the branch holds nothing else, and it is what the
-/// check passed on. No files were checked twice but those a piece was judged by.
+/// check passed on. No files were checked twice but those a piece was judged by, and those it came
+/// back with.
 fn adds_up(f: &Fixture, request: &JoinRequest, joined: &Joined) {
     let (checks, mut runs) = (checks(f), BTreeMap::new());
     for (tree, passed) in &checks {
@@ -111,7 +113,8 @@ fn adds_up(f: &Fixture, request: &JoinRequest, joined: &Joined) {
     let judged = |place: &&Place| matches!(place, Place::SetAside(SetAside::FailsCheck(_)));
     let judged = joined.pieces.iter().filter(judged).count();
     let again = runs.values().filter(|runs| runs.len() > 1).count();
-    assert!(again <= 2 * judged, "{checks:?}");
+    let back = joined.came_back.len();
+    assert!(again <= 2 * judged + 3 * back, "{checks:?}");
 
     assert_eq!(f.tip("joined/one"), Some(joined.commit.clone()));
     assert_eq!(runs[f.tree(&joined.commit).as_str()].last(), Some(&true));
@@ -204,6 +207,92 @@ async fn of_two_pieces_that_only_fail_together_the_later_one_is_set_aside() {
     adds_up(&f, &request, &joined);
 }
 
+/// The second piece fails without the last one, and the third one is bad.
+fn needy(f: &Fixture) -> Vec<Piece> {
+    let all = [
+        ("docs", None, "docs.txt", "good"),
+        ("tests", None, "tests.txt", "good"),
+        ("broken", None, "broken.txt", "bad"),
+        ("code", None, "code.txt", "good"),
+    ];
+    pieces(f, &all)
+}
+const TESTS_NEED_CODE: &str = "{ [ ! -e tests.txt ] || [ -e code.txt ]; } && ! grep -sx bad *.txt";
+
+#[tokio::test]
+async fn work_that_needed_later_work_comes_back_when_that_is_there() {
+    let f = Fixture::new();
+    let request = searching(&f, needy(&f), TESTS_NEED_CODE);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = told.clone();
+    let join = join_pieces(
+        request.clone(),
+        f.records(),
+        CancellationToken::new(),
+        move |check| tell.lock().unwrap().extend(check.search),
+    );
+    let joined = join.await.unwrap();
+    let mut places = landed(4);
+    places[2] = failing(&f, 1, 9, &[]);
+    assert_eq!(joined.pieces, places);
+    let needed = Some(3);
+    assert_eq!(joined.came_back, [CameBack { piece: 1, needed }]);
+    let search = joined.search.unwrap();
+    assert_eq!((search.end, search.checks), (SearchEnd::Found, 12));
+    assert!(search.all_tried && search.unsteady == 0);
+    let most = [vec![7; 6], vec![17; 3], vec![14; 2]].concat();
+    assert_eq!(*told.lock().unwrap(), (2..).zip(most).collect::<Vec<_>>());
+    adds_up(&f, &request, &joined);
+    assert_eq!(joined.folder, None);
+    // The check passed on this commit twice, and that was the end of it.
+    let check = joined.check.clone().unwrap();
+    assert!(check.passed && check.log == f.records().join("check-12.log"));
+    // The same request tells the same, and checks nothing.
+    let mut again = f.join(&request).await.unwrap();
+    again.check.as_mut().unwrap().took = check.took;
+    assert_eq!(again, joined);
+}
+
+#[tokio::test]
+async fn one_answer_brings_nothing_back_and_no_answer_ends_the_second_look() {
+    // What the first ten checks say of these pieces, and then the tests on top of the rest.
+    let search = "F P F P F P F F F P";
+    for (then, checks, unsteady, back, all_tried) in [
+        ("P P", 12, 0, true, true),
+        ("P F P P", 14, 1, true, true),
+        ("P F F", 13, 1, false, true),
+        ("F", 11, 0, false, true),
+        ("exit\t137", 11, 0, false, false),
+        ("P exit\t127", 12, 0, false, false),
+    ] {
+        let f = Fixture::new();
+        let check = scripted(&f, &format!("{search} {then}"));
+        let request = searching(&f, needy(&f), &check);
+        let joined = f.join(&request).await.unwrap();
+        let mut places = landed(4);
+        places[2] = failing(&f, 1, 9, &[]);
+        if !back {
+            places[1] = failing(&f, 1, 5, &[]);
+        }
+        assert_eq!(joined.pieces, places, "{then}");
+        assert_eq!(!joined.came_back.is_empty(), back, "{then}");
+        let search = joined.search.unwrap();
+        assert_eq!((search.end, search.checks), (SearchEnd::Found, checks));
+        assert_eq!(
+            (search.unsteady, search.all_tried),
+            (unsteady, all_tried),
+            "{then}"
+        );
+        // Either way there is a branch, and the check that decided has passed on it.
+        assert_eq!(f.tip("joined/one"), Some(joined.commit.clone()), "{then}");
+        let check = joined.check.unwrap();
+        let decided = if back { checks } else { 10 };
+        assert!(check.passed, "{then}");
+        let log = f.records().join(format!("check-{decided}.log"));
+        assert_eq!(check.log, log, "{then}");
+    }
+}
+
 #[tokio::test]
 async fn a_start_that_fails_too_blames_nobody() {
     let f = Fixture::new();
@@ -288,8 +377,9 @@ async fn different_answers_for_the_same_files_blame_nobody_without_a_lead_of_two
 async fn each_check_of_a_search_says_which_one_it_is_and_how_many_there_can_be() {
     for (second, script, said) in [
         ("good", "F P F F P P", vec![6; 5]),
-        // Another piece fails as well, so there is more to do than was said.
-        ("bad", "", vec![6, 6, 6, 6, 6, 11]),
+        // Another piece fails as well, so there is more to do than was said, and both could be
+        // tried again.
+        ("bad", "", vec![6, 6, 6, 6, 6, 15]),
         // Different answers take more checks than that.
         (
             "good",
@@ -569,9 +659,14 @@ async fn work_that_did_not_fit_is_tried_again_when_its_rival_is_gone() {
     ];
     let request = searching(&f, pieces(&f, &all), NONE_BAD);
     let joined = f.join(&request).await.unwrap();
+    // On the second try the first of them does not fit any more.
+    let mut rival = failing(&f, 1, 4, &[]);
+    if let Place::SetAside(SetAside::FailsCheck(why)) = &mut rival {
+        why.conflicts = vec![clash("same.txt", &["second"])];
+    }
     let places = [
         Place::Landed,
-        failing(&f, 1, 4, &[]),
+        rival,
         Place::Landed,
         conflict(&[clash("same.txt", &["second"])]),
     ];
@@ -640,6 +735,23 @@ async fn a_search_goes_on_behind_every_line_of_its_record() {
     let request = searching(&f, pieces(&f, &all), NONE_BAD);
     let whole = f.join(&request).await.unwrap();
     assert_eq!(whole.pieces, [failing(&f, 0, 4, &[]), Place::Landed]);
+    goes_on_behind(&f, &request, whole, 1).await;
+}
+
+#[tokio::test]
+async fn trying_work_again_goes_on_behind_every_line_of_the_record() {
+    // That begins behind ten checks.
+    let f = Fixture::new();
+    let request = searching(&f, needy(&f), TESTS_NEED_CODE);
+    let whole = f.join(&request).await.unwrap();
+    assert_eq!(whole.came_back.len(), 1);
+    let ended = lines(&f).into_iter().enumerate();
+    let mut ended = ended.filter(|(_, line)| line["t"] == "check_finished");
+    let (searched, _) = ended.nth(9).unwrap();
+    goes_on_behind(&f, &request, whole, searched + 1).await;
+}
+/// Join it again from behind each line of the record, from the line `from` on.
+async fn goes_on_behind(f: &Fixture, request: &JoinRequest, whole: Joined, from: usize) {
     // The time a check takes and its process are another each time.
     let same = |lines: Vec<Value>| -> Vec<Value> {
         let mut lines = lines;
@@ -650,15 +762,15 @@ async fn a_search_goes_on_behind_every_line_of_its_record() {
         }
         lines
     };
-    let (record, all) = (f.record(), same(lines(&f)));
+    let (record, all) = (f.record(), same(lines(f)));
     let file = f.records().join("join.jsonl");
-    for kept in 1..record.len() {
+    for kept in from..record.len() {
         git(&f.repo, &["update-ref", "-d", "refs/heads/joined/one"]);
         fs::write(&file, format!("{}\n", record[..kept].join("\n"))).unwrap();
-        let mut joined = f.join(&request).await.unwrap();
+        let mut joined = f.join(request).await.unwrap();
         joined.check.as_mut().unwrap().took = whole.check.as_ref().unwrap().took;
         assert_eq!(joined, whole, "after line {kept}");
-        let mut lines = same(lines(&f));
+        let mut lines = same(lines(f));
         // A check that was cut short starts again.
         if all[kept - 1]["t"] == "check_started" {
             lines.remove(kept);

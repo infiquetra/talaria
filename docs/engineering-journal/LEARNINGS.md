@@ -108,6 +108,20 @@ set-aside changes of a worktree are in its own data in `.git/worktrees`, which g
 it cannot see before you delete, and read its standard error too. Keep what nothing brings back, and name what
 can still be restored.
 
+## 2026-12-25 — Compare two ways on the cases that can tell them apart
+
+**Evidence.** A join tries work again that it had set aside for the check. In a model of 30 pieces with separate
+pairs, where one needs the other, one round over that work brought back as much as going round until nothing
+changes: 50.9% both, and one round took fewer checks. With needs that form chains, one round brought back 60% and
+going round 68% (two broken pieces, four needs among six pieces). `the_second_look_says_what_was_needed_when_only_that_was_new` in
+`crates/talaria-workflow/src/join/record.rs` holds such a chain.
+
+**Mechanism.** In separate pairs nothing that comes back can help anything else that is set aside. The model had no
+case in which a second round could matter, so it could only show what that costs.
+
+**Generalizable rule.** Before you drop a step because a model says that it brings nothing, name a case in which it
+would, and check that the model makes such cases.
+
 ## 2026-12-25 — A missing number and a number in the past are two facts
 
 **Evidence.** A limit whose end had passed was stored as a limit without a known end, so it closed a model for the rest
