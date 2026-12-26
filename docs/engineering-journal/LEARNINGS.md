@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — What a process or a disk was called says little about what it is now
+
+**Evidence.** Each of these is a test that failed before the change. A server that sets its title was not found after its
+check, and kept the port that the next check needed (`a_server_that_writes_over_its_environment_ends_with_its_check` in
+`crates/talaria-workflow/tests/integration/join_pieces.rs`). The noted number of a process group ended a process that no
+check had started (`a_group_that_is_not_shown_to_be_the_checks_is_not_ended` in
+`crates/talaria-workflow/src/worktree/git/checked.rs`). With another device number every join that went on was refused
+(`the_folder_of_a_check_is_known_after_a_restart_and_a_copy`, beside the first).
+
+**Mechanism.** `setproctitle` writes over the memory that `/proc/<pid>/environ` shows. The helpers of an editor do that
+too, so a missing mark alone proves nothing. The system gives the number of a process to others after a while. A device
+number belongs to one mount, and an inode to one copy.
+
+**Generalizable rule.** Note an identity with something that others cannot come to have by chance: a process with its
+start, a folder with a label inside it. Without that proof, end nothing and remove nothing, and say so.
+
 ## 2026-12-26 — A linked worktree is not a place to run somebody's command in
 
 **Evidence.** A check that was an ordinary pre-commit script ran `git stash`, tested, and ran `git stash pop`. In a clean

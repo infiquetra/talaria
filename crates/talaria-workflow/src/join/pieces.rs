@@ -499,6 +499,9 @@ fn result(
         Step::Check(_) => SearchEnd::NoAnswer,
         _ => SearchEnd::Found,
     });
+    if !worked {
+        folder.find();
+    }
     // The last one, unless what is left had passed before it.
     let decided = |check: &CheckEnd| {
         search != Some(SearchEnd::Found) || (check.passed && check.commit == state.commit())
