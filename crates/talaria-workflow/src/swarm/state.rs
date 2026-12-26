@@ -105,8 +105,9 @@ pub(super) struct PieceResult {
     /// What others left in doubt there, and nobody who has it is done with.
     pub in_doubt: Vec<String>,
     pub unknown: Option<String>,
-    /// The branches with commits that are not joined, because they were not checked out at the end.
-    pub elsewhere: Vec<String>,
+    /// The branches with commits that are not joined, because they were not checked out at the end,
+    /// and where they are.
+    pub elsewhere: BTreeMap<String, String>,
 }
 impl PieceResult {
     fn new(nth: u32, outcome: PieceOutcome, summary: String) -> Self {
@@ -120,7 +121,7 @@ impl PieceResult {
             outside: Vec::new(),
             in_doubt: Vec::new(),
             unknown: None,
-            elsewhere: Vec::new(),
+            elsewhere: BTreeMap::new(),
         }
     }
 }
@@ -1214,7 +1215,8 @@ impl Swarm {
             let there = self.pieces.iter().filter(|other| other.home == piece.home);
             let named = there.filter_map(|other| other.result.as_ref());
             let named: BTreeSet<_> = named.flat_map(|result| &result.elsewhere).collect();
-            let new = elsewhere.into_iter().filter(|name| !named.contains(name));
+            let new = elsewhere.into_iter();
+            let new = new.filter(|(name, tip)| !named.contains(&(name, tip)));
             result.elsewhere = new.collect();
             // What it did to a file in doubt can be on one of these.
             let is_settled = result.outcome == PieceOutcome::Completed
@@ -1253,7 +1255,7 @@ impl Swarm {
             by.unwrap_or(&piece.worker),
             Post::Result {
                 piece: piece.id.clone(),
-                elsewhere: result.elsewhere.clone(),
+                elsewhere: result.elsewhere.keys().cloned().collect(),
                 outcome: result.outcome,
                 summary: result.summary.clone(),
                 not_done: result.not_done.clone(),
@@ -1557,7 +1559,7 @@ impl Swarm {
                     said["in_doubt"] = json!(result.in_doubt);
                 }
                 if let Some(result) = result.filter(|r| !r.elsewhere.is_empty()) {
-                    said["not_checked_out"] = json!(result.elsewhere);
+                    said["not_checked_out"] = json!(result.elsewhere.keys().collect::<Vec<_>>());
                 }
                 if let Some(why) = result.and_then(|r| r.unknown.as_ref()) {
                     said["changes_unknown"] = json!(why);

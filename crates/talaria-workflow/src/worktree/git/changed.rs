@@ -39,6 +39,26 @@ pub(crate) fn new_names(folder: &Path) -> Result<Names, String> {
     )
 }
 
+/// What each of these commits changed, a merge for each of the commits that it joins.
+pub(crate) fn names_of(folder: &Path, commits: &[&str]) -> Result<Names, String> {
+    let log = [
+        "log",
+        "--no-walk=unsorted",
+        "-m",
+        "--format=",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+    ];
+    let mut names = Names::new();
+    // A command line has only so much room.
+    for commits in commits.chunks(500) {
+        names.extend(read(folder, &[&log[..], commits, &["--"]].concat())?);
+    }
+    Ok(names)
+}
+
 /// What somebody changed of what was `found`: in the files, which end as the commit `all`, and in the
 /// commit `head` that is checked out.
 pub(crate) fn names_since(

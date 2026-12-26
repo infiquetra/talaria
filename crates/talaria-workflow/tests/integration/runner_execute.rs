@@ -7097,14 +7097,166 @@ fn a_finished_piece_in_doubt_takes_nothing_away() {
     }
 }
 
+/// The second piece merges the work of the first one, which is in another folder, and removes it again.
+/// Its files are as they should be, but a join of the two would remove the work of the first one.
+#[test]
+fn what_came_from_another_folder_is_not_put_back_by_a_commit() {
+    type Way = (&'static str, fn(&Path), bool);
+    let ways: [Way; 4] = [
+        (
+            "picked in the same second and reverted",
+            |folder| {
+                git(folder, &["reset", "-q", "--hard", "HEAD~2"]);
+                // With the date and the name of the first one it is the same commit.
+                git(folder, &["merge", "-q", "--ff-only", "one"]);
+                git(folder, &["reflog", "expire", "--expire=all", "HEAD"]);
+                let log = [
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "logs/HEAD",
+                ];
+                let log = git(folder, &log);
+                let id = git(folder, &["rev-parse", "HEAD"]);
+                let (id, zero) = (id.trim(), "0".repeat(40));
+                let line = format!("{zero} {id} T <t@t> 1 +0000\tcherry-pick: src/a.txt\n");
+                fs::write(log.trim(), line).unwrap();
+                git(folder, &["revert", "--no-edit", "HEAD"]);
+                commit_file(folder, "src/b.txt", "two\n");
+            },
+            false,
+        ),
+        (
+            "deleted",
+            |folder| {
+                git(folder, &["rm", "-q", "src/a.txt"]);
+                git(folder, &["commit", "-q", "-m", "put back"]);
+            },
+            false,
+        ),
+        (
+            "reverted",
+            |folder| {
+                git(folder, &["revert", "--no-edit", "-m", "1", "HEAD"]);
+            },
+            false,
+        ),
+        (
+            "reset",
+            |folder| {
+                git(folder, &["reset", "-q", "--hard", "HEAD~1"]);
+            },
+            true,
+        ),
+    ];
+    for (name, back, is_good) in ways {
+        let mut second = writes(swarm_piece("p2", "@two", "x"), &["src/b.txt"]);
+        second["needs"] = json!(["p1"]);
+        let plans = [json!([
+            writes(swarm_piece("p1", "@one", "x"), &["src/a.txt"]),
+            second
+        ])];
+        let works: Vec<(&str, InFolder)> = vec![
+            (
+                "You are @one",
+                Box::new(|folder| {
+                    commit_file(folder, "src/a.txt", "one\n");
+                    git(folder, &["branch", "-f", "one"]);
+                }),
+            ),
+            (
+                "You are @two",
+                Box::new(move |folder| {
+                    commit_file(folder, "src/b.txt", "two\n");
+                    git(folder, &["merge", "-q", "--no-edit", "one"]);
+                    back(folder);
+                }),
+            ),
+        ];
+        let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &plans, works, &[]);
+        let outside = (!is_good).then(|| json!(["src/a.txt"]));
+        assert_eq!(
+            pieces[1].get("outside"),
+            outside.as_ref(),
+            "{name}: {pieces}"
+        );
+        assert!(brings(&h, &plan, "src/a.txt").contains(&"one\n".to_owned()));
+        let joined = brings(&h, &plan, "src/b.txt").contains(&"two\n".to_owned());
+        assert_eq!(joined, is_good, "{name}");
+    }
+}
+
+/// The second piece fails after it took the finished commit out of every branch. A cleanup before the
+/// join must not take the folder, whose log is all that holds it.
+#[test]
+fn a_folder_with_a_finished_commit_is_not_cleaned_up() {
+    let works: Vec<(&str, InFolder)> = vec![
+        ("You are @one", Box::new(first)),
+        (
+            "You are @two",
+            Box::new(|folder| {
+                git(folder, &["reset", "-q", "--hard", "HEAD~2"]);
+            }),
+        ),
+    ];
+    let lines = line(&TWO_FILES_THEN_ONE);
+    let (_h, folder, _, plan) = swarm_with("allowed: ['src/']", &lines, works, &["You are @two"]);
+    assert_eq!(subjects_to_join(&plan).len(), 2);
+    let runs = folder.parent().unwrap();
+    let later = i64::MAX / 2;
+    let report = talaria_workflow::runner::worktrees::prune(runs, Duration::ZERO, true, later);
+    let kept = report.entries.iter().filter(|entry| {
+        let reasons = entry.entry.reasons.join(" ");
+        reasons.contains("2 commits not contained in the source checkout's HEAD")
+    });
+    assert_eq!(kept.count(), 1, "{:#?}", report.entries);
+    let plan = talaria_workflow::join::plan(&folder).unwrap();
+    assert_eq!(subjects_to_join(&plan).len(), 2);
+}
+
+/// The folder with the finished work is deleted for good, so the work is done anew in another one.
+#[test]
+fn nothing_is_joined_from_a_folder_that_is_gone() {
+    let works: Vec<(&str, InFolder)> = vec![
+        (
+            "You are @one",
+            Box::new(|folder| {
+                git(folder, &["checkout", "-q", "-b", "feature"]);
+                commit_file(folder, "src/a.txt", "one\n");
+            }),
+        ),
+        (
+            "You are @two",
+            Box::new(|folder| fs::remove_dir_all(folder).unwrap()),
+        ),
+        (
+            "You are @three",
+            Box::new(|folder| commit_file(folder, "src/a.txt", "three\n")),
+        ),
+    ];
+    let piece = |id: &str, who: &str| json!([writes(swarm_piece(id, who, "x"), &["src/a.txt"])]);
+    let plans = [
+        piece("p1", "@one"),
+        piece("p2", "@two"),
+        piece("p3", "@three"),
+    ];
+    let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &plans, works, &["You are @two"]);
+    assert_eq!(brings(&h, &plan, "src/a.txt"), ["three\n"], "{pieces}");
+}
+
 /// The second piece commits a wrong `src/b.txt`. The third one has it and makes it right, but not in
 /// the commit that is checked out.
 #[test]
 fn a_file_in_doubt_has_to_be_right_in_what_is_joined() {
     type Way = (&'static str, fn(&Path));
-    let ways: [Way; 2] = [
+    let ways: [Way; 3] = [
         ("not committed", |folder| {
             fs::write(folder.join("src/b.txt"), "right\n").unwrap();
+        }),
+        ("on a branch that was named before", |folder| {
+            git(folder, &["checkout", "-q", "old"]);
+            commit_file(folder, "src/b.txt", "right\n");
+            git(folder, &["checkout", "-q", "-"]);
         }),
         ("on another branch", |folder| {
             git(folder, &["checkout", "-q", "-b", "side"]);
@@ -7117,7 +7269,12 @@ fn a_file_in_doubt_has_to_be_right_in_what_is_joined() {
             ("You are @one", Box::new(first)),
             (
                 "You are @two",
-                Box::new(|folder| commit_file(folder, "src/b.txt", "wrong\n")),
+                Box::new(|folder| {
+                    git(folder, &["checkout", "-q", "-b", "old"]);
+                    commit_file(folder, "src/a.txt", "old\n");
+                    git(folder, &["checkout", "-q", "-"]);
+                    commit_file(folder, "src/b.txt", "wrong\n");
+                }),
             ),
             ("You are @three", Box::new(way)),
         ];

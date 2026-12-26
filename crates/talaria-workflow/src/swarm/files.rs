@@ -2,7 +2,7 @@
 //! folder with everything in it if it ends in `/`. There are no patterns: whether two of them mean
 //! the same file can depend on files that do not exist yet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -27,9 +27,9 @@ pub struct Changed {
     /// Those that are not committed as they are. A join takes only the commit that is checked out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
-    /// The branches with other commits than that one.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub elsewhere: Vec<String>,
+    /// The branches with other commits than that one, and where they are.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub elsewhere: BTreeMap<String, String>,
     /// What is there now, for whoever goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<Stand>,

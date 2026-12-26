@@ -10,8 +10,8 @@ use crate::{
     },
     swarm::files::{Changed, Home, Stand, fitting},
     worktree::{
-        AgentTree, GitWorktrees, Start, Survey, UNTOUCHED, branch_tip, has_changes_of,
-        names_between, names_since, new_names, older_than,
+        AgentTree, GitWorktrees, Start, Step, Survey, UNTOUCHED, branch_tip, has_changes_of,
+        names_between, names_of, names_since, new_names, older_than, rev_list,
     },
 };
 pub(crate) use claims::Looked;
@@ -249,6 +249,25 @@ pub(crate) fn changed(
     let mut files = names_between(folder, &[start])?;
     files.extend(new_names(folder)?);
     files.extend(names_between(folder, &[start, &head])?);
+    // What came with a merge, a rebase or a pull counts also when it was put back. A join would take
+    // the commit that puts it back along, and remove it from the work of whoever made it.
+    // A commit that was made anew in the same second as the first one is the same for Git.
+    let own_branches = format!("--exclude=refs/heads/{}*", tree.run_branch.0);
+    let others = [
+        start,
+        &own_branches,
+        "--glob=refs/heads/talaria/wf/*",
+        "HEAD",
+    ];
+    let only_here = rev_list(&repo, &[&head], &others)?;
+    let mut own: BTreeSet<&str> = only_here.iter().map(|commit| commit.id.as_str()).collect();
+    let made = tree.steps.iter().filter(|(step, _)| *step == Step::Made);
+    let made: BTreeSet<&str> = made.map(|(_, id)| id.as_str()).collect();
+    own.retain(|id| made.contains(id));
+    let commits = rev_list(&repo, &[&head], &[start])?;
+    let ids = commits.iter().map(|commit| commit.id.as_str());
+    let foreign: Vec<&str> = ids.filter(|id| !own.contains(id)).collect();
+    files.extend(names_of(folder, &foreign)?);
     let mut problem =
         is_again.then(|| "it deleted its folder, which was made again from its branch".to_owned());
     let all = match saved {
@@ -282,7 +301,10 @@ pub(crate) fn changed(
     let shares = Claims::new(&repo, vec![start], vec![agent]).settle();
     let elsewhere = shares.into_iter().flat_map(|share| share.sources);
     let elsewhere = elsewhere.filter(|one| one.saved_because == Some(SavedBecause::NotCheckedOut));
-    let name = |one: Source| one.branch.unwrap_or(format!("commit {}", &one.tip[..12]));
+    let name = |one: Source| {
+        let commit = format!("commit {}", &one.tip[..12]);
+        (one.branch.unwrap_or(commit), one.tip)
+    };
     let mut are_all = true;
     let mut fit = |names| {
         let (names, is_whole) = fitting(names, &home.files, off_limits);

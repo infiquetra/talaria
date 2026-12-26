@@ -420,6 +420,7 @@ fn way_out(swarm: &Swarm, files: &[String]) -> String {
             quoted(&names(&barred), usize::MAX)
         );
     }
+    out.push_str("If a file came with a merge, a rebase or a pull, it must not be reverted or deleted, because the join would then remove it from the work that it came from. Ask in the brief to go back with `git reset` to before that.\n");
     out
 }
 
@@ -437,7 +438,7 @@ fn own_folder(swarm: &Swarm, piece: &Piece, home: Option<&str>) -> String {
             quoted(&all_names(files), usize::MAX)
         );
     }
-    out.push_str("Commit your work with git on the branch that you are on. Only the commit that is checked out when you end is joined. If you change any other file, none of it is joined, unless it is put back. One that was changed before may be put back as it was when the swarm began. If the work needs another file, leave that file alone and say so in `not_done`.\n");
+    out.push_str("Commit your work with git on the branch that you are on. Only the commit that is checked out when you end is joined. Do not merge, pull or rebase onto branches from outside this folder. If you change any other file, none of it is joined, unless it is put back. One that was changed before may be put back as it was when the swarm began. If the work needs another file, leave that file alone and say so in `not_done`.\n");
     for other in home
         .into_iter()
         .flat_map(|home| worked_in(&swarm.pieces, home))
@@ -654,10 +655,11 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
             );
         }
         if !result.elsewhere.is_empty() {
+            let branches: Vec<String> = result.elsewhere.keys().cloned().collect();
             let _ = write!(
                 cards,
-                "It left commits that were not checked out when it ended. Only what is checked out at the end is joined. They are on:\n{}A piece that goes on in this folder can merge them.\n",
-                quoted(&names(&result.elsewhere), usize::MAX)
+                "It left commits that were not checked out when it ended. Only what is checked out at the end is joined. They are on:\n{}A piece that has their files and goes on in this folder can merge them.\n",
+                quoted(&names(&branches), usize::MAX)
             );
         }
         if let Some(why) = &result.unknown {
@@ -666,6 +668,10 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 "Nobody knows all that it changed, so its work is not joined as it is. A piece with the same files that goes on there and finishes settles it. The reason:\n{}",
                 quoted(why, LINE_LIMIT)
             );
+        }
+        let is_held = result.unknown.is_some() || !result.outside.is_empty();
+        if result.outcome == PieceOutcome::Completed && (is_held || !result.in_doubt.is_empty()) {
+            cards.push_str("Until then a join takes what was finished in this folder before it, if anything was. Files that this piece has too are in an older version there.\n");
         }
         if result.outcome == PieceOutcome::Failed {
             for branch in piece.tries.iter().filter_map(|t| t.branch.as_ref()) {

@@ -57,22 +57,29 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
             }
             Ok(Some(EngineEvent::AgentFinished {
                 call_id,
-                outcome: OutcomeKind::Completed,
+                outcome,
                 end: Some(end),
                 ..
             })) => {
                 let (Some(folder), Some(changed)) = (folders.get(&call_id), end.changed) else {
                     continue;
                 };
+                let Some(looked) = looked.get_mut(folder) else {
+                    continue;
+                };
+                if changed.gone {
+                    // Its files are free, and somebody may do the work again in another folder.
+                    (looked.tip, looked.rest) = (None, SavedBecause::ChangesUnknown);
+                }
+                if outcome != OutcomeKind::Completed {
+                    continue;
+                }
                 // A board that says nothing of it is no proof that all is well.
                 let piece = piece_of.get(&call_id.digest);
                 let kept = match piece.and_then(|piece| kept_by.get(piece)) {
                     Some(None) if changed.unknown.is_none() => None,
                     Some(Some(why)) => Some(*why),
                     _ => Some(SavedBecause::ChangesUnknown),
-                };
-                let Some(looked) = looked.get_mut(folder) else {
-                    continue;
                 };
                 // What was good before stays good, whatever came on top of it.
                 looked.rest = kept.unwrap_or(SavedBecause::NotCheckedOut);

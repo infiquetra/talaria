@@ -11,7 +11,7 @@ pub(crate) use git::{
     different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
-pub(crate) use git::{names_between, names_since, new_names};
+pub(crate) use git::{names_between, names_of, names_since, new_names};
 pub use provenance::{Start, Without};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};

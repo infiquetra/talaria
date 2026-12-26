@@ -68,6 +68,10 @@ pub struct WorktreeReport {
     /// they join do not have, so they are not counted as work.
     #[serde(skip)]
     start_merges: Vec<String>,
+    /// The commit that a join takes from the folder of a swarm. A piece that failed later can have
+    /// taken it out of every branch.
+    #[serde(skip)]
+    finished: Option<String>,
 }
 
 /// What a branch holds beyond the commit its worktree started from.
@@ -1167,6 +1171,23 @@ impl GitWorktrees {
         })
     }
 
+    /// The commit that a join takes from this worktree, if it is one of a swarm.
+    fn finished(&self, call: &str) -> Result<Option<String>, String> {
+        if !self.run_dir.join(crate::swarm::board::FILE).exists() {
+            return Ok(None);
+        }
+        let finished = self.finished.get_or_init(|| {
+            let records = crate::runner::control::read_records(&self.run_dir);
+            let records = records.map_err(|e| e.to_string())?;
+            Ok(crate::runner::swarm_work::looked_at(
+                &self.run_dir,
+                &records,
+            ))
+        });
+        let finished = finished.as_ref().map_err(Clone::clone)?;
+        Ok(finished.get(call).and_then(|looked| looked.tip.clone()))
+    }
+
     /// Look at one worktree. The second value is false when its path leaves this run's
     /// worktrees folder; such a path is never examined with git and never touched.
     pub(super) fn examine(
@@ -1202,6 +1223,7 @@ impl GitWorktrees {
             work: None,
             saved: Vec::new(),
             start_merges: side.start.clone().unwrap_or_default().merges,
+            finished: None,
         };
         if !contained {
             report.problem = Some(match resolved {
@@ -1267,6 +1289,14 @@ impl GitWorktrees {
                 }
                 Err(error) => problems.push(format!("cannot read the folder's HEAD: {error}")),
             }
+        }
+        match self.finished(&side.call()) {
+            Ok(Some(tip)) => {
+                report.finished = Some(tip.clone());
+                tips.push(tip);
+            }
+            Ok(None) => {}
+            Err(error) => problems.push(format!("cannot read what was finished here: {error}")),
         }
         if !tips.is_empty() {
             let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
@@ -1820,7 +1850,15 @@ impl GitWorktrees {
             ));
         }
         if switched {
-            match head_of(&report.path).and_then(|head| unmerged(repo, &[&head], &report.start_merges)) {
+            let count = |head: String| {
+                let tips: Vec<&str> = [&head]
+                    .into_iter()
+                    .chain(&report.finished)
+                    .map(String::as_str)
+                    .collect();
+                unmerged(repo, &tips, &report.start_merges)
+            };
+            match head_of(&report.path).and_then(count) {
                 Ok(0) => {}
                 Ok(count) => reasons.push(format!(
                     "the folder's checked-out commit{} has {} not contained in the source checkout's HEAD",
@@ -1897,6 +1935,11 @@ impl GitWorktrees {
                 discarded.push(format!(
                     "branch {} is deleted; it was at {tip} (git branch <name> {tip} restores it)",
                     report.branch
+                ));
+            }
+            if let Some(tip) = &report.finished {
+                discarded.push(format!(
+                    "a piece of the swarm finished {tip} here (git branch <name> {tip} restores it)"
                 ));
             }
             if let Some(head) = &report.folder_head {

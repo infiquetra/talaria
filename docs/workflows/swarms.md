@@ -382,6 +382,10 @@ there settles it, also if it only has to look at them, but what it corrects has 
 have them does not settle it. If no piece can have a file, because the charter does not allow it, a piece that goes on
 in that folder can put it back as it was at the start.
 
+A file that came with a merge, a rebase or a pull is not put back like that: a join would take the commit that removes
+it along, and remove it from the work that it came from. So it counts until the folder is back before that, with `git
+reset`. Workers are told not to merge anything from outside their folder.
+
 Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
 through a link.
 
