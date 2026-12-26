@@ -140,6 +140,8 @@ fn one_sentence_becomes_a_charter_that_a_shell_can_check_and_start() {
     // The session has no effort, so the coordinator gets one on its page.
     press(&mut terminal, "\r", "> Effort");
     press(&mut terminal, "\x1b[C", "ready to start");
+    // The command that starts it is only there once the draft is saved.
+    press(&mut terminal, "", "· saved, ");
     press(&mut terminal, "\x1b", "Enter Model, effort, tools");
     press(&mut terminal, "t", "> Check it");
     terminal.type_keys("\r");
