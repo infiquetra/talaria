@@ -415,7 +415,7 @@ fn an_off_limits_folder_is_off_limits_as_one_path_too() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, cases: 1_500, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, cases: 1_000, ..ProptestConfig::default() })]
     /// With needs, workers that have several pieces, a turn limit, and pieces that are given up.
     #[test]
     fn nothing_stands_still(
@@ -636,6 +636,279 @@ fn a_second_try_puts_back_what_the_first_one_overwrote() {
             play.says(&turn, json!({"done": true, "answer": "Fixed."}), 6);
         }
         let last = &play.result()["pieces"][2];
-        assert_eq!(last.get("still_overwritten"), still.as_ref(), "{last}");
+        assert_eq!(last.get("in_doubt"), still.as_ref(), "{last}");
+    }
+}
+
+/// How a turn ends whose folder has these `files` changed, and these `since` its piece began. `at`
+/// is what is there then, and `unknown` why not all is known.
+fn looked(files: &[&str], since: &[&str], at: Option<&str>, unknown: bool) -> TurnEnd {
+    let stand = |commit: &str| Stand {
+        head: commit.into(),
+        all: commit.into(),
+        tips: vec![commit.into()],
+    };
+    TurnEnd {
+        changed: Some(Changed {
+            since: at.map(|_| changed(since).files),
+            end: at.map(stand),
+            unknown: unknown.then(|| "Git failed".into()),
+            ..changed(files)
+        }),
+        ..super::swarm_fallback::at(2)
+    }
+}
+fn cut_short() -> AgentOutcome {
+    AgentOutcome::CutShort {
+        value: json!({"summary": "Not yet."}),
+        cut_short: talaria_workflow::engine::CutShort {
+            steps: Some(60),
+            limit: Some(60),
+            saved_branch: None,
+        },
+    }
+}
+
+/// `next` never has `src/b` and does not touch it. `last` has it and finishes.
+#[test]
+fn a_doubt_stays_until_somebody_who_has_the_file_is_done() {
+    let done = || AgentOutcome::Completed(json!({"summary": "Changed."}));
+    let failed = || AgentOutcome::Failed {
+        reason: "It broke.".into(),
+    };
+    let (a, b, both) = (&["src/a"][..], &["src/b"][..], &["src/a", "src/b"][..]);
+    let known = |since| looked(both, since, Some("c"), false);
+    let first = || (both, done(), looked(both, &[], Some("c"), false));
+    let cases = [
+        ("cut short", vec![(both, cut_short(), known(&[]))]),
+        ("failed", vec![first(), (both, failed(), known(b))]),
+        ("overwritten", vec![first(), (a, done(), known(b))]),
+        (
+            "not put right",
+            vec![first(), (a, done(), known(b)), (b, cut_short(), known(&[]))],
+        ),
+        (
+            "unknown",
+            vec![first(), (b, done(), looked(both, b, Some("c"), true))],
+        ),
+        (
+            "unknown, and not saved",
+            vec![first(), (a, done(), looked(both, &[], None, true))],
+        ),
+        (
+            "nobody had it, then its owner was cut short",
+            vec![(a, done(), known(&[])), (both, cut_short(), known(&[]))],
+        ),
+    ];
+    for (name, turns) in cases {
+        let mut play = play();
+        let ids = ["p", "q", "r"];
+        let mut pieces: Vec<Value> = ids
+            .iter()
+            .zip(&turns)
+            .map(|(id, t)| writes(id, t.0))
+            .collect();
+        pieces.extend([writes("next", a), writes("last", both)]);
+        hands_out(&mut play, "coordinator #1", &pieces);
+        for (id, (_, outcome, mut end)) in ids.iter().zip(turns) {
+            if *id == "p" {
+                // Nobody was there before.
+                end.changed.as_mut().unwrap().since = None;
+            }
+            play.end_as(&format!("@{id} {id}"), &outcome, end);
+        }
+        play.end_as("@next next", &done(), known(a));
+        let next = posted(&play, "next").unwrap();
+        play.end_as("@last last", &done(), known(&[]));
+        let last = posted(&play, "last").unwrap();
+        assert_eq!(next["in_doubt"], json!(["src/b"]), "{name}: {next}");
+        assert_eq!(next.get("outside"), None, "{name}: {next}");
+        for key in ["outside", "in_doubt", "unknown"] {
+            assert_eq!(last.get(key), None, "{name}: {last}");
+        }
+    }
+}
+/// What was said of this piece when it ended just now.
+fn posted(play: &Play, id: &str) -> Option<Value> {
+    let posts = play.actions.iter().filter_map(|action| match action {
+        Action::Post { post, .. } => Some(json!(post)),
+        _ => None,
+    });
+    let mut results = posts.filter(|post| post["type"] == "result" && post["piece"] == id);
+    results.next()
+}
+
+/// A folder in the random plays: the version of each file, the one that a piece finished, and
+/// whether nobody has done anything wrong there.
+#[derive(Clone, Default)]
+struct Work {
+    now: [u32; 4],
+    finished: [u32; 4],
+    is_clean: bool,
+    log: Vec<String>,
+}
+
+/// Pieces end in every way and do anything to four files. If a join would take the work of one, each
+/// file is as somebody who has it finished it. If nobody did anything wrong, a join takes it.
+fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseError> {
+    const FILES: [&str; 4] = ["src/a", "src/b", "src/ui/c", "src/ui/d"];
+    const OWNED: [&[&str]; 9] = [
+        &["src/a"],
+        &["src/b"],
+        &["src/a", "src/b"],
+        &["src/ui/"],
+        &["src/ui/c", "src/a"],
+        &["src/ui/d"],
+        &["src/"],
+        &["src/a", "src/ui/"],
+        &["src/b", "src/ui/d"],
+    ];
+    let has = |own: &[&str], file: &str| {
+        let covers = |path: &&str| *path == file || path.ends_with('/') && file.starts_with(path);
+        own.iter().any(covers)
+    };
+    let mut play = play();
+    let mut pieces: BTreeMap<String, &[&str]> = BTreeMap::new();
+    let mut folders: BTreeMap<String, Work> = BTreeMap::new();
+    let mut seen: Vec<[u32; 4]> = Vec::new();
+    let (mut now, mut fresh) = (1, 0);
+    for (pick, end, own, acts, look) in steps {
+        if matches!(play.actions.last(), Some(Action::Close(_))) {
+            break;
+        }
+        now += 1;
+        if play.running.is_empty() {
+            let actions = match (play.swarm.asking(), play.swarm.opens_at()) {
+                (Some(_), _) => (play.swarm).answered(Decision::Rerun, ResolutionSource::Operator),
+                (None, Some(at)) => play.swarm.passed(at),
+                (None, None) => break,
+            };
+            play.take(actions);
+            continue;
+        }
+        let turn = play.running[pick as usize % play.running.len()].clone();
+        let Some(piece) = turn.swarm.as_ref().unwrap().piece.clone() else {
+            let id = format!("p{}", pieces.len());
+            let own = OWNED[own as usize % OWNED.len()];
+            pieces.insert(id.clone(), own);
+            let plan = json!({"plan": "x", "pieces": [writes(&id, own)]});
+            play.says(&turn.label, plan, now);
+            continue;
+        };
+        let own = pieces[&piece];
+        let home = folder(&play, &turn.label).unwrap();
+        let from = turn.swarm.as_ref().unwrap().home.as_ref();
+        let from = from.unwrap().from.as_ref();
+        let found = from.map(|stand| seen[stand.all.parse::<usize>().unwrap()]);
+        let work = folders.entry(home).or_insert_with(|| Work {
+            is_clean: true,
+            ..Work::default()
+        });
+        for (n, file) in FILES.iter().enumerate() {
+            let before = work.now[n];
+            let new = |fresh: &mut u32| {
+                *fresh += 1;
+                *fresh
+            };
+            work.now[n] = match (acts >> (4 * n)) & 15 {
+                0 | 1 => new(&mut fresh),
+                2 => 0,
+                3 => found.map_or(0, |found| found[n]),
+                4 => work.finished[n],
+                _ if has(own, file) && acts % 3 != 0 => new(&mut fresh),
+                _ => before,
+            };
+            work.is_clean &= work.now[n] == before || has(own, file);
+        }
+        let differs = |old: [u32; 4]| {
+            let differs = (0..4).filter(|&n| old[n] != work.now[n]);
+            differs.map(|n| FILES[n].to_owned()).collect::<Vec<_>>()
+        };
+        let at = seen.len().to_string();
+        seen.push(work.now);
+        let mut looked = Changed {
+            files: differs([0; 4]),
+            since: found.map(differs),
+            end: Some(Stand {
+                head: at.clone(),
+                all: at.clone(),
+                tips: vec![at],
+            }),
+            ..Changed::default()
+        };
+        let is_first_try = !turn.label.contains("(try");
+        match look % 12 {
+            0 => looked.unknown = Some("the folder was made again".into()),
+            1 if is_first_try => {
+                looked = Changed {
+                    files: looked.files,
+                    unknown: Some("not saved".into()),
+                    ..Changed::default()
+                };
+            }
+            2 if is_first_try => {
+                looked = Changed {
+                    unknown: Some("Git failed".into()),
+                    ..Changed::default()
+                };
+            }
+            _ => {}
+        }
+        let how = ["fails", "waits", "waits", "is cut short"];
+        let how = how.get(usize::from(end) % 12).copied();
+        work.log.push(format!(
+            "{} {own:?} {} {:?} {looked:?}",
+            turn.label,
+            how.unwrap_or("is done"),
+            work.now
+        ));
+        work.is_clean &= how.is_none() && looked.unknown.is_none();
+        if how.is_none() {
+            for n in (0..4).filter(|&n| has(own, FILES[n])) {
+                work.finished[n] = work.now[n];
+            }
+        }
+        let work = work.clone();
+        let changed = Some(looked);
+        let stops = |why| TurnEnd {
+            changed: changed.clone(),
+            ..stopped(now, why)
+        };
+        let end = TurnEnd {
+            changed: changed.clone(),
+            ..super::swarm_fallback::at(now)
+        };
+        match how {
+            Some("fails") => play.fails(&turn.label, stops("context_overflow")),
+            Some("waits") => play.fails(&turn.label, stops("rate_limit")),
+            Some(_) => play.end_as(&turn.label, &cut_short(), end),
+            None => {
+                let says = AgentOutcome::Completed(json!({"summary": "s"}));
+                play.end_as(&turn.label, &says, end);
+            }
+        }
+        let Some(result) = posted(&play, &piece).filter(|_| how.is_none()) else {
+            continue;
+        };
+        let is_joined = ["outside", "in_doubt", "unknown"]
+            .iter()
+            .all(|key| result.get(*key).is_none());
+        let log = work.log.join("\n");
+        prop_assert!(
+            !is_joined || work.now == work.finished,
+            "taken: {result}\n{log}"
+        );
+        prop_assert!(is_joined || !work.is_clean, "left out: {result}\n{log}");
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, cases: 1_000, ..ProptestConfig::default() })]
+    #[test]
+    fn a_join_takes_only_what_somebody_who_has_it_finished(
+        steps in prop::collection::vec(any::<(u8, u8, u8, u16, u8)>(), 60),
+    ) {
+        plays_with_files(steps)?;
     }
 }

@@ -364,12 +364,22 @@ may lead out of the project, and `.git` is refused. An approval shows the paths 
 - **If a worker deletes its folder**, it is made again from its branch. Without anything on that branch the files are free,
   and the work counts as unknown.
 
-After every turn of such a piece, Talaria compares its folder, and every commit that a join would take from there, with
-where the folder started. If anything else than its files was changed, also a file of the piece before it, the board and
-the coordinator name it. The work stays on its branch and is not joined, until a piece that may have these files as well
-has gone on there. A piece that may not have them does not change that. The same holds if Talaria cannot tell what was
-changed, and if a later piece failed and left commits on top. It does not see files that `.gitignore` leaves out, nor
-what a worker writes outside its folder, for example through a link.
+After every turn of such a piece, Talaria compares its folder, and what a join would take from there, with where the
+folder started and with what the piece found. The work in a folder is not joined as long as one of its files is **in
+doubt**:
+
+- a piece changed it that may not change it, also if it is the finished work of a piece before it,
+- a piece that has it did not finish: it failed, was cut short at a limit or was given up, or
+- nobody could tell what a piece changed. Then all files that were worked on there are in doubt.
+
+The board and the coordinator name these files, and the work stays on its branch. A piece that has them and finishes
+there settles it, also if it only has to look at them. A piece that does not have them does not. Work is not joined
+either if a later piece failed and left commits on top. If a worker leaves several branches that have to be put together
+before they can be compared, Talaria needs Git 2.38 or newer for that. With an older one it cannot tell what was
+changed.
+
+Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
+through a link.
 
 To watch this without a gateway, a key or tokens, start the example from a checkout of Talaria. Three scripted workers
 change files, one of them leaves its ground, and the run is killed in the middle:

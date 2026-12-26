@@ -6936,3 +6936,175 @@ fn the_folder_of_a_piece_with_files_stays() {
     let plan = talaria_workflow::join::plan(&folder).unwrap();
     assert!(plan.complete, "{:?}", plan.notes);
 }
+
+/// A piece did not finish `src/b.txt`. The next one has only the other file, and its work is good.
+#[test]
+fn half_done_work_is_not_joined_with_the_next_piece() {
+    const THREE: [(&str, &str, &[&str]); 3] = [
+        ("p1", "@one", &["src/a.txt", "src/b.txt"]),
+        ("p2", "@two", &["src/a.txt", "src/b.txt"]),
+        ("p3", "@three", &["src/a.txt"]),
+    ];
+    for is_cut_short in [false, true] {
+        let mut plans = line(&THREE);
+        if is_cut_short {
+            plans[0][1]["brief"] = json!("capped");
+        }
+        let (h, _, pieces, plan) = swarm_with(
+            "allowed: ['src/']",
+            &plans,
+            vec![
+                ("You are @one", Box::new(first)),
+                (
+                    "You are @two",
+                    Box::new(|folder| commit_file(folder, "src/b.txt", "half\n")),
+                ),
+                (
+                    "You are @three",
+                    Box::new(|folder| commit_file(folder, "src/a.txt", "three\n")),
+                ),
+            ],
+            if is_cut_short { &[] } else { &["You are @two"] },
+        );
+        assert_eq!(pieces[2]["in_doubt"], json!(["src/b.txt"]), "{pieces}");
+        assert!(brings(&h, &plan, "src/b.txt").is_empty(), "{pieces}");
+        let sources = plan.agents.iter().flat_map(|agent| &agent.sources);
+        let in_doubt = Some(talaria_workflow::join::SavedBecause::InDoubt);
+        assert!(
+            sources
+                .clone()
+                .any(|source| source.saved_because == in_doubt)
+        );
+    }
+}
+
+/// The first piece leaves its finished `src/b.txt` on a branch that is not checked out, or in a merge.
+/// The second one takes it out of what a join would take, and its files look right.
+#[test]
+fn finished_work_that_is_lost_from_another_branch_is_named() {
+    fn on(folder: &Path, branch: &str, file: &str, text: &str) {
+        git(folder, &["checkout", "-q", "-b", branch]);
+        commit_file(folder, file, text);
+        git(folder, &["checkout", "-q", "-"]);
+    }
+    type Way = (&'static str, fn(&Path), fn(&Path));
+    let ways: [Way; 4] = [
+        (
+            "a branch is deleted",
+            |folder| {
+                on(folder, "side", "src/b.txt", "finished work\n");
+                commit_file(folder, "src/a.txt", "one\n");
+            },
+            |folder| {
+                git(folder, &["branch", "-q", "-D", "side"]);
+                commit_file(folder, "src/a.txt", "two\n");
+            },
+        ),
+        (
+            "a branch is made anew",
+            |folder| {
+                on(folder, "fix", "src/b.txt", "finished work\n");
+                commit_file(folder, "src/a.txt", "one\n");
+            },
+            |folder| {
+                git(folder, &["checkout", "-q", "-B", "fix"]);
+                commit_file(folder, "src/a.txt", "two\n");
+            },
+        ),
+        (
+            "a draft is there instead",
+            |folder| {
+                on(folder, "draft", "src/b.txt", "draft\n");
+                first(folder);
+            },
+            |folder| {
+                let own = git(folder, &["branch", "--show-current"]);
+                git(folder, &["checkout", "-q", "draft"]);
+                git(folder, &["checkout", own.trim(), "--", "src"]);
+                git(folder, &["branch", "-q", "-D", own.trim()]);
+            },
+        ),
+        (
+            "a second merge of the same two drops it",
+            |folder| {
+                on(folder, "y", "src/b.txt", "finished work\n");
+                commit_file(folder, "src/a.txt", "one\n");
+                git(folder, &["merge", "-q", "--no-edit", "y"]);
+            },
+            |folder| {
+                git(folder, &["checkout", "-q", "-b", "two", "HEAD^1"]);
+                git(folder, &["merge", "-q", "-s", "ours", "--no-edit", "y"]);
+                commit_file(folder, "src/a.txt", "two\n");
+                git(folder, &["checkout", "-q", "-"]);
+            },
+        ),
+    ];
+    for (name, one, two) in ways {
+        let works: Vec<(&str, InFolder)> = vec![
+            ("You are @one", Box::new(one)),
+            ("You are @two", Box::new(two)),
+        ];
+        let lines = line(&TWO_FILES_THEN_ONE);
+        let (h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
+        assert_eq!(
+            pieces[1]["outside"],
+            json!(["src/b.txt"]),
+            "{name}: {pieces}"
+        );
+        assert!(brings(&h, &plan, "src/b.txt").is_empty(), "{name}");
+    }
+}
+
+/// To know what a join makes of two branches Git has to merge them. It could do that with a program
+/// that somebody set up, which can keep one side.
+#[test]
+fn several_branches_are_unknown_when_a_program_merges() {
+    let works: Vec<(&str, InFolder)> = vec![
+        (
+            "You are @one",
+            Box::new(|folder| {
+                git(folder, &["checkout", "-q", "-b", "side"]);
+                commit_file(folder, "src/b.txt", "finished work\n");
+                git(folder, &["checkout", "-q", "-"]);
+                git(folder, &["config", "merge.keep.driver", "true"]);
+                commit_file(folder, "src/a.txt", "one\n");
+            }),
+        ),
+        (
+            "You are @two",
+            Box::new(|folder| commit_file(folder, "src/a.txt", "two\n")),
+        ),
+    ];
+    let lines = line(&TWO_FILES_THEN_ONE);
+    let (_h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
+    let why = pieces[1]["changes_unknown"].as_str().unwrap();
+    assert!(why.contains("merge with a program"), "{why}");
+    assert!(subjects_to_join(&plan).is_empty(), "{pieces}");
+}
+
+/// What the first piece left could not be saved, so nobody knows what the second one found.
+#[test]
+fn work_on_top_of_something_unknown_is_not_joined() {
+    let works: Vec<(&str, InFolder)> = vec![
+        (
+            "You are @one",
+            Box::new(|folder| {
+                commit_file(folder, "src/a.txt", "one\n");
+                fs::write(folder.join("src/a.txt"), "not committed\n").unwrap();
+                let own = git(folder, &["branch", "--show-current"]);
+                git(folder, &["branch", &format!("{}-saved/x", own.trim())]);
+            }),
+        ),
+        (
+            "You are @two",
+            Box::new(|folder| commit_file(folder, "src/a.txt", "two\n")),
+        ),
+    ];
+    let lines = line(&[
+        ("p1", "@one", &["src/a.txt"]),
+        ("p2", "@two", &["src/a.txt"]),
+    ]);
+    let (_h, _, pieces, plan) = swarm_with("allowed: ['src/']", &lines, works, &[]);
+    assert!(pieces[1]["changes_unknown"].is_string(), "{pieces}");
+    assert!(subjects_to_join(&plan).is_empty(), "{pieces}");
+}

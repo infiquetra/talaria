@@ -137,6 +137,7 @@ pub fn saved_note(agent: &JoinAgent, because: SavedBecause) -> &'static str {
         SavedBecause::OnlyInvestigated => "only investigated",
         SavedBecause::OutsideItsFiles => "changed more than its own files",
         SavedBecause::ChangesUnknown => "nobody could tell what it changed",
+        SavedBecause::InDoubt => "has files that an earlier piece left in doubt",
         SavedBecause::LaterChanges => "changed again after its last piece was done",
     }
 }

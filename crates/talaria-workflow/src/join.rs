@@ -76,6 +76,8 @@ pub enum SavedBecause {
     OutsideItsFiles,
     /// Nobody could tell what its piece of a swarm changed.
     ChangesUnknown,
+    /// The folder has files that an earlier piece of the swarm did not finish or may not change.
+    InDoubt,
     /// They came to the folder of a swarm after the last piece there was done, for instance from one
     /// that failed.
     LaterChanges,

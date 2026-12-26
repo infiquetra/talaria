@@ -15,7 +15,7 @@ use crate::{
 /// was compared then.
 pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<String, Looked> {
     let (lines, _) = read_from(&run_dir.join(FILE), 0).unwrap_or_default();
-    let (mut piece_of, mut is_inside) = (BTreeMap::new(), BTreeMap::new());
+    let (mut piece_of, mut kept_by) = (BTreeMap::new(), BTreeMap::new());
     for line in lines {
         match line.post {
             Post::Started { piece, call, .. } => {
@@ -24,10 +24,18 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
             Post::Result {
                 piece,
                 outside,
-                still,
+                in_doubt,
+                unknown,
                 ..
             } => {
-                is_inside.insert((line.swarm, piece), outside.is_empty() && still.is_empty());
+                let kept = if !outside.is_empty() {
+                    Some(SavedBecause::OutsideItsFiles)
+                } else if unknown.is_some() {
+                    Some(SavedBecause::ChangesUnknown)
+                } else {
+                    (!in_doubt.is_empty()).then_some(SavedBecause::InDoubt)
+                };
+                kept_by.insert((line.swarm, piece), kept);
             }
             _ => {}
         }
@@ -61,9 +69,9 @@ pub(crate) fn looked_at(run_dir: &Path, records: &[RecordLine]) -> BTreeMap<Stri
                 };
                 // A board that says nothing of it is no proof that all is well.
                 let piece = piece_of.get(&call_id.digest);
-                let kept = match piece.and_then(|piece| is_inside.get(piece)) {
-                    Some(true) if changed.unknown.is_none() => None,
-                    Some(false) => Some(SavedBecause::OutsideItsFiles),
+                let kept = match piece.and_then(|piece| kept_by.get(piece)) {
+                    Some(None) if changed.unknown.is_none() => None,
+                    Some(Some(why)) => Some(*why),
                     _ => Some(SavedBecause::ChangesUnknown),
                 };
                 let tips = changed

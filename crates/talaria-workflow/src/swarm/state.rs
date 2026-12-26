@@ -16,7 +16,7 @@ use super::{
     brief::{self, Order, Reply},
     charter::{Charter, Role},
     clip,
-    files::{self, Home, Place, Stand},
+    files::{self, Changed, Home, Place, Stand},
     funds::Funds,
     progress::Progress,
     route::{Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
@@ -102,8 +102,8 @@ pub(super) struct PieceResult {
     pub keeps: bool,
     /// What is changed there that it may not change, and why there can be more.
     pub outside: Vec<String>,
-    /// What others changed there of finished work, and nobody who may has put right yet.
-    pub still: Vec<String>,
+    /// What others left in doubt there, and nobody who has it is done with.
+    pub in_doubt: Vec<String>,
     pub unknown: Option<String>,
     /// It did not finish, and left changes on top of the finished work of others.
     pub spoils: bool,
@@ -118,7 +118,7 @@ impl PieceResult {
             saved_branch: None,
             keeps: false,
             outside: Vec::new(),
-            still: Vec::new(),
+            in_doubt: Vec::new(),
             unknown: None,
             spoils: false,
         }
@@ -150,8 +150,8 @@ pub(super) struct Piece {
     pub found: Option<Stand>,
     /// Something there is different since.
     pub touched: bool,
-    /// The finished work of others that only this piece has changed.
-    pub overwrote: Vec<String>,
+    /// The files that are in doubt only because of this piece.
+    pub doubted: Vec<String>,
     /// The place of the first piece in whose work this one stands, which can be itself.
     pub line: usize,
 }
@@ -231,9 +231,10 @@ pub struct Swarm {
     current: [usize; 2],
     /// What was in each folder with files when its last turn ended, by the call it was made for.
     ends: BTreeMap<String, Stand>,
-    /// The finished files in each folder that somebody changed who may not, until a piece that may is
-    /// done there.
-    overwritten: BTreeMap<String, BTreeSet<String>>,
+    /// The files in each folder that are as somebody left them who may not change them, who did not
+    /// finish, or of whom nobody can tell what they did. A piece that has them and is done there
+    /// takes them out.
+    in_doubt: BTreeMap<String, BTreeSet<String>>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
     heard: bool,
     /// Its current turn may give up the pieces that wait for one.
@@ -305,7 +306,7 @@ impl Swarm {
             end: None,
             current: [0; 2],
             ends: BTreeMap::new(),
-            overwritten: BTreeMap::new(),
+            in_doubt: BTreeMap::new(),
             heard: false,
             offered: false,
             dropped: Vec::new(),
@@ -539,27 +540,35 @@ impl Swarm {
         if let Seat::Worker(index) = seat
             && let Some(home) = self.pieces[index].home.clone()
         {
-            let changed = end.changed.clone().unwrap_or_default();
+            let changed = end.changed.clone();
+            let changed = changed.unwrap_or_else(|| Changed::unknown("nobody looked".into()));
             self.pieces[index].touched = changed.unknown.is_some()
                 || changed
                     .since
                     .as_ref()
                     .is_some_and(|since| !since.is_empty());
-            let since = changed.since.unwrap_or_default();
-            let theirs = files::theirs(&self.pieces, index, &since);
-            let open = self.overwritten.entry(home.clone()).or_default();
-            // This piece may have put back what an earlier try of it changed, if anybody knows.
-            if changed.unknown.is_none() {
-                for file in std::mem::take(&mut self.pieces[index].overwrote) {
-                    open.remove(&file);
+            let is_done = matches!(outcome, AgentOutcome::Completed(_));
+            let doubted = files::doubted(&self.pieces, index, &changed, is_done);
+            let in_doubt = self.in_doubt.entry(home.clone()).or_default();
+            // Each try is compared with what the piece found, so this says what earlier ones left too.
+            if doubted.is_some() {
+                for file in std::mem::take(&mut self.pieces[index].doubted) {
+                    in_doubt.remove(&file);
                 }
+                in_doubt.retain(|file| files::is_still_work(&self.pieces, index, &changed, file));
             }
-            let new = theirs.into_iter().filter(|file| open.insert(file.clone()));
-            self.pieces[index].overwrote.extend(new);
-            // If not all is known, the next one is compared with what was there before.
-            if let Some(end) = changed.end
-                && (changed.unknown.is_none() || !self.ends.contains_key(&home))
-            {
+            let doubted = doubted.unwrap_or_else(|| {
+                let mut all = files::all_there(&self.pieces, index);
+                all.extend(changed.files.iter().cloned());
+                all
+            });
+            let new = doubted
+                .into_iter()
+                .filter(|file| in_doubt.insert(file.clone()));
+            self.pieces[index].doubted.extend(new);
+            // What is unknown is in doubt, so the next one can be compared with what is there now. If
+            // nobody knows that either, all that differs from an older state is in doubt already.
+            if let Some(end) = changed.end {
                 self.ends.insert(home.clone(), end);
             }
             gone = changed.gone.then_some(home);
@@ -855,7 +864,7 @@ impl Swarm {
                 not_done: Vec::new(),
                 saved_branch: None,
                 outside: Vec::new(),
-                still: Vec::new(),
+                in_doubt: Vec::new(),
                 unknown: None,
             };
             actions.push(post(COORDINATOR, given_up));
@@ -1123,7 +1132,7 @@ impl Swarm {
             home: None,
             found: None,
             touched: false,
-            overwrote: Vec::new(),
+            doubted: Vec::new(),
             line: line.unwrap_or(self.pieces.len() + new.len()),
             worker: format!("@{worker}"),
             title: clip(order.title.trim(), LINE_LIMIT),
@@ -1188,13 +1197,17 @@ impl Swarm {
         };
         if let Some(files) = &self.charter.files {
             files.judge(&self.pieces, index, end.changed, &mut result);
-            let home = self.pieces[index].home.as_ref();
-            if let Some(open) = home.and_then(|home| self.overwritten.get_mut(home)) {
-                if result.keeps {
-                    files::put_right(open, &self.pieces[index].files);
+            let piece = &self.pieces[index];
+            let home = piece.home.as_ref();
+            if let Some(in_doubt) = home.and_then(|home| self.in_doubt.get_mut(home)) {
+                if result.outcome == PieceOutcome::Completed && result.unknown.is_none() {
+                    files::settle(in_doubt, &piece.files);
                 }
-                let others = open.iter().filter(|file| !result.outside.contains(file));
-                result.still = others.cloned().collect();
+                // What it left like that itself is said in other words.
+                let is_said =
+                    |file: &&String| result.outside.contains(file) || piece.doubted.contains(file);
+                let others = in_doubt.iter().filter(|file| !is_said(file));
+                result.in_doubt = others.cloned().collect();
             }
         }
         self.settle(index, result, None, actions);
@@ -1223,7 +1236,7 @@ impl Swarm {
                 not_done: result.not_done.clone(),
                 saved_branch: result.saved_branch.clone(),
                 outside: result.outside.clone(),
-                still: result.still.clone(),
+                in_doubt: result.in_doubt.clone(),
                 unknown: result.unknown.clone(),
             },
         ));
@@ -1517,8 +1530,8 @@ impl Swarm {
                 if let Some(result) = result.filter(|r| !r.outside.is_empty()) {
                     said["outside"] = json!(result.outside);
                 }
-                if let Some(result) = result.filter(|r| !r.still.is_empty()) {
-                    said["still_overwritten"] = json!(result.still);
+                if let Some(result) = result.filter(|r| !r.in_doubt.is_empty()) {
+                    said["in_doubt"] = json!(result.in_doubt);
                 }
                 if let Some(why) = result.and_then(|r| r.unknown.as_ref()) {
                     said["changes_unknown"] = json!(why);

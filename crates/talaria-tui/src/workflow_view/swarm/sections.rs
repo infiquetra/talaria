@@ -281,11 +281,11 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     }
 }
 
-/// Finished work that an earlier piece changed, and that is still so.
-pub(super) fn still_changed(still: &[String], text: &mut Text<'_>) {
-    if !still.is_empty() {
-        text.section("Finished work changed by an earlier piece, so not joined");
-        text.plain(&names(still));
+/// Files that an earlier piece did not finish or may not change, and that nobody has finished since.
+pub(super) fn in_doubt(files: &[String], text: &mut Text<'_>) {
+    if !files.is_empty() {
+        text.section("Left in doubt by an earlier piece, so not joined");
+        text.plain(&names(files));
     }
 }
 

@@ -614,11 +614,11 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
                 quoted(&names(&result.outside), usize::MAX)
             );
         }
-        if !result.still.is_empty() {
+        if !result.in_doubt.is_empty() {
             let _ = write!(
                 cards,
-                "An earlier piece had changed finished work there that it may not change, and that is still so. The work in this folder is not joined until a piece that may have these files has put them right:\n{}",
-                quoted(&names(&result.still), usize::MAX)
+                "An earlier piece left these files there in doubt: it did not finish them, or changed them and may not, or nobody could tell what it did. No piece that has them has finished since, so the work in this folder is not joined as it is:\n{}Hand out a piece with these files, to check them there and put them right.\n",
+                quoted(&names(&result.in_doubt), usize::MAX)
             );
         }
         if result.spoils {
@@ -627,7 +627,7 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, ask: b
         if let Some(why) = &result.unknown {
             let _ = write!(
                 cards,
-                "Nobody knows all that it changed, so its work is not joined as it is. The reason:\n{}",
+                "Nobody knows all that it changed, so its work is not joined as it is. A piece with the same files that goes on there and finishes settles it. The reason:\n{}",
                 quoted(why, LINE_LIMIT)
             );
         }

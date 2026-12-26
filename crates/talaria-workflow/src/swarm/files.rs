@@ -60,6 +60,16 @@ pub struct Home {
     pub files: Vec<String>,
 }
 
+impl Changed {
+    /// Nobody can say what it is, because of `why`.
+    pub(crate) fn unknown(why: String) -> Self {
+        Self {
+            unknown: Some(why),
+            ..Self::default()
+        }
+    }
+}
+
 /// How many files a journal line has room for.
 const MOST: usize = 500;
 const MOST_BYTES: usize = 30_000;
@@ -208,16 +218,58 @@ pub(super) fn spoils(pieces: &[Piece], index: usize) -> bool {
 /// may not change. Anything else that it put back to how it was at the start is no change.
 pub(super) fn theirs(pieces: &[Piece], index: usize, changed: &[String]) -> Vec<String> {
     let piece = &pieces[index];
-    let has = |files: &[String], file: &String| files.iter().any(|path| covers(path, file));
     let others = || (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
     let is_theirs =
         |file: &&String| !has(&piece.files, file) && others().any(|other| has(&other.files, file));
     changed.iter().filter(is_theirs).cloned().collect()
 }
 
-/// A piece with these files is done, so what others did to them is put right.
-pub(super) fn put_right(overwritten: &mut BTreeSet<String>, files: &[String]) {
-    overwritten.retain(|file| !files.iter().any(|path| covers(path, file)));
+/// The files in the folder of this piece that nobody who is done stands for after this turn of it. If
+/// nobody can tell what it changed there, these are all that anybody worked on.
+pub(super) fn doubted(
+    pieces: &[Piece],
+    index: usize,
+    changed: &Changed,
+    is_done: bool,
+) -> Option<Vec<String>> {
+    let piece = &pieces[index];
+    let mut others = (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
+    let is_first = others.next().is_none();
+    let since = match (&changed.since, is_first) {
+        _ if changed.unknown.is_some() => return None,
+        (Some(since), _) => since,
+        (None, true) => &changed.files,
+        (None, false) => return None,
+    };
+    let is_doubted = |file: &&String| match has(&piece.files, file) {
+        true => !is_done,
+        false => is_still_work(pieces, index, changed, file),
+    };
+    Some(since.iter().filter(is_doubted).cloned().collect())
+}
+
+/// Whether this file differs from the start, or is one that somebody worked on in the folder of
+/// this piece. Any other one is as if nobody had ever touched it.
+pub(super) fn is_still_work(pieces: &[Piece], index: usize, changed: &Changed, file: &str) -> bool {
+    changed.files.iter().any(|other| overlap(other, file)) || has(&all_there(pieces, index), file)
+}
+
+fn has(files: &[String], file: &str) -> bool {
+    files.iter().any(|path| covers(path, file))
+}
+
+/// All files that anybody has in the folder of this piece.
+pub(super) fn all_there(pieces: &[Piece], index: usize) -> Vec<String> {
+    let piece = &pieces[index];
+    let others = (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
+    let others = others.filter(|other| other.id != piece.id);
+    let files = others.flat_map(|other| &other.files);
+    files.chain(&piece.files).cloned().collect()
+}
+
+/// A piece with these files is done, and stands for them as they are.
+pub(super) fn settle(in_doubt: &mut BTreeSet<String>, files: &[String]) {
+    in_doubt.retain(|file| !files.iter().any(|path| covers(path, file)));
 }
 
 pub(super) fn place(pieces: &[Piece], index: usize) -> Place {
@@ -304,10 +356,7 @@ impl Files {
     ) {
         let piece = &pieces[index];
         let Some(home) = &piece.home else { return };
-        let changed = changed.unwrap_or_else(|| Changed {
-            unknown: Some("nobody looked".into()),
-            ..Changed::default()
-        });
+        let changed = changed.unwrap_or_else(|| Changed::unknown("nobody looked".into()));
         let is_done = matches!(
             result.outcome,
             PieceOutcome::Completed | PieceOutcome::CutShort
@@ -318,7 +367,9 @@ impl Files {
         result.outside = self.outside(&owned, &changed.files);
         // What it changed of the finished work before it that it was not given.
         let mut others = theirs(pieces, index, &changed.since.unwrap_or_default());
-        others.retain(|file| !result.outside.contains(file));
+        // What was in doubt before may be as somebody else left it.
+        let is_new = |file: &String| piece.doubted.iter().any(|path| covers(path, file));
+        others.retain(|file| is_new(file) && !result.outside.contains(file));
         result.outside.extend(others);
         let has_others = worked_in(pieces, home).next().is_some();
         if has_others && piece.found.is_none() {
