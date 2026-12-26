@@ -366,7 +366,15 @@ fn a_run_killed_at_any_point_of_a_start_gives_the_agent_the_same_folder() {
     hyper.writes("c", "a.txt", "from c");
     let worker = hyper.start(None, &["a", "b", "c", "d:hold<a,b,c"]);
     let folder = run_folder(&worker);
-    wait_for(|| !told(&hyper, "d").is_empty());
+    // A runner asks for it once its journal has the turn, and is done with the folder by then.
+    let follows = |from: usize| {
+        let frames = hyper.h.wire.frames();
+        let mut asked = frames[from..]
+            .iter()
+            .filter(|f| f.method == "prompt.receipt");
+        asked.any(|f| f.params["session_id"] == "session-4")
+    };
+    wait_for(|| follows(0));
     worker.kill();
     let unbroken = record(&folder, "Title d");
     let base = text(&unbroken["base_commit"]).to_owned();
@@ -396,13 +404,9 @@ fn a_run_killed_at_any_point_of_a_start_gives_the_agent_the_same_folder() {
         let worker = Worker::start(resume, services(&hyper.h.wire, true));
         (worker, sent)
     };
+    let before = hyper.h.wire.frames().len();
     let (worker, sent) = resume(&hyper);
-    wait_for(|| {
-        worker
-            .events()
-            .iter()
-            .any(|e| e["event"] == "agent_started" && e["label"] == "Title d")
-    });
+    wait_for(|| follows(before));
     worker.kill();
     assert_eq!(told(&hyper, "d").len(), sent, "the turn goes on");
     assert_eq!(fs::read_to_string(&half).unwrap(), "half done");
