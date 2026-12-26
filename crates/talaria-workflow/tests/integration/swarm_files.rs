@@ -14,6 +14,7 @@ use talaria_workflow::{
     journal::{AttentionCause, ResolutionSource},
     swarm::{
         Decision,
+        board::Post,
         charter::Charter,
         files::Changed,
         land::{Answer, Checked, Checks, End, Failure, Kind, Landed, Landing, Says},
@@ -1002,8 +1003,9 @@ type Files = [u32; 5];
 const FILES: [&str; 5] = ["src/a", "src/b", "src/ui/c", "src/ui/d", "src/golden/x"];
 
 /// Pieces end in every way and do anything to five files, and landings take their time. Everybody
-/// starts at the tip, no landing ever finds a file changed by somebody else, and what lands is all
-/// that a finished piece did and nothing but its own.
+/// starts at the tip, and what lands is all that a finished piece did: to its own files, and to
+/// those that nobody else had when it ended. Only one of the latter can have been changed by
+/// somebody else since the piece began, and then nothing of it lands.
 fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseError> {
     const OWNED: [&[&str]; 9] = [
         &["src/a"],
@@ -1030,8 +1032,11 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
     };
     let mut folders: BTreeMap<String, Files> = BTreeMap::new();
     let mut tip = "start".to_owned();
-    // The pieces that ended well and stayed within their files.
+    // The pieces that ended well and stayed within what they may have.
     let mut good: BTreeSet<String> = BTreeSet::new();
+    // Those that have begun and are not over, and what each piece took besides its own files.
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let mut taken: BTreeSet<(String, &str)> = BTreeSet::new();
     let (mut now, mut fresh) = (1, 0);
     for (pick, end, own, acts, land) in steps {
         if matches!(play.actions.last(), Some(Action::Close(_))) {
@@ -1047,26 +1052,31 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 let base = state(&commits, &work.base);
                 let all = state(&commits, &work.all);
                 let mut new = state(&commits, &tip);
+                let mut is_late = false;
                 for n in (0..5).filter(|&n| all[n] != base[n]) {
-                    prop_assert!(
-                        has(pieces[&work.piece], FILES[n]),
-                        "{} of {}",
-                        FILES[n],
-                        work.piece
-                    );
-                    prop_assert_eq!(new[n], base[n], "{} was changed by others", FILES[n]);
+                    let is_taken = taken.contains(&(work.piece.clone(), FILES[n]));
+                    let is_own = has(pieces[&work.piece], FILES[n]);
+                    prop_assert!(is_own || is_taken, "{} of {}", FILES[n], work.piece);
+                    let is_changed = new[n] != base[n];
+                    prop_assert!(is_taken || !is_changed, "{} was changed", FILES[n]);
+                    is_late |= is_changed;
                     new[n] = all[n];
                 }
                 prop_assert!(good.remove(&work.piece), "{} landed", work.piece);
-                commits.push(new);
-                tip = (commits.len() - 1).to_string();
+                let end = if is_late {
+                    let why = "others changed the same files since it began".into();
+                    End::NotLanded { why }
+                } else {
+                    commits.push(new);
+                    tip = (commits.len() - 1).to_string();
+                    let commit = tip.clone();
+                    End::Landed { commit }
+                };
                 answers.push(Answer {
                     piece: work.piece.clone(),
                     folder: work.folder.clone(),
                     all: work.all.clone(),
-                    end: End::Landed {
-                        commit: tip.clone(),
-                    },
+                    end,
                 });
             }
             let landed = Landed {
@@ -1095,6 +1105,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 let plan = json!({"plan": "x", "pieces": [writes(&id, own)]});
                 play.says(&turn.label, plan, now);
                 check_starts(&play, &tip)?;
+                note(&play, &mut open);
                 continue;
             };
             let own = pieces[&piece];
@@ -1129,9 +1140,19 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 ..stopped(now, why)
             };
             let is_done = !matches!(end % 16, 0..=3);
-            let is_good = is_done && !is_unknown && differs.iter().all(|file| has(own, file));
+            let more = (differs.iter().copied())
+                .filter(|file| !has(own, file) && !taken.contains(&(piece.clone(), file)));
+            let more: Vec<&str> = more.collect();
+            let is_free = |file: &&str| {
+                let holds = |other: &String| {
+                    has(pieces[other], file) || taken.contains(&(other.clone(), file))
+                };
+                *file != "src/golden/x" && !open.iter().any(|other| *other != piece && holds(other))
+            };
+            let is_good = is_done && !is_unknown && more.iter().all(is_free);
             if is_good && !differs.is_empty() {
                 good.insert(piece.clone());
+                taken.extend(more.into_iter().map(|file| (piece.clone(), file)));
             }
             match end % 16 {
                 0 => play.fails(&turn.label, stops("context_overflow")),
@@ -1148,6 +1169,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
             }
         }
         check_starts(&play, &tip)?;
+        note(&play, &mut open);
         let waits = play
             .swarm
             .landing()
@@ -1158,6 +1180,21 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
         );
     }
     Ok(())
+}
+/// Which pieces have begun, and are not over.
+fn note(play: &Play, open: &mut BTreeSet<String>) {
+    for action in &play.actions {
+        match action {
+            Action::Start(turn) => {
+                open.extend(turn.swarm.as_ref().and_then(|one| one.piece.clone()))
+            }
+            Action::Post {
+                post: Post::Result { piece, .. },
+                ..
+            } => drop(open.remove(piece)),
+            _ => {}
+        }
+    }
 }
 /// What starts now starts at the tip, unless it takes over a try.
 fn check_starts(play: &Play, tip: &str) -> Result<(), TestCaseError> {
