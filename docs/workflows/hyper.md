@@ -142,10 +142,12 @@ committed:
   named. An assignment whose prerequisite failed does not start at all.
 - **Not committed:** changes a prerequisite left in its folder are left out. The line names the files
   and the folder, or the branch where Talaria saved them.
-- **On no branch:** commits that a prerequisite left on no branch are named when its folder does not end
-  at a commit of its own. When it does, they are older versions, as an amend or a rebase leaves them.
+- **On no branch:** a commit that a prerequisite left on no branch is named, unless the work it ended with
+  changes all of the same files: an amend or a rebase leaves such older versions, and a lost commit that
+  changes only files the prerequisite changed again later cannot be told from them.
 - **From an older run:** a run with `--from-node` does not start from the work of the assignments it
-  took over, unless your checkout has it. The line names their run and their branches.
+  took over, unless your checkout has it. The line names their run and their branches. When a worktree
+  and its branch are gone, it says that work may be missing.
 
 When Git fails while the work is put together, Talaria tries once more. If that fails too, the assignment
 does not start, and a resumed run tries again.

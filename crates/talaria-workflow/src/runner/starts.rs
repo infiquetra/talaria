@@ -16,8 +16,8 @@ use crate::{
         Selection, SetAside,
     },
     worktree::{
-        GitWorktrees, Start, Without, branch_tip, commit_named, has_changes_of, has_file,
-        independent, rev_list,
+        GitWorktrees, Start, Without, branch_tip, commit_named, different, has_changes_of,
+        has_file, independent, rev_list,
     },
 };
 use futures::future::BoxFuture;
@@ -361,8 +361,18 @@ fn missing(
     let open = open.filter(|name| !has_file(commit, Path::new(&folder.path), name));
     let open: Vec<&str> = open.collect();
     let open = (!open.is_empty()).then(|| (FILES, format!("{}, in {}", first(&open), folder.path)));
-    // An agent whose folder is at a commit of its own left the others behind on purpose.
-    let gone = agent.on_no_branch.iter().filter(|_| !agent.at_its_own);
+    // It is an older version when what the agent ended with changes all of the same files.
+    let ended = agent
+        .span
+        .as_ref()
+        .filter(|_| !agent.on_no_branch.is_empty());
+    let ended = ended.and_then(|(from, to)| different(repo, from, to).ok());
+    let ended = ended.unwrap_or_default();
+    let older = |id: &str| {
+        let changed = different(repo, &format!("{id}^"), id);
+        changed.is_ok_and(|changed| changed.is_subset(&ended))
+    };
+    let gone = agent.on_no_branch.iter().filter(|one| !older(&one.id));
     let gone = gone.filter(|one| !has_changes_of(repo, commit, &one.id, true));
     let gone: Vec<&str> = gone
         .map(|one| one.id.get(..12).unwrap_or(&one.id))

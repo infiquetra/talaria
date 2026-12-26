@@ -58,6 +58,8 @@ pub(crate) struct AgentTree {
     pub call: String,
     /// The commit the work in its folder began at, its own and what others made for it.
     pub starting_commit: String,
+    /// The commit its folder was made from. It can hold work of others.
+    pub base: String,
     /// What its folder started with of the work of others.
     pub start: Option<Start>,
     /// What the log of its folder's HEAD tells, oldest first.
@@ -470,6 +472,7 @@ impl GitWorktrees {
                 Some(start) => start.original.clone(),
                 None => side.base_commit.clone(),
             },
+            base: side.base_commit.clone(),
             start: side.start.clone(),
             folder: FolderContents {
                 path: folder.display().to_string(),

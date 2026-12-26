@@ -236,7 +236,11 @@ impl JoinedWork {
                 ([one], _) => format!(", on branch {one}"),
                 (many, _) => format!(", on branches {}", many.join(", ")),
             };
-            format!("Not in it: {}: {}{at}", one.assignment, one.why)
+            let lead = match one.commits.as_slice() {
+                [] => "May not be in it",
+                _ => "Not in it",
+            };
+            format!("{lead}: {}: {}{at}", one.assignment, one.why)
         }));
         lines.extend(self.notes.iter().cloned());
         // Cleaned for the terminal it would be another command.
@@ -695,23 +699,29 @@ impl Kept {
             };
             let old = plans.entry(run);
             let old = old.or_insert_with(|| older_plan(&self.runs, run));
-            let mut not_in_it = match old {
+            let (work, unread) = match old {
                 Ok(old) => {
                     let agents = old.agents.iter();
                     let own = agents.filter(|a| a.agent.as_deref() == Some(node.title.as_str()));
+                    let own: Vec<_> = own.collect();
+                    // Without a folder and a branch there is nothing to look for.
+                    let none = own.iter().all(|a| a.sources.is_empty());
+                    let unread = own.iter().filter(|_| none).find_map(|a| a.problem.as_ref());
                     let outside = |source: &&Source| {
                         let more = rev_list(repo, &[&source.tip], &[commit]);
                         more.map_or(true, |more| !more.is_empty()) && !source.is_in(repo, commit)
                     };
-                    let work = own.flat_map(|a| &a.sources).filter(outside);
-                    NotInIt::new(&node.title, format!("kept from run {run}"), work)
+                    let work = own.iter().flat_map(|a| &a.sources).filter(outside);
+                    (work.collect(), unread)
                 }
-                Err(why) => {
-                    let why = format!("kept from run {run}, whose work cannot be read ({why})");
-                    NotInIt::new(&node.title, why, [])
-                }
+                Err(why) => (Vec::new(), Some(&*why)),
             };
-            if old.is_err() || !not_in_it.commits.is_empty() {
+            let mut why = format!("kept from run {run}");
+            if let Some(unread) = unread {
+                why.push_str(&format!(", whose work cannot be read ({unread})"));
+            }
+            let mut not_in_it = NotInIt::new(&node.title, why, work);
+            if unread.is_some() || !not_in_it.commits.is_empty() {
                 not_in_it.run_id = Some(run.clone());
                 found.push(not_in_it);
             }

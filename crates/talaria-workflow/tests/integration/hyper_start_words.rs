@@ -175,6 +175,94 @@ fn commits_that_are_on_no_branch_are_named() {
 }
 
 #[test]
+fn a_lost_commit_is_named_when_its_agent_went_on_with_other_files() {
+    fn lose(dir: &Path) {
+        fs::write(dir.join("lost.txt"), "the fix").unwrap();
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "-q", "-m", "the fix"]);
+        fs::write(dir.join("../../lost"), git(dir, &["rev-parse", "HEAD"])).unwrap();
+    }
+    let ways: [fn(&Path); 4] = [
+        |dir| {
+            git(dir, &["switch", "-q", "--detach"]);
+            lose(dir);
+            git(dir, &["switch", "-q", "-"]);
+            commit(dir, "a.txt", "from a");
+        },
+        |dir| {
+            git(dir, &["switch", "-q", "-c", "side"]);
+            lose(dir);
+            git(dir, &["switch", "-q", "-"]);
+            commit(dir, "a.txt", "from a");
+            git(dir, &["branch", "-q", "-D", "side"]);
+        },
+        |dir| {
+            lose(dir);
+            git(dir, &["reset", "-q", "--hard", "HEAD~1"]);
+            commit(dir, "a.txt", "from a");
+        },
+        |dir| {
+            git(dir, &["switch", "-q", "-c", "up"]);
+            commit(dir, "tracked", "up");
+            git(dir, &["switch", "-q", "-"]);
+            fs::write(dir.join("tracked"), "mine").unwrap();
+            lose(dir);
+            commit(dir, "a.txt", "from a");
+            // It stops at a conflict.
+            for step in ["up", "--skip"] {
+                let mut rebase = std::process::Command::new("git");
+                let rebase = rebase.arg("-C").arg(dir).args(["rebase", step]);
+                rebase.output().unwrap();
+            }
+        },
+    ];
+    for (at, way) in ways.into_iter().enumerate() {
+        let hyper = Hyper::new();
+        // What others did with the same file is not the agent's work.
+        hyper.writes("z", "lost.txt", "from z");
+        hyper.works("a", way);
+        let (_, folder, _) = hyper.run(None, &["z", "a<z", "d<a"]);
+        let lost = fs::read_to_string(folder.join("lost")).unwrap();
+        let why = "1 commit on no branch, as an amend or a reset leaves it: ";
+        let lost = lacks("a", &format!("{why}{}", &lost[..12]));
+        let there = has("\"Title z\" and \"Title a\"");
+        assert_eq!(start_of(&hyper, "d"), [there, lost], "{at}");
+    }
+}
+
+#[test]
+fn an_uncommitted_change_of_what_a_file_is_stays_named() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    fn executable(file: &Path) {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (modes, changed) in [("true", "link, run.sh"), ("false", "link")] {
+        let hyper = Hyper::new();
+        git(&hyper.repo, &["config", "core.fileMode", modes]);
+        hyper.works("a", |dir| {
+            commit(dir, "link", "from a");
+            commit(dir, "run.sh", "from a");
+            executable(&dir.join("run.sh"));
+            fs::remove_file(dir.join("link")).unwrap();
+            symlink("from a", dir.join("link")).unwrap();
+            fs::write(dir.join("new.sh"), "new").unwrap();
+            executable(&dir.join("new.sh"));
+        });
+        hyper.works("d", |dir| {
+            fs::write(dir.join("new.sh"), "").unwrap();
+            executable(&dir.join("new.sh"));
+            commit(dir, "new.sh", "new");
+        });
+        let (_, folder, _) = hyper.run(None, &["a", "d<a", "e<d"]);
+        let tree = folder.join("worktrees");
+        let tree = tree.join(name_of(&record(&folder, "Title a")));
+        let open = lacks_files("a", &format!("{changed}, in {}", tree.display()));
+        let there = has("\"Title a\" and \"Title d\"");
+        assert_eq!(start_of(&hyper, "e"), [there, open], "{modes}");
+    }
+}
+
+#[test]
 fn what_an_agent_left_behind_when_it_tidied_up_is_not_missing() {
     let ways: [fn(&Path); 3] = [
         |dir| {

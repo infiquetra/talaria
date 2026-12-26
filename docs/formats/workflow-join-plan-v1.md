@@ -86,7 +86,7 @@ In a `start`, where empty lists other than `from` are left out:
 | `stands_on` | The agents it depends on and those that they stand on, one object each: its `label`, its `call_id` with `digest` and `occurrence`, and as `incomplete` how it ended when it did not complete. |
 | `from` | The names of those whose commits are in the start. |
 | `merges` | The commits Talaria made to join them. They are nobody's work and stand in no source. |
-| `without` | What the start does not have, one object each: the name of the `agent`, `lacks`, as `does not have commits of`, `why`, and the `branches` it is on. `lacks`, `agent` and `why` make a sentence. |
+| `without` | What the start does not have, one object each: the name of the `agent`, `lacks`, `why`, and the `branches` it is on. `lacks` is `does not have commits of`, `does not have uncommitted files of`, `has nothing of` for an agent that ended before it had a folder, or `may lack work of` when Talaria could not look. `lacks`, `agent` and `why` make a sentence. |
 
 In a source:
 

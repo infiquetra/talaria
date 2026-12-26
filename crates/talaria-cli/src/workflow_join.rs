@@ -539,7 +539,7 @@ mod tests {
                 exists: true,
                 ..FolderContents::default()
             },
-            at_its_own: true,
+            span: None,
             problem: None,
         }
     }

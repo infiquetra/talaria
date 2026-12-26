@@ -774,3 +774,48 @@ fn work_that_an_older_run_made_is_looked_for_in_the_checkout_of_the_new_run() {
         assert_eq!(text.contains(words), !merged_in_new, "{text}");
     }
 }
+
+#[test]
+fn work_of_an_older_run_that_talaria_cannot_look_for_is_named() {
+    for gone in [false, true] {
+        let mut hyper = Hyper::new();
+        // The person's own merge program keeps what is there, so a merge changes no file.
+        let settings = "[merge \"ours\"]\n\tdriver = true\n";
+        fs::write(hyper.home.path().join(".gitconfig"), settings).unwrap();
+        commit(&hyper.repo, ".gitattributes", "CHANGES merge=ours\n");
+        let nodes: [(&str, &[&str]); 2] = [("lexer", &[]), ("docs", &["lexer"])];
+        let (plan, revision) = hyper.plan_of(&nodes, None, "now");
+        let agents = [
+            ("write lexer now", "CHANGES", "a lexer\n"),
+            ("write docs now", "docs.txt", "words\n"),
+        ];
+        let (_, first) = hyper.run(&[&plan, "--plan-revision", &revision], &agents);
+        let first = first.file_name().unwrap().to_str().unwrap().to_owned();
+        commit(&hyper.repo, "CHANGES", "of the person\n");
+        if gone {
+            let trees = hyper.runs().join(&first).join("worktrees");
+            let trees = fs::read_dir(trees).unwrap();
+            let trees = trees.map(|entry| entry.unwrap().path());
+            for tree in trees.filter(|path| path.is_dir()) {
+                let path = tree.to_str().unwrap();
+                git(&hyper.repo, &["worktree", "remove", "--force", path]);
+                let name = tree.file_name().unwrap().to_str().unwrap();
+                let branch = format!("talaria/wf/{first}/{name}");
+                git(&hyper.repo, &["branch", "-q", "-D", &branch]);
+            }
+        }
+        let from = ["--from-node", "docs", "--prior-run", &first];
+        let again = [&[&plan[..], "--plan-revision", &revision], &from[..]].concat();
+        let (output, _) = hyper.run(&again, &agents[1..]);
+        let told = told_of_start(&hyper, "write docs now").join("\n");
+        let (lacks, end) = match gone {
+            true => ("may lack work of", "May not be in it"),
+            false => ("does not have commits of", "Not in it"),
+        };
+        let words = format!("{lacks} \"Write lexer\": kept from run {first}");
+        assert!(told.contains(&words), "{told}");
+        let text = shown(&output);
+        let words = format!("{end}: Write lexer: kept from run {first}");
+        assert!(text.contains(&words), "{text}");
+    }
+}

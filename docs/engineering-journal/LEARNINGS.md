@@ -108,8 +108,15 @@ work in, 67 had a line of the first kind. The tests are
 others. Whether merging a commit would change a file is a question about the files. It has to be asked of one commit
 alone when only that one was taken in.
 
+The first rules that kept such lines out hid lost work in turn. A commit left behind on a detached HEAD counted as an
+older version when its agent went on with another file. A merge program that keeps one side made every merge change
+nothing. A comparison of contents did not see `chmod +x`
+(`a_lost_commit_is_named_when_its_agent_went_on_with_other_files` and
+`an_uncommitted_change_of_what_a_file_is_stays_named`). Random plans had not found the first one, because their agents
+always changed the same file again.
+
 **Generalizable rule.** Say what you looked at and no more. Before you say that work is missing, ask whether adding it
-would change anything.
+would change anything. A rule that keeps a warning quiet needs a test for each thing that it must not hide.
 
 ## 2026-12-25 — A key that agrees to something has to know whether it was shown
 

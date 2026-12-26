@@ -488,15 +488,35 @@ pub(crate) fn branch_name(repo: &Path, name: &str) -> Result<bool, String> {
 
 /// Whether `commit` has all that `tip` did, by whatever commits: merging the two changes no file.
 /// With `alone` that is about the last commit of `tip` and not those it is built on. `false` also
-/// when Git cannot tell. It has a command for this since 2.38, for one commit alone since 2.40, and
-/// a merge program that the repository names does not run.
+/// when Git cannot tell. It has a command for this since 2.38, and for one commit alone since 2.40.
+/// A merge program, whoever names it, can keep one side and call that a merge.
 pub(crate) fn has_changes_of(repo: &Path, commit: &str, tip: &str, alone: bool) -> bool {
     let base = format!("--merge-base={tip}^");
     let base: &[&str] = if alone { &[&base] } else { &[] };
     let merge = [&["merge-tree", "--write-tree"], base, &[commit, tip]].concat();
-    repository_merge_programs(repo).is_ok_and(|programs| programs.is_empty())
+    let programs = look(repo, &["config", "--get-regexp", r"^merge\..*\.driver$"]);
+    programs.is_ok_and(|programs| programs.status.code() == Some(1))
         && told(repo, &merge)
             .is_ok_and(|merged| tree_of(repo, commit).as_deref() == Ok(merged.trim()))
+}
+
+/// Whether the file `name` is of the same kind in `commit` as `here`: a link, a program or neither.
+fn same_kind(commit: &str, folder: &Path, name: &str, here: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let place = format!(":(top,literal){name}");
+    let there = told(folder, &["ls-tree", "--full-tree", commit, "--", &place]);
+    let kinds: &[&str] = if here.is_symlink() {
+        &["120000"]
+    } else if told(folder, &["config", "--type=bool", "core.fileMode"]).as_deref() == Ok("false\n")
+    {
+        // Git does not go by what the file system says of programs.
+        &["100644", "100755"]
+    } else if here.mode() & 0o100 == 0 {
+        &["100644"]
+    } else {
+        &["100755"]
+    };
+    there.is_ok_and(|there| kinds.iter().any(|kind| there.starts_with(kind)))
 }
 
 /// Whether `commit` has the file or folder `name` as it is in `folder`, where it can also be gone.
@@ -514,6 +534,7 @@ pub(crate) fn has_file(commit: &str, folder: &Path, name: &str) -> bool {
     let there = look(folder, &["cat-file", "blob", &format!("{commit}:{name}")]);
     let there = there.and_then(success).ok();
     match (here, there) {
+        (Ok(here), Some(_)) if !same_kind(commit, folder, name, &here) => false,
         (Ok(here), Some(there)) if here.is_symlink() => {
             fs::read_link(&place).is_ok_and(|to| to.as_os_str().as_encoded_bytes() == there)
         }

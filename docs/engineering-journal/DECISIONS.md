@@ -199,9 +199,9 @@ without a commit of its own.
 
 **A line names commits that are not in the history, or files that nobody committed**, and never speaks of missing work.
 An agent can take work in with a squash merge and change it afterwards, and nobody can then say how much of it is still
-there. Before Talaria writes such a line, it asks Git whether merging the commits would change a file. Commits on no
-branch are named only when the folder of their agent does not end at a commit of its own: otherwise the agent put newer
-ones in their place.
+there. Before Talaria writes such a line, it asks Git whether merging the commits would change a file. A commit on no
+branch counts as an older version, which nobody needs, when the work its agent ended with changes all of the same files.
+In doubt the line is written: when a merge program is configured, or when a file has the same content and another mode.
 
 **A start whose commit is gone is joined again.** Nothing holds that commit until Git has made the worktree, so
 `git gc --prune=now` can remove it. A ref would hold it, and would be one more thing to clean up after a kill.

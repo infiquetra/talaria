@@ -428,6 +428,10 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - A `workflow join` that an older version left half done starts afresh when the order of the agents is now another one.
 - Work that a prerequisite put on the stash is named at the end of the run and not to the next agent. The repository
   has one stash for all worktrees, and only the message of an entry tells whose it is.
+- Small gaps in what a start says. When a cleanup of Git's removes the joined commit twice, the error has only Git's
+  words and not that a resume tries again. With `core.autocrlf=true` a file with CRLF that an agent took in stays named.
+  A file under `git update-index --assume-unchanged` is not named. With `--from-node`, neither is unmerged work whose
+  worktree `talaria workflow worktrees remove --force` took, because its record is gone too.
 - A long chain takes its time, because each start reads everybody it stands on again. A run of n assignments one after
   the other took 13·n² + 77·n + 42 Git processes: 2,112 for 10, 6,782 for 20, 14,052 for 30 and 36,392 for 50. It takes
   9·n² + 73·n + 42 since a start asks less for each of the others: 1,672, 5,102, 10,332 (35 s) and 26,192 (80 s).

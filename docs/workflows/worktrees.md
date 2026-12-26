@@ -48,7 +48,8 @@ those it depends on.
 - What is named are commits that are not in the start's history, and files that are not committed. When
   merging the commits would change no file, or the start has the same files, nothing is named. Git can
   tell that of commits since version 2.38, and of one commit alone, such as saved changes, since 2.40. With
-  an older Git, or a merge program in the repository's configuration, the commits are named.
+  an older Git, or a merge program (`merge.<name>.driver`) in the repository's configuration or your own,
+  the commits are named.
 - When Git fails, Talaria tries once more. After that the agent does not start, and a resumed run tries
   again. The same goes when `git gc --prune=now` removes the joined commit before the worktree holds it.
 
