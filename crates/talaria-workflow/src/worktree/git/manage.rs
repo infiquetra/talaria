@@ -2157,21 +2157,21 @@ mod tests {
         text(repo, &args).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
     }
 
+    /// For a command that writes a commit: Git may know no name for this machine.
+    fn git_as_test(repo: &Path, args: &[&str]) -> String {
+        let who = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        git(repo, &[&who[..], args].concat())
+    }
+
     fn commit(repo: &Path, name: &str) {
         fs::write(repo.join(name), name).unwrap();
         git(repo, &["add", "--", name]);
-        git(
-            repo,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "commit",
-                "-m",
-                name,
-            ],
-        );
+        git_as_test(repo, &["commit", "-m", name]);
     }
 
     struct Fixture {
@@ -2261,10 +2261,8 @@ mod tests {
         // As the join of an agent's start makes it.
         let files = git(&f.repo, &["merge-tree", "--write-tree", &made[0], &made[1]]);
         let args = ["-p", &made[0], "-p", &made[1], "-m", "Join"];
-        let joined = git(
-            &f.repo,
-            &[&["commit-tree", files.trim()], &args[..]].concat(),
-        );
+        let args = [&["commit-tree", files.trim()], &args[..]].concat();
+        let joined = git_as_test(&f.repo, &args);
         let joined = joined.trim().to_owned();
         let start = Start {
             original: git(&f.repo, &["rev-parse", "HEAD"]).trim().to_owned(),
@@ -2279,7 +2277,7 @@ mod tests {
         assert_eq!(f.provider.inspect().unwrap()[2].unmerged_commits, 2);
         assert_eq!(removed(&f), CleanupAction::Kept);
         for branch in &made {
-            git(&f.repo, &["merge", "-q", "--no-edit", branch]);
+            git_as_test(&f.repo, &["merge", "-q", "--no-edit", branch]);
         }
         assert_eq!(f.provider.inspect().unwrap()[2].unmerged_commits, 0);
         assert_eq!(removed(&f), CleanupAction::Removed);
