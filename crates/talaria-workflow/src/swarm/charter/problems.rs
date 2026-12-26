@@ -8,7 +8,7 @@ use super::{
     draft::{Draft, DraftRole, DraftRoute},
     rows::Setting,
 };
-use crate::swarm::route::{Used, same_model};
+use crate::swarm::route::{Listed, Used, same_model};
 
 /// What a problem of a role is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,29 +75,25 @@ fn each(draft: &Draft, hermes: &[Fallback]) -> impl Iterator<Item = (Setting, Pa
 
 /// The rule by which a run is refused, except for a role that has no model yet.
 fn lacks(role: &DraftRole, hermes: &[Fallback]) -> Option<String> {
-    let routes = || role.ladder.iter().flatten();
-    routes().next()?;
-    let is_listed = |fallback: &&Fallback| {
-        let Used { model, provider } = &fallback.used;
-        routes().any(|route| match fallback.is_known {
-            true => same_model((&route.model, &route.provider), (model, provider)),
-            // It may be the provider of this route by another name.
-            false => same_model((&route.model, ""), (model, "")),
-        })
-    };
-    let lacking = hermes.iter().filter(|fallback| !is_listed(fallback));
-    let lacking: Vec<_> = lacking
-        .map(|Fallback { used, .. }| format!("{} on {}", used.model, used.provider))
-        .collect();
-    let them = match lacking.len() {
-        0 => return None,
-        1 => "it",
-        _ => "them",
-    };
-    Some(format!(
+    let routes = role.ladder.iter().flatten();
+    let routes: Vec<_> = routes.map(|on| (&*on.model, &*on.provider)).collect();
+    routes.first()?;
+    let lacking = hermes.iter().filter(|Fallback { used, is_known }| {
+        used.listed_in(routes.iter().copied(), *is_known) == Listed::No
+    });
+    let lacking: Vec<Used> = lacking.map(|fallback| fallback.used.clone()).collect();
+    (!lacking.is_empty()).then(|| goes_on_with(&lacking))
+}
+
+/// What to do about models that a role does not list.
+pub(crate) fn goes_on_with(lacking: &[Used]) -> String {
+    let them = if lacking.len() == 1 { "it" } else { "them" };
+    let name = |Used { model, provider }: &Used| format!("{model} on {provider}");
+    let names: Vec<_> = lacking.iter().map(name).collect();
+    format!(
         "When a model fails, Hermes goes on by itself with {}. Add {them} to this role, or take {them} out of the fallbacks in /models.",
-        lacking.join(" or ")
-    ))
+        names.join(" or ")
+    )
 }
 
 fn plain(draft: &Draft, key: &str) -> Option<(Setting, String)> {

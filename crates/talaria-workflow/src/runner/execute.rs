@@ -34,8 +34,8 @@ use crate::{
     },
     swarm::{
         SwarmOutcome,
-        charter::{self, file::CharterFile},
-        route::{Used, hermes_fallbacks, same_model},
+        charter::{self, file::CharterFile, rows::Setting},
+        route::{Listed, Used, hermes_fallbacks},
     },
     tokens::Reading,
     worktree::GitWorktrees,
@@ -190,15 +190,45 @@ pub enum RunnerEvent {
 pub struct RunExit {
     pub code: i32,
     pub run_id: Option<String>,
+    /// All that was said, warnings too.
     pub problems: Vec<String>,
+    /// What is wrong with the roles of a charter, once more in the words of its rows.
+    pub refused: Vec<Refusal>,
+}
+
+/// Why a charter was not started, for somebody who sees its rows and not the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// The row to put it right in, if there is one.
+    pub row: Option<Setting>,
+    pub text: String,
 }
 
 struct Output<'a> {
     out: &'a mut dyn FnMut(&RunnerEvent),
     problems: Vec<String>,
+    refused: Vec<Refusal>,
     run_id: Option<String>,
 }
-impl Output<'_> {
+impl<'a> Output<'a> {
+    fn new(out: &'a mut dyn FnMut(&RunnerEvent)) -> Self {
+        Self {
+            out,
+            problems: Vec::new(),
+            refused: Vec::new(),
+            run_id: None,
+        }
+    }
+    /// `label` is a role, or one of its routes.
+    fn refuse_role(&mut self, label: &str, text: String) {
+        let row = if label.starts_with("coordinator") {
+            Setting::Coordinator
+        } else {
+            Setting::Workers
+        };
+        let row = Some(row);
+        self.refused.push(Refusal { row, text });
+    }
     fn diagnostic(&mut self, text: impl Into<String>) {
         let text = text.into();
         (self.out)(&RunnerEvent::Diagnostic { text: text.clone() });
@@ -209,6 +239,7 @@ impl Output<'_> {
             code,
             run_id: self.run_id.clone(),
             problems: self.problems.clone(),
+            refused: self.refused.clone(),
         }
     }
     fn started(&mut self, dir: &RunDir) {
@@ -840,8 +871,11 @@ fn role_problems(
             "the swarm's {label}: {error}; the swarm uses the others that this role lists"
         ));
     }
-    let refused = refused.into_iter();
-    let refused = refused.map(|(label, error)| format!("the swarm's {label}: {error}"));
+    let refused = refused.into_iter().map(|(label, error)| {
+        let told = format!("the swarm's {label}: {error}");
+        output.refuse_role(&label, error);
+        told
+    });
     engine::needs_budget(&swarm_budget(preflight))
         .err()
         .into_iter()
@@ -871,36 +905,39 @@ fn unlisted(
     };
     let routes = StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone());
     let mut found = Vec::new();
+    let mut lacking: Vec<(&str, Vec<Used>)> = Vec::new();
     for used in hermes_fallbacks(config) {
         for (role, calls) in charter::by_role(roles) {
-            let is = |model: &str, provider: &str| {
-                same_model((model, provider), (&used.model, &used.provider))
-            };
+            let calls: Vec<_> = (calls.iter())
+                .filter_map(|call| match (&call.model, &call.provider) {
+                    (Some(model), Some(provider)) => Some((model.clone(), provider.clone())),
+                    _ => {
+                        let route = routes.route(call).ok()?;
+                        Some((route.model, route.provider))
+                    }
+                })
+                .collect();
             let listed = calls
                 .iter()
-                .any(|call| match (&call.model, &call.provider) {
-                    (Some(model), Some(provider)) => is(model, provider),
-                    _ => (routes.route(call)).is_ok_and(|route| is(&route.model, &route.provider)),
-                });
-            if listed {
-                continue;
-            }
+                .map(|(model, provider)| (&**model, &**provider));
             let Used { model, provider } = &used;
-            // Hermes takes several names for some providers, and the roster has one of them.
-            let is_known = preflight
-                .roster
-                .providers()
-                .iter()
-                .any(|p| p.slug == *provider);
-            let same_name = |call: &AgentRequest| {
-                let named = call.model.as_deref();
-                named.is_some_and(|named| same_model((named, ""), (model, "")))
-            };
-            if !is_known && calls.iter().any(same_name) {
-                output.diagnostic(format!(
-                    "`fallback_providers` in the Hermes configuration of profile '{profile}' names {model} on {provider}, a provider that the gateway does not list by that name. If it is not the one that the {role} lists for this model, take it out"
-                ));
-                continue;
+            let mut providers = preflight.roster.providers().iter();
+            let is_known = providers.any(|p| p.slug == *provider);
+            match used.listed_in(listed, is_known) {
+                Listed::Yes => continue,
+                Listed::Perhaps => {
+                    output.diagnostic(format!(
+                        "`fallback_providers` in the Hermes configuration of profile '{profile}' names {model} on {provider}, a provider that the gateway does not list by that name. If it is not the one that the {role} lists for this model, take it out"
+                    ));
+                    continue;
+                }
+                Listed::No => {}
+            }
+            if is_charter {
+                match lacking.iter_mut().find(|(at, _)| *at == role) {
+                    Some((_, them)) => them.push(used.clone()),
+                    None => lacking.push((role, vec![used.clone()])),
+                }
             }
             let place = if is_charter {
                 format!(
@@ -916,6 +953,9 @@ fn unlisted(
     }
     found.sort();
     found.dedup();
+    for (role, them) in &lacking {
+        output.refuse_role(role, charter::problems::goes_on_with(them));
+    }
     if is_charter {
         return found;
     }
@@ -944,11 +984,7 @@ pub async fn prepare_new_from(
     from: Option<FromNode<'_>>,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> Result<PreparedRun, RunExit> {
-    let mut output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let mut output = Output::new(out);
     prepare(req, args, from, None, None, &mut output)
         .await
         .map_err(|code| output.exit(code))
@@ -961,11 +997,7 @@ pub async fn prepare_second_opinion(
     services: Option<RunnerServices>,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> Result<PreparedRun, RunExit> {
-    let mut output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let mut output = Output::new(out);
     prepare(
         req,
         Some(req.args.clone()),
@@ -983,11 +1015,7 @@ pub async fn prepare_new_with_services(
     services: RunnerServices,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> Result<PreparedRun, RunExit> {
-    let mut output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let mut output = Output::new(out);
     prepare(
         req,
         Some(req.args.clone()),
@@ -1016,11 +1044,7 @@ pub async fn run_new_from(
     from: Option<FromNode<'_>>,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> RunExit {
-    let output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let output = Output::new(out);
     run_new_with(req, args, from, None, output).await
 }
 pub async fn run_new_with_services(
@@ -1029,18 +1053,7 @@ pub async fn run_new_with_services(
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> RunExit {
     let args = Some(req.args.clone());
-    run_new_with(
-        req,
-        args,
-        None,
-        Some(services),
-        Output {
-            out,
-            problems: Vec::new(),
-            run_id: None,
-        },
-    )
-    .await
+    run_new_with(req, args, None, Some(services), Output::new(out)).await
 }
 async fn run_new_with(
     req: RunRequest,
@@ -1079,11 +1092,7 @@ async fn resume(
     injected: Option<RunnerServices>,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> RunExit {
-    let mut output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let mut output = Output::new(out);
     let mut replayed_code = 0;
     let result = async {
         let path = runs::find_run(&req.runs_dir, &req.target).map_err(|e| {
@@ -1435,11 +1444,7 @@ fn replay_finished(dir: &RunDir, fold: Fold, outcome: &str, code: i32, output: &
 /// opened, and a pending restart request is left for the next resume. A run that has not
 /// finished is reported, with exit code 1.
 pub fn replay_result(runs_dir: &Path, target: &str, out: &mut dyn FnMut(&RunnerEvent)) -> RunExit {
-    let mut output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let mut output = Output::new(out);
     let code = (|| {
         let path = runs::find_run(runs_dir, target).map_err(|e| {
             output.diagnostic(e.to_string());
@@ -1558,11 +1563,7 @@ pub async fn run_child_with_options(
     let start_lock = StartLock::inherited(&run_dir);
     #[cfg(not(unix))]
     let start_lock = None;
-    let mut output = Output {
-        out,
-        problems: Vec::new(),
-        run_id: None,
-    };
+    let mut output = Output::new(out);
     let result = async {
         let dir = RunDir::open(&run_dir).map_err(|e| {
             output.diagnostic(e.to_string());
