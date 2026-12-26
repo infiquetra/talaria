@@ -650,7 +650,12 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
                     "↑↓ Move · ←→ Less or more · Enter Type a number",
                     "↑↓ Move · ←→ Less or more",
                 ],
-                Spot::Row(Setting::MayChange | Setting::OffLimits) => &["↑↓ Move"],
+                Spot::Row(
+                    Setting::MayChange
+                    | Setting::OffLimits
+                    | Setting::EveryCheck
+                    | Setting::LastCheck,
+                ) => &["↑↓ Move"],
                 Spot::Row(Setting::Goal) => &[
                     "↑↓ Move · Enter Change · Ctrl+E Your editor · D Let a model write it",
                     "↑↓ Move · Enter Change · D Let a model write it",

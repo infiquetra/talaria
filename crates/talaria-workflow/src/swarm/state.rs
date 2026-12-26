@@ -18,7 +18,10 @@ use super::{
     clip,
     files::{self, Changed, Home},
     funds::Funds,
-    land::{Answer, End, Landed, Landing, Work},
+    land::{
+        Answer, Check, Checked, End, Failure, Kind, Landed, Landing, PASSED_ON_AN_OLD_BUILD, Says,
+        Work,
+    },
     progress::Progress,
     route::{Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
     shorten,
@@ -44,13 +47,18 @@ const RESERVED: &[&str] = &[
 ];
 /// Coordinator turns in a row that failed or could not be used before the swarm is stuck.
 const MISSES: u32 = 3;
+/// How often the check may fail with the work of a piece before its coordinator gets it.
+const MOST_BROKE: usize = 2;
 /// Tries of one piece or one round that failed, however often a person has the models tried again.
 const MOST_TRIES: usize = 24;
 /// Tries that were only given back. A long run with short limits has dozens of them. The number is
 /// there for a clock that jumps and a queue that disagrees with it, which must not go on for ever.
 const MOST_GIVEN_BACK: usize = 500;
 const GIVEN_UP: &str = "The coordinator has given up this piece, because no model was open for it.";
-/// Nothing runs a check on the joined work yet, and whoever gets it has to know.
+/// Why the work of a piece that came back did not land after all.
+pub(super) const NOT_MENDED: &str =
+    "the check passes without it and fails with it, and nobody mended that";
+/// Whoever gets the joined work has to know it.
 const NOT_CHECKED: &str = "not checked";
 const QUESTIONS: usize = 100;
 const NAME_LIMIT: usize = 40;
@@ -149,10 +157,15 @@ pub(super) struct Piece {
     pub files: Vec<String>,
     /// The call whose folder it works in, once it has begun to change files.
     pub home: Option<String>,
-    /// Where it began, and what its work is compared with.
+    /// Where it began, and what its work is compared with if that is another commit.
     pub start: Option<String>,
+    pub base: Option<String>,
+    /// How the check failed with its work so far.
+    pub broke: Vec<Failure>,
     /// It is done with this result and its work, and that has still to land.
     pub lands: Option<(PieceResult, String)>,
+    /// What it did before the check sent it back, in case nobody gets to mend it.
+    pub sent_back: Option<(PieceResult, String)>,
 }
 
 /// A turn that could not go on and whose work the next one takes over.
@@ -180,6 +193,50 @@ impl Piece {
         Some(call)
     }
 
+    /// It has this result, and no other one comes after it. What its worker left behind is named
+    /// here, whoever ends it.
+    fn ends(&mut self, mut result: PieceResult) {
+        if let Some((_, work)) = self.sent_back.take()
+            && result.landed.is_none()
+            && result.work.is_none()
+        {
+            result.not_landed.get_or_insert(NOT_MENDED.into());
+            result.work = Some(work);
+        }
+        if result.outcome == PieceOutcome::Failed && result.saved_branch.is_none() {
+            let saved = |earlier: &Try| earlier.saved_branch.clone();
+            result.saved_branch = self.tries.iter().rev().find_map(saved);
+        }
+        self.result = Some(result);
+    }
+
+    /// The line on the board that says how it ended.
+    fn told(&self, by: &str) -> Option<Action> {
+        let result = self.result.as_ref()?;
+        let told = Post::Result {
+            piece: self.id.clone(),
+            outcome: result.outcome,
+            summary: result.summary.clone(),
+            not_done: result.not_done.clone(),
+            saved_branch: result.saved_branch.clone(),
+            outside: result.outside.clone(),
+            landed: result.landed.clone(),
+            not_landed: result.not_landed.clone(),
+            work: result.work.clone(),
+        };
+        Some(post(by, told))
+    }
+
+    /// How it stands when nobody mends what the check sent back.
+    fn not_mended(&self) -> Option<PieceResult> {
+        let (result, work) = self.sent_back.clone()?;
+        Some(PieceResult {
+            not_landed: Some(NOT_MENDED.into()),
+            work: Some(work),
+            ..result
+        })
+    }
+
     fn is_waiting(&self) -> bool {
         self.call.is_none() && self.result.is_none() && self.lands.is_none()
     }
@@ -191,6 +248,19 @@ pub(super) enum Remark {
     Unusable(String),
     /// It said done while pieces were running, waiting or unread.
     NotDoneYet,
+    /// It said done, and the last check failed.
+    CheckFailed { command: String, failure: Failure },
+}
+
+/// Why a check ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reason {
+    /// Before anybody began.
+    Start,
+    /// Work was joined. When it failed then and stayed, it had failed without that work too.
+    Join,
+    /// The coordinator said that the work is done.
+    Done,
 }
 
 /// Why a turn of the coordinator is its final one.
@@ -231,10 +301,20 @@ pub struct Swarm {
     /// The newest joined commit, where every turn starts. A swarm without files has none.
     tip: Option<String>,
     /// The branch that holds it, once something has landed.
-    branch: Option<String>,
+    pub(super) branch: Option<String>,
     /// What lands now, and how many landings there were with it.
     landing: Option<Landing>,
     landings: u32,
+    /// The latest check on the tip.
+    pub(super) checked: Option<Checked>,
+    /// Why that one ran.
+    pub(super) checked_for: Reason,
+    /// How long each check took the first time that it came to an answer.
+    usual_ms: BTreeMap<Kind, u64>,
+    /// The coordinator gave its answer, and the last check decides. If that turn was a final one, why.
+    finishing: Option<Option<Final>>,
+    /// What landed since a check passed that said the work was done.
+    pub(super) since: Vec<String>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
     heard: bool,
     /// Its current turn may give up the pieces that wait for one.
@@ -320,6 +400,11 @@ impl Swarm {
             branch: None,
             landing: None,
             landings: 0,
+            checked: None,
+            checked_for: Reason::Start,
+            usual_ms: BTreeMap::new(),
+            finishing: None,
+            since: Vec::new(),
             heard: false,
             offered: false,
             dropped: Vec::new(),
@@ -351,7 +436,7 @@ impl Swarm {
         let mut actions = vec![post(
             RUNNER,
             Post::Opened {
-                charter: swarm.charter.clone(),
+                charter: Box::new(swarm.charter.clone()),
             },
         )];
         swarm.go_on(&mut actions);
@@ -466,8 +551,12 @@ impl Swarm {
         if self.landing.take_if(ours).is_none() {
             return Err(format!("landing {} of swarm {}", landed.nth, self.number));
         }
-        let mut actions = vec![post(RUNNER, Post::Landed(landed.clone()))];
+        let mut actions = vec![post(RUNNER, Post::Landed(Box::new(landed.clone())))];
+        // What a check said is about the commit that it ran on.
+        self.checked
+            .take_if(|_| self.tip.as_ref() != Some(&landed.tip));
         (self.tip, self.branch) = (Some(landed.tip), landed.branch);
+        let was_empty = landed.pieces.is_empty();
         for Answer { piece, end, .. } in landed.pieces {
             let index = self.pieces.iter().position(|other| other.id == piece);
             let Some(index) = index else { continue };
@@ -475,15 +564,139 @@ impl Swarm {
                 continue;
             };
             match end {
-                End::Landed { commit } => result.landed = Some(commit),
+                End::Landed { commit } => {
+                    self.since.push(piece);
+                    result.landed = Some(commit);
+                }
                 End::NotLanded { why } => {
+                    (result.not_landed, result.work) = (Some(why), Some(work));
+                }
+                End::Broke {
+                    commit,
+                    base,
+                    failure,
+                } => {
+                    let piece = &mut self.pieces[index];
+                    piece.broke.push(failure);
+                    if piece.broke.len() < MOST_BROKE && self.ending.is_none() {
+                        // Its worker goes on where its work and that of the others is.
+                        (piece.start, piece.base) = (Some(commit), Some(base));
+                        (piece.home, piece.call) = (None, None);
+                        piece.tries.clear();
+                        piece.sent_back = Some((result, work));
+                        continue;
+                    }
+                    let why = format!(
+                        "the check passes without it and fails with it, after {} {}",
+                        piece.broke.len(),
+                        if piece.broke.len() == 1 {
+                            "try"
+                        } else {
+                            "tries"
+                        }
+                    );
                     (result.not_landed, result.work) = (Some(why), Some(work));
                 }
             }
             self.settle(index, result, None, &mut actions);
         }
+        if let Some(checked) = landed.check {
+            self.take_check(checked, was_empty, &mut actions);
+        }
         self.go_on(&mut actions);
         Ok(actions)
+    }
+
+    /// What a check said. One without new work is the first of the swarm or the last.
+    fn take_check(&mut self, checked: Checked, is_alone: bool, actions: &mut Vec<Action>) {
+        if !matches!(checked.says, Says::Nothing { .. }) {
+            self.usual_ms.entry(checked.kind).or_insert(checked.took_ms);
+        }
+        let command = self.command(checked.kind).unwrap_or_default();
+        let says = checked.says.clone();
+        self.checked = Some(checked);
+        self.checked_for = match is_alone {
+            false => Reason::Join,
+            true if self.finishing.is_some() => Reason::Done,
+            true => Reason::Start,
+        };
+        if !is_alone {
+            return;
+        }
+        let Some(last) = self.finishing.take() else {
+            // Without an answer that ends the swarm there was one before anybody began.
+            if let Says::Nothing { why } = says {
+                let why = format!("the check `{command}` {why}. No agent was started");
+                self.end(SwarmOutcome::Stuck, why);
+            }
+            return;
+        };
+        match says {
+            Says::Passed => {
+                self.since.clear();
+                self.end(
+                    SwarmOutcome::Done,
+                    "the coordinator gave its answer, and the check passed".into(),
+                );
+            }
+            Says::Nothing { why } => {
+                // The answer waits for what the person decides.
+                self.finishing = Some(last);
+                let why = format!("the check `{command}` at the end {why}");
+                self.ask(AttentionCause::NoAnswer, why, None, actions);
+            }
+            Says::Failed(_) if last == Some(Final::Turns) => {
+                let why = format!(
+                    "{}: the check `{command}` failed at the end",
+                    self.out_of_turns()
+                );
+                self.end(SwarmOutcome::Stuck, why);
+            }
+            Says::Failed(failure) => {
+                if last == Some(Final::Budget) {
+                    self.paused = self.funds.as_ref().and_then(Funds::low);
+                }
+                self.remark = Some(Remark::CheckFailed { command, failure });
+                self.wake = true;
+            }
+        }
+    }
+
+    pub(super) fn command(&self, kind: Kind) -> Option<String> {
+        let checks = self.charter.checks.as_ref()?;
+        match kind {
+            Kind::Quick => checks.quick.clone(),
+            Kind::All => checks.all.clone(),
+        }
+    }
+
+    /// It passed on the tip, and not only on top of an old build.
+    fn has_passed(&self, kind: Kind) -> bool {
+        let checked = self.checked.as_ref();
+        checked.is_some_and(|checked| {
+            checked.kind == kind && checked.is_new && checked.says == Says::Passed
+        })
+    }
+
+    fn check(&self, kind: Kind) -> Option<Check> {
+        Some(Check {
+            kind,
+            command: self.command(kind)?,
+            has_passed: self.has_passed(kind),
+            has_answered: self.usual_ms.contains_key(&kind),
+            usual_ms: self.usual_ms.get(&kind).copied(),
+        })
+    }
+
+    /// The coordinator gave its answer. It counts when the last check passes: `all`, or `quick` if
+    /// that is the only one and has not passed on this very work already.
+    fn finish(&mut self) {
+        let last = self.command(Kind::All).map_or(Kind::Quick, |_| Kind::All);
+        let is_checked = last == Kind::Quick && self.has_passed(last);
+        match self.command(last) {
+            Some(_) if !is_checked => self.finishing = Some(self.last),
+            _ => self.end(SwarmOutcome::Done, "the coordinator gave its answer".into()),
+        }
     }
 
     /// Everything that is done lands together, one landing after the other.
@@ -498,14 +711,27 @@ impl Swarm {
                 worker: piece.worker.clone(),
                 title: piece.title.clone(),
                 folder: piece.home.clone()?,
-                base: piece.start.clone()?,
+                base: piece.base.clone().or_else(|| piece.start.clone())?,
+                files: piece.files.clone(),
                 all: all.clone(),
             };
             Some((result.nth, work))
         };
         let mut pieces: Vec<(u32, Work)> = self.pieces.iter().filter_map(work).collect();
         pieces.sort_by_key(|(nth, _)| *nth);
-        if pieces.is_empty() {
+        let check = if !pieces.is_empty() {
+            self.check(Kind::Quick)
+        } else if self.asking.is_some() {
+            None
+        } else if self.finishing.is_some() {
+            self.check(Kind::All).or_else(|| self.check(Kind::Quick))
+        } else if self.landings == 0 {
+            // Before anybody is paid: can it run at all, and does it pass?
+            self.check(Kind::Quick).or_else(|| self.check(Kind::All))
+        } else {
+            None
+        };
+        if pieces.is_empty() && check.is_none() {
             return;
         }
         self.landings += 1;
@@ -514,6 +740,10 @@ impl Swarm {
             nth: self.landings,
             tip,
             branch: self.branch.clone(),
+            check,
+            held: (self.pieces.iter().filter(|piece| piece.lands.is_none()))
+                .filter_map(|piece| piece.sent_back.as_ref().and(piece.start.clone()))
+                .collect(),
             pieces: pieces.into_iter().map(|(_, work)| work).collect(),
         });
     }
@@ -547,8 +777,19 @@ impl Swarm {
                     .chain(&mut self.tries)
                     .for_each(|earlier| earlier.over = true);
             }
+            // The check runs again, or the answer counts without it.
+            Decision::Rerun if ask.cause == AttentionCause::NoAnswer => {}
+            Decision::Accept => {
+                let why = format!(
+                    "the coordinator gave its answer. It was not checked: {}, and you finished without the check",
+                    ask.reason
+                );
+                self.finishing = None;
+                self.end(SwarmOutcome::Done, why);
+            }
             Decision::Rerun => self.progress.again(),
             Decision::Fail => {
+                self.finishing = None;
                 let who = match source {
                     ResolutionSource::Operator => "you ended it",
                     _ => "the run was started with --on-unknown fail",
@@ -868,6 +1109,8 @@ impl Swarm {
         let last = self.last.take();
         let replan = self.warned.take().is_some();
         match last {
+            // The last check decides.
+            _ if self.finishing.is_some() => {}
             Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
             Some(Final::Budget) if self.ending.is_none() => {
                 // Paused, unless the budget was raised while this turn worked.
@@ -876,7 +1119,8 @@ impl Swarm {
             }
             _ => {}
         }
-        let is_over = matches!(self.ending, Some((SwarmOutcome::Done, _)));
+        let is_over =
+            self.finishing.is_some() || matches!(self.ending, Some((SwarmOutcome::Done, _)));
         let is_final = last.is_some() && !is_over && refused.is_none();
         let answer = (is_final && !self.answer.is_empty()).then(|| self.answer.clone());
         actions.push(post(
@@ -892,19 +1136,7 @@ impl Swarm {
             },
         ));
         for index in std::mem::take(&mut self.dropped) {
-            let piece = &self.pieces[index];
-            let given_up = Post::Result {
-                piece: piece.id.clone(),
-                outcome: PieceOutcome::Skipped,
-                summary: GIVEN_UP.into(),
-                not_done: Vec::new(),
-                saved_branch: None,
-                outside: Vec::new(),
-                landed: None,
-                not_landed: None,
-                work: None,
-            };
-            actions.push(post(COORDINATOR, given_up));
+            actions.extend(self.pieces[index].told(COORDINATOR));
         }
         let first = self.pieces.len() - new;
         actions.extend(self.pieces[first..].iter().map(|piece| {
@@ -1018,7 +1250,7 @@ impl Swarm {
                 self.dropped.push(index);
                 let skipped = PieceOutcome::Skipped;
                 let given_up = PieceResult::new(self.ended, skipped, GIVEN_UP.into());
-                self.pieces[index].result = Some(given_up);
+                self.pieces[index].ends(given_up);
             }
         }
         self.met = self.met(&reply);
@@ -1031,7 +1263,7 @@ impl Swarm {
         self.remark = (reply.done && busy).then_some(Remark::NotDoneYet);
         if reply.done && !busy {
             self.answer = clip(reply.answer.trim(), ANSWER_LIMIT);
-            self.end(SwarmOutcome::Done, "the coordinator gave its answer".into());
+            self.finish();
         }
         Ok(new)
     }
@@ -1094,7 +1326,7 @@ impl Swarm {
         let Ok(questions) = questions else { return 0 };
         self.questions = questions;
         if reply.done && answered && self.questions.iter().all(|q| !q.open) {
-            self.end(SwarmOutcome::Done, "the coordinator gave its answer".into());
+            self.finish();
         }
         0
     }
@@ -1163,7 +1395,10 @@ impl Swarm {
             files,
             home: None,
             start: None,
+            base: None,
+            broke: Vec::new(),
             lands: None,
+            sent_back: None,
             worker: format!("@{worker}"),
             title: clip(order.title.trim(), LINE_LIMIT),
             why: clip(order.why.trim(), TEXT_LIMIT),
@@ -1226,6 +1461,10 @@ impl Swarm {
             ),
         };
         if let Some(changed) = self.changed(index, outcome, end.changed) {
+            if changed.unknown.is_none() {
+                // It had its earlier work in its folder.
+                self.pieces[index].sent_back = None;
+            }
             let files = self.charter.files.as_ref();
             let own = &self.pieces[index].files;
             result.branch = end.branch;
@@ -1269,30 +1508,13 @@ impl Swarm {
     fn settle(
         &mut self,
         index: usize,
-        mut result: PieceResult,
+        result: PieceResult,
         by: Option<&str>,
         actions: &mut Vec<Action>,
     ) {
         let piece = &mut self.pieces[index];
-        if result.outcome == PieceOutcome::Failed && result.saved_branch.is_none() {
-            let saved = |earlier: &Try| earlier.saved_branch.clone();
-            result.saved_branch = piece.tries.iter().rev().find_map(saved);
-        }
-        actions.push(post(
-            by.unwrap_or(&piece.worker),
-            Post::Result {
-                piece: piece.id.clone(),
-                outcome: result.outcome,
-                summary: result.summary.clone(),
-                not_done: result.not_done.clone(),
-                saved_branch: result.saved_branch.clone(),
-                outside: result.outside.clone(),
-                landed: result.landed.clone(),
-                not_landed: result.not_landed.clone(),
-                work: result.work.clone(),
-            },
-        ));
-        piece.result = Some(result);
+        piece.ends(result);
+        actions.extend(piece.told(by.unwrap_or(&piece.worker)));
         piece.unread = true;
         self.wake = true;
     }
@@ -1324,6 +1546,13 @@ impl Swarm {
                 self.end(SwarmOutcome::Stuck, self.out_of_turns());
             }
         }
+        if self.ending.is_some() && self.is_idle() && !self.closed {
+            for index in 0..self.pieces.len() {
+                if let Some(result) = self.pieces[index].not_mended() {
+                    self.settle(index, result, None, actions);
+                }
+            }
+        }
         if let Some((outcome, reason)) = &self.ending
             && self.is_idle()
             && !self.closed
@@ -1350,6 +1579,11 @@ impl Swarm {
         let most = self.charter.most_turns();
         // A final turn was told that nothing starts beside it, also if the budget was raised since.
         let asks = self.asking.is_some();
+        // Nobody starts before the first check and after the answer.
+        let is_checked = |landing: &Landing| landing.pieces.is_empty();
+        if self.finishing.is_some() || self.landing.as_ref().is_some_and(is_checked) {
+            return;
+        }
         if self.paused.is_some() || self.last.is_some() || (asks && !self.asks_for_the_lead()) {
             return;
         }
@@ -1367,7 +1601,9 @@ impl Swarm {
         }
         // Other work took the turns that a piece needed to go on, so the coordinator is told where
         // it stands.
-        let is_left = |piece: &Piece| piece.is_waiting() && !piece.tries.is_empty();
+        let is_left = |piece: &Piece| {
+            piece.is_waiting() && !(piece.tries.is_empty() && piece.broke.is_empty())
+        };
         let no_model = self.no_model().is_some();
         self.wake |= self.is_idle()
             && self.used() + 1 == most
@@ -1395,7 +1631,7 @@ impl Swarm {
             let is_there = self.pieces.iter().map(|piece| piece.result.is_some());
             self.warned = (self.progress.warning(is_there)).filter(|_| self.last.is_none());
             let route = self.choose(Seat::Coordinator, actions);
-            let label = label(format!("coordinator #{}", self.rounds), &self.tries);
+            let label = label(format!("coordinator #{}", self.rounds), self.tries.len());
             let role = &self.charter.roles.coordinator;
             let mut request = role.request(route, label, brief::coordinator(self));
             request.schema = Some(brief::reply_schema(
@@ -1426,15 +1662,16 @@ impl Swarm {
             let route = self.choose(Seat::Worker(index), actions);
             let piece = &self.pieces[index];
             let label = clip(&format!("{} {}", piece.worker, piece.id), 120);
-            let label = self::label(label, &piece.tries);
+            let label = self::label(label, piece.tries.len() + piece.broke.len());
             let role = &self.charter.roles.worker;
             let mut request = role.request(route, label, brief::worker(self, piece));
             request.schema = Some(brief::report_schema());
             let (worker, id) = (piece.worker.clone(), piece.id.clone());
-            let try_ = self.pieces[index].tries.len() as u32 + 1;
+            let piece = &self.pieces[index];
+            let try_ = (piece.tries.len() + piece.broke.len()) as u32 + 1;
             let home = self.home_of(&self.pieces[index]);
             let is_first = self.pieces[index].home.is_none();
-            if home.is_some() && is_first {
+            if home.is_some() && self.pieces[index].start.is_none() {
                 self.pieces[index].start.clone_from(&self.tip);
             }
             let is_writer = home.is_some();
@@ -1463,6 +1700,10 @@ impl Swarm {
             && files::are_free(&self.pieces, index)
     }
 
+    pub(super) fn quick(&self) -> Option<&String> {
+        self.charter.checks.as_ref()?.quick.as_ref()
+    }
+
     pub(super) fn changes_files(&self) -> bool {
         self.charter.files.is_some()
     }
@@ -1471,6 +1712,7 @@ impl Swarm {
     pub(super) fn home_of(&self, piece: &Piece) -> Option<Home> {
         (!piece.files.is_empty()).then(|| Home {
             call: piece.home.clone(),
+            base: piece.base.clone(),
             files: piece.files.clone(),
         })
     }
@@ -1532,7 +1774,22 @@ impl Swarm {
             },
             None if piece.lands.is_some() => "done, and its work is being joined",
             None if piece.call.is_some() => "running",
+            None if !piece.broke.is_empty() => {
+                "waiting: the check failed with its work, so its worker gets it back"
+            }
             None => "waiting",
+        }
+    }
+
+    /// What is known of the joined work, in one word or two.
+    fn said_by_checks(&self) -> &'static str {
+        match self.checked.as_ref().map(|checked| &checked.says) {
+            Some(Says::Passed) if self.checked.as_ref().is_some_and(|checked| checked.is_new) => {
+                "passed"
+            }
+            Some(Says::Passed) => PASSED_ON_AN_OLD_BUILD,
+            Some(Says::Failed(_)) => "failed",
+            None | Some(Says::Nothing { .. }) => NOT_CHECKED,
         }
     }
 
@@ -1541,7 +1798,8 @@ impl Swarm {
             .pieces
             .iter()
             .map(|piece| {
-                let result = piece.result.as_ref();
+                let sent_back = piece.not_mended().filter(|_| piece.result.is_none());
+                let result = piece.result.as_ref().or(sent_back.as_ref());
                 let mut said = json!({
                     "piece": piece.id,
                     "worker": piece.worker,
@@ -1581,7 +1839,7 @@ impl Swarm {
         if self.charter.files.is_some() {
             result["branch"] = json!(self.branch);
             result["commit"] = json!(self.tip);
-            result["checks"] = json!(NOT_CHECKED);
+            result["checks"] = json!(self.said_by_checks());
         }
         result
     }
@@ -1595,8 +1853,8 @@ fn post(by: &str, post: Post) -> Action {
 }
 
 /// What a turn is called. One that goes on after others says so.
-fn label(first: String, tries: &[Try]) -> String {
-    match tries.len() {
+fn label(first: String, tries: usize) -> String {
+    match tries {
         0 => first,
         tries => format!("{first} (try {})", tries + 1),
     }

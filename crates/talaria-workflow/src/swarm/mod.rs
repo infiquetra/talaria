@@ -78,6 +78,8 @@ pub struct Asked {
 pub enum Decision {
     /// Go on.
     Rerun,
+    /// Take the answer without the check that did not come to one.
+    Accept,
     /// End the swarm with what it has.
     Fail,
 }

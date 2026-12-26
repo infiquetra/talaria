@@ -20,7 +20,7 @@ use talaria_workflow::{
     swarm::{
         Asked, Decision, SwarmOutcome,
         files::names,
-        land::{End, Landed},
+        land::{Checked, End, Failure, Landed, Says},
         state::{PieceOutcome, Question},
     },
 };
@@ -189,12 +189,17 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
             "After you signed in, answer rerun. After you added credit, stop the run and resume it. For a model that the role does not list, start a new run.",
         );
     }
+    if ask.cause == AttentionCause::NoAnswer {
+        text.quiet("rerun runs the check again, accept ends the swarm as done and not checked, fail ends it as not done, abort stops the run.");
+        return;
+    }
     text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
 }
 
 pub(super) fn verdict(answer: Decision) -> &'static str {
     match answer {
         Decision::Rerun => "Go on.",
+        Decision::Accept => "Finish without the check.",
         Decision::Fail => "End the swarm with what it has.",
     }
 }
@@ -285,6 +290,9 @@ pub(super) fn left_over(not_done: &[String], branch: Option<&str>, text: &mut Te
     }
 }
 
+/// How many of the last lines of a failed check are shown.
+const LOG_LINES: usize = 20;
+
 /// Where the joined work of the swarm is, and what a landing did.
 pub(super) fn joined(landed: &Landed, facts: &Facts<'_>, text: &mut Text<'_>) {
     for answer in &landed.pieces {
@@ -305,9 +313,37 @@ pub(super) fn joined(landed: &Landed, facts: &Facts<'_>, text: &mut Text<'_>) {
                     text.paint.theme.warning,
                 );
             }
+            End::Broke { failure, .. } => {
+                let why = "not joined, the check fails with it and passes without it";
+                text.hang("· ", &format!("{title}: {why}"), text.paint.theme.warning);
+                failed(failure, text);
+            }
         }
     }
+    if let Some(Checked {
+        says: Says::Failed(failure),
+        ..
+    }) = &landed.check
+    {
+        text.section("The check failed on the joined work");
+        failed(failure, text);
+    }
     line_of_work(landed, text);
+}
+
+/// How a check failed: where all of its words are, and the last of them.
+fn failed(failure: &Failure, text: &mut Text<'_>) {
+    let exit = failure
+        .exit
+        .map_or_else(|| "a crash".into(), |code| format!("exit code {code}"));
+    text.quiet(&format!(
+        "It ended with {exit}. All that it printed is in {}, in the folder of the run.",
+        failure.log
+    ));
+    let lines: Vec<&str> = failure.tail.lines().collect();
+    for line in &lines[lines.len().saturating_sub(LOG_LINES)..] {
+        text.plain(line);
+    }
 }
 
 /// The branch with all joined work.
@@ -315,8 +351,9 @@ pub(super) fn line_of_work(landed: &Landed, text: &mut Text<'_>) {
     if let Some(branch) = &landed.branch {
         text.section("Joined work");
         text.plain(&format!(
-            "Branch {branch}, at commit {}. No check ran on it.",
-            landed.tip
+            "Branch {branch}, at commit {}; {}.",
+            landed.tip,
+            landed.checks()
         ));
     }
 }
@@ -325,7 +362,7 @@ pub(super) fn line_of_work(landed: &Landed, text: &mut Text<'_>) {
 pub(super) fn landed(report: &Report, text: &mut Text<'_>) {
     if let Some(commit) = &report.landed {
         text.section("Joined");
-        text.plain(&format!("as commit {commit}; no check ran on it"));
+        text.plain(&format!("as commit {commit}"));
     }
     if let Some(why) = &report.not_landed {
         text.section("Not joined");

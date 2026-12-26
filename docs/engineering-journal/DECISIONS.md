@@ -4,6 +4,41 @@
 
 ## 2026-12-26
 
+### The folder that a swarm keeps for its check may only say that the swarm goes on
+
+**Decision.** `quick` runs first in a folder that stays: its files are moved to the commit, its repository is made anew, and
+what Git ignores is left ([`checked.rs`](../../crates/talaria-workflow/src/worktree/git/checked.rs), `move_to`). If it passes
+there, the work stays joined. If it fails, that folder is thrown away. Every answer that blames a piece, and the one that lets
+the swarm be done, comes from a new folder; the last new one that passed on the joined commit stays
+([`swarm_checks.rs`](../../crates/talaria-workflow/src/runner/swarm_checks.rs)). All work that waits lands together with one
+check, and the rules of `join --find-failing` find the piece that breaks it.
+
+**Rationale.** In a new folder every check of a Rust project builds from nothing. For the tests of `talaria-core`, after a
+change of one line, that took 55 to 60 seconds, and 15 to 16 in the folder that stays. But an old build makes good work fail,
+for example by the test of a file that is gone, and it can hide that a file is missing.
+
+**Consequence.** A join that passes costs one quick run. One that fails costs new builds, up to four for each piece that is
+blamed, and a project that is red from the start never has a folder that stays. What an old build hides is found at the end.
+
+**Rejected.** The same folder for every answer: it blamed good work twice in a row. One check for each piece: with many
+workers the checks would never catch up. A time limit: nobody knows how long a build may take.
+
+**Revisit when.** New builds take most of the time of a swarm.
+
+### A swarm that cannot check its answer asks the person
+
+**Decision.** A check that something outside ended runs once more. A command that has answered in this swarm and then finds a
+program missing has failed like any other. If the last check still has no answer, the swarm parks with cause `no_answer`:
+`rerun`, `accept` (done, but not checked), `fail` or `abort`.
+
+**Rationale.** One kill at the end, for example by a computer that is short of memory, made a finished swarm `stuck` for good.
+Nobody but the person knows whether another try helps or whether the work is worth taking as it is.
+
+**Rejected.** To take the answer without a word: the person approved the check. More tries by itself: each can take as long as
+the first.
+
+**Revisit when.** People answer `rerun` every time.
+
 ### A check runs in a repository of its own, and everything it started ends with it
 
 **Decision.** `join --check`, the end of a Hyper plan and later the checks of a swarm run in a new repository that borrows

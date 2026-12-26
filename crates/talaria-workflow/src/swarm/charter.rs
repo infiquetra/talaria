@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use super::{
     TURNS,
     files::{self, Files},
+    land::Checks,
     route::same_model,
 };
 use crate::{
@@ -34,6 +35,7 @@ pub const MOST_ROUTES: usize = 8;
 const CRITERIA: usize = 50;
 pub const CRITERION_LIMIT: usize = 1_000;
 const MOST_PATHS: usize = 200;
+const COMMAND_LIMIT: usize = 2_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Charter {
@@ -42,6 +44,9 @@ pub struct Charter {
     /// What pieces may change. Without it the swarm only investigates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Files>,
+    /// What has to pass on the joined work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Checks>,
     pub roles: Roles,
     /// How many agents may work at the same time, the coordinator included.
     pub at_once: u32,
@@ -197,11 +202,15 @@ impl Charter {
         if let Some(files) = &self.files {
             charter["files"] = json!(files);
         }
-        json!({
+        let mut options = json!({
             "charter": charter,
             "roles": self.roles,
             "budget": {"at_once": self.at_once, "turns": self.turns, "held_back": self.held_back, "stall": self.stall},
-        })
+        });
+        if let Some(checks) = &self.checks {
+            options["verifier"] = json!({"checks": checks});
+        }
+        options
     }
 
     /// One call for each route of each role, to ask whether it can be used. None is ever started.
@@ -292,7 +301,7 @@ impl Reader<'_> {
 
     fn charter(&mut self, options: &Value) -> Option<Charter> {
         let top = self.object(Some(options), "")?;
-        self.known(top, "", &["charter", "roles", "budget"], &["verifier"]);
+        self.known(top, "", &["charter", "roles", "budget", "verifier"], &[]);
         let charter = self.object(top.get("charter"), "charter");
         let goal = charter.and_then(|charter| {
             self.known(charter, "charter", &["goal", "criteria", "files"], &[]);
@@ -300,6 +309,10 @@ impl Reader<'_> {
         });
         let criteria = charter.and_then(|charter| self.criteria(charter));
         let files = charter.and_then(|charter| self.files(charter.get("files")?));
+        let checks = top.get("verifier").and_then(|value| self.checks(value));
+        if checks.is_some() && charter.is_some_and(|charter| !charter.contains_key("files")) {
+            self.say::<()>("`verifier.checks` needs `charter.files`: without them the swarm changes nothing that could be checked");
+        }
         let roles = self.object(top.get("roles"), "roles");
         if let Some(roles) = roles {
             self.known(roles, "roles", &["coordinator", "worker"], &["verifier"]);
@@ -318,6 +331,7 @@ impl Reader<'_> {
             goal: goal?,
             criteria: criteria?,
             files,
+            checks,
             roles: Roles {
                 coordinator: coordinator?,
                 worker: worker?,
@@ -387,6 +401,34 @@ impl Reader<'_> {
             allowed: allowed?,
             off_limits: off_limits?,
         })
+    }
+
+    fn checks(&mut self, value: &Value) -> Option<Checks> {
+        let verifier = self.object(Some(value), "verifier")?;
+        self.known(verifier, "verifier", &["checks"], &[]);
+        let checks = self.object(verifier.get("checks"), "verifier.checks")?;
+        self.known(checks, "verifier.checks", &["quick", "all"], &[]);
+        let mut command = |key: &str| {
+            let command = checks.get(key)?;
+            if command.get("fails_before").is_some() {
+                return self.say(format!(
+                    "`verifier.checks.{key}.fails_before` is not supported yet"
+                ));
+            }
+            let is_good =
+                |text: &&str| !text.trim().is_empty() && text.chars().count() <= COMMAND_LIMIT;
+            match command.as_str().filter(is_good) {
+                Some(command) => Some(command.to_owned()),
+                None => self.say(format!(
+                    "`verifier.checks.{key}` must be a shell command of at most {COMMAND_LIMIT} characters"
+                )),
+            }
+        };
+        let (quick, all) = (command("quick"), command("all"));
+        if checks.is_empty() {
+            return self.say("`verifier.checks` needs `quick`, `all` or both");
+        }
+        Some(Checks { quick, all })
     }
 
     fn limits(&mut self, budget: &Map<String, Value>) -> Option<(u32, u32, f64, u32)> {

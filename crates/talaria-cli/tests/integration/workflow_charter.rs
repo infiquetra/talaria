@@ -410,6 +410,8 @@ fn a_swarm_that_goes_in_circles_waits_for_the_answer_of_a_person() {
         command.output().unwrap()
     };
     assert!(!resolve("use-reply").status.success());
+    // Only a swarm whose last check came to no answer can end without it.
+    assert!(!resolve("accept").status.success());
     let answered = resolve("fail");
     assert!(
         answered.status.success(),

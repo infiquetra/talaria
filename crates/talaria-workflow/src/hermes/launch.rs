@@ -3,9 +3,10 @@ use super::validate::check_schema;
 use crate::engine::{AgentRequest, CallId, Effort, Isolation};
 use crate::journal::LaunchResolver;
 pub use crate::journal::ResolvedLaunch;
-use crate::swarm::land::{Landed, Landing};
+use crate::swarm::land::{Landed, Landing, Tell};
 use futures::future::BoxFuture;
 use std::{path::PathBuf, sync::Arc};
+use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub struct LaunchDefaults {
     pub profile: String,
@@ -34,7 +35,12 @@ pub trait WorktreeProvider: Send + Sync + 'static {
         Err("this provider makes no worktrees".into())
     }
     /// Join the work of pieces of a swarm. It may block.
-    fn land(&self, _landing: &Landing) -> Result<Landed, String> {
+    fn land(
+        &self,
+        _landing: &Landing,
+        _stop: &CancellationToken,
+        _running: Tell<'_>,
+    ) -> Result<Landed, String> {
         Err("this provider joins no work".into())
     }
     /// What the folder holds and lacks of the work the agent goes on from, for its first message.

@@ -693,6 +693,7 @@ impl RunJournal {
                 return Ok(match resolution {
                     Resolution::Rerun => Ok((Decision::Rerun, source)),
                     Resolution::Abort => Err("operator aborted the run".into()),
+                    Resolution::Accept => Ok((Decision::Accept, source)),
                     _ => Ok((Decision::Fail, source)),
                 });
             }

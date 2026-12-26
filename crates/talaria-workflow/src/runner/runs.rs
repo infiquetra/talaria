@@ -522,6 +522,17 @@ impl Fold {
                 "engine" if record["event"]["event"] == "work_join" => {
                     folded.work_join = serde_json::from_value(record["event"]["step"].clone()).ok();
                 }
+                "engine" if record["event"]["event"] == "swarm_checking" => {
+                    let check = serde_json::from_value(record["event"].clone()).ok();
+                    folded.work_join = check.map(|check| WorkJoin::of_swarm(check, line.at_ms));
+                }
+                "engine"
+                    if WorkJoin::ends_with(
+                        record["event"]["event"].as_str().unwrap_or_default(),
+                    ) =>
+                {
+                    folded.work_join = None;
+                }
                 "call_attention" => {
                     parked.insert(key.to_owned());
                 }
@@ -747,6 +758,8 @@ fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunC
         }
         Err(e) => return unreadable(path, id, format!("lock probe failed: {e}")),
     };
+    let may_hang =
+        (fold.work_join.as_ref()).is_some_and(|step| step.may_hang(crate::journal::now_ms()));
     let status = match fold.terminal.as_deref() {
         Some("completed") => RunStatus::Completed,
         Some("completed_with_failures") => RunStatus::CompletedWithFailures,
@@ -754,6 +767,7 @@ fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunC
         Some("failed") => RunStatus::Failed,
         Some("aborted") => RunStatus::Aborted,
         _ if fold.parked > 0 => RunStatus::Parked,
+        _ if running && may_hang => RunStatus::Parked,
         _ if running => RunStatus::Running,
         _ => RunStatus::Interrupted,
     };
@@ -767,14 +781,16 @@ fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunC
         gate: (running && fold.terminal.is_none()).then(|| gate_of(path)),
         agents_finished: fold.finished,
         agents_total_known: fold.total,
-        parked: fold.parked,
+        parked: fold.parked + u32::from(running && may_hang),
         tokens_spent: fold.tokens,
         cache_read_tokens: fold.tokens.map(|_| fold.cache_read_tokens),
         cache_unknown_turns: fold.cache_unknown_turns,
         money_spent_usd: fold.money,
         run_dir: path.to_string_lossy().into_owned(),
         warning: None,
-        work_join: fold.work_join.filter(|_| status == RunStatus::Running),
+        work_join: fold
+            .work_join
+            .filter(|_| status == RunStatus::Running || (status == RunStatus::Parked && may_hang)),
         attention: if status.is_finished() {
             RunAttention::read(path, &records, fold.latest_script.as_deref())
         } else {

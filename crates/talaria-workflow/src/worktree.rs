@@ -26,9 +26,10 @@ pub use git::{
 use crate::{
     engine::{AgentRequest, CallId},
     hermes::WorktreeProvider,
-    swarm::land::{Landed, Landing},
+    swarm::land::{Landed, Landing, Tell},
 };
 use std::path::{Path, PathBuf};
+use tokio_util::sync::CancellationToken;
 
 impl WorktreeProvider for GitWorktrees {
     fn worktree_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
@@ -46,8 +47,13 @@ impl WorktreeProvider for GitWorktrees {
     fn base(&self) -> Result<String, String> {
         self.base(&self.source_root()?)
     }
-    fn land(&self, landing: &Landing) -> Result<Landed, String> {
-        self.land(landing)
+    fn land(
+        &self,
+        landing: &Landing,
+        stop: &CancellationToken,
+        running: Tell<'_>,
+    ) -> Result<Landed, String> {
+        self.land(landing, stop, running)
     }
 }
 

@@ -399,6 +399,12 @@ impl Editor {
                 Setting::OffLimits => {
                     "The swarm may not change these. You set this in the file of the charter."
                 }
+                Setting::EveryCheck => {
+                    "Has to pass on the joined work. You set this in the file of the charter."
+                }
+                Setting::LastCheck => {
+                    "The swarm is done only when this passes. You set this in the file of the charter."
+                }
                 Setting::Coordinator => {
                     "Plans, hands out pieces, reads what comes back, says when it is done."
                 }

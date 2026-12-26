@@ -413,6 +413,8 @@ pub enum ResolutionArg {
     Abort,
     /// For an agent that was stopped: its session's next reply becomes its result.
     UseReply,
+    /// For a swarm whose last check came to no answer: it ends as done, and as not checked.
+    Accept,
 }
 #[derive(Clone, Debug, Args)]
 pub struct RestartArgs {
@@ -854,7 +856,7 @@ impl Renderer {
                 );
                 let use_reply = choices.iter().any(|c| c == "use-reply");
                 // A swarm that makes no progress asks for itself, and is no agent.
-                let who = if matches!(cause.as_str(), "stalled" | "no_route") {
+                let who = if matches!(cause.as_str(), "stalled" | "no_route" | "no_answer") {
                     safe(label)
                 } else {
                     format!("agent {}", safe(label))
@@ -1631,6 +1633,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
                 ResolutionArg::Rerun => Resolution::Rerun,
                 ResolutionArg::Abort => Resolution::Abort,
                 ResolutionArg::UseReply => Resolution::UseReply,
+                ResolutionArg::Accept => Resolution::Accept,
             };
             match runner::answer_parked(
                 &runner::runs_dir(args.runs_dir.as_deref()),
@@ -1642,7 +1645,10 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             ) {
                 Ok(()) => 0,
                 Err(runner::AnswerError::Target(e)) => fail(e, 2),
-                Err(e @ runner::AnswerError::NotStopped { .. }) => fail(e, 2),
+                Err(
+                    e @ (runner::AnswerError::NotStopped { .. }
+                    | runner::AnswerError::NotOfACheck { .. }),
+                ) => fail(e, 2),
                 Err(e) => fail(e, 1),
             }
         }

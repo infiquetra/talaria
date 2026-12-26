@@ -1,8 +1,8 @@
 use super::{replay::CallHistory, *};
 use crate::{
     engine::{
-        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, CallId, Isolation,
-        RecoveredReport,
+        AgentBackend, AgentOutcome, AgentRequest, Answered, BudgetSnapshot, CallId, EngineEvent,
+        Isolation, RecoveredReport,
     },
     swarm::{
         Asked, SwarmTurn,
@@ -82,14 +82,13 @@ fn changed(
     let look = || {
         let turn_of = turn.swarm.as_deref().ok_or("it is no turn of a swarm")?;
         let home = turn_of.home.as_ref().ok_or("it may change nothing")?;
-        let start = turn_of
-            .start
-            .as_ref()
-            .ok_or("nobody knows where it began")?;
+        let start = home.base.as_ref().or(turn_of.start.as_ref());
+        let start = start.ok_or("nobody knows where it began")?;
         let call = crate::worktree::folder_call(turn);
         let folder = run_dir.join("worktrees");
         let folder = folder.join(format!("{}-{}", call.digest, call.occurrence));
-        let folder = crate::worktree::GitWorktrees::of_run(run_dir)?.agent_folder(&folder)?;
+        let worktrees = crate::worktree::GitWorktrees::of_run(run_dir)?;
+        let folder = worktrees.agent_folder(&folder)?;
         let saved =
             saved.map_err(|why| format!("what it had not committed is not saved: {why}"))?;
         let all = match &saved.branch {
@@ -97,7 +96,12 @@ fn changed(
             None => "HEAD".into(),
         };
         let all = crate::worktree::commit_named(&folder, &all)?;
-        let own = crate::worktree::own_changes(&folder, start, &all)?;
+        let own = crate::worktree::own_changes(
+            &folder,
+            start,
+            &worktrees.joined_line(turn_of.swarm)?,
+            &all,
+        )?;
         let own = own.ok_or(crate::worktree::NOTHING_IN_COMMON)?;
         let (files, are_all) = fitting(own.files().collect(), &home.files, off_limits);
         let skipped = saved.skipped.first();
@@ -313,11 +317,38 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     }
     fn land(&self, landing: Landing) -> BoxFuture<'static, Result<Landed, String>> {
         let worktrees = self.inner.resolver.worktrees();
+        let journal = self.inner.journal.clone();
         Box::pin(async move {
             let worktrees = worktrees.ok_or("this run has no worktrees")?;
-            let work = tokio::task::spawn_blocking(move || worktrees.land(&landing));
-            work.await.map_err(|e| format!("it broke off: {e}"))?
+            let stop = tokio_util::sync::CancellationToken::new();
+            let (ended, end) = oneshot::channel();
+            let runtime = tokio::runtime::Handle::current();
+            let (stops, swarm) = (stop.clone(), landing.swarm);
+            let work = std::thread::spawn(move || {
+                let mut running = |check| {
+                    let event = EngineEvent::SwarmChecking { swarm, check };
+                    // The run ends for a journal that takes nothing more, and not for this.
+                    let _ = runtime.block_on(journal.record_engine_event(&event));
+                };
+                let _ = ended.send(worktrees.land(&landing, &stops, &mut running));
+            });
+            let _ends = Ends(stop, Some(work));
+            end.await.unwrap_or_else(|_| Err("it broke off".into()))
         })
+    }
+}
+/// A landing at work. When nobody waits for it any more it is stopped, and with it the check and all
+/// that the check started. Whoever drops this waits for that, or the check would outlive the run.
+struct Ends(
+    tokio_util::sync::CancellationToken,
+    Option<std::thread::JoinHandle<()>>,
+);
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.cancel();
+        if let Some(work) = self.1.take() {
+            let _ = work.join();
+        }
     }
 }
 fn abort_journal(e: JournalError) -> AgentOutcome {
@@ -1143,7 +1174,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     continue;
                 }
                 match resolution {
-                    Resolution::Fail => {
+                    // Only a swarm takes the second one.
+                    Resolution::Fail | Resolution::Accept => {
                         let reason = match (source, parked.cause) {
                             (ResolutionSource::Policy, AttentionCause::Stopped) => format!(
                                 "{}; the run's on-unknown policy is fail, so it did not wait for an operator",
@@ -1151,9 +1183,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                             ),
                             // A swarm asks for itself, and never for a call.
                             (ResolutionSource::Policy | ResolutionSource::Reopened, _)
-                            | (_, AttentionCause::Stalled | AttentionCause::NoRoute) => {
-                                "on_unknown is fail".into()
-                            }
+                            | (
+                                _,
+                                AttentionCause::Stalled
+                                | AttentionCause::NoRoute
+                                | AttentionCause::NoAnswer,
+                            ) => "on_unknown is fail".into(),
                             (_, AttentionCause::Unknown) => {
                                 "operator marked an unknown turn as failed".into()
                             }

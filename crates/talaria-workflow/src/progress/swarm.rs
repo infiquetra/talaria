@@ -240,7 +240,7 @@ impl Board {
     fn apply(&mut self, line: &Line) {
         self.after.clone_from(&line.after);
         match &line.post {
-            Post::Opened { charter } => self.charter = Some(charter.clone()),
+            Post::Opened { charter } => self.charter = Some(charter.as_ref().clone()),
             Post::Planned {
                 turn: _,
                 plan,
@@ -319,7 +319,7 @@ impl Board {
                     });
                 }
             }
-            Post::Landed(landed) => self.landed = Some(landed.clone()),
+            Post::Landed(landed) => self.landed = Some(landed.as_ref().clone()),
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,
             Post::Closed {

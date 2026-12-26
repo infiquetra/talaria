@@ -84,12 +84,22 @@ impl Own {
 }
 
 /// What a piece that began at `base` changed until `all`. Its worker may have gone back to an older
-/// commit, such as the main branch. A file that is still as it was there is then no change, although
-/// others had changed it before the piece began.
+/// commit, such as the main branch, or have merged joined work that is newer than `base`. A file
+/// that is still as it was there is then no change, although others had changed it.
+/// `line` are commits and branches with joined work.
 ///
 /// `None` if the two have no commit in common, so nobody can tell.
-pub(crate) fn own_changes(repo: &Path, base: &str, all: &str) -> Result<Option<Own>, String> {
-    let fork = run(repo, &["merge-base", base, all].map(OsStr::new))?;
+pub(crate) fn own_changes(
+    repo: &Path,
+    base: &str,
+    line: &[String],
+    all: &str,
+) -> Result<Option<Own>, String> {
+    // The newest commit that the piece has in common with any of the others.
+    let line = line.iter().map(String::as_str);
+    let args = ["merge-base", all, base].into_iter().chain(line);
+    let args: Vec<&OsStr> = args.map(OsStr::new).collect();
+    let fork = run(repo, &args)?;
     if fork.status.code() == Some(1) {
         return Ok(None);
     }

@@ -399,7 +399,8 @@ checkout and your branches stay as they are, and nothing is pushed.
   that is joined makes it again with everything. If nothing more is joined, `git branch <name> <commit>` with the
   `commit` of the result brings it back.
 
-**No check runs on the joined work yet.** The result says so. Look at the branch and run your tests before you merge it.
+Without [checks](#checks-on-the-joined-work), nothing tests the joined work, and the result says so. Look at the branch and
+run your tests before you merge it.
 
 Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
 through a link. A new folder that looks like build output, such as `__pycache__`, counts for nothing. A Git repository
@@ -416,6 +417,59 @@ cargo run -p talaria-workflow --features fake-gateway --example swarm_files
 When you have merged the branch, [`talaria workflow worktrees prune`](worktrees.md) removes the folders whose work is in
 it, unless somebody changed one since. [`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone
 and names its branch.
+
+### Checks on the joined work
+
+```js
+verifier: { checks: { quick: 'cargo test -p talaria-tui', all: 'cargo test --workspace' } },
+```
+
+Both are commands for the shell, and each can stand alone. In a charter file `verifier` stands at the top. **They run as
+you, on your computer, with the code that the agents wrote.** An approval shows them word for word. They cost no tokens,
+and no agent waits for a place because of them.
+
+| Check | When it runs | What it decides |
+| --- | --- | --- |
+| `quick` | Once before the first agent, and after every join | Whether the work of a piece stays |
+| `all` | When the coordinator says that the work is done. Without `quick` also once before the first agent | Whether it is. With `quick` alone, that one decides |
+
+- **If the first check cannot run at all,** for example because a program is missing, the swarm ends before any agent starts.
+- **If it fails before the first agent,** the run says so, the coordinator is told, and the swarm goes on: mending that
+  can be its goal.
+- **If `quick` fails after a join,** Talaria looks for the piece that broke it. The check has to fail twice with that piece
+  and pass twice without it. All other work that was joined at the same time stays.
+- **That piece goes back to its worker once,** with the command, its exit code and the end of what it printed. The new
+  folder holds the joined project with the work just as it failed. After a second failure the coordinator gets the piece.
+  Until its worker begins again, a ref under `refs/talaria/swarm/` keeps that commit from Git's own clean-up.
+- **Nobody is blamed** when the check fails without the piece too, passes and fails on the same files, or was ended from
+  outside. The work is joined, and the coordinator is told what the check says. So a swarm can also mend a build that is
+  already broken.
+- **Pieces that need each other belong together.** One that passes only with a later piece is blamed for that, so the
+  coordinator should make one piece of both.
+- **If a program is missing after the check could run,** the check has failed: the work names a program that is not there.
+- **If the last check fails,** the coordinator gets what it printed and the pieces that were joined since it passed last, and goes on.
+  Only when it passes the swarm is `done`. If the turns are used up before, it is `stuck`, with exit 5.
+- **If something outside ends a check,** for example a computer that is short of memory, it runs once more. If the last check
+  still has no answer, the swarm asks you, with cause `no_answer`:
+
+| Answer | Effect |
+| --- | --- |
+| `rerun` | The check runs again |
+| `accept` | The swarm is `done` with the answer of its coordinator. `checks` in the result is `not checked`, and `reason` says why |
+| `fail` | The swarm is stuck, exit 5. You get its answer and every result |
+| `abort` | The run ends, exit 3. A resume asks again |
+
+One folder in `checks/`, in the folder of the run, stays for `quick`. All files there are exactly those of the commit, but what
+Git ignores stays from one time to the next, so a build goes on from the last one. When the check fails there, Talaria asks
+again in a new folder before it blames anybody, and the swarm is `done` only after the check passed in a new one. How often the
+check runs after a failure depends on how many pieces were joined at once. A folder that cannot be removed is left, and the
+board names the one that was used instead. What a check prints is in `checks/` too, in a file for each run.
+
+A check has no time limit. When one runs for more than ten minutes and ten times as long as the same command took first,
+`talaria workflow list` and the view of the run say that it needs you, with the command. Talaria does not end it. If you
+stop the run, the check ends with everything that it started, and a resume runs it again.
+
+A script can put any text into these commands, also one that an agent wrote. Write them out instead.
 
 ## When it goes in circles
 
@@ -473,8 +527,9 @@ and the held-back share come together, the turns count, because no larger budget
 | `plan`, `questions` | The last plan, and each question with `open` true or false |
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
 
-A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`, which is
-`not checked` for now. A piece with `files` has `landed` with its commit, or `not_landed` with the reason, `work` with the
+A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`: `passed`,
+`passed, not in a new folder`, `failed` or `not checked`, by the latest check on that commit. The second one means that an old
+build may hide a failure; only a swarm that ends before its last check says it. A piece with `files` has `landed` with its commit, or `not_landed` with the reason, `work` with the
 commit that has it and `outside` with the files that it may not change.
 
 `outcome` is `completed`, `cut_short`, `failed` or `skipped`, and `null` for a piece that never ended. `saved_branch`
@@ -618,11 +673,11 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when`, and `files` if it may change any |
 | `started` | `piece`, `worker`, `try`, `call` |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
-| `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit` or `not_landed` with `why` |
+| `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit`, `not_landed` with `why`, or `broke` with the joined `commit` that failed the check, the one before it as `base`, `exit`, `log` and `tail`. `check` has `kind`, `runs`, `took_ms`, `is_new` if its answer is that of a new folder, `note` if that was not the usual one or an old build could not be used, and `says`: `passed`, `failed` or `nothing` with `why` |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
-| `asked` | `key`, `cause` (`stalled` or `no_route`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
-| `answered` | `key`, `answer` (`rerun` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
+| `asked` | `key`, `cause` (`stalled`, `no_route` or `no_answer`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
+| `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
 | `closed` | `outcome`, `reason`, `answer` |
 
 A line has no time of its own. It happened when the call in `after` ended. What a larger budget started on a resume has

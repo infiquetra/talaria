@@ -313,10 +313,7 @@ fn a_page_says_why_the_work_is_not_joined() {
         assert!(seen.contains(part), "{part}\n{seen}");
     }
     let joined = page(json!({"landed": "c0ffee"}));
-    assert!(
-        joined.contains("as commit c0ffee; no check ran on it"),
-        "{joined}"
-    );
+    assert!(joined.contains("as commit c0ffee"), "{joined}");
     assert!(!joined.contains("Not joined"), "{joined}");
 }
 

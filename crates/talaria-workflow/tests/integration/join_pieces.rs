@@ -1303,6 +1303,54 @@ async fn a_check_runs_in_any_kind_of_repository() {
     }
 }
 
+/// The line ends are those that the person chose for the project, also by a file that is not in it.
+#[tokio::test]
+async fn a_check_gets_the_line_ends_of_the_project() {
+    let f = Fixture::new();
+    git(&f.repo, &["config", "core.autocrlf", "true"]);
+    fs::write(f.repo.join(".git/info/attributes"), "*.raw -text\n").unwrap();
+    let piece = f.piece("only", "only.raw", "raw\n");
+    let check = "od -c README.md; od -c only.raw; git status --short";
+    let joined = f.join(&f.request(vec![piece], Some(check))).await.unwrap();
+    let log = fs::read_to_string(&joined.check.as_ref().unwrap().log).unwrap();
+    assert_eq!(log.matches("\\r").count(), 1, "{log}");
+    assert!(log.contains("w  \\n") && !log.contains(" M "), "{log}");
+}
+
+/// Of a partial clone some files are only at its remote. A submodule has its folder of Git elsewhere,
+/// with a setting that names its own files.
+#[tokio::test]
+async fn a_check_runs_in_a_partial_clone_and_in_a_submodule() {
+    for is_submodule in [false, true] {
+        let mut f = Fixture::new();
+        git(&f.repo, &["config", "uploadpack.allowFilter", "true"]);
+        git(
+            &f.repo,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        let from = format!("file://{}", f.repo.display());
+        let source = f.root.join("other");
+        if is_submodule {
+            git(&f.root, &["init", "-q", "-b", "main", "above"]);
+            let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+            let above = f.root.join("above");
+            git(&above, &[&add[..], &[&from, "part"]].concat());
+            f.repo = above.join("part");
+        } else {
+            let to = source.to_str().unwrap();
+            let clone = ["clone", "-q", "--filter=blob:none", "--no-checkout"];
+            git(&f.root, &[&clone[..], &[&from, to]].concat());
+            f.repo = source;
+        }
+        let piece = f.piece("only", "only.txt", "only\n");
+        let check = "test -e README.md && git log --format=%s && git status --short";
+        let joined = f.join(&f.request(vec![piece], Some(check))).await.unwrap();
+        let log = fs::read_to_string(&joined.check.as_ref().unwrap().log).unwrap();
+        assert!(joined.branch.is_some(), "{is_submodule}: {log}");
+        assert!(log.contains("only work"), "{is_submodule}: {log}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_second_join_with_the_same_record_is_refused_while_one_works() {

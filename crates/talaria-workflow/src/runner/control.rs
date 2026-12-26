@@ -521,6 +521,14 @@ pub enum AnswerError {
         attempt: u32,
         episode: u32,
     },
+    #[error(
+        "accept answers only a swarm whose last check came to no answer; {key} attempt {attempt} episode {episode} is not parked for that reason, so answer fail, rerun or abort"
+    )]
+    NotOfACheck {
+        key: String,
+        attempt: u32,
+        episode: u32,
+    },
 }
 pub fn answer_parked(
     runs_dir: &Path,
@@ -539,6 +547,20 @@ pub fn answer_parked(
         });
         if !stopped {
             return Err(AnswerError::NotStopped {
+                key: key.into(),
+                attempt,
+                episode,
+            });
+        }
+    }
+    if resolution == Resolution::Accept {
+        let has_no_answer = read_records(dir.path())?.iter().any(|line| {
+            matches!(&line.record, crate::journal::Record::HostStarted {
+                key: k, episode: e, cause: crate::journal::AttentionCause::NoAnswer, ..
+            } if k == key && attempt == 0 && *e == episode)
+        });
+        if !has_no_answer {
+            return Err(AnswerError::NotOfACheck {
                 key: key.into(),
                 attempt,
                 episode,

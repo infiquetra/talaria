@@ -15,7 +15,7 @@ use super::mark::{GRACE, Mark, start_of};
 const LOOK: Duration = Duration::from_millis(50);
 
 /// How a check ended.
-pub(super) enum Ended {
+pub(crate) enum Ended {
     Itself(ExitStatus),
     /// It wanted the terminal, which it does not have, and was ended for that.
     Asking,
@@ -27,7 +27,7 @@ pub(super) enum Ended {
 /// started and left running is ended with it: all of its group, and all that carries `mark`.
 ///
 /// `lock` is its standard input. It is empty, and what outlives Talaria still holds it.
-pub(super) fn run(
+pub(crate) fn run(
     command: &str,
     folder: &Path,
     log: &Path,
@@ -111,7 +111,7 @@ fn asks(child: &Child) -> bool {
 /// Whether the check ended because it did something it cannot: a crash says something about the
 /// files. Any other signal comes from outside, from a person or a machine that is short of memory.
 #[cfg(unix)]
-pub(super) fn crashed(status: ExitStatus) -> bool {
+pub(crate) fn crashed(status: ExitStatus) -> bool {
     use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt;
     let crashes = [
@@ -127,8 +127,16 @@ pub(super) fn crashed(status: ExitStatus) -> bool {
     signal.is_some_and(|signal| crashes.map(Signal::as_raw).contains(&signal))
 }
 #[cfg(not(unix))]
-pub(super) fn crashed(_: ExitStatus) -> bool {
+pub(crate) fn crashed(_: ExitStatus) -> bool {
     false
+}
+
+/// Whether a check that ended like this says anything about the files. It does not when it could not
+/// be run or find a command, was ended by a signal that is no crash, or wanted to ask something. When
+/// such a signal ended a command of the check, the shell makes one of the higher numbers of it.
+pub(crate) fn answered(exit: Option<i32>, crashed: bool, asked: bool) -> bool {
+    let none = matches!(exit, None | Some(126 | 127 | 129..=131 | 137 | 143));
+    crashed || !(asked || none)
 }
 
 /// The process group of the check, which has the number of the shell.

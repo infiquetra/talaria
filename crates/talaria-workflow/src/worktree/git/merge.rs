@@ -413,6 +413,32 @@ pub(super) fn done(output: Output) -> Result<(), String> {
     }
 }
 
+/// Whether the files in `folder` are those of `commit`, and none is new except those that Git ignores.
+/// The index of the folder does not count: somebody can have told it to overlook changes.
+pub(super) fn holds_exactly(folder: &Path, commit: &str, index: &Path) -> bool {
+    let git = |args: &[&str]| {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        run_with(folder, &args, &[("GIT_INDEX_FILE", index.as_os_str())]).and_then(success)
+    };
+    let looks = [
+        "diff",
+        "--quiet",
+        "--no-ext-diff",
+        "--ignore-submodules=dirty",
+    ];
+    // A Git command that was killed leaves its lock, and no other one would touch the index then.
+    let mut lock = index.as_os_str().to_owned();
+    lock.push(".lock");
+    let clear = || drop([index, Path::new(&lock)].map(fs::remove_file));
+    clear();
+    let is_same = git(&["read-tree", commit])
+        .and_then(|_| git(&looks))
+        .and_then(|_| git(&["ls-files", "--others", "--exclude-standard", "-z"]))
+        .is_ok_and(|others| others.is_empty());
+    clear();
+    is_same
+}
+
 /// What still counts of the variables Talaria inherited for Git: the person's settings, which the
 /// hardened command builds on, who they are, and where their Git is.
 const INHERITED: [&str; 4] = [

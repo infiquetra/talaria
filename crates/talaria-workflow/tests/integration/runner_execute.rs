@@ -41,6 +41,10 @@ mod hyper_joined_starts;
 mod hyper_joined_work;
 #[path = "hyper_start_words.rs"]
 mod hyper_start_words;
+#[path = "swarm_check_edges.rs"]
+mod swarm_check_edges;
+#[path = "swarm_checks.rs"]
+mod swarm_checks;
 #[path = "swarm_commit.rs"]
 mod swarm_commit;
 #[path = "swarm_landing.rs"]

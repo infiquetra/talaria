@@ -12,6 +12,8 @@ pub struct ParkedCall {
     pub label: String,
     pub detail: String,
     pub stopped: bool,
+    /// The last check of a swarm came to no answer, and the swarm can end without it.
+    pub unchecked: bool,
     /// A whole swarm asks, not one agent.
     pub swarm: bool,
 }
@@ -22,6 +24,7 @@ pub enum ParkedAnswer {
     Rerun,
     Abort,
     UseReply,
+    Accept,
 }
 
 impl ParkedAnswer {
@@ -31,6 +34,7 @@ impl ParkedAnswer {
             Self::Rerun => "rerun",
             Self::Abort => "abort",
             Self::UseReply => "use-reply",
+            Self::Accept => "accept",
         }
     }
 }
@@ -40,6 +44,9 @@ impl ParkedCall {
         let mut choices = vec!["fail".into(), "rerun".into(), "abort".into()];
         if self.stopped {
             choices.push("use-reply".into());
+        }
+        if self.unchecked {
+            choices.push("accept".into());
         }
         NeedItem {
             id: NeedId {

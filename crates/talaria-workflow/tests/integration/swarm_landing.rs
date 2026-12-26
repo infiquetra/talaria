@@ -3,30 +3,30 @@ use super::*;
 use talaria_workflow::join::{JoinPlan, SavedBecause};
 
 /// What an agent does in its folder.
-type InFolder = Box<dyn Fn(&Path) + Send + Sync>;
+pub(super) type InFolder = Box<dyn Fn(&Path) + Send + Sync>;
 
-struct Ended {
-    h: Harness,
-    repo: PathBuf,
-    folder: PathBuf,
-    result: Value,
-    plan: JoinPlan,
+pub(super) struct Ended {
+    pub h: Harness,
+    pub repo: PathBuf,
+    pub folder: PathBuf,
+    pub result: Value,
+    pub plan: JoinPlan,
 }
 impl Ended {
-    fn piece(&self, at: usize) -> &Value {
+    pub fn piece(&self, at: usize) -> &Value {
         &self.result["pieces"][at]
     }
     /// The text of a file in the joined work.
-    fn joined(&self, file: &str) -> Option<String> {
+    pub fn joined(&self, file: &str) -> Option<String> {
         let commit = self.result["commit"].as_str().unwrap();
         let there = git(&self.repo, &["ls-tree", "-r", "--name-only", commit, file]);
         (!there.is_empty()).then(|| git(&self.repo, &["show", &format!("{commit}:{file}")]))
     }
-    fn landings(&self) -> Vec<Value> {
+    pub fn landings(&self) -> Vec<Value> {
         landings(&self.folder)
     }
 }
-fn landings(folder: &Path) -> Vec<Value> {
+pub(super) fn landings(folder: &Path) -> Vec<Value> {
     let events = records(folder)
         .into_iter()
         .map(|line| line["event"].clone());
@@ -40,7 +40,11 @@ fn landings(folder: &Path) -> Vec<Value> {
 }
 
 /// A swarm whose coordinator says `plans` in its turns and then is done.
-fn swarm(allowed: &str, plans: &[Value], works: Vec<(&str, InFolder)>) -> (Harness, RunRequest) {
+pub(super) fn swarm(
+    allowed: &str,
+    plans: &[Value],
+    works: Vec<(&str, InFolder)>,
+) -> (Harness, RunRequest) {
     swarm_of("return await SWARM;", allowed, plans, works)
 }
 /// The same in this script.
@@ -65,7 +69,7 @@ fn swarm_of(
     }
     (h, request)
 }
-fn runs((h, request): (Harness, RunRequest)) -> Ended {
+pub(super) fn runs((h, request): (Harness, RunRequest)) -> Ended {
     let repo = request.cwd.clone();
     let worker = Worker::start(Start::New(request), services(&h.wire, true));
     let folder = run_folder(&worker);
@@ -81,7 +85,7 @@ fn runs((h, request): (Harness, RunRequest)) -> Ended {
         plan,
     }
 }
-const SRC: &str = "allowed: ['src/']";
+pub(super) const SRC: &str = "allowed: ['src/']";
 
 /// Pieces build on each other, and the coordinator and an investigation see what has landed.
 #[test]
@@ -480,7 +484,7 @@ fn a_worker_that_goes_back_to_the_main_branch_takes_nothing_away() {
     }
 }
 
-fn put(folder: &Path, file: &str) {
+pub(super) fn put(folder: &Path, file: &str) {
     let path = folder.join(file);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, "new\n").unwrap();
@@ -543,7 +547,7 @@ fn odd_and_many_files_land_as_they_are() {
     assert!(link.starts_with("120000"), "{link}");
 }
 
-fn waits_for_lines(folder: &Path, lines: usize) {
+pub(super) fn waits_for_lines(folder: &Path, lines: usize) {
     let journal = folder.join("journal.jsonl");
     loop {
         let text = fs::read(&journal).unwrap_or_default();
@@ -634,7 +638,7 @@ fn a_killed_run_lands_every_piece_once() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 /// How many different prompts agents got. One that was on its way at a kill is sent again.
-fn submitted(h: &Harness) -> usize {
+pub(super) fn submitted(h: &Harness) -> usize {
     let frames = h
         .wire
         .frames()

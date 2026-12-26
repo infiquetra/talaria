@@ -13,7 +13,7 @@
 
 use super::{
     join::{look, told},
-    merge::{JoinFolder, Unchanged, changing, done},
+    merge::{JoinFolder, Unchanged, changing, done, holds_exactly},
     *,
 };
 use crate::{
@@ -171,6 +171,49 @@ impl<'a> CheckFolder<'a> {
         Err(why.unwrap_or_default().into())
     }
 
+    /// Bring the folder to `commit`, and leave what Git ignores there, so that a build goes on from
+    /// the last one. It is made new when it is not there, or when anything else in it would not be
+    /// exactly as in the commit. The answer is whether it was made new.
+    pub fn move_to(&mut self, commit: &str) -> Result<bool, Unchanged> {
+        self.let_go();
+        let mut why = None;
+        if self.is_noted()
+            && let Ok(held) = self.take()
+        {
+            self.held = Some(held);
+            let index = self.beside("index");
+            why = match self.goes_to(commit) {
+                Ok(()) if holds_exactly(&self.path, commit, &index) => return Ok(false),
+                Ok(()) => Some("its files were not those of the commit".into()),
+                Err(Unchanged::InTheWay(found)) => Some(found.to_string()),
+                Err(Unchanged::Failed(why)) => Some(why),
+            };
+        }
+        self.make(commit)?;
+        let why = why.map(|why| format!("it builds from nothing, because {why}"));
+        self.note = self.note.take().or(why);
+        Ok(true)
+    }
+
+    /// The branches can have moved and a check can have changed the repository, so that is made
+    /// anew. Only the index stays: by that Git knows which files are the same.
+    fn goes_to(&self, commit: &str) -> Result<(), Unchanged> {
+        self.own()?;
+        let failed = |e: std::io::Error| e.to_string();
+        let (git, index) = (self.path.join(".git"), self.beside("kept"));
+        if let Some(found) = in_the_way(&git, true).map_err(failed)? {
+            return Err(Unchanged::InTheWay(found));
+        }
+        fs::rename(git.join("index"), &index)
+            .map_err(|e| format!("its index cannot be used again: {e}"))?;
+        fs::remove_dir_all(&git).map_err(failed)?;
+        self.init()?;
+        fs::rename(&index, git.join("index")).map_err(failed)?;
+        let args = ["checkout", "--quiet", "--force", "--detach", commit];
+        self.git(&self.path, &args)?;
+        Ok(self.git(&self.path, &["clean", "-ffdq"])?)
+    }
+
     /// The lock of the folder.
     fn take(&self) -> Result<File, Unchanged> {
         let path = self.beside("lock");
@@ -295,7 +338,7 @@ impl<'a> CheckFolder<'a> {
     /// Run a command that changes something here.
     fn git(&self, at: &Path, args: &[&str]) -> Result<(), String> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        changing(at, &args, self.lock, &[]).and_then(done)
+        changing(at, &args, self.held(), &[]).and_then(done)
     }
 
     /// Make the repository, without any files yet.
