@@ -312,21 +312,12 @@ fn uncommitted(folder: &Path) -> Result<usize, String> {
 
 /// The operation Git has left unfinished in `repo`, when there is one.
 pub(super) fn unfinished_operation(repo: &Path) -> Result<Option<&'static str>, String> {
-    for (name, what) in IN_PROGRESS {
-        let path = text(
-            repo,
-            &[
-                "rev-parse".as_ref(),
-                "--path-format=absolute".as_ref(),
-                "--git-path".as_ref(),
-                name.as_ref(),
-            ],
-        )?;
-        if present(Path::new(&path)) {
-            return Ok(Some(what));
-        }
-    }
-    Ok(None)
+    // Each worktree has its own of all of these, beside its own HEAD.
+    let data = git_data(repo)?;
+    let found = IN_PROGRESS
+        .iter()
+        .find(|(name, _)| present(&data.join(name)));
+    Ok(found.map(|(_, what)| *what))
 }
 
 /// The commit a cherry-pick in `repo` has stopped on, when one has.
@@ -4553,6 +4544,22 @@ mod tests {
         assert_eq!(head(&f.repo), before);
         git(&f.repo, &["bisect", "reset"]);
         assert!(f.provider.plan_apply(&f.branch(0), &source).is_ok());
+    }
+
+    #[test]
+    fn an_unfinished_operation_is_found_in_the_folder_it_belongs_to() {
+        let f = fixture();
+        let tree = f.tree(0);
+        for (at, other) in [(&tree, &f.repo), (&f.repo, &tree)] {
+            for (name, what) in IN_PROGRESS {
+                let ask = ["rev-parse", "--path-format=absolute", "--git-path", name];
+                let record = PathBuf::from(git(at, &ask));
+                fs::write(&record, "").unwrap();
+                assert_eq!(unfinished_operation(at), Ok(Some(*what)), "{name}");
+                assert_eq!(unfinished_operation(other), Ok(None), "{name}");
+                fs::remove_file(&record).unwrap();
+            }
+        }
     }
 
     #[cfg(unix)]
