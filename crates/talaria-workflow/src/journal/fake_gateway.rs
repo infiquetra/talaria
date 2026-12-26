@@ -73,6 +73,9 @@ struct State {
     stats: FakeStats,
     #[serde(skip)]
     subscriptions: BTreeSet<String>,
+    /// The sessions this client created and has been subscribed to since.
+    #[serde(skip)]
+    unbroken: BTreeSet<String>,
     /// The admissions this client has seen on each session, as Hermes shows them: those made
     /// while it was subscribed, and those still queued or running when it subscribed. A turn
     /// that started and settled while it was not subscribed is never shown to it.
@@ -80,6 +83,9 @@ struct State {
     seen: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     closed: Vec<String>,
+    /// How long the end of a session takes, and the error it is answered with.
+    #[serde(skip)]
+    ends: (Duration, Option<PortError>),
     #[serde(skip)]
     released: BTreeSet<String>,
     #[serde(skip)]
@@ -132,8 +138,10 @@ impl FakeGateway {
                 rules: Vec::new(),
                 stats: FakeStats::default(),
                 subscriptions: BTreeSet::new(),
+                unbroken: BTreeSet::new(),
                 seen: BTreeMap::new(),
                 closed: Vec::new(),
+                ends: Default::default(),
                 released: BTreeSet::new(),
                 fail_count: 0,
                 fail_error: None,
@@ -202,6 +210,7 @@ impl FakeGateway {
         if let Ok(mut s) = self.state.lock() {
             refresh(&mut s);
             s.subscriptions.clear();
+            s.unbroken.clear();
             s.seen.clear();
             let _ = save(&mut s);
         }
@@ -210,6 +219,7 @@ impl FakeGateway {
         if let Ok(mut s) = self.state.lock() {
             refresh(&mut s);
             s.subscriptions.clear();
+            s.unbroken.clear();
             let _ = save(&mut s);
         }
     }
@@ -217,6 +227,7 @@ impl FakeGateway {
         if let Ok(mut s) = self.state.lock() {
             s.epoch += 1;
             s.subscriptions.clear();
+            s.unbroken.clear();
             for session in s.sessions.values_mut() {
                 for a in &mut session.admissions {
                     if a.status == AdmissionState::Started {
@@ -287,6 +298,12 @@ impl FakeGateway {
         let _ = save(&mut s);
         Some(id)
     }
+    /// Answer when a client ends a session after this long, and with this error if there is one.
+    pub fn answer_ends(&self, after: Duration, error: Option<PortError>) {
+        if let Ok(mut s) = self.state.lock() {
+            s.ends = (after, error);
+        }
+    }
     /// The sessions closed so far, in the order they were closed.
     pub fn closed_sessions(&self) -> Vec<String> {
         self.state
@@ -355,6 +372,13 @@ fn subscribe(s: &mut State, session: &str) {
         .unwrap_or_default();
     for id in pending {
         show(s, session, &id);
+    }
+}
+/// What this client has seen on a session.
+fn seen(s: &State, session: &str) -> SeenAdmissions {
+    SeenAdmissions {
+        admissions: s.seen.get(session).cloned().unwrap_or_default(),
+        complete: s.unbroken.contains(session),
     }
 }
 fn refresh(s: &mut State) {
@@ -496,6 +520,7 @@ impl GatewayPort for FakeGateway {
                     },
                 );
                 s.stats.sessions += 1;
+                s.unbroken.insert(id.clone());
             }
             subscribe(&mut s, &id);
             save(&mut s)?;
@@ -715,7 +740,7 @@ impl GatewayPort for FakeGateway {
         &self,
         _profile: String,
         session: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         let this = self.clone();
         // Not routed through `access`: reading what the client saw is not a gateway call.
         Box::pin(async move {
@@ -723,23 +748,31 @@ impl GatewayPort for FakeGateway {
                 .state
                 .lock()
                 .map_err(|e| PortError::Transport(e.to_string()))?;
-            Ok(s.seen.get(&session).cloned().unwrap_or_default())
+            Ok(seen(&s, &session))
         })
     }
     fn close_session(
         &self,
         _profile: String,
         session: String,
-    ) -> BoxFuture<'static, Result<(), PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         let this = self.clone();
         // Not routed through `access`: a close is bookkeeping, not a call to fail or count.
         Box::pin(async move {
-            let mut s = this
-                .state
-                .lock()
-                .map_err(|e| PortError::Transport(e.to_string()))?;
-            s.closed.push(session);
-            Ok(())
+            let lock = || {
+                let state = this.state.lock();
+                state.map_err(|e| PortError::Transport(e.to_string()))
+            };
+            let (after, error) = lock()?.ends.clone();
+            if !after.is_zero() {
+                tokio::time::sleep(after).await;
+            }
+            if let Some(error) = error {
+                return Err(error);
+            }
+            let mut s = lock()?;
+            s.closed.push(session.clone());
+            Ok(seen(&s, &session))
         })
     }
 }

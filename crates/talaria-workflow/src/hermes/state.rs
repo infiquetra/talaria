@@ -32,6 +32,8 @@ pub(super) struct Session {
     pub latest: Option<Receipt>,
     /// Whether this port created an empty workflow session on the current route.
     pub fresh_workflow: bool,
+    /// Whether this port has seen all that happened on the session since it was that empty one.
+    pub unbroken: bool,
     /// The first submission this port made on that empty session.
     pub first_submission: Option<String>,
     pub recovering: bool,
@@ -149,6 +151,7 @@ impl State {
                 });
             }
             WireEvent::Gap { reason, .. } => {
+                session.unbroken = false;
                 let _ = self.feed.send(AgentFeedItem::Gap {
                     profile: profile.clone(),
                     session_id: session_id.clone(),
@@ -207,11 +210,12 @@ impl State {
         let previous = self.view.sessions.get(&key);
         let same_route = previous
             .filter(|s| s.stored_id == snapshot.stored_session_id && s.resumed_on == generation);
-        let fresh_workflow = same_route.is_some_and(|s| s.fresh_workflow)
-            || (previous.is_none()
-                && request_id.is_some()
-                && snapshot.message_count == 0
-                && snapshot.pending.is_empty());
+        let empty = previous.is_none()
+            && request_id.is_some()
+            && snapshot.message_count == 0
+            && snapshot.pending.is_empty();
+        let fresh_workflow = empty || same_route.is_some_and(|s| s.fresh_workflow);
+        let unbroken = empty || same_route.is_some_and(|s| s.unbroken);
         let expected_model =
             expected_model.or_else(|| previous.and_then(|s| s.expected_model.clone()));
         let expected_provider =
@@ -279,6 +283,7 @@ impl State {
                 }),
                 latest,
                 fresh_workflow,
+                unbroken,
                 first_submission,
                 recovering: false,
                 warnings,
@@ -395,6 +400,7 @@ pub(super) fn start(
                             cursor: None,
                             latest: None,
                             fresh_workflow: false,
+                            unbroken: false,
                             first_submission: None,
                             recovering: false,
                             warnings: Warnings::default(),

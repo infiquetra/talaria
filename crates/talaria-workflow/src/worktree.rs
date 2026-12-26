@@ -10,7 +10,7 @@ pub(crate) use git::{
     Conflict, JoinFolder, Merge, Unchanged, all_commits, branch_name, branch_tip, commit_named,
     different, different_since, independent, merge_program, tree_of,
 };
-pub(crate) use git::{POINTS_ELSEWHERE, STATUS, submodules_hold_more};
+pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
 
@@ -20,12 +20,21 @@ pub use git::{
     WorktreeInfo, WorktreeReport, save_uncommitted,
 };
 
-use crate::{engine::AgentRequest, hermes::WorktreeProvider};
+use crate::{
+    engine::{AgentRequest, CallId},
+    hermes::WorktreeProvider,
+};
 use std::path::{Path, PathBuf};
 
 impl WorktreeProvider for GitWorktrees {
     fn worktree_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
         self.for_call(&request.call_id.digest, request.call_id.occurrence)
+    }
+    fn remove_untouched(&self, call: &CallId) -> Result<(), String> {
+        self.remove_untouched_and(call, &mut |_, _| {})
+    }
+    fn has_branch(&self, call: &CallId) -> bool {
+        self.branch_is_there(call).unwrap_or(true)
     }
 }
 

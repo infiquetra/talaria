@@ -13,7 +13,19 @@ pub fn why_aside(name: &str, why: &SetAside) -> String {
     match why {
         SetAside::Conflict(clashes) => conflicts(name, clashes),
         SetAside::NoSharedHistory => "has no commit in common with where the branch starts".into(),
-        SetAside::FailsCheck(why) => fails_check(why),
+        SetAside::FailsCheck(why) => fails_check(name, why),
+    }
+}
+
+/// Why a piece came back that was set aside, when it `needed` the one with that name, or nobody
+/// knows which one.
+pub fn why_back(needed: Option<&str>) -> String {
+    match needed {
+        Some(other) => format!("needed {other}, and the check failed before that was there"),
+        None => {
+            "the check failed with it at first, and passes with it now that the others are there"
+                .into()
+        }
     }
 }
 
@@ -40,7 +52,7 @@ fn conflicts(name: &str, clashes: &[Clash]) -> String {
     format!("conflicts in {}", clashes.join(", "))
 }
 
-fn fails_check(why: &Failing) -> String {
+fn fails_check(name: &str, why: &Failing) -> String {
     let (passed, failed) = (why.without.passed, why.with.failed);
     let of = |answers: Answers| answers.passed + answers.failed;
     let (without, with) = (of(why.without), of(why.with));
@@ -58,6 +70,13 @@ fn fails_check(why: &Failing) -> String {
     }
     if !why.built_on.is_empty() {
         let _ = write!(text, "; it is built on {}", why.built_on.join(", "));
+    }
+    if !why.conflicts.is_empty() {
+        let clash = conflicts(name, &why.conflicts);
+        let _ = write!(
+            text,
+            "; on the second try it {clash}, so it was not checked there"
+        );
     }
     text
 }
@@ -194,6 +213,7 @@ mod tests {
                 commit: "1".into(),
                 check: Some(check),
                 search: None,
+                came_back: vec![],
                 branch: None,
                 folder: None,
                 left_alone: None,
@@ -216,6 +236,7 @@ mod tests {
                 after,
                 built_on,
                 log,
+                conflicts: vec![],
             })
         };
         for (why, words) in [

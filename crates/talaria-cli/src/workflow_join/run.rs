@@ -9,6 +9,7 @@ use talaria_workflow::join::{
     Answers, CheckResult, Checking, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger,
     NotJoined, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed,
     join_pieces, more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
+    why_back,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +40,11 @@ pub(super) async fn execute(args: &JoinArgs, dir: &Path, plan: &JoinPlan) -> u8 
 async fn join(args: &JoinArgs, dir: &Path, seen: &JoinPlan) -> Result<u8, Refusal> {
     let run = seen.run_id.as_str();
     let before = ready(args, dir, seen)?;
+    if let Progress::Unread(number) = before.slot.progress {
+        tell(&format!(
+            "Talaria cannot read the record of join {number}, which another version may have made. If it was the same join, it is done again now, and its branch stays as it is.\n"
+        ));
+    }
     if !args.yes && before.slot.progress != Progress::Finished {
         ask(&question(args, seen, &before))?;
     }
@@ -175,7 +181,7 @@ fn question(args: &JoinArgs, plan: &JoinPlan, ready: &Ready<'_>) -> String {
     match ready.slot.progress {
         Progress::CutShort => text.push_str("This goes on with a join that was cut short.\n"),
         Progress::CheckFailed => text.push_str("This goes on with the join whose check failed.\n"),
-        Progress::New | Progress::Finished => {}
+        Progress::New | Progress::Unread(_) | Progress::Finished => {}
     }
     let _ = writeln!(
         text,
@@ -361,6 +367,14 @@ fn report(
         );
     }
 
+    if !joined.came_back.is_empty() {
+        text.push_str("\nSet aside at first, and joined on the second try:\n");
+    }
+    for back in &joined.came_back {
+        let name = |piece: usize| safe(&request.pieces[piece].name);
+        let why = why_back(back.needed.map(name).as_deref());
+        let _ = writeln!(text, "  {}: {why}", name(back.piece));
+    }
     let mut title = "\nSet aside:\n";
     for (number, (piece, place)) in request.pieces.iter().zip(&joined.pieces).enumerate() {
         if let Place::SetAside(why) = place {
@@ -404,9 +418,24 @@ fn report(
     }
 
     let mut notes: Vec<String> = Vec::new();
-    let fails = |place: &Place| matches!(place, Place::SetAside(SetAside::FailsCheck(_)));
-    if joined.pieces.len() > 1 && joined.pieces.iter().any(fails) {
-        notes.push("Work that is set aside for the check may be fine by itself. It can fail only together with work that was joined before it, or only because work that it needs came later or was set aside too. To join it, give the command again with --skip for the work that is really broken, and only that.".into());
+    let failing = joined.pieces.iter().filter_map(|place| match place {
+        Place::SetAside(SetAside::FailsCheck(why)) => Some(why.conflicts.is_empty()),
+        _ => None,
+    });
+    let (failing, clashed): (Vec<_>, Vec<_>) = failing.partition(|checked| *checked);
+    if !clashed.is_empty() {
+        notes.push("Work that conflicted on the second try may only have needed work that came later. To try it without the conflict, give the command again with --skip for the work that it conflicts with.".into());
+    }
+    if joined.pieces.len() > 1 && !failing.is_empty() {
+        let work = if clashed.is_empty() {
+            "Work"
+        } else {
+            "Other work"
+        };
+        notes.push(format!("{work} that is set aside for the check may be fine by itself. It can fail only together with work that was joined, or only because work that it needs is set aside too. To join it, give the command again with --skip for the work that is really broken, and only that."));
+    }
+    if joined.search.is_some_and(|search| !search.all_tried) {
+        notes.push("Not all of it was tried again on top of everything that was joined, so it can also need work that came later.".into());
     }
     let steady = joined.search.is_none_or(|search| search.unsteady == 0);
     let told = |end| matches!(end, SearchEnd::NoLead(_) | SearchEnd::MoreThanFiles);

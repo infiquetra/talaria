@@ -29,7 +29,7 @@ append has passed `sync_data`. Concurrent requests share syncs. Any write failur
 | `call_resolved` | key, attempt, episode, resolution, source | Durable answer before any resolution RPC. |
 | `call_finished` | key, attempt, outcome, turns | Durable result before returning to the engine. |
 | `host_started` | key, episode, swarm, cause, reason | A [swarm](swarms.md#when-it-goes-in-circles) asks the person. Nothing follows for the key but its answer. |
-| `host_finished` | key, episode, resolution, source | The answer: `rerun`, `fail` or `abort`. After `abort`, which only ended an execution, the next one asks again with the next episode. |
+| `host_finished` | key, episode, resolution, source | The answer: `rerun`, `fail` or `abort`. The source is `operator`, `policy`, or `reopened` when a swarm [waited for a model](swarms.md#when-no-model-is-open) and one opened. After `abort`, which only ended an execution, the next one asks again with the next episode. |
 | `run_finished` | outcome, summary | Final counts for encountered keys; closes this execution. |
 
 Call outcomes are tagged objects: `{"kind":"completed","value":...}` (or `value_ref`),
@@ -60,10 +60,11 @@ The end of an approved Hyper plan adds the engine event `work_join`, whose `step
 assignments or `checking`. It is for whoever watches the run: the join keeps its own record under `joins/`, and a
 resume reads that and not this event. Older versions of Talaria cannot read a journal that has it.
 
-A [swarm](swarms.md) adds six engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
+A [swarm](swarms.md) adds seven engine events: `swarm_opened` with the charter, `swarm_closed` with how it ended,
 `swarm_paused` with what it had when the budget ended it, `swarm_budget` when a resume gave the run
-another budget, `swarm_answered` when the swarm was told what the person decided, and `swarm_resumed` when a resume
-opened the routes again that only a person can open.
+another budget, `swarm_answered` when the swarm was told what the person decided, `swarm_resumed` when a resume
+opened the routes again that only a person can open, and `swarm_time` with `at_ms` when a limit ended that work
+waited for.
 `left` in `swarm_opened` and `swarm_budget`, and `budget` in the `agent_finished` of a swarm's turn, hold what the
 budget read at that moment. The swarm goes on by these numbers, so a replay hands out the recorded ones. If
 the script read its budget since the swarm before, `swarm_opened` has a `budget` too: `reads` says how often, and
@@ -73,18 +74,18 @@ route it was tried on.
 
 If a role lists more than one route, the `agent_finished` of a swarm's turn has an `end` too: `at_ms`, and for a turn
 that could not go on `failure` (Hermes' `failure_reason`, or `not_usable`), `until_ms`, `unpaid` when no model worked on
-it, `given_back` when it only waited for its route, and the `branch` with its commits. The swarm chooses its next route
-by these and reads no clock. `outside` names a model that Hermes used and the role does not list;
+it, `given_back` when it only waited for its route, and the `branch` with its commits if that is still there. The swarm
+chooses its next route by these and reads no clock. `outside` names a model that Hermes used and the role does not list;
 that is there with one route as well.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
-`piece`, and, if the role lists several routes, `spare`: a turn that `moves` is given back when its route is limited,
-and one that `waits` stays in the queue, because the swarm knows that every route is closed). The CallId of such a turn
-is a hash of that object, the workflow path, how many of the swarm's turns had ended before it, and its tier, toolsets
-and isolation. The prompt and the schema are not in it, so a brief can be worded anew. `agent_finished` has one more
-outcome for a turn, `not_started` with its reason: the gateway never took the prompt. The call's own `call_finished` is
-`failed` then. `board.jsonl` is written from these events, after their line is on disk, and is compared with them when
-the journal is opened. Without a swarm there is no such file and the journal's bytes are the same as before.
+`piece`, and, if the role lists several routes, `others`: it is given back when its route is limited, and does not wait
+in the queue). The CallId of such a turn is a hash of
+that object, the workflow path, how many of the swarm's turns had ended before it, and its tier, toolsets and isolation.
+The prompt and the schema are not in it, so a brief can be worded anew. `agent_finished` has one more outcome for a
+turn, `not_started` with its reason: the gateway never took the prompt. The call's own `call_finished` is `failed` then.
+`board.jsonl` is written from these events, after their line is on disk, and is compared with them when the journal is
+opened. Without a swarm there is no such file and the journal's bytes are the same as before.
 
 The strict grammar for each key is:
 

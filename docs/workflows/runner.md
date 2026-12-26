@@ -96,7 +96,8 @@ came back, the one the resume gave) and the end reason `workflow_agent_done`, so
 the session once no other viewer holds it. The runner then stops following the session, so a
 later reconnect does not resume it and open it again. The session socket serves no
 `session.close`. A detach the gateway refuses or does not answer within 15
-seconds is noted as one journal log line and changes nothing else; Hermes then ends the
+seconds is noted as one journal log line and changes nothing else, except that a swarm then
+[keeps the worktree](worktrees.md#worktrees-that-a-swarm-removes) of that turn; Hermes then ends the
 session itself, after its orphan grace period, once the runner's connection closes.
 
 The manifest records the parsed workflow name, actual script hash, version, profile, input,
@@ -202,10 +203,11 @@ answer is refused. `--on-unknown fail` at initial launch selects the journal's a
 failure policy; it does not itself fail the entire workflow. Resume keeps that stored policy.
 
 A [swarm that goes in circles](swarms.md#when-it-goes-in-circles) parks in the same way, with cause `stalled` and the
-label `swarm 1`. There `rerun` lets it go on, and `fail` ends it with what it has.
+label `swarm 1`. There `rerun` lets it go on, and `fail` ends it with what it has. One for which
+[no model is open](swarms.md#when-no-model-is-open) parks with cause `no_route`.
 
 A parked call waits until it is answered. Nothing times the wait out, and the runner adds no
-limit of its own.
+limit of its own. Only a swarm that waits for a model goes on by itself, when a limit ends.
 
 On a local gateway, Alt+L shows active runs and Enter opens the selected run in
 the workflow view. Press Alt+A to review parked calls alongside waiting sessions.

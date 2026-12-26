@@ -219,6 +219,10 @@ impl SwarmLog {
                 swarm: *swarm,
                 told: Told::Resumed,
             }),
+            EngineEvent::SwarmTime { swarm, at_ms } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Time(*at_ms),
+            }),
             EngineEvent::SwarmAnswered {
                 swarm,
                 answer,
@@ -492,6 +496,29 @@ impl Index {
         }
         history.intent().map(|(_, launch, _, _)| launch.clone())
     }
+    /// Every swarm turn that was started, and whether it is over. One that was stopped or that
+    /// has no answer can run again when the run is resumed, unless the swarm has gone on without
+    /// it.
+    pub(super) fn swarm_turns(&self) -> BTreeMap<CallId, bool> {
+        let heard = |item: &Item| match item {
+            Item::Ended { call, .. } => Some(call.clone()),
+            _ => None,
+        };
+        let heard: BTreeSet<CallId> = self.swarms.items.iter().filter_map(heard).collect();
+        let over = |history: &CallHistory| {
+            let last = history.last().map(|line| &line.record);
+            matches!(last, Some(Record::CallFinished { outcome, .. })
+                if !matches!(outcome, CallOutcome::Stopped { .. }))
+                && history.answered()
+        };
+        let turns = self.swarms.keys.iter();
+        turns
+            .map(|(call, key)| {
+                let is_over = heard.contains(call) || self.calls.get(key).is_some_and(over);
+                (call.clone(), is_over)
+            })
+            .collect()
+    }
 }
 
 /// `board.jsonl`, held by the run's one writer.
@@ -543,10 +570,8 @@ impl Board {
             Item::Told { told, .. } => match told {
                 Told::Budget(left) => self.ledger.budget(*left),
                 Told::Answer(answer, source) => self.ledger.answered(*answer, *source),
-                Told::Resumed => {
-                    self.ledger.resumed();
-                    Ok(Written::default())
-                }
+                Told::Time(at_ms) => self.ledger.passed(*at_ms),
+                Told::Resumed => self.ledger.resumed(),
             },
             Item::Ended {
                 call,

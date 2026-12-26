@@ -29,6 +29,7 @@ pub(super) struct Reply {
     pub done: bool,
     pub answer: String,
     pub met: Vec<Value>,
+    pub drop: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -77,6 +78,7 @@ pub(super) fn reply(value: &Value) -> Result<Reply, String> {
         done: field(&mut fields, "done")?,
         answer: field(&mut fields, "answer")?,
         met: field(&mut fields, "met")?,
+        drop: field(&mut fields, "drop")?,
     })
 }
 
@@ -112,9 +114,10 @@ pub(super) fn report(value: &Value) -> Report {
     }
 }
 
-pub(super) fn reply_schema() -> Value {
+/// `drop` says whether this turn may give up pieces.
+pub(super) fn reply_schema(drop: bool) -> Value {
     let text = |about: &str| json!({"type": "string", "description": about});
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "plan": text(&format!("What you found out yourself and no result says, what you will do next, and why. Your next turn gets this plan and none before it, so repeat what still counts. The first {TEXT_LIMIT} characters are kept.")),
@@ -154,7 +157,11 @@ pub(super) fn reply_schema() -> Value {
             "answer": text(&format!("With done, and in your final turn: what was found, for the person who asked. The answer comes first and the evidence after it. The first {ANSWER_LIMIT} characters are kept. Otherwise empty."))
         },
         "required": ["plan", "questions", "pieces", "done", "answer"]
-    })
+    });
+    if drop {
+        schema["properties"]["drop"] = json!({"type": "array", "items": {"type": "string"}, "description": "Waiting pieces that you give up, by name. The others wait for a model."});
+    }
+    schema
 }
 
 pub(super) fn report_schema() -> Value {
@@ -262,6 +269,15 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
             Remark::NotDoneYet => "You said done while work was still running, waiting or unread, so the swarm went on. The rest of your reply counts. Say it again when nothing is left.".into(),
         };
         section(&mut out, "About your last turn", &remark);
+    }
+    if let Some(why) = swarm.no_model().filter(|_| swarm.last.is_none()) {
+        section(
+            &mut out,
+            "No model is open for your workers",
+            &format!(
+                "The pieces above that wait cannot start, and new ones could not either. The models of the workers: {why}. Say in `plan` what you want done. You can answer a piece yourself, by reading the code in this turn. You can give up a piece that is not worth the wait: name it in `drop`. What you leave waits, and starts when a model opens. If nothing else is running after this turn, the person is told."
+            ),
+        );
     }
     if let Some(quiet) = swarm.warned {
         let limit = swarm.progress.limit.unwrap_or(quiet);

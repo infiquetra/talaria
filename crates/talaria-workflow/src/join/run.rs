@@ -60,6 +60,8 @@ impl Drop for HeldRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
     New,
+    /// New, and the record of the join with this number cannot be read.
+    Unread(u32),
     CutShort,
     /// The check failed, and the join goes on with looking for the work that makes it fail.
     CheckFailed,
@@ -136,11 +138,16 @@ fn find(run_dir: &Path, request: &JoinRequest, go_on: bool) -> Result<Slot, NotJ
         },
         progress,
     };
+    let mut progress = Progress::New;
     for &number in numbers.iter().rev().filter(|_| go_on) {
         let slot = at(number, Progress::CutShort);
         free(on_the_way(&slot.records.join(record::FILE)))?;
         // A record that cannot be read is of no use for this join, and stays as it is.
-        let Ok(Some((state, _))) = record::read(&slot.records) else {
+        let read = record::read(&slot.records);
+        if read.is_err() {
+            progress = Progress::Unread(number);
+        }
+        let Ok(Some((state, _))) = read else {
             continue;
         };
         if !state.request.same_work(&slot.request) {
@@ -171,5 +178,5 @@ fn find(run_dir: &Path, request: &JoinRequest, go_on: bool) -> Result<Slot, NotJ
     {
         number += 1;
     }
-    Ok(at(number, Progress::New))
+    Ok(at(number, progress))
 }

@@ -23,20 +23,21 @@ pub(crate) const NOT_ATTACHED: &str = "not_attached";
 /// viewer's subscription is never named. Left open, the session lingers until the runner's
 /// connection closes, which changes nothing the run depends on, so an end that failed is only
 /// noted in the journal. A port that holds no subscription has nothing of its own to end: it
-/// sends nothing, and nothing is noted.
+/// sends nothing, and nothing is noted. Only an end that Hermes confirmed gives what the port had
+/// seen on the session.
 pub(crate) async fn end_session_or_note(
     journal: &RunJournal,
     port: &impl GatewayPort,
     profile: String,
     session: String,
     deadline: Instant,
-) {
+) -> Option<SeenAdmissions> {
     let wait = deadline.saturating_duration_since(Instant::now());
     let failure =
         match tokio::time::timeout_at(deadline, port.close_session(profile, session.clone())).await
         {
-            Ok(Ok(())) => return,
-            Ok(Err(PortError::Refused { reason, .. })) if reason == NOT_ATTACHED => return,
+            Ok(Ok(seen)) => return Some(seen),
+            Ok(Err(PortError::Refused { reason, .. })) if reason == NOT_ATTACHED => return None,
             Ok(Err(PortError::Refused { reason, detail, .. })) => detail.unwrap_or(reason),
             Ok(Err(e)) => e.to_string(),
             Err(_) => format!("no answer within {}", waited(wait)),
@@ -49,6 +50,7 @@ pub(crate) async fn end_session_or_note(
             workflow_path: vec![],
         })
         .await;
+    None
 }
 /// How long a wait was, for a note: whole seconds, or milliseconds under one second.
 fn waited(wait: Duration) -> String {
@@ -226,6 +228,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             answered.unwrap_or_else(|error| Err(format!("journal write failed: {error}")))
         })
     }
+    fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
+        Box::pin(async move {
+            super::reach(at_ms).await;
+            at_ms.max(super::now_ms())
+        })
+    }
     fn admit_swarm(&self, routes: &[AgentRequest]) -> Result<(), String> {
         crate::engine::needs_budget(&self.budget())?;
         let check = |request: &AgentRequest| self.inner.resolver.resolve(request).map(|_| ());
@@ -326,17 +334,27 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         {
             let resets_at = last.result_meta["failure_resets_at"].as_f64();
             let resets_at = resets_at.map(|seconds| (seconds * 1000.0) as i64);
-            end.until_ms = resets_at.or_else(|| self.gate.limited_until_ms(launch));
+            // One that ends in a hundred years is a mistake of somebody, and nothing to wait for.
+            end.until_ms = (resets_at.or_else(|| self.gate.limited_until_ms(launch)))
+                .filter(|until| until.saturating_sub(end.at_ms) < 36_525 * 86_400_000);
             end.failure = Some(failure);
         }
         // An earlier attempt of the same call may have worked, and this one not.
         let used = history.used_tokens();
         // An answer without tokens is an answer. A role with one route goes on as it always did.
         let can_be_unpaid =
-            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.spare.is_some());
+            end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.others);
         end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
-        // Only what was cut off is gone on with.
-        if end.failure.is_some() && launch.isolation.is_some() && history.had_session() {
+        // Only what was cut off is gone on with. If there is nothing, its branch is gone by now.
+        let is_there = || {
+            let worktrees = self.resolver.worktrees();
+            worktrees.is_none_or(|worktrees| worktrees.has_branch(&turn.call_id))
+        };
+        if end.failure.is_some()
+            && launch.isolation.is_some()
+            && history.had_session()
+            && is_there()
+        {
             let run_id = self.journal.dir().run_id().as_str();
             end.branch = Some(crate::worktree::call_branch_name(run_id, &turn.call_id));
         }
@@ -388,17 +406,17 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         turns: u32,
         outcome: AgentOutcome,
     ) -> Result<AgentOutcome, JournalError> {
-        self.finish_call_after(key, attempt, turns, outcome, true)
+        self.finish_call_after(key, attempt, turns, outcome, None)
             .await
     }
-    /// `sweep` is false when the caller has just swept the route itself.
+    /// `quiet` says whether the call's route is, when the caller has just looked at it itself.
     async fn finish_call_after(
         &self,
         key: &str,
         attempt: u32,
         turns: u32,
         outcome: AgentOutcome,
-        sweep: bool,
+        quiet: Option<bool>,
     ) -> Result<AgentOutcome, JournalError> {
         if matches!(outcome, AgentOutcome::Abort { .. }) {
             return Ok(outcome);
@@ -430,18 +448,36 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         };
         if let Ok(ended) = &finished {
             // Only a failed call can leave work behind on its route.
-            if sweep
-                && matches!(
-                    ended,
-                    AgentOutcome::Failed { .. } | AgentOutcome::FailedWithReport { .. }
-                )
-            {
-                // The outcome is recorded; the caller's scheduler permit is already dropped.
-                let _ = self.route_busy(key).await;
+            let failed = matches!(
+                ended,
+                AgentOutcome::Failed { .. } | AgentOutcome::FailedWithReport { .. }
+            );
+            // The outcome is recorded; the caller's scheduler permit is already dropped.
+            let is_quiet = match quiet {
+                Some(quiet) => quiet,
+                None => !failed || self.route_busy(key).await.is_none(),
+            };
+            let seen = self.detach_session(key).await.filter(|_| is_quiet);
+            if let Some(removal) = seen.and_then(|seen| self.removal(key, seen)) {
+                // The end of the run says what stays, and why.
+                let _ = tokio::task::spawn_blocking(removal).await;
             }
-            self.detach_session(key).await;
         }
         finished
+    }
+    /// What removes the worktree of a swarm's turn that is over, if nobody changed anything in
+    /// it. `seen` is what the port had seen on the turn's session when Hermes confirmed the end
+    /// of it. There is no removal when somebody else may have gone on there, or when the port
+    /// cannot tell because it has not seen all of that session. A runner that was started again
+    /// never has. The port forgets an ended session, so this is the only time to tell.
+    fn removal(&self, key: &str, seen: SeenAdmissions) -> Option<impl FnOnce() + Send + 'static> {
+        let worktrees = self.resolver.worktrees()?;
+        let history = self.journal.history(key).ok()?;
+        let call = history.intent()?.0.clone();
+        let over = *self.journal.swarm_turns().ok()?.get(&call)?;
+        let own = history.known_admissions();
+        let alone = seen.complete && seen.admissions.iter().all(|id| own.contains(id));
+        (over && alone).then_some(move || drop(worktrees.remove_untouched(&call)))
     }
     /// When a call that ran in its own worktree ends badly (cut short, failed or stopped) and
     /// leaves uncommitted changes there, save them to a new branch before the outcome is
@@ -568,14 +604,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
     }
     /// End the call's session in Hermes once its outcome is recorded; left open, it lingers
     /// until the runner's connection closes. A failed end changes nothing the run depends on,
-    /// so it is only noted in the journal.
-    async fn detach_session(&self, key: &str) {
-        let Ok(history) = self.journal.history(key) else {
-            return;
-        };
-        let (Some(session), Some((_, launch, _, _))) = (history.session(), history.intent()) else {
-            return;
-        };
+    /// so it is only noted in the journal. A confirmed one gives what the port had seen there.
+    async fn detach_session(&self, key: &str) -> Option<SeenAdmissions> {
+        let history = self.journal.history(key).ok()?;
+        let (session, (_, launch, _, _)) = (history.session()?, history.intent()?);
         end_session_or_note(
             &self.journal,
             &self.port,
@@ -583,7 +615,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             session,
             Instant::now() + Duration::from_secs(15),
         )
-        .await;
+        .await
     }
     /// A note about a route: journaled, and shown live in the runner's output.
     async fn note_route(&self, message: String) {
@@ -723,7 +755,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 if request
                     .swarm
                     .as_ref()
-                    .is_some_and(|turn| turn.spare.is_some() && self.has_usable_route(turn))
+                    .is_some_and(|turn| turn.others && self.has_usable_route(turn))
                 {
                     let why = (NOT_USABLE, None);
                     return self.give_back(&request, (&key, attempt), why, reason).await;
@@ -987,7 +1019,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                 parked.detail
                             ),
                             // A swarm asks for itself, and never for a call.
-                            (ResolutionSource::Policy, _) | (_, AttentionCause::Stalled) => {
+                            (ResolutionSource::Policy | ResolutionSource::Reopened, _)
+                            | (_, AttentionCause::Stalled | AttentionCause::NoRoute) => {
                                 "on_unknown is fail".into()
                             }
                             (_, AttentionCause::Unknown) => {
@@ -1433,7 +1466,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                                     "{why}, so the agent was not restarted"
                                                 ),
                                             },
-                                            false,
+                                            Some(false),
                                         )
                                         .await;
                                 }
@@ -1478,7 +1511,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                         attempt,
                                         turns.len() as u32,
                                         outcome,
-                                        false,
+                                        Some(true),
                                     )
                                     .await;
                             }
@@ -1874,7 +1907,11 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         )
         .await;
         match seen {
-            Ok(Ok(seen)) => seen.into_iter().filter(|id| !own.contains(id)).collect(),
+            Ok(Ok(seen)) => seen
+                .admissions
+                .into_iter()
+                .filter(|id| !own.contains(id))
+                .collect(),
             Ok(Err(e)) => {
                 self.note(format!(
                     "runner: agent {label}: could not read which turns already ran on session {session} ({e}); a use-reply answer may take a reply that came before the stop"
@@ -2065,8 +2102,7 @@ pub(crate) fn settled_record(key: &str, attempt: u32, turn: u32, r: Receipt) -> 
 }
 
 /// Why a turn that never started ended, when the swarm goes on with another route.
-const GIVEN_BACK: &str =
-    "not started, because its route is limited; the swarm goes on with another one";
+const GIVEN_BACK: &str = "not started, because its model is limited or its account is empty";
 /// Starts every journal note about work found on a route the run was not following; the run
 /// result lists these.
 pub const ROUTE_WARNING: &str = "runner: untracked work: ";

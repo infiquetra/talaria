@@ -1851,16 +1851,16 @@ async fn execute_inner(
             .map_err(|e| format!("cannot read launch.json: {e}"))?
             .cwd
     };
-    let worktrees = GitWorktrees::new(
+    let worktrees = Arc::new(GitWorktrees::new(
         dir.path().to_path_buf(),
         original_cwd,
         dir.run_id().as_str().into(),
-    );
+    ));
     let defaults = LaunchDefaults {
         profile: dir.manifest().profile.clone(),
         cwd: launch.cwd.clone(),
         toolsets: Some(Vec::new()),
-        worktrees: Some(Arc::new(worktrees)),
+        worktrees: Some(worktrees.clone()),
     };
     let for_config = StaffedLaunch::new(
         StaffingResolver::new(Arc::new(preflight.table.clone()), preflight.roster.clone()),
@@ -2195,8 +2195,15 @@ async fn execute_inner(
     let records = control::read_records(dir.path()).map_err(|e| e.to_string())?;
     file.untracked_work = super::leftover::untracked_work(&records);
     let (run_path, run_id) = (dir.path().to_owned(), dir.run_id().as_str().to_owned());
+    let turns = journal.swarm_turns().map_err(|e| e.to_string())?;
     let (leftover_edits, save_problems) = tokio::task::spawn_blocking(move || {
-        super::leftover::leftover_folders(&records, &run_path, &run_id)
+        super::leftover::leftover_folders(&records, &run_path, &run_id, &mut |call| {
+            if *turns.get(call)? {
+                worktrees.why_it_stays(call)
+            } else {
+                Some("its turn did not finish".into())
+            }
+        })
     })
     .await
     .map_err(|e| e.to_string())?;

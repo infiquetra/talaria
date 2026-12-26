@@ -6,7 +6,7 @@ use super::{
 };
 use crate::journal::{
     AdmissionState, CreateSession, GatewayPort, NOT_ATTACHED, PortError, Receipt, RouteSweep,
-    SessionBound, SubmitTurn,
+    SeenAdmissions, SessionBound, SubmitTurn,
 };
 use crate::tokens::{SESSION_CACHE_READ_KEY, matching_cache_read};
 use futures::future::BoxFuture;
@@ -840,7 +840,7 @@ impl GatewayPort for HermesPort {
         &self,
         profile: String,
         session_id: String,
-    ) -> BoxFuture<'static, Result<(), PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         let port = self.clone();
         Box::pin(async move {
             let subscription = port
@@ -879,8 +879,12 @@ impl GatewayPort for HermesPort {
                 ));
             }
             wire.untrack(&session_id);
+            let seen = port
+                .seen_admissions(profile.clone(), session_id.clone())
+                .await?;
             port.request(|reply| Command::Forget((profile, session_id), reply))
-                .await
+                .await?;
+            Ok(seen)
         })
     }
     fn sweep_route(
@@ -923,13 +927,19 @@ impl GatewayPort for HermesPort {
         &self,
         profile: String,
         session_id: String,
-    ) -> BoxFuture<'static, Result<Vec<String>, PortError>> {
+    ) -> BoxFuture<'static, Result<SeenAdmissions, PortError>> {
         let port = self.clone();
         Box::pin(async move {
-            Ok(port
-                .request(|reply| Command::Lookup((profile, session_id), reply))
-                .await?
-                .map(|session| session.admissions)
+            let known = port
+                .request(|reply| Command::Lookup((profile.clone(), session_id), reply))
+                .await?;
+            let view = port.inner.view.borrow();
+            let connection = view.wires.get(&profile).map(|wire| wire.generation());
+            Ok(known
+                .map(|session| SeenAdmissions {
+                    complete: session.unbroken && connection == Some(session.resumed_on),
+                    admissions: session.admissions,
+                })
                 .unwrap_or_default())
         })
     }

@@ -18,7 +18,7 @@ use super::{
     clip,
     funds::Funds,
     progress::Progress,
-    route::{Choice, Closures, Move, NOT_USABLE, OPEN_AGAIN, TurnEnd},
+    route::{Closures, Move, Next, OPEN_AGAIN, TurnEnd, utc},
     shorten,
 };
 use crate::{
@@ -42,9 +42,12 @@ const RESERVED: &[&str] = &[
 ];
 /// Coordinator turns in a row that failed or could not be used before the swarm is stuck.
 const MISSES: u32 = 3;
-/// Tries of one piece or one round. Nothing should come near it, but a clock that jumps and a queue
-/// that disagrees with it must not go on for ever.
+/// Tries of one piece or one round that failed, however often a person has the models tried again.
 const MOST_TRIES: usize = 24;
+/// Tries that were only given back. A long run with short limits has dozens of them. The number is
+/// there for a clock that jumps and a queue that disagrees with it, which must not go on for ever.
+const MOST_GIVEN_BACK: usize = 500;
+const GIVEN_UP: &str = "The coordinator has given up this piece, because no model was open for it.";
 const QUESTIONS: usize = 100;
 const NAME_LIMIT: usize = 40;
 pub(super) const LINE_LIMIT: usize = 300;
@@ -119,6 +122,8 @@ pub(super) struct Piece {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Try {
     route: usize,
+    /// The routes were opened again since, so this one is tried once more.
+    over: bool,
     /// The work failed on this route. It did not when the turn was only given back.
     pub failed: bool,
     pub reason: String,
@@ -126,6 +131,12 @@ pub(super) struct Try {
     /// Where its commits are, and what it had not committed.
     pub branch: Option<String>,
     pub saved_branch: Option<String>,
+}
+
+impl Piece {
+    fn is_waiting(&self) -> bool {
+        self.call.is_none() && self.result.is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +182,12 @@ pub struct Swarm {
     end: Option<TurnEnd>,
     /// The route on which new work of the coordinator and of the workers starts.
     current: [usize; 2],
+    /// The coordinator has heard that no model is open, and no worker has worked since.
+    heard: bool,
+    /// Its current turn may give up the pieces that wait for one.
+    offered: bool,
+    /// The pieces that its last reply gave up.
+    dropped: Vec<usize>,
     /// The earlier tries of the coordinator's current round.
     pub(super) tries: Vec<Try>,
     /// What may still be spent. A swarm that was recorded without it does not know.
@@ -186,8 +203,10 @@ pub struct Swarm {
     pub(super) progress: Progress,
     /// The coordinator's current turn was told that so many rounds went by without progress.
     pub(super) warned: Option<u32>,
-    /// The swarm waits for the person, and nothing starts.
+    /// The swarm waits for the person. If only the coordinator has no model, pieces still start.
     asking: Option<Asked>,
+    /// It asked last because the coordinator has no model.
+    lead_is_shut: bool,
     /// Questions to the person so far.
     asks: u32,
     /// The last turn that could be used was one round too many without progress.
@@ -233,6 +252,9 @@ impl Swarm {
             closures: Closures::default(),
             end: None,
             current: [0; 2],
+            heard: false,
+            offered: false,
+            dropped: Vec::new(),
             tries: Vec::new(),
             funds: funds.map(|(left, share)| Funds::new(left, share)),
             last: None,
@@ -242,6 +264,7 @@ impl Swarm {
             progress: Progress::new(charter.stall),
             warned: None,
             asking: None,
+            lead_is_shut: false,
             asks: 0,
             stalled: false,
             met: Vec::new(),
@@ -297,8 +320,20 @@ impl Swarm {
     }
 
     /// The run goes on after somebody had time to put things right.
-    pub fn resumed(&mut self) {
+    pub fn resumed(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
         self.closures.resumed();
+        // Whoever resumed the run had time to put it right, so nobody has to answer as well.
+        if let Some(ask) = &mut self.asking
+            && ask.cause == AttentionCause::NoRoute
+            && self
+                .closures
+                .any_open(self.charter.roles.of(self.lead_is_shut))
+        {
+            ask.until_ms = Some(0);
+        }
+        self.go_on(&mut actions);
+        actions
     }
 
     /// How many turns the swarm has had, those that run included.
@@ -357,22 +392,74 @@ impl Swarm {
         };
         let by = match source {
             ResolutionSource::Operator => YOU,
-            ResolutionSource::Policy => RUNNER,
+            ResolutionSource::Policy | ResolutionSource::Reopened => RUNNER,
         };
         let key = ask.key;
         actions.push(post(by, Post::Answered { key, answer }));
         match answer {
+            Decision::Rerun if ask.cause == AttentionCause::NoRoute => {
+                match (source, ask.until_ms) {
+                    (ResolutionSource::Reopened, Some(until)) => self.closures.passed(until),
+                    _ => self.closures.open_all(),
+                }
+                let waiting = self.pieces.iter_mut().filter(|piece| piece.is_waiting());
+                let tries = waiting.flat_map(|piece| &mut piece.tries);
+                tries
+                    .chain(&mut self.tries)
+                    .for_each(|earlier| earlier.over = true);
+            }
             Decision::Rerun => self.progress.again(),
             Decision::Fail => {
                 let who = match source {
                     ResolutionSource::Operator => "you ended it",
-                    ResolutionSource::Policy => "the run was started with --on-unknown fail",
+                    _ => "the run was started with --on-unknown fail",
                 };
                 self.end(SwarmOutcome::Stuck, format!("{}, and {who}", ask.reason));
             }
         }
         self.go_on(&mut actions);
         actions
+    }
+
+    /// When a route opens that work waits for, in milliseconds since 1970. Whoever runs the swarm
+    /// tells it with [`Swarm::passed`]. What a question waits for is not in it: that is in
+    /// [`Asked::until_ms`].
+    pub fn opens_at(&self) -> Option<i64> {
+        let is_over = self.ending.is_some() || self.paused.is_some() || self.last.is_some();
+        let lead_asks = self.asks_for_the_lead();
+        if is_over || (self.asking.is_some() && !lead_asks) {
+            return None;
+        }
+        let waits = |seat| matches!(self.next(seat), Next::Soon | Next::Shut);
+        let lead = self.wake && !lead_asks && !self.coordinates() && waits(Seat::Coordinator);
+        let can_work = self.used() + 1 < self.charter.most_turns()
+            && self.funds.as_ref().and_then(Funds::low).is_none();
+        let work =
+            can_work && (0..self.pieces.len()).any(|at| self.ready(at) && waits(Seat::Worker(at)));
+        let roles = [(lead, true), (work, false)].into_iter();
+        let waiting = roles.filter(|(waits, _)| *waits);
+        waiting
+            .filter_map(|(_, lead)| self.closures.opens_at(self.charter.roles.of(lead)))
+            .min()
+    }
+
+    /// It is this time by now, and work that waited for it can start.
+    pub fn passed(&mut self, at_ms: i64) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.closures.passed(at_ms);
+        self.go_on(&mut actions);
+        actions
+    }
+
+    /// The question is for a model of the coordinator, so the workers go on.
+    fn asks_for_the_lead(&self) -> bool {
+        let ask = self.asking.as_ref();
+        ask.is_some_and(|ask| ask.cause == AttentionCause::NoRoute) && self.lead_is_shut
+    }
+
+    fn coordinates(&self) -> bool {
+        let mut seats = self.running.values();
+        seats.any(|(seat, _)| matches!(seat, Seat::Coordinator))
     }
 
     /// What the swarm has so far, in the form in which [`Closed`] gives its end.
@@ -445,21 +532,25 @@ impl Swarm {
         else {
             return false;
         };
-        let has_room = self.tries(seat).len() < MOST_TRIES;
-        if !self.closures.failed(on, end) || self.ending.is_some() || !has_room {
+        let (given_back, failed) = self
+            .tries(seat)
+            .iter()
+            .partition::<Vec<_>, _>(|t| !t.failed);
+        let has_room = failed.len() < MOST_TRIES && given_back.len() < MOST_GIVEN_BACK;
+        // It is noted also for a role with one route, because the other role may list the same.
+        let can_help = self.closures.failed(on, end) && routes.len() > 1;
+        if !can_help || self.ending.is_some() || !has_room {
             return false;
         }
         // One that only had to wait has not failed there.
         let failed = !end.given_back;
-        let mut tried = failed_on(self.tries(seat));
-        tried.extend(failed.then_some(route));
-        let mut next = self.closures.after_failure(&routes, &tried);
-        if end.given_back || end.failure.as_deref() == Some(NOT_USABLE) {
-            next = next.or_else(|| self.closures.least_closed(&routes, &tried));
-        }
+        let mut tried = self.failed_on(seat);
+        let code = end.failure.as_deref().unwrap_or_default();
+        tried.extend((failed && self.closures.outlasts(on, code)).then_some(route));
+        let next = self.closures.next(&routes, &tried);
         // The last turn is the coordinator's.
         let most = self.charter.most_turns() - u32::from(matches!(seat, Seat::Worker(_)));
-        if next.is_none() || self.used() >= most {
+        if next == Next::Nowhere || self.used() >= most {
             return false;
         }
         let call = match seat {
@@ -468,6 +559,7 @@ impl Swarm {
         };
         let try_ = Try {
             route,
+            over: false,
             failed,
             reason: end.failure.clone().unwrap_or_default(),
             until_ms: end.until_ms,
@@ -487,6 +579,58 @@ impl Swarm {
         true
     }
 
+    fn has_others(&self, is_worker: bool) -> bool {
+        self.charter.roles.of(!is_worker).len() > 1
+    }
+
+    /// Whatever this work failed on may be tried once more.
+    fn try_again(&mut self, seat: Seat) {
+        let tries = match seat {
+            Seat::Coordinator => &mut self.tries,
+            Seat::Worker(index) => &mut self.pieces[index].tries,
+        };
+        tries.iter_mut().for_each(|earlier| earlier.over = true);
+    }
+
+    /// The routes that this work has to stay away from, because it failed there.
+    fn failed_on(&self, seat: Seat) -> Vec<usize> {
+        let routes = self.role(seat).routes();
+        let stays =
+            |t: &&Try| t.failed && !t.over && self.closures.outlasts(&routes[t.route], &t.reason);
+        let failed = self.tries(seat).iter().filter(stays);
+        failed.map(|t| t.route).collect()
+    }
+
+    /// Where this work starts.
+    fn next(&self, seat: Seat) -> Next {
+        let routes = self.role(seat).routes();
+        self.closures.next(routes, &self.failed_on(seat))
+    }
+
+    /// Whether this work cannot start because no route of its role is open.
+    fn is_shut(&self, seat: Seat) -> bool {
+        self.next(seat) == Next::Shut
+    }
+
+    /// Why pieces wait that could start if the workers had a model.
+    pub(super) fn no_model(&self) -> Option<String> {
+        let waits =
+            (0..self.pieces.len()).any(|at| self.ready(at) && self.is_shut(Seat::Worker(at)));
+        waits.then(|| self.closures.shut(self.charter.roles.worker.routes()).0)
+    }
+
+    /// Ask the person what to do without a model for this role.
+    fn ask_for_a_model(&mut self, role: &str, actions: &mut Vec<Action>) {
+        self.lead_is_shut = role == COORDINATOR;
+        let routes = self.charter.roles.of(self.lead_is_shut);
+        let (why, until_ms) = self.closures.shut(routes);
+        let mut reason = format!("no model of the {role} is open ({why})");
+        if let Some(at) = until_ms.and_then(utc) {
+            reason.push_str(&format!("; it goes on by itself at {at}"));
+        }
+        self.ask(AttentionCause::NoRoute, reason, until_ms, actions);
+    }
+
     /// Nobody has made use of what this coordinator turn read, so the next one reads it in full.
     fn put_back(&mut self) {
         for index in std::mem::take(&mut self.reading) {
@@ -496,24 +640,26 @@ impl Swarm {
 
     /// The route that work starts on now, with a line on the board if it is another one than
     /// before.
-    fn choose(&mut self, seat: Seat, actions: &mut Vec<Action>) -> Choice {
+    fn choose(&mut self, seat: Seat, actions: &mut Vec<Action>) -> usize {
         let routes = self.role(seat).routes().to_vec();
-        let failed = failed_on(self.tries(seat));
-        let choice = (self.closures.after_failure(&routes, &failed))
-            .or_else(|| self.closures.least_closed(&routes, &failed))
-            .unwrap_or(Choice {
-                route: 0,
-                spare: None,
-            });
+        // It waited because all were closed, and what opened is one that it failed on.
+        if self.next(seat) == Next::Nowhere {
+            self.try_again(seat);
+        }
+        // Nothing is started that has to wait.
+        let route = match self.next(seat) {
+            Next::Start(route) => route,
+            Next::Soon | Next::Shut | Next::Nowhere => 0,
+        };
         let last = self.tries(seat).last().cloned();
         let current = &mut self.current[usize::from(matches!(seat, Seat::Worker(_)))];
         let from = last.as_ref().map_or(*current, |last| last.route);
         // The next piece starts on the first route again, if that one is still open.
         if last.is_none() || matches!(seat, Seat::Coordinator) {
-            *current = choice.route;
+            *current = route;
         }
-        if from == choice.route {
-            return choice;
+        if from == route {
+            return route;
         }
         let (reason, until_ms) = match &last {
             Some(last) => (last.reason.clone(), last.until_ms),
@@ -533,12 +679,12 @@ impl Swarm {
                 piece,
                 role,
                 from: routes[from].clone(),
-                to: routes[choice.route].clone(),
+                to: routes[route].clone(),
                 reason,
                 until_ms,
             },
         ));
-        choice
+        route
     }
 
     fn coordinator_ended(&mut self, outcome: &AgentOutcome, actions: &mut Vec<Action>) {
@@ -602,6 +748,17 @@ impl Swarm {
                 replan,
             },
         ));
+        for index in std::mem::take(&mut self.dropped) {
+            let piece = &self.pieces[index];
+            let given_up = Post::Result {
+                piece: piece.id.clone(),
+                outcome: PieceOutcome::Skipped,
+                summary: GIVEN_UP.into(),
+                not_done: Vec::new(),
+                saved_branch: None,
+            };
+            actions.push(post(COORDINATOR, given_up));
+        }
         let first = self.pieces.len() - new;
         actions.extend(self.pieces[first..].iter().map(|piece| {
             post(
@@ -621,22 +778,37 @@ impl Swarm {
         // Before a final turn there is nothing to decide: no more work can start anyway.
         let can_work = self.used() + 1 < self.charter.most_turns()
             && self.funds.as_ref().and_then(Funds::low).is_none();
+        // Without a model the other question comes first. This one is put off.
+        let can_work = can_work && self.no_model().is_none();
         if std::mem::take(&mut self.stalled) && self.ending.is_none() && can_work {
-            self.ask(actions);
+            let rounds = self.progress.limit.unwrap_or_default();
+            let reason = format!(
+                "the swarm made no progress in {rounds} {}: no question was closed and no criterion was met",
+                if rounds == 1 { "round" } else { "rounds" }
+            );
+            self.ask(AttentionCause::Stalled, reason, None, actions);
         }
     }
 
-    fn ask(&mut self, actions: &mut Vec<Action>) {
-        let rounds = self.progress.limit.unwrap_or_default();
-        let held = self.pieces.iter().filter(|piece| piece.call.is_none());
+    fn ask(
+        &mut self,
+        cause: AttentionCause,
+        reason: String,
+        until_ms: Option<i64>,
+        actions: &mut Vec<Action>,
+    ) {
+        // Without a model for the coordinator, pieces with an open one do not wait for the answer.
+        let is_held = |at: &usize| {
+            let is_shut = || self.is_shut(Seat::Worker(*at));
+            self.pieces[*at].is_waiting() && (cause != AttentionCause::NoRoute || is_shut())
+        };
+        let held = (0..self.pieces.len()).filter(is_held);
         let ask = Asked {
             key: ask_key(&self.workflow_path, self.number, self.asks),
-            cause: AttentionCause::Stalled,
-            reason: format!(
-                "the swarm made no progress in {rounds} {}: no question was closed and no criterion was met",
-                if rounds == 1 { "round" } else { "rounds" }
-            ),
-            held: held.map(|piece| piece.id.clone()).collect(),
+            cause,
+            reason,
+            until_ms,
+            held: held.map(|at| self.pieces[at].id.clone()).collect(),
         };
         self.asks += 1;
         actions.push(post(RUNNER, Post::Asked(ask.clone())));
@@ -656,7 +828,13 @@ impl Swarm {
             let piece = self.piece(order, &questions, &pieces)?;
             pieces.push(piece);
         }
-        let waiting = self.pieces.iter().filter(|p| p.call.is_none()).count();
+        // It may give up pieces only when it was told that they have no model.
+        let offered = std::mem::take(&mut self.offered);
+        let given_up = |piece: &Piece| {
+            offered && piece.is_waiting() && reply.drop.iter().any(|id| id.trim() == piece.id)
+        };
+        let waits = |piece: &&Piece| piece.is_waiting() && !given_up(piece);
+        let waiting = self.pieces.iter().filter(waits).count();
         let most = self.charter.most_turns();
         let left = (most - 1).saturating_sub(self.used()) as usize;
         if !pieces.is_empty() && waiting + pieces.len() > left {
@@ -688,6 +866,18 @@ impl Swarm {
         self.plan = clip(reply.plan.trim(), TEXT_LIMIT);
         self.questions = questions;
         let new = pieces.len();
+        for index in 0..self.pieces.len() {
+            if given_up(&self.pieces[index]) {
+                self.dropped.push(index);
+                self.pieces[index].result = Some(PieceResult {
+                    nth: self.ended,
+                    outcome: PieceOutcome::Skipped,
+                    summary: GIVEN_UP.into(),
+                    not_done: Vec::new(),
+                    saved_branch: None,
+                });
+            }
+        }
         self.met = self.met(&reply);
         let is_read = (self.pieces.iter()).map(|piece| piece.result.is_some() && !piece.unread);
         let is_stalled = self.progress.turn(&self.questions, &self.met, is_read, new);
@@ -838,6 +1028,7 @@ impl Swarm {
     }
 
     fn worker_ended(&mut self, index: usize, outcome: &AgentOutcome, actions: &mut Vec<Action>) {
+        self.heard = false;
         let nth = self.ended;
         let ended = |outcome, summary: &str, saved_branch| PieceResult {
             nth,
@@ -912,7 +1103,15 @@ impl Swarm {
     fn go_on(&mut self, actions: &mut Vec<Action>) {
         if self.ending.is_none() {
             self.fill_seats(actions);
-            if self.running.is_empty() && self.paused.is_none() && self.asking.is_none() {
+            let stands = |swarm: &Self| {
+                swarm.running.is_empty() && swarm.paused.is_none() && swarm.asking.is_none()
+            };
+            // The coordinator hears it first, also if its own model opens only in a few minutes.
+            let hears_soon = self.wake && self.next(Seat::Coordinator) == Next::Soon;
+            if stands(self) && !hears_soon && self.no_model().is_some() {
+                self.ask_for_a_model("worker", actions);
+            }
+            if stands(self) && self.opens_at().is_none() {
                 self.end(SwarmOutcome::Stuck, self.out_of_turns());
             }
         }
@@ -941,12 +1140,13 @@ impl Swarm {
         let seats = self.charter.at_once as usize;
         let most = self.charter.most_turns();
         // A final turn was told that nothing starts beside it, also if the budget was raised since.
-        if self.paused.is_some() || self.last.is_some() || self.asking.is_some() {
+        let asks = self.asking.is_some();
+        if self.paused.is_some() || self.last.is_some() || (asks && !self.asks_for_the_lead()) {
             return;
         }
         let low = self.funds.as_ref().and_then(Funds::low);
         if low.is_some() {
-            if !self.running.is_empty() {
+            if !self.running.is_empty() || asks {
                 return;
             }
             self.paused = self.funds.as_ref().and_then(Funds::used_up);
@@ -958,16 +1158,22 @@ impl Swarm {
         }
         // Other work took the turns that a piece needed to go on, so the coordinator is told where
         // it stands.
-        let is_left = |piece: &Piece| piece.call.is_none() && !piece.tries.is_empty();
-        self.wake |=
-            self.running.is_empty() && self.used() + 1 == most && self.pieces.iter().any(is_left);
-        let coordinating = self
-            .running
-            .values()
-            .any(|(seat, _)| matches!(seat, Seat::Coordinator));
+        let is_left = |piece: &Piece| piece.is_waiting() && !piece.tries.is_empty();
+        let no_model = self.no_model().is_some();
+        self.wake |= self.running.is_empty()
+            && self.used() + 1 == most
+            && (no_model || self.pieces.iter().any(is_left));
+        // It may know another way before a person is called.
+        self.wake |= no_model && !self.heard;
         // The last turn has to read everything, so it waits until nothing runs.
         let its_turn = self.used() + 1 < most || (self.used() < most && self.running.is_empty());
-        if self.wake && !coordinating && self.running.len() < seats && its_turn {
+        let its_turn = self.wake && !asks && !self.coordinates() && its_turn;
+        let next = self.next(Seat::Coordinator);
+        if its_turn && next == Next::Shut {
+            self.ask_for_a_model(COORDINATOR, actions);
+        } else if its_turn && next != Next::Soon && self.running.len() < seats {
+            self.heard |= no_model;
+            self.offered = no_model;
             self.wake = false;
             self.rounds += 1;
             self.sessions += 1;
@@ -979,19 +1185,19 @@ impl Swarm {
             self.told = self.refilled;
             let is_there = self.pieces.iter().map(|piece| piece.result.is_some());
             self.warned = (self.progress.warning(is_there)).filter(|_| self.last.is_none());
-            let choice = self.choose(Seat::Coordinator, actions);
+            let route = self.choose(Seat::Coordinator, actions);
             let label = label(format!("coordinator #{}", self.rounds), &self.tries);
             let role = &self.charter.roles.coordinator;
-            let mut request = role.request(choice.route, label, brief::coordinator(self));
-            request.schema = Some(brief::reply_schema());
+            let mut request = role.request(route, label, brief::coordinator(self));
+            request.schema = Some(brief::reply_schema(self.offered));
             self.reading.clear();
             for (index, piece) in self.pieces.iter_mut().enumerate() {
                 if std::mem::take(&mut piece.unread) {
                     self.reading.push(index);
                 }
             }
-            self.start(request, COORDINATOR.into(), None, choice, actions);
-            let turn = (Seat::Coordinator, choice.route);
+            self.start(request, COORDINATOR.into(), None, actions);
+            let turn = (Seat::Coordinator, route);
             self.running.insert(self.sessions, turn);
         }
         for index in 0..self.pieces.len() {
@@ -999,22 +1205,24 @@ impl Swarm {
             if low.is_some() || self.running.len() >= seats || self.used() + 1 >= most {
                 return;
             }
-            if !self.ready(index) {
+            let waits =
+                |swarm: &Self| matches!(swarm.next(Seat::Worker(index)), Next::Soon | Next::Shut);
+            if !self.ready(index) || waits(self) {
                 continue;
             }
             self.sessions += 1;
-            let choice = self.choose(Seat::Worker(index), actions);
+            let route = self.choose(Seat::Worker(index), actions);
             let piece = &self.pieces[index];
             let label = clip(&format!("{} {}", piece.worker, piece.id), 120);
             let label = self::label(label, &piece.tries);
             let role = &self.charter.roles.worker;
-            let mut request = role.request(choice.route, label, brief::worker(self, piece));
+            let mut request = role.request(route, label, brief::worker(self, piece));
             request.schema = Some(brief::report_schema());
             let (worker, id) = (piece.worker.clone(), piece.id.clone());
             let try_ = self.pieces[index].tries.len() as u32 + 1;
-            let call = self.start(request, worker, Some((id, try_)), choice, actions);
+            let call = self.start(request, worker, Some((id, try_)), actions);
             self.pieces[index].call = Some(call);
-            let turn = (Seat::Worker(index), choice.route);
+            let turn = (Seat::Worker(index), route);
             self.running.insert(self.sessions, turn);
         }
     }
@@ -1023,7 +1231,7 @@ impl Swarm {
     /// that failed has ended too; whoever needs it is told.
     fn ready(&self, index: usize) -> bool {
         let piece = &self.pieces[index];
-        piece.call.is_none()
+        piece.is_waiting()
             && !self.running.values().any(|(seat, _)| {
                 matches!(seat, Seat::Worker(other) if self.pieces[*other].worker == piece.worker)
             })
@@ -1038,7 +1246,6 @@ impl Swarm {
         mut request: AgentRequest,
         member: String,
         piece: Option<(String, u32)>,
-        choice: Choice,
         actions: &mut Vec<Action>,
     ) -> CallId {
         request.isolation = Some(Isolation::Worktree);
@@ -1048,7 +1255,7 @@ impl Swarm {
             session: self.sessions,
             member: member.clone(),
             piece: piece.as_ref().map(|(piece, _)| piece.clone()),
-            spare: choice.spare,
+            others: self.has_others(piece.is_some()),
         }));
         request.call_id = turn_id(&request, self.ended);
         if let Some((piece, attempt)) = piece {
@@ -1120,12 +1327,6 @@ fn post(by: &str, post: Post) -> Action {
         by: by.into(),
         post,
     }
-}
-
-/// The routes that work has failed on.
-fn failed_on(tries: &[Try]) -> Vec<usize> {
-    let failed = tries.iter().filter(|earlier| earlier.failed);
-    failed.map(|earlier| earlier.route).collect()
 }
 
 /// What a turn is called. One that goes on after others says so.

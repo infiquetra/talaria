@@ -100,12 +100,7 @@ impl JoinFolder {
             .envs(APPLY_ENV)
             .envs(self.signed.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::from(lock));
-        #[cfg(unix)]
-        {
-            // Ctrl+C goes to the whole group in the terminal. Git finishes what it began.
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
+        finishes(&mut command);
         command.output().map_err(|e| format!("cannot run git: {e}"))
     }
 

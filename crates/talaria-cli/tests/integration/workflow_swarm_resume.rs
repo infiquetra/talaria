@@ -2,7 +2,7 @@
 //! as one that nobody touched: the same board, the same deliveries, no turn paid for twice.
 #![cfg(unix)]
 
-use crate::mock_gateway::{HeadlessScenario, StandaloneGateway};
+use crate::mock_gateway::{Behavior, HeadlessScenario, StandaloneGateway};
 
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
@@ -188,7 +188,10 @@ impl Place {
         let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
         command
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
             .env("HOME", self.temp.path())
             .env("HERMES_HOME", self.path("gateway"))
             .env("TALARIA_CONFIG_DIR", self.path("config"))
@@ -287,6 +290,34 @@ impl Place {
         let rows: Value = serde_json::from_slice(&listed.stdout).unwrap();
         rows[0]["status"].clone()
     }
+    fn git(&self, folder: &Path, args: &[&str]) -> String {
+        let identity = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let mut git = Command::new("git");
+        let out = git.arg("-C").arg(folder).args(identity).args(args);
+        let out = out.output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", transcript(&out));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+    /// The branches of the run's agents, each of which has its folder and its record, and what
+    /// the run said about working folders.
+    fn copies(&self, folder: &Path) -> (usize, Vec<String>) {
+        let refs = ["for-each-ref", "--format=%(refname)", "refs/heads/talaria/"];
+        let branches = self.git(&self.path("repo"), &refs).lines().count();
+        let names = fs::read_dir(folder.join("worktrees")).unwrap();
+        let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let left = names.filter(|name| !name.ends_with(".untouched")).count();
+        assert_eq!(left, 2 * branches);
+        let said = records(folder).into_iter().filter_map(|record| {
+            let message = record["event"]["message"].as_str()?.to_owned();
+            message.contains("folder").then_some(message)
+        });
+        (branches, said.collect())
+    }
     fn ended(&self, folder: &Path, execution: usize) -> Ended {
         self.wait_for_outcome(folder);
         let outcome: Value =
@@ -324,6 +355,8 @@ fn detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically() 
     assert_eq!(whole.result["found"]["answer"], "A resize draws it again.");
     assert_eq!(whole.result["report"], "Fix the resize.");
     assert_eq!(whole.delivered[4], "@frames frames: failed");
+    // Nobody changed anything, so nothing is left and nothing is said.
+    assert_eq!(untouched.copies(&folder), (0, vec![]));
 
     // The same run, killed while a worker and the agent beside the swarm are at work and one
     // worker has already failed.
@@ -350,6 +383,10 @@ fn detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically() 
     let resumed = resumed.wait_with_output().unwrap();
     assert!(resumed.status.success(), "{}", transcript(&resumed));
     let again = killed.ended(&folder, 1);
+    // Nobody can tell who was in the worker's session between the two runners.
+    let stays = "runner: working folders that stay: @resize resize (unchanged, but not removed \
+                 when its turn ended)";
+    assert_eq!(killed.copies(&folder), (1, vec![stays.to_owned()]));
 
     assert_eq!(again.delivered, whole.delivered);
     assert!(whole.delivered.starts_with(&before), "{before:?}");
@@ -370,6 +407,227 @@ return await swarm({
   },
 });
 ";
+
+/// A run of [`SWARM`] whose worker is at work, and the worker's folder.
+fn with_a_worker(place: &Place) -> (Runner, PathBuf) {
+    with_a_worker_of(place, SWARM)
+}
+fn with_a_worker_of(place: &Place, text: &str) -> (Runner, PathBuf) {
+    let script = place.path("swarm.js");
+    fs::write(&script, text).unwrap();
+    let runner = Runner(place.start_script(&script));
+    let first = plan(&[piece("layout")], false, "");
+    place.gateway.end_turn("Coordinator turn 1", Ok(&first));
+    let worker = || {
+        let records = records(&runner.0);
+        let mut asked = records.iter().filter(|r| r["t"] == "call_intent");
+        let asked = asked.find(|r| r["label"] == "@layout layout")?;
+        Some(PathBuf::from(asked["launch"]["cwd"].as_str().unwrap()))
+    };
+    wait_for("the worker", || place.prompts("You are @layout") == 1);
+    let worker = worker().unwrap();
+    (runner, worker)
+}
+
+/// The worker's folder stays because of a new file. Then a person goes on in its session, has
+/// the file taken back, and is still there when the run ends.
+#[test]
+fn a_folder_that_stayed_after_its_turn_is_there_after_the_run() {
+    let place = Place::new();
+    let (runner, worker) = with_a_worker(&place);
+    let folder = &runner.0;
+    fs::write(worker.join("note.txt"), "x").unwrap();
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    // The next turn starts after the look at the worker's folder.
+    wait_for("the next turn", || place.prompts("Coordinator turn 2") == 1);
+    fs::remove_file(worker.join("note.txt")).unwrap();
+    ends_with_the_workers_folder(&place, folder, &worker);
+}
+/// The run ends, says that the worker's folder stays and is unchanged, and leaves it there.
+fn ends_with_the_workers_folder(place: &Place, folder: &Path, worker: &Path) {
+    let named = plan(&[], true, "A resize draws it again.");
+    place.gateway.end_turn("Coordinator turn", Ok(&named));
+    wait_for("the outcome", || folder.join("outcome.json").exists());
+    assert!(worker.join(".git").exists());
+    let why = "unchanged, but not removed when its turn ended";
+    let line = format!("runner: working folders that stay: @layout layout ({why})");
+    assert_eq!(place.copies(folder), (1, vec![line]));
+}
+
+/// Hermes answers the end of the worker's session with an error. Somebody may still be in it.
+#[test]
+fn a_folder_whose_session_hermes_did_not_end_is_named() {
+    let place = Place::new();
+    let (runner, worker) = with_a_worker(&place);
+    let refuse = Behavior::Refuse("internal_error".into());
+    place.gateway.set_behavior("session.detach", refuse);
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the next turn", || place.prompts("Coordinator turn 2") == 1);
+    place
+        .gateway
+        .set_behavior("session.detach", Behavior::Normal);
+    ends_with_the_workers_folder(&place, &runner.0, &worker);
+}
+
+/// The Git that deletes a worker's folder is stopped after it deleted a file, and the run goes on.
+/// Ctrl+C in the terminal does not stop it: it is in a group of its own. With `lives`, something
+/// that it started is still at work, and nobody may put the folder back under its hands.
+fn git_is_stopped_while_it_deletes(lives: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new();
+    let repo = place.path("repo");
+    fs::write(repo.join("code.txt"), "1").unwrap();
+    place.git(&repo, &["add", "."]);
+    place.git(&repo, &["commit", "-q", "-m", "code"]);
+    let (runner, worker) = with_a_worker(&place);
+    let folder = &runner.0;
+    let [bin, group, go, gone] = ["bin", "group", "go", "gone"].map(|name| place.path(name));
+    fs::create_dir(&bin).unwrap();
+    if !lives {
+        fs::write(&go, "").unwrap();
+    }
+    let script = r#"#!/bin/sh
+case " $* " in
+*" worktree remove "*".removing ") ;;
+*) exec /usr/bin/git "$@" ;;
+esac
+cd "HERE"
+kill -s 0 -- "-$$" && echo own >> group
+for last; do :; done
+rm "$last/code.txt"
+exec 3<&0
+(until [ -e go ]; do sleep 0.02; done; exec 3<&-; echo >> gone) > /dev/null 2>&1 &
+[ ! -e go ] || wait
+exit 130
+"#;
+    let script = script.replace("HERE", place.temp.path().to_str().unwrap());
+    fs::write(bin.join("git"), script).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the next turn", || place.prompts("Coordinator turn 2") == 1);
+    assert_eq!(fs::read_to_string(&group).unwrap(), "own\n");
+    if lives {
+        let name = worker.file_name().unwrap().to_str().unwrap();
+        let held = worker.with_file_name(format!(".{name}.removing"));
+        assert!(held.join(".git").exists() && !worker.exists());
+        assert!(!held.join("code.txt").exists());
+        fs::write(&go, "").unwrap();
+    }
+    wait_for("the end of Git", || gone.exists());
+    let named = plan(&[], true, "A resize draws it again.");
+    place.gateway.end_turn("Coordinator turn", Ok(&named));
+    wait_for("the end", || place.status() == "completed");
+    assert!(worker.join("code.txt").exists());
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let mut join = String::new();
+    // The runner holds its lock a little longer.
+    wait_for("the end of the runner", || {
+        join = transcript(&place.workflow(&["join", id]).output().unwrap());
+        !join.contains("is still running")
+    });
+    assert!(join.contains("nothing to join"), "{join}");
+    let saved = place.git(&repo, &["branch", "--list", "*-saved*"]);
+    assert_eq!(saved, "");
+}
+#[test]
+fn a_file_that_git_deleted_before_it_was_stopped_is_not_the_workers_deletion() {
+    git_is_stopped_while_it_deletes(false);
+}
+#[test]
+fn a_folder_that_git_is_still_deleting_goes_back_at_the_end_of_the_run() {
+    git_is_stopped_while_it_deletes(true);
+}
+
+/// A worker commits, and then the gateway takes no new session.
+#[test]
+fn what_a_swarm_keeps_is_said_at_the_end_with_the_reason() {
+    let place = Place::new();
+    let (runner, worker) = with_a_worker(&place);
+    let folder = runner.0.clone();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
+    place.git(&worker, &commit);
+    let refuse = Behavior::Refuse("session_limit".into());
+    place.gateway.set_behavior("session.create", refuse);
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the outcome", || folder.join("outcome.json").exists());
+    let kept = "@layout layout (1 commit not contained in the source checkout's HEAD)";
+    let line = format!("runner: working folders that stay: {kept}");
+    let unread = format!("{line}; coordinator #2 (its turn did not finish)");
+    assert_eq!(place.copies(&folder), (2, vec![unread]));
+
+    place
+        .gateway
+        .set_behavior("session.create", Behavior::Normal);
+    let named = plan(&[], true, "A resize draws it again.");
+    place.gateway.end_turn("Coordinator turn", Ok(&named));
+    let resumed = place.resume(&folder);
+    let shown = transcript(&resumed);
+    assert!(resumed.status.success(), "{shown}");
+    assert_eq!(shown.matches(&line).count(), 1, "{shown}");
+    let (branches, said) = place.copies(&folder);
+    assert_eq!((branches, said.last()), (1, Some(&line)));
+}
+
+/// A swarm that goes in circles asks the person. While it waits it has not ended, so no command
+/// takes its worktrees, also when the runner was killed in the meantime.
+#[test]
+fn a_swarm_that_waits_for_the_person_keeps_its_worktrees() {
+    let place = Place::new();
+    let script = SWARM.replace("  },\n});", "  },\n  budget: {stall: 1},\n});");
+    let (runner, worker) = with_a_worker_of(&place, &script);
+    let folder = runner.0.clone();
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
+    place.git(&worker, &commit);
+    let mut other = piece("other");
+    other["worker"] = "@other".into();
+    let circles = plan(&[other], false, "");
+    place.gateway.end_turn("Coordinator turn 2", Ok(&circles));
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the question", || place.status() == "parked");
+    let left = place.copies(&folder);
+    assert_eq!(left, (1, vec![]));
+    let refused = |args: &[&str], why: &str| {
+        let said = transcript(&place.workflow(args).output().unwrap());
+        assert_eq!(place.copies(&folder), left, "{said}");
+        said.contains(why)
+    };
+    let remove = ["worktrees", "remove", id];
+    let force = ["worktrees", "remove", id, "--force"];
+    let prune = ["worktrees", "prune", "--apply", "--older-than", "1m"];
+    assert!(refused(&remove, "is still running"));
+    assert!(refused(&force, "is still running"));
+    assert!(refused(&prune, "did not complete (status parked)"));
+    kill_process(pid(&folder).unwrap(), Signal::KILL).unwrap();
+    wait_for("the end of the runner", || refused(&remove, "is parked"));
+    assert!(refused(&prune, "did not complete (status parked)"));
+
+    let asked = records(&folder);
+    let asked = asked.iter().find(|r| r["t"] == "host_started").unwrap();
+    let key = asked["key"].as_str().unwrap();
+    let answer = [
+        "resolve",
+        id,
+        "--key",
+        key,
+        "--attempt",
+        "0",
+        "--episode",
+        "0",
+    ];
+    let answer = [&answer[..], &["--resolution", "fail"]].concat();
+    let answered = place.workflow(&answer).output().unwrap();
+    assert!(answered.status.success(), "{}", transcript(&answered));
+    let resumed = transcript(&place.resume(&folder));
+    let kept = "@layout layout (1 commit not contained in the source checkout's HEAD)";
+    assert!(resumed.contains(kept), "{resumed}");
+    assert_eq!(place.copies(&folder).0, 1);
+}
 
 /// Nobody edits anything. The agent whose answer is in the goal failed before the swarm, and
 /// would answer now: the swarm goes on with the goal it has.
