@@ -205,7 +205,8 @@ queue, is given back and goes on with another model too. When a better placed mo
 - **A try counts** as a turn unless it failed before it used a token. An answer always counts. The last turn stays with
   the coordinator.
 - **The coordinator falls back in the same way**, in the same round.
-- **When a piece failed on open models**, it has failed, and the coordinator decides.
+- **When a piece failed on open models**, it has failed, and the coordinator decides. What a limit stopped has not failed:
+  the same model is used again once the limit is over.
 - **When nobody is signed in** to any of the models, the run ends as with one model. Put that right and resume it.
 
 Hermes has a list of its own, `fallback_providers` in its configuration, and goes on with it without asking. A session
@@ -221,7 +222,7 @@ seen.
 If every model that a role lists is closed, its work waits, and nothing of it fails. This is for roles with more than one
 model; a role with one goes on as before.
 
-1. A limit that ends within five minutes is waited for in the queue, without a word to anybody.
+1. A limit that ends within five minutes is waited for without a word to anybody. The turn starts when it ends.
 2. If workers have no model, the coordinator hears it once, with the reasons and times. It can answer a piece itself,
    give it up with `drop`, or let it wait.
 3. When nothing else is running, the swarm asks you, with cause `no_route`. If the coordinator itself has no model, it

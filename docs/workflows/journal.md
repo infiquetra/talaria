@@ -78,13 +78,13 @@ by these and reads no clock. `outside` names a model that Hermes used and the ro
 that is there with one route as well.
 
 A swarm's turns are ordinary calls whose `agent_started` request has a `swarm` object (`swarm`, `session`, `member`,
-`piece`, and, if the role lists several routes, `spare`: a turn that `moves` is given back when its route is limited,
-and one that `waits` stays in the queue, because the swarm knows that every route is closed). The CallId of such a turn
-is a hash of that object, the workflow path, how many of the swarm's turns had ended before it, and its tier, toolsets
-and isolation. The prompt and the schema are not in it, so a brief can be worded anew. `agent_finished` has one more
-outcome for a turn, `not_started` with its reason: the gateway never took the prompt. The call's own `call_finished` is
-`failed` then. `board.jsonl` is written from these events, after their line is on disk, and is compared with them when
-the journal is opened. Without a swarm there is no such file and the journal's bytes are the same as before.
+`piece`, and, if the role lists several routes, `spare`: it is given back when its route is limited, and does not wait
+in the queue; `from_ms` says that it starts at that time, when a limit ends). The CallId of such a turn is a hash of
+that object, the workflow path, how many of the swarm's turns had ended before it, and its tier, toolsets and isolation.
+The prompt and the schema are not in it, so a brief can be worded anew. `agent_finished` has one more outcome for a
+turn, `not_started` with its reason: the gateway never took the prompt. The call's own `call_finished` is `failed` then.
+`board.jsonl` is written from these events, after their line is on disk, and is compared with them when the journal is
+opened. Without a swarm there is no such file and the journal's bytes are the same as before.
 
 The strict grammar for each key is:
 
