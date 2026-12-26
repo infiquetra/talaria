@@ -362,8 +362,8 @@ fn begun(run: &Run, label: &str) -> Option<String> {
         } if request.label == label => Some(request.prompt),
         _ => None,
     };
-    let briefs = run.harness.records().into_iter().filter_map(told);
-    let brief = briefs.last().unwrap_or_else(|| panic!("no {label}"));
+    let brief = run.harness.records().into_iter().rev().find_map(told);
+    let brief = brief.unwrap_or_else(|| panic!("no {label}"));
     let begun = brief.split("## What was begun before").nth(1)?;
     Some(begun.split("\n## ").next().unwrap().to_owned())
 }
