@@ -853,7 +853,7 @@ impl Renderer {
                 );
                 let use_reply = choices.iter().any(|c| c == "use-reply");
                 // A swarm that makes no progress asks for itself, and is no agent.
-                let who = if cause == "stalled" {
+                let who = if matches!(cause.as_str(), "stalled" | "no_route") {
                     safe(label)
                 } else {
                     format!("agent {}", safe(label))

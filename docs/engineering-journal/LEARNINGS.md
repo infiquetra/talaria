@@ -14,6 +14,19 @@ short answer is right: a person sees what they set up.
 **Generalizable rule.** Before a screen says that something will be refused, look at what the refusing code asks, and
 use its question and its rule. An answer that is good enough to choose from can be too short to forbid with.
 
+## 2026-12-26 — Rules that hear the time only from other events stand still between them
+
+**Evidence.** A swarm learned the time from the ends of its turns. A piece whose limit was over after ten minutes started
+after three hours, when another piece ended. A turn that was started early and slept until its limit ended kept a seat
+from work that could go on. `a_piece_starts_when_its_limit_ends_whatever_else_runs` in the
+[swarm's tests](../../crates/talaria-workflow/tests/integration/swarm_no_route.rs) failed on that code.
+
+**Mechanism.** The rules read no clock, so that a replay comes to the same. Nothing told them that a moment they waited
+for had come. Now they say which moment that is, and whoever runs them records it as an event of its own.
+
+**Generalizable rule.** If a replayed state machine waits for a time, make the time a recorded input. Do not hide the wait
+in the work that it starts.
+
 ## 2026-12-25 — A step that can fail before the work begins has to report like the work
 
 **Evidence.** The charter screen saves every change, one save at a time. With the drafts folder gone, the draft said

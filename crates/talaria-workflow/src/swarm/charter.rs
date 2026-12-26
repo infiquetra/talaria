@@ -53,6 +53,15 @@ pub struct Roles {
     pub coordinator: Role,
     pub worker: Role,
 }
+impl Roles {
+    /// The routes of the coordinator, or of the workers.
+    pub(crate) fn of(&self, is_lead: bool) -> &[Route] {
+        match is_lead {
+            true => self.coordinator.routes(),
+            false => self.worker.routes(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Role {

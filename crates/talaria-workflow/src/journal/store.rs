@@ -29,6 +29,8 @@ pub struct RunJournal {
     notices: broadcast::Sender<JournalNotice>,
     _lock: Arc<File>,
     poll: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Whoever takes the answers of the person. Two at once would take the same one.
+    taking: tokio::sync::Mutex<()>,
     appends: tokio::sync::RwLock<()>,
     #[cfg(feature = "fake-gateway")]
     observer: Mutex<Option<AppendObserver>>,
@@ -168,6 +170,7 @@ impl RunJournal {
             notices,
             _lock: lock,
             poll: Mutex::new(None),
+            taking: tokio::sync::Mutex::new(()),
             appends: tokio::sync::RwLock::new(()),
             #[cfg(feature = "fake-gateway")]
             observer: Mutex::new(None),
@@ -348,6 +351,7 @@ impl RunJournal {
                 | EngineEvent::SwarmBudget { .. }
                 | EngineEvent::SwarmAnswered { .. }
                 | EngineEvent::SwarmResumed { .. }
+                | EngineEvent::SwarmTime { .. }
                 | EngineEvent::AgentFinished { .. }
         ) && self.index.lock().map_err(io_error)?.swarms.any()
         {
@@ -661,6 +665,13 @@ impl RunJournal {
         }
         let mut changed = self.changed.subscribe();
         let mut is_told = false;
+        let mut opens = std::pin::pin!(async {
+            match ask.until_ms {
+                Some(at) => super::reach(at).await,
+                None => std::future::pending().await,
+            }
+        });
+        let mut is_open = ask.until_ms.is_some_and(|at| at <= now_ms());
         loop {
             // A journal that failed takes no answer any more.
             self.check()?;
@@ -679,7 +690,30 @@ impl RunJournal {
                     _ => Ok((Decision::Fail, source)),
                 });
             }
-            if self.dir.manifest().on_unknown == OnUnknown::Fail {
+            if is_open {
+                // The person may have answered since somebody last looked.
+                self.poll_resolutions().await?;
+                let is_asked =
+                    |index: &Index| index.asks.get(&ask.key).is_some_and(AskHistory::is_open);
+                if !is_asked(&*self.index.lock().map_err(io_error)?) {
+                    continue;
+                }
+                let opened = self.append(Record::HostFinished {
+                    key: ask.key.clone(),
+                    episode,
+                    resolution: Resolution::Rerun,
+                    source: ResolutionSource::Reopened,
+                });
+                // The other one who takes answers may have been first.
+                if let Err(error) = opened.await
+                    && is_asked(&*self.index.lock().map_err(io_error)?)
+                {
+                    return Err(error);
+                }
+                continue;
+            }
+            // What ends by itself needs nobody.
+            if ask.until_ms.is_none() && self.dir.manifest().on_unknown == OnUnknown::Fail {
                 self.append(Record::HostFinished {
                     key: ask.key.clone(),
                     episode,
@@ -703,10 +737,15 @@ impl RunJournal {
                 });
                 self.ensure_polling();
             }
-            changed.changed().await.map_err(|_| JournalError::Closed)?;
+            tokio::select! {
+                biased;
+                changed = changed.changed() => changed.map_err(|_| JournalError::Closed)?,
+                () = &mut opens, if !is_open => is_open = true,
+            }
         }
     }
     async fn poll_resolutions(&self) -> Result<Vec<JournalWarning>, JournalError> {
+        let _taking = self.taking.lock().await;
         let folder = self.dir.path().join("resolutions");
         let files = tokio::task::spawn_blocking(move || {
             let mut files = Vec::new();
@@ -774,7 +813,9 @@ impl RunJournal {
                                 source: ResolutionSource::Operator,
                             })
                             .await?;
-                        } else if ask.is_open() || place != (0, ask.episode) {
+                        } else if place != (0, ask.episode)
+                            || !matches!(ask.answer, Some((_, ResolutionSource::Operator)))
+                        {
                             // Otherwise a kill came between the line and the end of its file.
                             warnings.push(JournalWarning::StaleResolution { key: r.key.clone() });
                         }
