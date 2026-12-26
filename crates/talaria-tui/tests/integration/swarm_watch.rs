@@ -1,0 +1,133 @@
+//! A swarm that changes files, as the person sees it: what is joined, what the check sent back, who
+//! works with a stronger model, what the check says, and how to take the work in the end.
+use crate::{
+    swarm_story::{self as story, Story},
+    swarm_view::{Seat, pretty_eq, show},
+};
+use crossterm::event::KeyCode::Enter;
+use talaria_workflow::progress::swarm_view::{Focus, Tab};
+
+fn page(told: &Story, what: &str, card: Focus, (width, height): (u16, u16)) -> String {
+    let mut seat = Seat::first(told, what, width, height);
+    seat.go(card);
+    seat.press(Enter);
+    seat.text()
+}
+
+#[test]
+fn a_swarm_that_changes_files_looks_like_this() {
+    let told = story::joining().goes_on(20.2);
+    let comb = |width, height| Seat::first(&told, "now", width, height).text();
+    let picture = include_str!("../snapshots/swarm/watch-120x40.txt");
+    pretty_eq(&comb(120, 40), picture);
+    let picture = include_str!("../snapshots/swarm/watch-80x24.txt");
+    pretty_eq(&comb(80, 24), picture);
+    // One mark has to say it all here.
+    let picture = include_str!("../snapshots/swarm/watch-40x12.txt");
+    pretty_eq(&comb(40, 12), picture);
+    let mut team = Seat::first(&told, "now", 40, 12);
+    show(&mut team, Tab::Team);
+    let picture = include_str!("../snapshots/swarm/watch-team-40x12.txt");
+    pretty_eq(&team.text(), picture);
+    let log = Focus::Piece("log".into());
+    let picture = include_str!("../snapshots/swarm/watch-page-120x40.txt");
+    pretty_eq(&page(&told, "now", log, (120, 40)), picture);
+    let mut told = story::joining();
+    told.finishes(true);
+    let told = told.finish(30.0, "completed");
+    let picture = include_str!("../snapshots/swarm/watch-end-120x40.txt");
+    pretty_eq(&page(&told, "finished", Focus::Goal, (120, 40)), picture);
+}
+
+/// Whoever copies the command has read first that the work is not good.
+#[test]
+fn the_command_to_merge_comes_at_the_end_and_after_a_warning() {
+    let goal = |told: &Story, what: &str| page(told, what, Focus::Goal, (120, 60));
+    let working = goal(&story::joining().goes_on(20.2), "now");
+    assert!(working.contains("1 piece on branch"), "{working}");
+    assert!(!working.contains("git merge"), "{working}");
+    for is_mended in [true, false] {
+        let mut told = story::joining();
+        told.finishes(is_mended);
+        let outcome = if is_mended { "completed" } else { "aborted" };
+        let text = goal(&told.finish(30.0, outcome), "finished");
+        let rows: Vec<&str> = text.lines().collect();
+        let command = rows
+            .iter()
+            .position(|row| row.contains("git merge talaria/swarm/"));
+        let above = rows[command.expect("there is a command") - 1];
+        let warning = "Look first: the last check failed.";
+        assert_eq!(above.contains(warning), !is_mended, "{text}");
+    }
+}
+
+/// Nothing ends a check that hangs, so the person has to see it.
+#[test]
+fn a_check_that_may_hang_needs_the_person() {
+    let line = |minute: f64, width: u16| {
+        let told = story::joining().goes_on(minute);
+        let text = Seat::first(&told, "now", width, 40).text();
+        let row = text.lines().find(|row| row.contains("Check  "));
+        row.unwrap().to_owned()
+    };
+    assert!(line(28.0, 120).contains("◐ running for 9m54s, usually 1m05s · cargo test -p queue"));
+    assert!(
+        line(30.0, 120).contains("● needs you · running for 11m54s, usually 1m05s, it may hang")
+    );
+    // The command goes first where there is no room, and never by halves.
+    assert!(line(30.0, 80).contains("it may hang"));
+    assert!(!line(28.0, 50).contains("cargo"));
+}
+
+/// Looking back, nobody knows how long ago that was.
+#[test]
+fn an_earlier_round_has_the_check_of_its_time() {
+    let mut told = story::joining();
+    told.finishes(true);
+    let told = told.finish(30.0, "completed");
+    let mut seat = Seat::first(&told, "finished", 120, 40);
+    seat.keys(&[crossterm::event::KeyCode::Char('['); 2]);
+    let text = seat.text();
+    assert!(
+        text.contains("Check        ✓ passed · cargo test"),
+        "{text}"
+    );
+}
+
+/// The smallest cells have only a mark, and the row of the keys says what that of the selected one
+/// means.
+#[test]
+fn a_mark_alone_is_explained() {
+    let told = story::joining().goes_on(20.2);
+    let mut seat = Seat::first(&told, "now", 40, 12);
+    for (id, words) in [("timer", "↺ sent back"), ("log", "↑ step 2")] {
+        seat.focus(id);
+        let text = seat.text();
+        let keys = text.lines().rev().nth(1).unwrap();
+        assert!(
+            keys.contains(words) && keys.contains("Enter Open"),
+            "{text}"
+        );
+    }
+    seat.focus("drain");
+    assert!(!seat.text().contains("sent back"));
+}
+
+/// The time belongs to the failure.
+#[test]
+fn a_red_check_without_anybody_to_blame_says_since_when() {
+    let mut told = story::joining();
+    let red = talaria_workflow::swarm::land::Failure {
+        exit: Some(1),
+        log: "checks/6.log".into(),
+        tail: "red".into(),
+    };
+    told.lands(20.0, talaria_workflow::swarm::land::Says::Failed(red), &[]);
+    let told = told.goes_on(24.5);
+    let text = Seat::first(&told, "now", 120, 40).text();
+    assert!(
+        text.contains("✗ failed 4m30s ago, and no piece is to blame"),
+        "{text}"
+    );
+    assert!(text.contains("✓ joined"), "{text}");
+}

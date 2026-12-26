@@ -321,8 +321,10 @@ impl Picture<'_, '_> {
         let needed = member.pieces.iter().filter(is_needed);
         let standings: Vec<_> = needed.map(|&at| self.hive.standings[at]).collect();
         let is_open = |standing: &Standing| standing.weight() > 0;
-        let has_result =
-            |standing: &Standing| matches!(standing, Standing::Done | Standing::CutShort);
+        let has_result = |standing: &Standing| {
+            use Standing::{CutShort, Done, Joined, NotJoined};
+            matches!(standing, Done | Joined | NotJoined | CutShort)
+        };
         if standings.iter().any(is_open) {
             // Nobody waits for work that nobody does.
             (!self.facts.is_idle()).then_some(Tag::WaitsForThis)
@@ -446,7 +448,10 @@ impl Picture<'_, '_> {
         let (facts, hive, size) = (self.facts, self.hive, self.hive.comb.size());
         let piece = &facts.board.pieces[member.piece()];
         let standing = hive.standing(member);
-        let row = Row::of(standing);
+        let mut row = Row::of_piece(piece, standing);
+        if row.line().width() > size.line(size.half) {
+            row = Row::short_of_piece(piece, standing);
+        }
         let marks: Vec<_> = member
             .pieces
             .iter()
@@ -473,6 +478,8 @@ impl Picture<'_, '_> {
                 // The lowest cells have no room for more than one mark.
                 glyph: if hides_need && size.half <= 1 {
                     '●'
+                } else if size.half <= 1 {
+                    Row::mark_of_piece(piece, standing)
                 } else {
                     row.glyph
                 },

@@ -1,0 +1,12 @@
+┌ Swarm run · no-lost-wakeups ─────────┐
+│◐ Round 1  1/4 done        191.0k/2.0M│
+│ Swarm  Map [Team] Board              │
+│Check  ◐ running for 2m06s, usually 1…│
+│┌ Team ──────────────────────────────┐│
+││  Member       State               …││
+││  Coordinator  ◐ planning           ││
+││> @heron       ✓ joined             ││
+││  @dunlin      ◐ working ↺ sent back││
+│└────────────────────────── 1–3 of 5 ┘│
+│↑↓ Move · Enter Open · [ Back a round │
+└──────────────────────────────────────┘

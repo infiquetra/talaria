@@ -2,7 +2,7 @@
 use super::super::map::Tone;
 use talaria_core::background::format_elapsed;
 use talaria_workflow::{
-    engine::budgets_to_raise,
+    engine::{WorkJoin, budgets_to_raise},
     progress::{
         AgentNode, AgentState, RunProgress, RunState, format_money, format_tokens,
         live::ProgressState,
@@ -10,7 +10,11 @@ use talaria_workflow::{
         swarm_view::{Focus, Spend, Tab},
     },
     schedule::BudgetKind,
-    swarm::{SwarmOutcome, TURNS, charter::Charter},
+    swarm::{
+        SwarmOutcome, TURNS,
+        charter::Charter,
+        land::{Checks, Kind, Says},
+    },
 };
 
 pub(super) struct Facts<'a> {
@@ -59,7 +63,11 @@ impl Row {
             Standing::Working => ('◐', "working", Tone::Running),
             Standing::NeedsYou => ('●', "needs you", Tone::Warning),
             Standing::Stopping => ('◌', "stopping", Tone::Running),
+            Standing::Joining => ('◐', "joining", Tone::Running),
             Standing::Done => ('✓', "done", Tone::Success),
+            Standing::Joined => ('✓', "joined", Tone::Success),
+            Standing::NotJoined => ('✗', "not joined", Tone::Warning),
+            Standing::SentBack => ('↺', "sent back", Tone::Warning),
             Standing::CutShort => ('◒', "cut short", Tone::Warning),
             Standing::Failed => ('✗', "failed", Tone::Failure),
             Standing::Skipped => ('—', "skipped", Tone::Muted),
@@ -67,6 +75,41 @@ impl Row {
             Standing::NeverStarted => ('—', "never started", Tone::Muted),
         };
         Self::new(glyph, text, tone)
+    }
+
+    /// The state of a piece. While somebody is at it, what it has been through stays in view.
+    pub(super) fn of_piece(piece: &Piece, standing: Standing) -> Self {
+        let mut row = Self::of(standing);
+        if matches!(standing, Standing::Working | Standing::Queued)
+            && let Some(past) = Self::past(piece)
+        {
+            row.text.push_str(&format!(" {past}"));
+        }
+        row
+    }
+
+    /// The same for a narrow place: the mark says that somebody works.
+    pub(super) fn short_of_piece(piece: &Piece, standing: Standing) -> Self {
+        let mut row = Self::of(standing);
+        if matches!(standing, Standing::Working | Standing::Queued)
+            && let Some(past) = Self::past(piece)
+        {
+            row.text = past;
+        }
+        row
+    }
+
+    /// The same where there is room for one mark only.
+    pub(super) fn mark_of_piece(piece: &Piece, standing: Standing) -> char {
+        let row = Self::short_of_piece(piece, standing);
+        let first = row.text.chars().next();
+        let is_mark = |mark: &char| !mark.is_alphabetic();
+        first.filter(is_mark).unwrap_or(row.glyph)
+    }
+
+    fn past(piece: &Piece) -> Option<String> {
+        let step = piece.higher_step().map(|step| format!("↑ step {step}"));
+        step.or_else(|| piece.failure().map(|_| "↺ sent back".into()))
     }
 }
 
@@ -182,8 +225,19 @@ impl<'a> Facts<'a> {
         };
         piece.map_or_else(
             || Row::of(Standing::Waiting),
-            |piece| Row::of(self.board.standing(piece, self.agents)),
+            |piece| Row::of_piece(piece, self.board.standing(piece, self.agents)),
         )
+    }
+
+    /// What the piece in focus has been through, while somebody is at it.
+    pub(super) fn mark(&self) -> Option<Row> {
+        let Focus::Piece(id) = self.focus() else {
+            return None;
+        };
+        let piece = self.board.piece(id)?;
+        let standing = self.board.standing(piece, self.agents);
+        let row = Row::short_of_piece(piece, standing);
+        row.text.starts_with(['↺', '↑']).then_some(row)
     }
 
     /// How far a swarm got that did not get done. A later final turn went on from an earlier one.
@@ -265,6 +319,86 @@ impl<'a> Facts<'a> {
     pub(super) fn most_turns(&self) -> usize {
         let charter = self.board.charter.as_ref();
         charter.map_or(TURNS, Charter::most_turns) as usize
+    }
+
+    /// The run and its swarm are over, so the branch with the joined work moves no more.
+    pub(super) fn is_over(&self) -> bool {
+        self.board.ended.is_some() || self.state.progress.run.state != RunState::Running
+    }
+
+    /// The checks that a person approved.
+    pub(super) fn checks(&self) -> Option<&'a Checks> {
+        self.board.charter.as_ref()?.checks.as_ref()
+    }
+
+    /// What the check says of the joined work, and since when, and its command.
+    pub(super) fn check(&self) -> Option<(Row, &'a str)> {
+        self.checks()?;
+        let progress = &self.state.progress;
+        let is_live = !self.state.swarm.looks_back();
+        let seconds = |from: i64| {
+            let passed = u64::try_from(self.state.now_ms.saturating_sub(from)).unwrap_or(0);
+            format_elapsed(passed / 1_000)
+        };
+        let running = progress.run.work_join.as_ref().filter(|_| is_live);
+        if let Some(
+            check @ WorkJoin::SwarmCheck {
+                command,
+                since_ms,
+                usual_ms,
+            },
+        ) = running
+        {
+            let mut text = format!("running for {}", seconds(*since_ms));
+            if let Some(usual) = usual_ms {
+                let usual = format_elapsed(usual.div_ceil(1_000));
+                text.push_str(&format!(", usually {usual}"));
+            }
+            let row = match check.may_hang(self.state.now_ms) {
+                true => Row::new(
+                    '●',
+                    format!("needs you · {text}, it may hang"),
+                    Tone::Warning,
+                ),
+                false => Row::new('◐', text, Tone::Running),
+            };
+            return Some((row, command));
+        }
+        let check = self.board.landed.as_ref().and_then(|l| l.check.as_ref());
+        let Some(check) = check else {
+            let text = match self.board.landed {
+                None => "has not run yet",
+                Some(_) => "has not run on the latest work",
+            };
+            return Some((Row::new('○', text, Tone::Muted), ""));
+        };
+        let mut row = match &check.says {
+            Says::Passed => Row::new('✓', "passed", Tone::Success),
+            Says::Failed(_) if check.kind == Kind::All => {
+                Row::new('✗', "failed on the joined work", Tone::Warning)
+            }
+            Says::Failed(_) => Row::new('✗', "failed", Tone::Warning),
+            Says::Nothing { why } => Row::new('!', why, Tone::Warning),
+        };
+        if let Some(at) = progress.run.checked_at_ms.filter(|_| is_live) {
+            match progress.run.state {
+                RunState::Running => row.text.push_str(&format!(" {} ago", seconds(at))),
+                _ => {
+                    let time = self.since_start(at).unwrap_or_default();
+                    row.text.push_str(&format!(" at {time}"));
+                }
+            }
+        }
+        if check.kind == Kind::Quick && matches!(check.says, Says::Failed(_)) {
+            row.text.push_str(", and no piece is to blame");
+        }
+        let checks = self.checks()?;
+        let command = match check.kind {
+            Kind::Quick => &checks.quick,
+            Kind::All => &checks.all,
+        };
+        let command = command.as_deref().or(checks.quick.as_deref());
+        Some((row, command.unwrap_or_default()))
     }
 
     /// The pieces this one waits for.

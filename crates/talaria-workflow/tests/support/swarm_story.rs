@@ -12,6 +12,8 @@ use talaria_workflow::{
         Decision,
         board::{Line, Post},
         charter::Charter,
+        files::Changed,
+        land::{Answer, Checked, End, Failure, Landed, Says},
         route::{TurnEnd, Used},
         state::{Action, Swarm},
     },
@@ -103,12 +105,15 @@ pub struct Teller {
     first: Option<AgentRequest>,
     lone: u32,
     lines: u64,
+    /// The swarm's turn that ended last.
+    last: Option<String>,
     story: Story,
 }
 
 impl Teller {
     pub fn open(name: &str, charter: Charter) -> Self {
-        let (swarm, actions) = Swarm::open(1, vec![], charter.clone());
+        let tip = charter.files.is_some().then(|| "5ta47".repeat(8));
+        let (swarm, actions) = Swarm::open_at(1, vec![], charter.clone(), None, tip);
         let mut teller = Self {
             number: 1,
             swarm,
@@ -119,6 +124,7 @@ impl Teller {
             first: None,
             lone: 0,
             lines: 0,
+            last: None,
             story: Story {
                 manifest: manifest(name),
                 board: vec![],
@@ -255,11 +261,15 @@ impl Teller {
         let (request, attempt) = (&turn.request, turn.attempt);
         let (key, session) = (key(request), format!("session-{}", self.sessions));
         let coordinator = is_coordinator(request);
-        let (model, provider, effort) = if coordinator {
+        let (model, provider, effort_of) = if coordinator {
             ("gpt-6-sol", "openai-codex", "high")
         } else {
             ("minimax-m3.1-flash", "ollama-cloud", "medium")
         };
+        let effort = request.effort.map(|effort| json!(effort));
+        let effort = effort.unwrap_or_else(|| json!(effort_of));
+        let model = request.model.as_deref().unwrap_or(model);
+        let provider = request.provider.as_deref().unwrap_or(provider);
         self.record(
             minute,
             json!({"t": "call_intent", "key": key, "attempt": attempt, "call_id": request.call_id, "label": request.label,
@@ -314,6 +324,88 @@ impl Teller {
         }));
     }
 
+    /// The worker whose turn ends next has changed these files.
+    pub fn changes(&mut self, files: &[&str]) {
+        self.swarm.read_end(Some(TurnEnd {
+            changed: Some(Changed {
+                files: files.iter().map(|&file| file.into()).collect(),
+                all: Some("c0ffee".into()),
+                unknown: None,
+            }),
+            ..TurnEnd::default()
+        }));
+    }
+
+    /// The check of what lands now begins.
+    pub fn checks(&mut self, minute: f64) {
+        let landing = self.swarm.landing().expect("something lands");
+        let check = landing.check.as_ref().expect("it is checked");
+        let running = json!({"nth": landing.nth, "run": 1, "command": check.command,
+            "log": "checks/1.log", "usual_ms": check.usual_ms});
+        self.engine(
+            minute,
+            json!({"event": "swarm_checking", "swarm": self.number, "nth": running["nth"], "run": 1,
+                "command": running["command"], "log": running["log"], "usual_ms": running["usual_ms"]}),
+        );
+        self.moment(minute, &format!("check {}", self.lines));
+    }
+
+    /// What lands now has landed, but for the work of these pieces, with which the check fails.
+    pub fn lands(&mut self, minute: f64, says: Says, broke: &[&str]) {
+        let landing = self.swarm.landing().expect("something lands").clone();
+        let failure = || Failure {
+            exit: Some(101),
+            log: "checks/3.log".into(),
+            tail: "test timer::never_early ... FAILED\nassertion failed: woke >= due".into(),
+        };
+        let pieces = landing.pieces.iter().map(|work| Answer {
+            piece: work.piece.clone(),
+            folder: work.folder.clone(),
+            all: work.all.clone(),
+            end: match broke.contains(&work.piece.as_str()) {
+                true => End::Broke {
+                    commit: "bad".into(),
+                    base: landing.tip.clone(),
+                    failure: failure(),
+                },
+                false => End::Landed {
+                    commit: format!("{:040x}", 0xabc + landing.nth),
+                },
+            },
+        });
+        let pieces: Vec<_> = pieces.collect();
+        let has_landed = pieces
+            .iter()
+            .any(|answer| matches!(answer.end, End::Landed { .. }));
+        let branch = "talaria/swarm/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1";
+        let landed = Landed {
+            nth: landing.nth,
+            tip: match has_landed {
+                true => format!("{:x}", 0xabcd_ef01_2345_6789 ^ u64::from(landing.nth) << 60)
+                    .repeat(3)[..40]
+                    .to_owned(),
+                false => landing.tip.clone(),
+            },
+            branch: has_landed.then(|| branch.into()).or(landing.branch.clone()),
+            pieces,
+            check: landing.check.as_ref().map(|check| Checked {
+                kind: check.kind,
+                runs: 1,
+                took_ms: 65_000,
+                says,
+            }),
+        };
+        let mut event = json!(landed);
+        event["event"] = json!("swarm_landed");
+        event["swarm"] = json!(self.number);
+        self.engine(minute, event);
+        let nth = landed.nth;
+        let actions = self.swarm.landed(landed).unwrap();
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, &format!("landing {nth}"));
+    }
+
     /// The turn called `label` ends with `outcome`, having used this many tokens. The coordinator's
     /// provider names a price and the workers' does not.
     pub fn end(&mut self, minute: f64, label: &str, tokens: u64, outcome: AgentOutcome) {
@@ -359,6 +451,7 @@ impl Teller {
             self.stopped.insert(label.to_owned(), turn);
         } else if turn.request.swarm.is_some() {
             let actions = self.swarm.update(turn.session, &outcome);
+            self.last = Some(digest.clone());
             self.follow(minute, Some(&digest), actions);
         }
         self.moment(minute, label);
@@ -790,4 +883,150 @@ pub fn approvals_begin() -> Teller {
         ]),
     ));
     told
+}
+
+/// A swarm that changes files. One piece is joined, one was sent back by the check, one moved up to
+/// a stronger model, and the check runs on the work of a fourth.
+pub fn joining() -> Teller {
+    let route = |model: &str, provider: &str, effort: &str| json!({"model": model, "provider": provider, "effort": effort});
+    let small = route("minimax-m3.1-flash", "ollama-cloud", "low");
+    let strong = route("gpt-6-sol", "openai-codex", "high");
+    let charter = Charter::parse(&json!({
+        "charter": {
+            "goal": "The queue must not lose a wake-up at shutdown.",
+            "criteria": ["The shutdown test passes 300 times in a row."],
+            "files": {"allowed": ["src/"]},
+        },
+        "roles": {
+            "coordinator": {"tools": ["file"], "ladder": [[strong]]},
+            "worker": {"tools": ["file", "terminal"], "ladder": [[small], [strong]]},
+        },
+        "budget": {"at_once": 5},
+        "verifier": {"checks": {"quick": "cargo test -p queue", "all": "cargo test --workspace"}},
+    }))
+    .unwrap();
+    let mut told = Teller::open("no-lost-wakeups", charter);
+    let piece = |id: &str, worker: &str, title: &str, file: &str| {
+        json!({"piece": id, "worker": worker, "title": title, "why": "The trace names it.", "from": "goal", "needs": [],
+            "brief": format!("Change {file} so that no wake-up is lost."), "done_when": "Its tests pass.", "files": [file]})
+    };
+    told.checks(0.1);
+    told.lands(1.2, Says::Passed, &[]);
+    let pieces = json!([
+        piece(
+            "drain",
+            "@heron",
+            "Check and sleep in one step",
+            "src/queue/drain.rs"
+        ),
+        piece(
+            "timer",
+            "@dunlin",
+            "Stop the retry timer from waking early",
+            "src/timer.rs"
+        ),
+        piece(
+            "log",
+            "@plover",
+            "Flush the log writer before it sleeps",
+            "src/log.rs"
+        ),
+        piece("stats", "@wren", "Count the wake-ups", "src/stats.rs"),
+    ]);
+    let plan = "Three places can lose a wake-up. Each gets a fix of its own.";
+    told.end(3.0, "coordinator #1", 9_000, plans(plan, json!([]), pieces));
+    let works =
+        |told: &mut Teller, minute: f64, label: &str, file: &str, says: &str, broke: &[&str]| {
+            told.changes(&[file]);
+            told.end(minute, label, 40_000, found(says));
+            told.checks(minute + 0.1);
+            told.lands(minute + 1.2, Says::Passed, broke);
+        };
+    works(
+        &mut told,
+        8.0,
+        "@heron drain",
+        "src/queue/drain.rs",
+        "The check and the sleep hold one lock now.",
+        &[],
+    );
+    works(
+        &mut told,
+        10.0,
+        "@plover log",
+        "src/log.rs",
+        "The writer flushes first.",
+        &["log"],
+    );
+    works(
+        &mut told,
+        13.0,
+        "@plover log (try 2)",
+        "src/log.rs",
+        "It flushes twice now.",
+        &["log"],
+    );
+    works(
+        &mut told,
+        16.0,
+        "@dunlin timer",
+        "src/timer.rs",
+        "The timer waits for the full time.",
+        &["timer"],
+    );
+    told.changes(&["src/stats.rs"]);
+    told.end(
+        18.0,
+        "@wren stats",
+        22_000,
+        found("Every wake-up is counted."),
+    );
+    told.checks(18.1);
+    told
+}
+
+impl Teller {
+    /// [`joining`] comes to its end. The last check fails, and passes later if that is mended.
+    pub fn finishes(&mut self, is_mended: bool) {
+        self.lands(21.0, Says::Passed, &[]);
+        self.changes(&["src/log.rs"]);
+        self.end(
+            22.0,
+            "@plover log (try 3)",
+            60_000,
+            found("The writer waits for the flush."),
+        );
+        self.checks(22.1);
+        self.lands(23.0, Says::Passed, &[]);
+        self.changes(&["src/timer.rs"]);
+        self.end(
+            24.0,
+            "@dunlin timer (try 2)",
+            30_000,
+            found("The timer checks the clock again."),
+        );
+        self.checks(24.1);
+        self.lands(25.0, Says::Passed, &[]);
+        let answer = || {
+            done(
+                json!({"plan": "All fixes are in.", "questions": [], "pieces": [], "done": true,
+                "answer": "No wake-up is lost any more: the check and the sleep hold one lock."}),
+            )
+        };
+        let waits = plans("The last fix is under way.", json!([]), json!([]));
+        self.end(25.2, "coordinator #2", 9_000, waits);
+        self.end(25.5, "coordinator #3", 9_000, answer());
+        self.checks(25.6);
+        let red = Failure {
+            exit: Some(101),
+            log: "checks/7.log".into(),
+            tail: "test shutdown::drains ... FAILED".into(),
+        };
+        self.lands(27.0, Says::Failed(red), &[]);
+        if is_mended {
+            self.end(28.0, "coordinator #4", 9_000, answer());
+            self.checks(28.1);
+            self.lands(29.0, Says::Passed, &[]);
+        }
+    }
 }

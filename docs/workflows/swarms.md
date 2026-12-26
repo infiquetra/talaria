@@ -564,7 +564,24 @@ board.
 - **The line below** says what was said last.
 - In a small window the cells get smaller, down to a mark and a name. If they still do not fit, the border says how
   many members are out of view and how many of those need you. `●` before a name means that the member needs you for
-  another piece than the one shown.
+  another piece than the one shown. Where only a mark fits, the row of the keys says what
+  `↺` or `↑` means for the selected cell.
+
+In a swarm that [changes files](#when-a-swarm-changes-files) a piece is not done when its worker is. Its state is one of
+these:
+
+| State | Meaning |
+| --- | --- |
+| `◐ joining` | The worker is done. Its work is being joined, and checked if there is a check |
+| `✓ joined` | Its work is on the branch of the swarm. What the check says of all the work is in the line of the check |
+| `✗ not joined` | Its work is not on the branch. The page of the piece says why |
+| `↺ sent back` | The check failed with its work. While the next try runs, this stays behind `working` |
+| `↑ step 2` | It moved up to [a stronger model](#stronger-models-for-harder-work) |
+
+If the swarm has checks, one line says what the latest one found and how long ago, or how long it has been running and
+how long it usually takes. The page of a piece with several tries lists them with step, model and effort, who moved it up,
+and what the check printed. The page of the goal has the branch with the joined work. When the swarm is over it also has
+the command to merge it, below a warning if the last check did not pass or none ran.
 
 Whoever needs you is named in a line above the keys, on every page and also while you look at an earlier round. In a low
 window the rest gives way to this line: first the keys and the tabs, then the row with the time and the counts. The

@@ -509,7 +509,12 @@ impl RunProgress {
                 self.run.work_join =
                     check.map(|check| crate::engine::WorkJoin::of_swarm(check, at_ms));
             }
-            "swarm_landed" => self.run.work_join = None,
+            "swarm_landed" => {
+                self.run.work_join = None;
+                if event.get("check").is_some() {
+                    self.run.checked_at_ms = Some(at_ms);
+                }
+            }
             "log" => {
                 self.run.logs.push_back(string(event, "message"));
                 while self.run.logs.len() > 50 {

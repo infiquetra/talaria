@@ -56,6 +56,8 @@ struct Screen {
     header: Rect,
     tabs: Rect,
     plan: Rect,
+    /// What the check of the joined work says. Only a swarm with checks has it.
+    check: Rect,
     body: Rect,
     footer: Rect,
     /// Room for the three columns of the header.
@@ -76,6 +78,11 @@ impl Screen {
             13..16 => (1, 1, 2),
             _ => (1, 1, 3),
         };
+        let has_checks = Facts::new(state).is_some_and(|facts| facts.checks().is_some());
+        let check = u16::from(has_checks && inner.height >= 10);
+        // The honeycomb needs every row there is.
+        let is_tight = check > 0 && inner.height < 12 && state.swarm.tab() == Some(Tab::Swarm);
+        let tabs = if is_tight { 0 } else { tabs };
         let mut y = inner.y;
         let mut take = |rows: u16| {
             let part = Rect::new(inner.x, y, inner.width, rows.min(inner.bottom() - y));
@@ -85,12 +92,14 @@ impl Screen {
         let header = take(if is_wide { 3 } else { 1 });
         let tabs = take(tabs);
         let plan = take(plan);
-        let body = take(inner.bottom().saturating_sub(plan.bottom() + footer));
+        let check = take(check);
+        let body = take(inner.bottom().saturating_sub(check.bottom() + footer));
         let footer = take(footer);
         Self {
             header,
             tabs,
             plan,
+            check,
             body,
             footer,
             is_wide,
@@ -177,6 +186,24 @@ pub(super) fn render(
     }
     draw_tabs(screen.tabs, &facts, screen.is_wide, paint, buf);
     draw_plan(screen.plan, &facts, screen.is_wide, paint, buf);
+    if let Some((check, command)) = facts.check() {
+        let lead = if screen.is_wide {
+            "Check        "
+        } else {
+            "Check  "
+        };
+        let mut parts = vec![
+            Span::styled(lead, paint.theme.muted),
+            Span::styled(check.line(), paint.tone(check.tone)),
+        ];
+        // Half of a command is no use to anybody.
+        let command = format!(" · {}", command.lines().next().unwrap_or_default());
+        let room = usize::from(screen.check.width).saturating_sub(taken(&parts));
+        if command.width() > 3 && command.width() <= room {
+            parts.push(Span::styled(command, paint.theme.muted));
+        }
+        draw_parts(screen.check, parts, buf);
+    }
     let mut scrolls = false;
     if let Some(first) = state.swarm.page {
         scrolls = page::draw(screen.body, &facts, first, keys, paint, buf);
@@ -487,6 +514,7 @@ fn counts(facts: &Facts<'_>, room: usize, paint: Paint<'_>) -> Vec<Span<'static>
         (tally.stopped, "stopped", Tone::Warning),
         (tally.never_started, "never started", Tone::Muted),
         (tally.cut_short, "cut short", Tone::Warning),
+        (tally.not_joined, "not joined", Tone::Warning),
     ];
     let kinds: Vec<_> = kinds.into_iter().filter(|kind| kind.0 > 0).collect();
     let muted = paint.theme.muted;
@@ -1064,8 +1092,14 @@ fn draw_footer(
             Span::styled(" · any key stops it", muted),
         ]);
     } else {
+        let is_comb = facts.tab == Tab::Swarm && facts.state.swarm.page.is_none();
+        let mut mark = facts.mark().filter(|_| is_comb && area.height == 1);
         rows.extend(hints(facts, keys, scrolls, area.width).map(|hints| {
             let mut parts = Vec::new();
+            // The smallest cells have only a mark, so the words of the selected one stand here.
+            if let Some(mark) = mark.take() {
+                parts.push(Span::styled(mark.text, paint.tone(mark.tone)));
+            }
             for (key, label, _) in hints {
                 if !parts.is_empty() {
                     parts.push(Span::styled(" · ", muted));

@@ -17,11 +17,12 @@ use ratatui::{
 use talaria_workflow::{
     progress::{
         format_tokens,
-        swarm::Piece,
+        swarm::{Moved, Piece},
         swarm_view::{Focus, SwarmKey, pages},
     },
     swarm::{
         board::Post,
+        charter::Route,
         files::names,
         route::{Move, because},
         state::PieceOutcome,
@@ -298,14 +299,6 @@ fn route(facts: &Facts<'_>, text: &mut Text<'_>) {
     if let Some(effort) = agent.effort.as_deref().filter(|e| !e.is_empty()) {
         text.plain(&format!("{effort} effort"));
     }
-    let posts = facts.state.swarm.posts();
-    let step = posts.filter_map(|line| match &line.post {
-        Post::Started { piece, step, .. } if *focus == Focus::Piece(piece.clone()) => *step,
-        _ => None,
-    });
-    if let Some([step, steps]) = step.max() {
-        text.plain(&format!("step {step} of {steps}"));
-    }
     text.section("Spend");
     let spend = facts.spend_of(focus);
     text.plain(&spend_line(&spend));
@@ -323,6 +316,10 @@ fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     let others = facts.board.pieces.iter();
     for user in others.filter(|other| other.needs.contains(&piece.id)) {
         text.quiet(&format!("Used by {}, {}", user.worker, user.title));
+    }
+    if let Some(failure) = piece.failure() {
+        text.section("What the check printed");
+        sections::failed(failure, text);
     }
     let Some(report) = &piece.report else {
         return;
@@ -384,8 +381,88 @@ fn assignment(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     }
 }
 
+/// Every try of a piece, with the model it ran on and why there was another one.
+fn tries(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
+    text.section("Tries");
+    let normal = text.paint.theme.normal;
+    if let Some(raised) = &piece.raised {
+        let before = format!("; {} was before it", short(&raised.from, raised));
+        text.hang("↑ ", &(moved(raised) + &before), text.paint.theme.warning);
+    }
+    for (number, one) in (1..).zip(&piece.tries) {
+        let agent = facts.state.progress.for_call(&one.call, 0);
+        let mut about = Vec::new();
+        if let Some([step, steps]) = one.step {
+            about.push(format!("step {step} of {steps}"));
+        }
+        let model = agent.and_then(|agent| agent.model.as_deref());
+        let on = agent.and_then(|agent| agent.provider.as_deref());
+        about.push(match (model, on) {
+            (Some(model), Some(on)) => format!("{model} on {on}"),
+            (model, _) => model.unwrap_or("unknown model").to_owned(),
+        });
+        let effort = agent.and_then(|agent| agent.effort.as_deref());
+        if let Some(effort) = effort.filter(|effort| !effort.is_empty()) {
+            about.push(format!("{effort} effort"));
+        }
+        text.parts(&format!("{number} "), &about.join(" · "), normal);
+        if one.broke.is_some() {
+            let why = "the check failed with its work";
+            text.hang("  ↺ ", why, text.paint.theme.warning);
+        }
+        if let Some(next) = &one.moved {
+            let mark = if next.kind == Move::Up {
+                "  ↑ "
+            } else {
+                "  → "
+            };
+            text.hang(mark, &moved(next), text.paint.theme.warning);
+        }
+    }
+    text.section("Spend");
+    text.plain(&spend_line(&facts.spend_of(facts.focus())));
+}
+
+/// With which model work goes on, and why. The row above names the one before.
+fn moved(moved: &Moved) -> String {
+    let (to, why) = (short(&moved.to, moved), because(&moved.reason));
+    match (moved.kind, moved.by.as_str()) {
+        (Move::Up, "coordinator") => format!("moved up to {to} by the coordinator: {why}"),
+        (Move::Up, _) => format!("moved up to {to}, because the check failed twice"),
+        _ => format!("on with {to}, because {why}"),
+    }
+}
+
+/// The name of a model, with the effort if only that changed.
+fn short(route: &Route, moved: &Moved) -> String {
+    match (route, &moved.from, &moved.to) {
+        (
+            Route::Full { model, effort, .. },
+            Route::Full { model: from, .. },
+            Route::Full { model: to, .. },
+        ) if from == to => {
+            let effort = serde_json::json!(effort);
+            format!(
+                "{model} with {} effort",
+                effort.as_str().unwrap_or_default()
+            )
+        }
+        (Route::Full { model, .. }, ..) => model.clone(),
+        (tier, ..) => tier.named(),
+    }
+}
+
 fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
-    route(facts, text);
+    let piece = match facts.focus() {
+        Focus::Piece(id) => facts.board.piece(id),
+        _ => None,
+    };
+    let has_more =
+        |piece: &&Piece| piece.tries.len() > 1 || piece.tries.iter().any(|one| one.step.is_some());
+    match piece.filter(has_more) {
+        Some(piece) => tries(facts, piece, text),
+        None => route(facts, text),
+    }
     text.section("What happened");
     let mut posts: Vec<_> = facts.state.swarm.posts().collect();
     posts.reverse();
@@ -401,7 +478,7 @@ fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
                 reason,
                 ..
             } => format!(
-                "moved up from {} to {}, because: {}",
+                "moved up from {} to {}: {}",
                 from.named(),
                 to.named(),
                 because(reason)

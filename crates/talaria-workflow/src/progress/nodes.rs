@@ -110,6 +110,9 @@ pub struct RunNode {
     /// What the run does with the work of its agents after the last one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_join: Option<crate::engine::WorkJoin>,
+    /// When the latest check of a swarm ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at_ms: Option<i64>,
     pub previous_execution: Option<RunState>,
     pub started_at_ms: Option<i64>,
     pub finished_at_ms: Option<i64>,

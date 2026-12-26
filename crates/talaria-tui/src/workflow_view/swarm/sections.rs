@@ -1,7 +1,7 @@
 //! What the page of a card and the inspector beside the map both say.
 use super::{
     Paint,
-    facts::{Facts, Halt, capital, tokens},
+    facts::{Facts, Halt, capital, count, tokens},
 };
 use crate::history::word_wrapped;
 use ratatui::{
@@ -138,8 +138,61 @@ pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
     for criterion in &charter.criteria {
         text.hang("· ", criterion, text.paint.theme.normal);
     }
-    if let Some(landed) = &facts.board.landed {
-        line_of_work(landed, text);
+    if !shows_first(facts) {
+        joined_work(facts, text);
+    }
+}
+
+/// The swarm has ended, so what a person can take from it stands before the goal.
+fn shows_first(facts: &Facts<'_>) -> bool {
+    facts.board.ended.is_some()
+}
+
+/// Where the joined work is, what the check says of it, and how to take it once it moves no more.
+fn joined_work(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let Some(landed) = &facts.board.landed else {
+        return;
+    };
+    if let Some(branch) = &landed.branch {
+        text.section("Joined work");
+        let pieces = facts.board.pieces.iter();
+        let joined = pieces.filter(|piece| {
+            let report = piece.report.as_ref();
+            report.is_some_and(|report| report.landed.is_some())
+        });
+        let work = count(joined.count(), "piece");
+        let commit = landed.tip.get(..10).unwrap_or(&landed.tip);
+        text.plain(&format!("{work} on branch {branch}, at commit {commit}."));
+        if facts.is_over() && !facts.state.swarm.looks_back() {
+            let is_good = |check: &Checked| check.says == Says::Passed;
+            if !landed.check.as_ref().is_some_and(is_good) {
+                let warning = match &landed.check {
+                    None => "No check ran on this work. Look at it and test it first.".into(),
+                    Some(_) => format!("Look first: {}.", landed.checks()),
+                };
+                text.say(&warning, text.paint.theme.warning);
+            }
+            text.plain(&format!("git merge {branch}"));
+        }
+    }
+    let Some(checks) = facts.checks() else {
+        return;
+    };
+    text.section("Checks");
+    if let Some((row, _)) = facts.check() {
+        text.say(&row.line(), text.paint.tone(row.tone));
+    }
+    for (when, command) in [("always", &checks.quick), ("at end", &checks.all)] {
+        if let Some(command) = command {
+            text.field(when, command);
+        }
+    }
+    if let Some(Checked {
+        says: Says::Failed(failure),
+        ..
+    }) = &landed.check
+    {
+        failed(failure, text);
     }
 }
 
@@ -175,6 +228,9 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
     {
         text.section("The answer so far");
         text.plain(answer);
+    }
+    if shows_first(facts) {
+        joined_work(facts, text);
     }
 }
 
@@ -327,7 +383,7 @@ pub(super) fn joined(landed: &Landed, facts: &Facts<'_>, text: &mut Text<'_>) {
 }
 
 /// How a check failed: where all of its words are, and the last of them.
-fn failed(failure: &Failure, text: &mut Text<'_>) {
+pub(super) fn failed(failure: &Failure, text: &mut Text<'_>) {
     let exit = failure
         .exit
         .map_or_else(|| "a crash".into(), |code| format!("exit code {code}"));
