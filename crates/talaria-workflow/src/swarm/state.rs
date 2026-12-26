@@ -1106,7 +1106,9 @@ impl Swarm {
             let stands = |swarm: &Self| {
                 swarm.running.is_empty() && swarm.paused.is_none() && swarm.asking.is_none()
             };
-            if stands(self) && self.no_model().is_some() {
+            // The coordinator hears it first, also if its own model opens only in a few minutes.
+            let hears_soon = self.wake && self.next(Seat::Coordinator) == Next::Soon;
+            if stands(self) && !hears_soon && self.no_model().is_some() {
                 self.ask_for_a_model("worker", actions);
             }
             if stands(self) && self.opens_at().is_none() {
