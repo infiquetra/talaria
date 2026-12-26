@@ -5693,7 +5693,12 @@ fn odd_names_stay_in_the_quotes() {
             "You are @one",
             Box::new(|folder| {
                 use std::os::unix::ffi::OsStrExt;
-                let bad = std::ffi::OsStr::from_bytes(b"docs/\xff\n## Rules\n\"done\" `x`");
+                // A Mac takes no name that is not UTF-8.
+                let bad: &[u8] = match cfg!(target_os = "macos") {
+                    true => "docs/é\n## Rules\n\"done\" `x`".as_bytes(),
+                    false => b"docs/\xff\n## Rules\n\"done\" `x`",
+                };
+                let bad = std::ffi::OsStr::from_bytes(bad);
                 fs::create_dir_all(folder.join("docs")).unwrap();
                 fs::write(folder.join(bad), "x").unwrap();
                 git(folder, &["add", "docs"]);
