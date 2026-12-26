@@ -99,7 +99,10 @@ fn tampered_provenance_never_adopts_or_deletes_a_foreign_branch() {
         provider
             .for_call(&digest, 0)
             .unwrap_err()
-            .starts_with("worktree path exists but is not this run's worktree:")
+            .ends_with(&format!(
+                " and branch main, and not of {} and talaria/wf/run1/{digest}-0. Nothing was changed.",
+                repo.display()
+            ))
     );
     assert!(provider.list().is_empty());
     assert!(
@@ -237,18 +240,139 @@ fn plain_subdirectory_is_not_adopted_even_when_its_parent_has_the_expected_branc
     fs::write(folder.join("keep"), "plain directory").unwrap();
     let provider = GitWorktrees::new(run, repo.clone(), "run1".into());
     let error = provider.for_call(&digest, 0).unwrap_err();
-    assert_eq!(
-        error,
-        format!(
-            "worktree path exists but is not this run's worktree: {}",
-            folder.display()
-        )
-    );
+    assert!(error.contains("what is there is not one"), "{error}");
     assert_eq!(
         fs::read_to_string(folder.join("keep")).unwrap(),
         "plain directory"
     );
     assert!(provider.list().is_empty());
+
+    // What it says to do makes room and loses nothing.
+    #[cfg(unix)]
+    {
+        git(&repo, &["switch", "-q", "-c", "main"]);
+        do_as_told(&error);
+        assert_eq!(provider.for_call(&digest, 0).unwrap(), folder);
+        let moved = format!("{}.moved/keep", folder.display());
+        assert_eq!(fs::read_to_string(moved).unwrap(), "plain directory");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_that_lost_its_link_to_the_repository_makes_room_for_a_new_one() {
+    let (_temp, _, provider) = fixture();
+    let digest = "b".repeat(64);
+    let folder = provider.for_call(&digest, 0).unwrap();
+    fs::write(folder.join("open"), "not committed").unwrap();
+    fs::remove_file(folder.join(".git")).unwrap();
+    do_as_told(&provider.for_call(&digest, 0).unwrap_err());
+    assert_eq!(provider.for_call(&digest, 0).unwrap(), folder);
+    let moved = format!("{}.moved/open", folder.display());
+    assert_eq!(fs::read_to_string(moved).unwrap(), "not committed");
+}
+
+/// Run the command at the end of `error`.
+#[cfg(unix)]
+fn do_as_told(error: &str) {
+    let (_, command) = error.rsplit_once(": ").unwrap();
+    let mut shell = Command::new("sh");
+    let done = shell.args(["-ec", command]).output().unwrap();
+    assert!(done.status.success(), "{command}: {done:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_whose_branch_was_left_says_how_to_go_back_and_that_keeps_its_work() {
+    let commit = |dir: &Path, name: &str| {
+        fs::write(dir.join(name), name).unwrap();
+        git(dir, &["add", name]);
+        let who = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        git(dir, &[&who[..], &["commit", "-q", "-m", name]].concat());
+        git(dir, &["rev-parse", "HEAD"])
+    };
+    let takes = "This sets the run's branch to what is there";
+    let back = "This goes back to the run's branch";
+    let stay =
+        "Commits there that the run's branch lacks stay on branch side. This goes back to it";
+    let bare = "Commits there that the run's branch lacks first need a branch of their own (git branch <name> COMMIT). This goes back to it";
+    // How the agent left the branch, whether it then went on, where it is, and what helps.
+    for (left, goes_on, on, help, switch) in [
+        (
+            "switch -c feat/a",
+            true,
+            "branch feat/a",
+            takes,
+            "switch -C",
+        ),
+        (
+            "branch -m feat/a",
+            true,
+            "branch feat/a",
+            takes,
+            "switch -C",
+        ),
+        (
+            "switch --detach",
+            true,
+            "no branch, at commit COMMIT",
+            takes,
+            "switch -C",
+        ),
+        // Without what the run's branch has by now.
+        ("switch -c old HEAD~1", false, "branch old", back, "switch"),
+        ("switch -c side HEAD~1", true, "branch side", stay, "switch"),
+        (
+            "switch --detach HEAD~1",
+            true,
+            "no branch, at commit COMMIT",
+            bare,
+            "switch",
+        ),
+    ] {
+        let (_temp, _, provider) = fixture();
+        let digest = "b".repeat(64);
+        let branch = format!("talaria/wf/run1/{digest}-0");
+        let folder = provider.for_call(&digest, 0).unwrap();
+        let first = commit(&folder, "first");
+        git(&folder, &left.split(' ').collect::<Vec<_>>());
+        if goes_on {
+            commit(&folder, "last");
+        }
+        let last = git(&folder, &["rev-parse", "HEAD"]);
+        fs::write(folder.join("open"), "not committed").unwrap();
+        let look = || {
+            (
+                git(&folder, &["status", "--porcelain", "-b"]),
+                git(&folder, &["for-each-ref"]),
+            )
+        };
+        let before = look();
+
+        let error = provider.for_call(&digest, 0).unwrap_err();
+        let at = folder.display();
+        let said = format!(
+            "{at} is on {on}, and this run expects branch {branch} there. Nothing was changed. {help}, and then the run can be resumed: git -C {at} {switch} {branch}"
+        )
+        .replace("COMMIT", &last[..12]);
+        assert_eq!(error, said);
+        assert_eq!(provider.diff(&folder).unwrap_err(), said);
+        assert_eq!(look(), before);
+
+        do_as_told(&error);
+        assert_eq!(provider.for_call(&digest, 0).unwrap(), folder);
+        let head = git(&folder, &["rev-parse", "HEAD"]);
+        assert_eq!(head, if switch == "switch" { first } else { last });
+        assert_eq!(
+            fs::read_to_string(folder.join("open")).unwrap(),
+            "not committed"
+        );
+    }
 }
 
 #[test]
