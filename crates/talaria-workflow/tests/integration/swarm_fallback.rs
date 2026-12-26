@@ -69,7 +69,8 @@ impl Play {
         Self::with(charter(budget), None)
     }
     pub fn with(charter: Charter, left: Option<BudgetSnapshot>) -> Self {
-        let (swarm, actions) = Swarm::open_with(1, vec![], charter, left);
+        let tip = charter.files.is_some().then(|| "start".to_owned());
+        let (swarm, actions) = Swarm::open_at(1, vec![], charter, left, tip);
         let mut play = Self {
             swarm,
             actions: vec![],

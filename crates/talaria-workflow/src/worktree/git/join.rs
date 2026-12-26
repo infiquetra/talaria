@@ -442,17 +442,6 @@ impl GitWorktrees {
         })
     }
 
-    /// The repository, what the worktree at `folder` holds, and whether that was made again.
-    pub(crate) fn survey_one(&self, folder: &Path) -> Result<(PathBuf, AgentTree, bool), String> {
-        let folder = self.agent_folder(folder)?;
-        let mut state = self.lock();
-        let repo = self.repo(&mut state)?;
-        let (_, side, folder) = self.find_owned(&repo, &folder)?;
-        let (shared, _) = Self::shared(repo)?;
-        let tree = self.agent_tree(&shared, &folder, &side, &mut Read::default());
-        Ok((shared.repo, tree, side.again))
-    }
-
     /// What the worktrees have in common, and the newest entry of the stash.
     fn shared(repo: PathBuf) -> Result<(Shared, Option<String>), String> {
         let common = Self::common(&repo)?;

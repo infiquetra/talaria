@@ -27,6 +27,7 @@ use crate::journal::ResolutionSource;
 use crate::swarm::{
     Decision,
     charter::{Charter, by_role},
+    land::Landed,
     route::TurnEnd,
     state::{Action, Swarm},
 };
@@ -280,6 +281,8 @@ struct OpenSwarm {
     rules: Swarm,
     /// Why no more of its turns can start. What runs is still delivered, then the call rejects.
     broke: Option<Refusal>,
+    /// Joining finished work failed in this execution, and is not tried again in it.
+    cannot_land: bool,
 }
 /// The agents with worktrees whose answers the script has, by their workflow and label.
 type Ended = HashMap<(Vec<String>, String), Vec<Before>>;
@@ -320,6 +323,9 @@ struct State<'a> {
     /// The person is asked what the open swarm does now, and what they decided.
     asking: Option<BoxFuture<'static, Answered>>,
     answered: Option<Answered>,
+    /// What the backend joins now, and how that ended.
+    landing: Option<BoxFuture<'static, Result<Landed, String>>>,
+    has_landed: Option<Result<Landed, String>>,
     /// The time that the open swarm waits for.
     clock: Option<(i64, BoxFuture<'static, i64>)>,
     /// It is this time by now.
@@ -544,6 +550,7 @@ impl<'a> State<'a> {
             Some(known) => known.left,
             None => self.budget_now(),
         };
+        let mut tip = known.and_then(|known| known.tip.clone());
         match known {
             Some(known) if known.workflow_path == workflow_path && known.charter == charter => {}
             Some(_) => {
@@ -574,6 +581,12 @@ impl<'a> State<'a> {
                     self.no_swarms = Some(("WorkflowOptionError", later));
                     return Err(("WorkflowOptionError", format!("swarm(): {why}")));
                 }
+                if charter.files.is_some() {
+                    let start = self.backend.swarm_start();
+                    tip = Some(
+                        start.map_err(|why| ("WorkflowOptionError", format!("swarm(): {why}")))?,
+                    );
+                }
             }
         }
         self.swarms = number;
@@ -592,14 +605,16 @@ impl<'a> State<'a> {
             budget: readings.unwrap_or_default(),
             answers: Vec::new(),
             left,
+            tip: tip.clone(),
         });
-        let (rules, mut actions) = Swarm::open_with(number, workflow_path, charter, left);
+        let (rules, mut actions) = Swarm::open_at(number, workflow_path, charter, left, tip);
         self.swarm = Some(OpenSwarm {
             id,
             number,
             phase,
             rules,
             broke: None,
+            cannot_land: false,
         });
         if self.next_swarm().is_none() {
             for (id, request) in std::mem::take(&mut self.later) {
@@ -631,6 +646,7 @@ impl<'a> State<'a> {
                 Told::Answer(answer, source) => self.answer(*answer, *source),
                 Told::Time(at_ms) => self.pass(*at_ms),
                 Told::Resumed => self.resume_routes(),
+                Told::Landed(landed) => self.landed(landed.clone()),
             });
         }
         // Every recorded turn was handed out again, and what comes now is new. This is before the
@@ -702,6 +718,33 @@ impl<'a> State<'a> {
         let actions = open.rules.passed(at_ms);
         self.emit(EngineEvent::SwarmTime { swarm, at_ms });
         actions
+    }
+    fn landed(&mut self, landed: Landed) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        match open.rules.landed(landed.clone()) {
+            Ok(actions) => {
+                self.emit(EngineEvent::SwarmLanded { swarm, landed });
+                actions
+            }
+            Err(what) => {
+                self.mismatch(what);
+                Vec::new()
+            }
+        }
+    }
+    /// Join the work that is done, once the record says nothing more. It costs nothing, so a swarm
+    /// that may start no turn any more does that all the same.
+    fn land(&mut self) {
+        if self.landing.is_none()
+            && self.is_past_the_record()
+            && let Some(open) = self.swarm.as_ref().filter(|open| !open.cannot_land)
+            && let Some(landing) = open.rules.landing()
+        {
+            self.landing = Some(self.backend.land(landing.clone()));
+        }
     }
     /// Wait for the time that the open swarm waits for, once the record says nothing more.
     fn watch(&mut self) {
@@ -811,12 +854,14 @@ impl<'a> State<'a> {
         }
         self.ask();
         self.watch();
+        self.land();
         // A swarm that may start nothing more rejects as soon as its running turns have ended.
-        let drained = !self
-            .pending
-            .iter()
-            .flatten()
-            .any(|p| p.request.swarm.is_some());
+        let drained = self.landing.is_none()
+            && !self
+                .pending
+                .iter()
+                .flatten()
+                .any(|p| p.request.swarm.is_some());
         if drained
             && let Some(open) = &mut self.swarm
             && open.broke.is_none()
@@ -887,6 +932,14 @@ impl<'a> State<'a> {
             (self.asking, self.answered) = (None, Some(answered));
             progress = true;
         }
+        if let Some(landing) = &mut self.landing
+            && let Poll::Ready(landed) = landing.as_mut().poll(cx)
+        {
+            // A landing that has ended is in its place until the swarm has heard of it.
+            self.landing = Some(Box::pin(std::future::pending()));
+            self.has_landed = Some(landed);
+            progress = true;
+        }
         if let Some((_, clock)) = &mut self.clock
             && let Poll::Ready(at_ms) = clock.as_mut().poll(cx)
         {
@@ -909,6 +962,28 @@ impl<'a> State<'a> {
                 self.act(actions);
                 return Some(Ok(None));
             }
+        }
+        if let Some(landed) = self.has_landed.take() {
+            self.landing = None;
+            let actions = match landed {
+                Ok(landed) => {
+                    let mut actions = self.landed(landed);
+                    actions.extend(self.told());
+                    actions
+                }
+                Err(why) => {
+                    if let Some(open) = &mut self.swarm {
+                        open.cannot_land = true;
+                        let why = format!(
+                            "the finished work of the swarm could not be joined: {why}. Nothing is lost: put this right and resume the run, and it goes on with that"
+                        );
+                        open.broke.get_or_insert((NOT_JOINED, why));
+                    }
+                    Vec::new()
+                }
+            };
+            self.act(actions);
+            return Some(Ok(None));
         }
         if let Some(at_ms) = self.time.take() {
             let mut actions = self.pass(at_ms);
@@ -1306,6 +1381,8 @@ pub async fn run(
         resumed: false,
         asking: None,
         answered: None,
+        landing: None,
+        has_landed: None,
         clock: None,
         time: None,
         no_swarms: None,
@@ -1519,7 +1596,7 @@ async fn execute(
             }
             continue;
         }
-        let waits = state.asking.is_some() || state.clock.is_some();
+        let waits = state.asking.is_some() || state.clock.is_some() || state.landing.is_some();
         if !waits && !state.pending.iter().any(Option::is_some) {
             return failure(
                 "Error",

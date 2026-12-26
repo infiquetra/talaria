@@ -1690,6 +1690,7 @@ fn with_another_route(n: u32) -> AgentRequest {
         piece: Some("p".into()),
         others: true,
         home: None,
+        start: None,
     }));
     request
 }

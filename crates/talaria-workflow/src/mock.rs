@@ -290,6 +290,10 @@ impl MockBackend {
     }
 }
 impl AgentBackend for MockBackend {
+    /// Nobody has a folder here, so nothing ever lands.
+    fn swarm_start(&self) -> Result<String, String> {
+        Ok("mock".into())
+    }
     fn run_agent(&self, request: AgentRequest) -> BoxFuture<'static, AgentOutcome> {
         let matched = self
             .config

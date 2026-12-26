@@ -422,6 +422,11 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - The screen shows "May change" and "Off limits" but cannot change them. A person sets them in the file of the draft.
 - **Worth it when:** a swarm that changes files is started from the app.
 
+### Folders of a swarm with uncommitted files that have landed
+
+- `worktrees prune` keeps such a folder and says that `--force` loses nothing. It could remove the folder by itself.
+- **Worth it when:** workers often leave work uncommitted and the folders pile up.
+
 ### The work an assignment starts from
 
 - A conflict can name an agent that never touched the file, beside those that did. The agent stands on Talaria's merge

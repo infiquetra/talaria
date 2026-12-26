@@ -13,7 +13,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     journal::ResolutionSource,
     schedule::BudgetKind,
-    swarm::{Asked, Decision, SwarmOutcome, SwarmTurn, charter::Charter, route::TurnEnd},
+    swarm::{
+        Asked, Decision, SwarmOutcome, SwarmTurn,
+        charter::Charter,
+        land::{Landed, Landing},
+        route::TurnEnd,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,7 +124,7 @@ pub struct SwarmReplay {
     pub known: HashSet<CallId>,
 }
 /// What a swarm is told that is no end of a turn.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Told {
     Budget(BudgetSnapshot),
     Answer(Decision, ResolutionSource),
@@ -127,6 +132,8 @@ pub enum Told {
     Resumed,
     /// It is this time by now, and a route opened that work waits for.
     Time(i64),
+    /// How a landing ended.
+    Landed(Landed),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -135,6 +142,7 @@ pub struct RecordedSwarm {
     pub charter: Charter,
     pub budget: BudgetReadings,
     pub left: Option<BudgetSnapshot>,
+    pub tip: Option<String>,
 }
 
 pub trait AgentBackend: Send + Sync + 'static {
@@ -155,6 +163,15 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
         Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
     }
+    /// The commit that a swarm changes files from.
+    fn swarm_start(&self) -> Result<String, String> {
+        Err("this run cannot give an agent a folder of its own".into())
+    }
+    /// Join the work of pieces that are done. `Err` says why that could not even be tried. Then
+    /// nothing has happened, and a resume tries it again.
+    fn land(&self, _landing: Landing) -> BoxFuture<'static, Result<Landed, String>> {
+        Box::pin(async { Err("this run cannot join work".into()) })
+    }
     /// Wait until this time, in milliseconds since 1970, and say what time it is then.
     fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
         Box::pin(async move { at_ms })
@@ -171,6 +188,8 @@ pub(crate) fn needs_budget(budget: &BudgetSnapshot) -> Result<(), String> {
     }
 }
 
+/// How a run says that a swarm ended because finished work could not be joined.
+pub(crate) const NOT_JOINED: &str = "WorkNotJoinedError";
 /// How a run says that a swarm ended because one of its turns never got to an agent.
 pub(crate) const NOT_STARTED: &str = "AgentNotStartedError";
 pub(crate) fn not_started(label: &str, reason: &str) -> String {
@@ -514,6 +533,9 @@ pub enum EngineEvent {
         /// What the swarm starts with.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<BudgetSnapshot>,
+        /// The commit that it changes files from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip: Option<String>,
     },
     /// The run has another budget than the open swarm last knew, because a resume was given one.
     SwarmBudget {
@@ -528,6 +550,12 @@ pub enum EngineEvent {
     SwarmTime {
         swarm: u32,
         at_ms: i64,
+    },
+    /// The work of pieces that were done was joined, or could not be.
+    SwarmLanded {
+        swarm: u32,
+        #[serde(flatten)]
+        landed: Landed,
     },
     /// The open swarm was told what the person decided.
     SwarmAnswered {

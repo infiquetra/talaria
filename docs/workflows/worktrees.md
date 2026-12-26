@@ -487,8 +487,10 @@ names the source checkout; labels come from the journal when it gives them. `lis
 run, or every run in the runs directory when no id is given, and shows each agent worktree's
 run id, agent label, folder, branch, whether the folder still exists, how many files `git
 status` reports as changed, and how many commits on the branch (or checked out in the folder)
-the source checkout's current `HEAD` does not contain. The commit that a join takes from the folder
-of a [swarm](swarms.md#when-a-swarm-changes-files) counts too, also when no branch has it any more.
+the source checkout's current `HEAD` does not contain. The commits in the folder of a
+[swarm](swarms.md#when-a-swarm-changes-files) stop counting once `HEAD` has the commit that its work was
+joined as. Those that somebody made there afterwards still count. What the folder began with never does, as
+long as the branch of the swarm has it.
 It only reads, so it works on a running
 run.
 

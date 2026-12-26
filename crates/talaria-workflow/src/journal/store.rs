@@ -353,6 +353,7 @@ impl RunJournal {
                 | EngineEvent::SwarmAnswered { .. }
                 | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::SwarmTime { .. }
+                | EngineEvent::SwarmLanded { .. }
                 | EngineEvent::AgentFinished { .. }
         ) && self.index.lock().map_err(io_error)?.swarms.any()
         {

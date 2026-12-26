@@ -670,6 +670,7 @@ fn numbers_come_back_from_the_journal_as_they_were() {
             budget: Default::default(),
             answers: vec![],
             left: Some(left),
+            tip: None,
         }),
         event_ref: None,
     };

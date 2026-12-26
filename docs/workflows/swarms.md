@@ -213,15 +213,15 @@ The check names no commit, because the file has none. When you start the run, Ta
 is at, before it asks the gateway. Every agent starts from that commit, however late it starts and also after a resume.
 You can commit, switch branches or amend in the meantime: the copies in which the swarm works stay as they are.
 
-- A piece that [changes files](#when-a-swarm-changes-files) of an earlier piece goes on in the copy of that one, with the
-  work that is there.
+- When a swarm [changes files](#when-a-swarm-changes-files), later agents start from that commit with the finished work
+  of the swarm on top of it, and with nothing else. This also holds for a script that calls `swarm()`.
 - When a commit was approved together with the charter, and your folder is at another one at the start, nothing starts
   and the reason names both.
 - In a folder without a commit nothing starts either.
 - Git removes a commit after a while when it was amended or rebased away and no branch holds it. Then the next agent
   does not start, and the run says which commit is missing. It never takes another one instead.
 - A run that an older Talaria started has no such note. There each agent starts from the commit that your folder is at
-  by then. So do the agents of a script that calls `swarm()`.
+  by then. So do the agents of a script that calls `swarm()` for a swarm that changes no files.
 
 ## What happens
 
@@ -354,40 +354,31 @@ may lead out of the project, and `.git` is refused. An approval shows the paths 
   investigates.
 - **A file has one writer.** A piece waits until every piece that was handed out before it for the same file, or for a
   folder that holds it, has ended; other pieces go on. Paths that differ only in upper and lower case count as the same.
-- **The folder belongs to the piece.** If a limit stops a worker, the next model finds its files as they were left,
-  committed or not, on whatever branch.
-- **The next piece on the same files goes on in the same folder**, with the work of the first. If the first one failed or
-  changed nothing, its files are free and the next piece starts afresh.
-- **No piece can have files that two others changed**, each in its own folder, because this version does not join work
-  while the swarm runs. The coordinator is told so and has to cut the work differently.
-- **Uncommitted work** of a worker that is done is saved to a branch.
-- **If a worker deletes its folder**, it is made again from its branch. Without anything on that branch the files are free,
-  and the work counts as unknown.
+- **Finished work is joined at once.** When a piece is done, Talaria puts what it changed on the joined work of the swarm,
+  as one commit. Every agent that starts after that has it: the next pieces, investigations and the coordinator.
+- **All of it or nothing.** What counts is how the files in the folder of the piece differ, when it is done, from how
+  they were when it began, committed or not. If any other file is in that difference, or Git cannot tell, nothing of it
+  is joined. How the worker got there makes no difference: it may commit, amend, rebase or merge, and a file that it put
+  back is no change. What it leaves on another branch or in the stash is not joined.
+- **Work that is not finished is not joined:** that of a worker that failed or was cut short. The board and the
+  coordinator name the commit that has it. Its files are free, and a later piece that has them can take that work over
+  with `git merge`.
+- **If a limit stops a worker,** the next model goes on in the same folder and finds the files as they were left.
 
-**A join takes one commit from each folder:** the one that is checked out when a piece finishes there with nothing in
-doubt, and of these the last. If a later piece fails, or finishes with something in doubt, what it did is left out and
-the work before it is joined all the same. Commits that a worker leaves on another branch are not joined either. The
-board and the coordinator name such a branch, and a piece that goes on in the folder can merge it.
+The joined work is on the branch `talaria/swarm/<run-id>-<swarm>`, which moves on with every piece. The message of each
+commit has the title of the piece, the subjects of the worker's own commits and the branch that has them. Your
+checkout and your branches stay as they are, and nothing is pushed.
 
-After every turn, Talaria compares the folder and the commit with where the folder started and with what the piece
-found. What is done in a folder is not joined from the moment on when one of its files is **in doubt**, and as long as
-it is:
+- **If you check that branch out, or commit on it,** while the swarm works, it stays as it is. The next work goes to a new
+  branch with `-2` behind the name, which has everything that was joined before. The result names the one that counts.
+- **If you delete it,** nothing is lost: the next work that is joined makes it again with everything. If nothing more is
+  joined, `git branch <name> <commit>` with the `commit` of the result brings it back.
 
-- a piece changed it that may not change it, also if it is the finished work of a piece before it,
-- a piece that has it did not finish: it failed, was cut short at a limit or was given up, or
-- nobody could tell what a piece changed. Then all files that were worked on there are in doubt.
-
-The board and the coordinator name these files, and the work stays on its branch. A piece that has them and finishes
-there settles it, also if it only has to look at them, but what it corrects has to be committed. A piece that does not
-have them does not settle it. If no piece can have a file, because the charter does not allow it, a piece that goes on
-in that folder can put it back as it was at the start.
-
-A file that came with a merge, a rebase or a pull is not put back like that: a join would take the commit that removes
-it along, and remove it from the work that it came from. So it counts until the folder is back before that, with `git
-reset`. Workers are told not to merge anything from outside their folder.
+**No check runs on the joined work yet.** The result says so. Look at the branch and run your tests before you merge it.
 
 Talaria does not see files that `.gitignore` leaves out, nor what a worker writes outside its folder, for example
-through a link.
+through a link. A new folder that looks like build output, such as `__pycache__`, counts for nothing. A Git repository
+that a worker makes inside the project cannot be joined.
 
 To watch this without a gateway, a key or tokens, start the example from a checkout of Talaria. Three scripted workers
 change files, one of them leaves its ground, and the run is killed in the middle:
@@ -396,9 +387,9 @@ change files, one of them leaves its ground, and the run is killed in the middle
 cargo run -p talaria-workflow --features fake-gateway --example swarm_files
 ```
 
-The swarm ends with one branch for each folder. Join them with
-[`talaria workflow join <run-id>`](joining.md). That leaves out investigations and work with changes that were not
-allowed; `--include <agent>` takes them in all the same.
+When you have merged the branch, [`talaria worktrees prune`](worktrees.md) removes the folders whose work is in it,
+unless somebody changed one since. [`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone and
+names its branch.
 
 ## When it goes in circles
 
@@ -456,12 +447,16 @@ and the held-back share come together, the turns count, because no larger budget
 | `plan`, `questions` | The last plan, and each question with `open` true or false |
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
 
+A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`, which is
+`not checked` for now. A piece with `files` has `landed` with its commit, or `not_landed` with the reason, `work` with the
+commit that has it and `outside` with the files that it may not change.
+
 `outcome` is `completed`, `cut_short`, `failed` or `skipped`, and `null` for a piece that never ended. `saved_branch`
 holds the uncommitted work of a worker that failed.
 
 A stuck swarm ends the run with exit 5. A failed worker does not: the coordinator has dealt with it.
 
-Two things end a swarm early. It starts no more turns, lets the running ones finish and throws an error that says why. A
+Two things end any swarm early. It starts no more turns, lets the running ones finish and throws an error that says why. A
 resume then goes on where it stopped:
 
 - **The budget is used up:** `BudgetExhaustedError`, exit 4. The output then has the answer so far, the open questions
@@ -469,6 +464,10 @@ resume then goes on where it stopped:
   is the object above with the status `paused`, unless the script catches the error and returns something else.
 - **A turn could not be started:** `AgentNotStartedError`, exit 1. The gateway never took its prompt, for example because
   it refused the session, its queue was full or the provider is out of credit.
+
+A swarm that changes files can end early in a third way: **finished work could not be joined**, for example because the
+disk is full. That is `WorkNotJoinedError`, exit 1. Put it right and resume the run: it goes on with joining that work, and
+no agent works again for it.
 
 A gateway that cannot be reached is another matter. As for every agent, Talaria tries again for two minutes and then
 ends the run with exit 3. A resume goes on from there too.
@@ -592,7 +591,8 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `planned` | `turn`, `plan`, `questions`, `refused` when the reply could not be used, `answer` from a final turn that was not done, `met` with the numbers of the criteria that the coordinator takes for met, and `replan` when it was told to choose another way |
 | `piece` | `piece`, `worker`, `title`, `why`, `from`, `needs`, `brief`, `done_when`, and `files` if it may change any |
 | `started` | `piece`, `worker`, `try`, `call` |
-| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `in_doubt` with the files there [that nobody has finished](#when-a-swarm-changes-files), `elsewhere` with the branches whose commits are not joined, and `unknown` with the reason if there can be more |
+| `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
+| `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit` or `not_landed` with `why` |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`), `reason` (Hermes' code, `not_usable` or `open_again`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled` or `no_route`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
@@ -628,6 +628,10 @@ Four things differ from other scripts, because one changed answer would change e
   Once an edited script has opened another swarm, an earlier script may be refused; the last one that got furthest
   always works. What the script read of its budget is fixed as well: it reads the recorded numbers until its last swarm
   is open again, and then the budget you gave the resume. That budget stops the run at every moment.
+
+A run that is killed while it joins work does that again, and it gives the same commit. A swarm that changes files and
+was started by a Talaria between v0.9.9-rc.4 and this version does not go on. Its work stays on the branches of its
+agents, and `talaria workflow join` lists them.
 
 A new version of Talaria may word a brief differently: a turn is found by its place in the swarm, not by its words. A
 version with other rules says that a session no longer matches. Then go on with the old version, or start a new run.
