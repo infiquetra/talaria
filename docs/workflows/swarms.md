@@ -74,21 +74,25 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
 
 - **Works on** names the commit that the workers get. It also says how many changed files in your folder are not in that
   commit: the swarm does not see them. Commit first what it should know, and open the draft again to see the new commit.
+  In a folder without a commit no swarm can start.
 - **Coordinator** and **Workers** open a page with the model, the effort and the tools of the role. You choose from the
   models that the gateway offers and from your tiers. Without a gateway, type `<model> on <provider>`. A role can have
-  up to eight models: the first one that [can go on](#when-a-model-cannot-go-on) works. When Hermes itself would go on
-  with a model that is not in the list, the row says which one. Add it there, or take it out of the fallbacks in
-  `/models` and open the draft again. `talaria workflow check` cannot tell you this, because it asks no gateway.
+  up to eight models: the first one that [can go on](#when-a-model-cannot-go-on) works. The row says when the gateway
+  offers none of them. When Hermes itself would go on with a model that is not in the list, the row says which one. Add
+  it there, or take it out of the fallbacks in `/models` and open the draft again. `talaria workflow check` can tell you
+  neither, because it asks no gateway.
 - **Check it** and **Start it** are the two commands that show the charter once more and start the swarm. Enter copies
   one, if your terminal lets programs write to the clipboard. This version starts a swarm only from a shell. The start
   command has the revision of the file in it, so it starts exactly what you see. It appears when nothing is missing.
 
 Every change is saved at once, in a private file under `~/.talaria/drafts`. If another program changed that file in the
 meantime, Talaria leaves it alone and goes on in a new file, and says so. If a draft cannot be saved, the screen says
-why, and the next key tries again.
+why, and the next key tries again. When you quit, Talaria tries once more. If that fails too, it writes the charter to
+your temporary folder or your home folder and names the file. Move it into the drafts folder to go on with it.
 
 `/swarm` alone lists your drafts, or starts an empty one if there are none. `/swarm path/to/file.charter.json` copies a
-charter from elsewhere into the drafts folder, unchanged, and opens the copy. To delete a draft, delete its file.
+charter from the folder of the session, or from a folder in it, into the drafts folder, unchanged, and opens the copy. A
+charter from anywhere else you copy there yourself. To delete a draft, delete its file.
 
 You can only write a charter in a session on this machine, not over a [remote gateway](../remote-gateways.md).
 

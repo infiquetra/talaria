@@ -89,9 +89,9 @@ selected row are at the bottom of the screen.
 | Ctrl+D | Ask to remove the selected criterion or model. Enter confirms. |
 | Ctrl+E | Open the text in your editor. |
 | Tab | While you write the goal: apply it. In the list of models: choose for this role or for both. |
-| S | Go to the command that starts the swarm. |
+| S | Go to the command that starts the swarm, or to the goal while there is none. |
 | ? | Show all keys. |
-| Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. |
+| Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. A first goal that you did not apply is thrown away only by a second Esc. |
 
 ## Workflow results screen
 

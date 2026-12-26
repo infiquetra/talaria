@@ -13,13 +13,15 @@ the disk. What is wrong comes from the reader of the file, and
 [`problems.rs`](../../crates/talaria-workflow/src/swarm/charter/problems.rs) says it in plain words at a row.
 
 **Rationale.** A person approves the bytes of a file. A form with a state of its own could show something else than what
-they approve. Rules in the form could disagree with those of the reader, so the form has none. It even asks the reader
-whether a role may have one more model.
+they approve. Rules in the form could disagree with those of the reader, so the form has none. For the same reason what
+the gateway has to say about a charter is judged by the code that the run uses, on an answer to the same question.
 
 **Consequence.** A half-written charter is a file too, and `talaria workflow check` shows it. When another program
 changed the file, the screen goes on in a new one, so neither version is lost. A new rule of the reader without its own
-words still reaches the screen, in the reader's words. One thing that stops a run is not in the file: a fallback of
-Hermes that a role does not list. The screen asks the gateway for it, `talaria workflow check` does not.
+words still reaches the screen, in the reader's words. Three things that stop a run are not in the file: a role of which
+the gateway offers no model, a fallback of Hermes that a role does not list, and a folder without a commit. The screen
+asks the gateway and Git for them, `talaria workflow check` does not. Without a gateway nobody can say the first two, so
+a model that is typed is then allowed.
 
 **Rejected.** A model that writes the first draft: it costs tokens and time before the person has seen what a charter is.
 A Save key: a person could approve an older revision than the one they see. Merging with a file that changed: nobody
