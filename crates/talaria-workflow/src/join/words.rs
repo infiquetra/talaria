@@ -119,7 +119,7 @@ pub fn more_checks(pieces: usize) -> String {
 }
 
 /// `time` as a person would say it.
-fn about(time: Duration) -> String {
+pub(crate) fn about(time: Duration) -> String {
     match time.as_secs() {
         0 => "less than a second".into(),
         1 => "about 1 second".into(),

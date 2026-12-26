@@ -260,7 +260,7 @@ fn a_charter_is_shown_as_it_runs() {
 fn a_draft_is_not_made_of_a_file_that_holds_more() {
     let whole: Value = serde_json::from_str(&draft_with(STAFFING).text()).unwrap();
     let changes: [(&str, Value); 6] = [
-        ("/verifier", json!({"checks": {}})),
+        ("/verifier", json!({"checks": {"slow": "x"}})),
         ("/goal", json!(7)),
         ("/criteria", json!("one")),
         ("/budget/at_once", json!("four")),

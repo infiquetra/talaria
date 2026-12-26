@@ -13,7 +13,7 @@ use super::{
 use crate::{
     engine::Effort,
     staffing::StaffingTable,
-    swarm::{TURNS, files::Files, shorten},
+    swarm::{TURNS, files::Files, land::Checks, shorten},
 };
 
 /// When an investigation is done, for somebody who has only said what to find out.
@@ -29,6 +29,11 @@ const NAME_WORDS: usize = 5;
 
 /// A blank text, an empty list and `None` are not set yet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DraftVerifier {
+    pub checks: Checks,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Draft {
     pub name: String,
@@ -40,6 +45,9 @@ pub struct Draft {
     /// Without it nothing is changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Files>,
+    /// Without it nothing is checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<DraftVerifier>,
     pub roles: DraftRoles,
     pub budget: DraftBudget,
 }
@@ -265,6 +273,7 @@ impl From<&CharterFile> for Draft {
             goal,
             criteria,
             files,
+            checks,
             roles: Roles {
                 coordinator,
                 worker,
@@ -281,6 +290,7 @@ impl From<&CharterFile> for Draft {
             goal: goal.clone(),
             criteria: criteria.clone(),
             files: files.clone(),
+            verifier: checks.clone().map(|checks| DraftVerifier { checks }),
             roles: DraftRoles {
                 coordinator: coordinator.into(),
                 worker: worker.into(),

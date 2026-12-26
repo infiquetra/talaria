@@ -19,7 +19,7 @@ use talaria_workflow::{
     swarm::{
         Decision, SwarmOutcome,
         board::{self, Post},
-        land::{Answer, End},
+        land::{Answer, Checked, End, Says},
         route::because,
         state::PieceOutcome,
     },
@@ -289,12 +289,16 @@ impl Told {
                     let what = match answer.end {
                         End::Landed { .. } => "joined",
                         End::NotLanded { .. } => "not joined",
+                        End::Broke { .. } => "the check failed with it",
                     };
                     format!("{}: {what}", title(&answer.piece))
                 };
-                let about: Vec<String> = landed.pieces.iter().map(one).collect();
+                let mut about: Vec<String> = landed.pieces.iter().map(one).collect();
+                about.extend(landed.check.is_some().then(|| landed.checks()));
                 let is_whole = |answer: &Answer| matches!(answer.end, End::Landed { .. });
-                let tone = match landed.pieces.iter().all(is_whole) {
+                let is_good = |check: &Checked| check.says == Says::Passed;
+                let is_checked = landed.check.as_ref().is_none_or(is_good);
+                let tone = match is_checked && landed.pieces.iter().all(is_whole) {
                     true => Tone::Success,
                     false => Tone::Warning,
                 };

@@ -10248,6 +10248,7 @@ mod tests {
                 label: "agent".into(),
                 detail: "waiting".into(),
                 stopped: false,
+                unchecked: false,
                 swarm: false,
             };
             cards.app.fleet.as_mut().unwrap().set_runs(vec![run]);

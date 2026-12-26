@@ -504,6 +504,12 @@ impl RunProgress {
             "work_join" => {
                 self.run.work_join = serde_json::from_value(event["step"].clone()).ok();
             }
+            "swarm_checking" => {
+                let check = serde_json::from_value(event.clone()).ok();
+                self.run.work_join =
+                    check.map(|check| crate::engine::WorkJoin::of_swarm(check, at_ms));
+            }
+            "swarm_landed" => self.run.work_join = None,
             "log" => {
                 self.run.logs.push_back(string(event, "message"));
                 while self.run.logs.len() > 50 {

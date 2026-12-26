@@ -182,6 +182,7 @@ mod triage {
             label: "Check".into(),
             detail: "Agent stopped".into(),
             stopped: true,
+            unchecked: false,
             swarm: false,
         }
     }
@@ -246,6 +247,7 @@ mod triage {
         let call = ParkedCall {
             swarm: true,
             stopped: false,
+            unchecked: false,
             ..parked()
         };
         let mut state = begin_parked(&call);
@@ -258,6 +260,25 @@ mod triage {
         effects_of(&mut state, FleetViewInput::Text('f'));
         let fail = FleetViewEffect::AnswerParked(Box::new(call), ParkedAnswer::Fail);
         assert_eq!(effects_of(&mut state, FleetViewInput::Text('y')), [fail]);
+    }
+
+    #[test]
+    fn only_a_swarm_without_a_last_check_can_be_accepted() {
+        let call = ParkedCall {
+            swarm: true,
+            stopped: false,
+            unchecked: true,
+            ..parked()
+        };
+        assert!(call.need(1, NOW).choices.contains(&"accept".to_owned()));
+        let mut state = begin_parked(&call);
+        assert!(effects_of(&mut state, FleetViewInput::Text('c')).is_empty());
+        assert_eq!(state.parked_confirmation(), Some(ParkedAnswer::Accept));
+        let accept = FleetViewEffect::AnswerParked(Box::new(call), ParkedAnswer::Accept);
+        assert_eq!(effects_of(&mut state, FleetViewInput::Text('y')), [accept]);
+        let mut state = begin_parked(&parked());
+        assert!(effects_of(&mut state, FleetViewInput::Text('c')).is_empty());
+        assert_eq!(state.parked_confirmation(), None);
     }
 
     #[test]

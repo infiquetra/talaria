@@ -105,13 +105,69 @@ fn the_files_a_swarm_may_change_are_shown_and_kept() {
 }
 
 #[test]
+fn a_person_approves_the_checks_word_for_word() {
+    let mut charter = charter();
+    let quick = "cargo test -p one &&\n  ./lint";
+    charter["verifier"] = json!({"checks": {"quick": quick, "all": "cargo test"}});
+    let needs = "`verifier.checks` needs `charter.files`: without them the swarm changes nothing that could be checked";
+    assert_eq!(problems(&charter), [needs]);
+    charter["files"] = json!({"allowed": ["src/"]});
+    let file = read_text(&charter.to_string()).unwrap();
+    let draft = talaria_workflow::swarm::charter::draft::Draft::from(&file);
+    let rows = draft.rows().into_iter();
+    let rows: Vec<(&str, Vec<String>)> = rows
+        .map(|row| {
+            (
+                row.setting.label(),
+                row.lines.into_iter().map(|line| line.text).collect(),
+            )
+        })
+        .collect();
+    let lines = |label: &str| {
+        rows.iter()
+            .find(|(one, _)| *one == label)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        lines("Check, always")[..2],
+        ["cargo test -p one &&", "  ./lint"]
+    );
+    assert!(
+        lines("Check, always")[2]
+            .contains("Runs on your computer, as you, with code that agents wrote")
+    );
+    assert_eq!(lines("Check, at end")[0], "cargo test");
+    // What the run gets is what was approved.
+    assert_eq!(file.charter.checks.unwrap().quick.as_deref(), Some(quick));
+    for (checks, told) in [
+        (json!({}), "`verifier.checks` needs `quick`, `all` or both"),
+        (
+            json!({"quick": " "}),
+            "`verifier.checks.quick` must be a shell command of at most 2000 characters",
+        ),
+        (
+            json!({"all": {"run": "x", "fails_before": ["a"]}}),
+            "`verifier.checks.all.fails_before` is not supported yet",
+        ),
+        (
+            json!({"slow": "x"}),
+            "unknown option `verifier.checks.slow`; allowed: quick, all",
+        ),
+    ] {
+        charter["verifier"] = json!({"checks": checks});
+        assert_eq!(problems(&charter), [told]);
+    }
+}
+
+#[test]
 fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     let mut later = charter();
-    later["verifier"] = json!({"checks": {}});
     later["roles"]["verifier"] = json!({});
     later["budget"]["usd"] = json!(1);
     let found = problems(&later);
-    for name in ["verifier", "roles.verifier", "budget.usd"] {
+    for name in ["roles.verifier", "budget.usd"] {
         let told = format!("`{name}` is not supported yet; this Talaria could not keep to it");
         assert!(found.iter().any(|p| p == &told), "{name}: {found:#?}");
     }

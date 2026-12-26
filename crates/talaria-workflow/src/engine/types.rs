@@ -16,7 +16,7 @@ use crate::{
     swarm::{
         Asked, Decision, SwarmOutcome, SwarmTurn,
         charter::Charter,
-        land::{Landed, Landing},
+        land::{Landed, Landing, Running},
         route::TurnEnd,
     },
 };
@@ -557,6 +557,12 @@ pub enum EngineEvent {
         #[serde(flatten)]
         landed: Landed,
     },
+    /// A check of the joined work runs. The swarm does not go by this.
+    SwarmChecking {
+        swarm: u32,
+        #[serde(flatten)]
+        check: Running,
+    },
     /// The open swarm was told what the person decided.
     SwarmAnswered {
         swarm: u32,
@@ -593,10 +599,39 @@ pub enum EngineEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkJoin {
-    Joining { assignments: usize },
+    Joining {
+        assignments: usize,
+    },
     Checking,
+    /// A swarm checks its joined work. A view makes this out of the event of the swarm.
+    SwarmCheck {
+        command: String,
+        since_ms: i64,
+        usual_ms: Option<u64>,
+    },
 }
+/// A check that takes this long, and ten times as long as the first one took, may hang.
+const LONG_CHECK_MS: u64 = 600_000;
 impl WorkJoin {
+    /// The check of a swarm that began at this time.
+    pub(crate) fn of_swarm(check: Running, since_ms: i64) -> Self {
+        Self::SwarmCheck {
+            command: check.command,
+            since_ms,
+            usual_ms: check.usual_ms,
+        }
+    }
+    /// Whether a person should look at it. Nothing ends it by itself.
+    pub fn may_hang(&self, now_ms: i64) -> bool {
+        let Self::SwarmCheck {
+            since_ms, usual_ms, ..
+        } = self
+        else {
+            return false;
+        };
+        let took = u64::try_from(now_ms.saturating_sub(*since_ms)).unwrap_or(0);
+        took > LONG_CHECK_MS && took > usual_ms.unwrap_or(0).saturating_mul(10)
+    }
     /// What a view says in the place of "running".
     pub fn describe(&self) -> String {
         match self {
@@ -605,6 +640,21 @@ impl WorkJoin {
                 format!("joining the work of {assignments} assignments")
             }
             Self::Checking => "running the check".into(),
+            Self::SwarmCheck {
+                command, since_ms, ..
+            } => {
+                let now = crate::runner::files::now_ms();
+                let took = u64::try_from(now.saturating_sub(*since_ms)).unwrap_or(0);
+                let took = crate::join::about(std::time::Duration::from_millis(took));
+                let command =
+                    talaria_core::text::sanitize(command.lines().next().unwrap_or_default());
+                match self.may_hang(now) {
+                    true => format!(
+                        "needs you: the check `{command}` has been running for {took} and may hang"
+                    ),
+                    false => format!("running the check `{command}`, for {took}"),
+                }
+            }
         }
     }
 }

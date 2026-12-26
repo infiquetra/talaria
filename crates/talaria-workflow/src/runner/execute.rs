@@ -2081,6 +2081,11 @@ async fn execute_inner(
                             let state=match outcome {OutcomeKind::Completed=>"completed",OutcomeKind::CutShort{steps,limit,saved_branch}=>{let reason=CutShort{steps,limit,saved_branch:None}.describe();let kept=saved_branch.as_ref().map(|b|format!("; its uncommitted work was saved to branch {b}")).unwrap_or_default();output.diagnostic(format!("agent {label}: {reason}; its reply was kept{kept}"));cut_short_agents.push(AgentNote{label:label.clone(),reason:reason.clone(),saved_branch});"cut short"},OutcomeKind::Failed{reason}=>{output.diagnostic(reason.clone());let saved_branch=crate::worktree::own_saved_branch_in(&reason,dir.run_id().as_str(),&call_id,isolated.contains(&call_id));if !swarm_turns.contains(&call_id){failed_agents.push(AgentNote{label:label.clone(),reason,saved_branch});}"failed"},OutcomeKind::Skipped=>"skipped",OutcomeKind::NotStarted{reason}=>{output.diagnostic(format!("agent {label} was not started: {reason}"));broke.get_or_insert_with(||FailureView{name:engine::NOT_STARTED.into(),message:engine::not_started(&label,&reason)});failed_agents.push(AgentNote{label:label.clone(),reason,saved_branch:None});"not started"},OutcomeKind::Stopped{reason}=>{budget_stopped+=1;output.diagnostic(format!("agent {label} stopped: {reason}"));budget_reason=Some(reason);"stopped"},OutcomeKind::Aborted=>"aborted",OutcomeKind::Abandoned=>"abandoned"};
                             (output.out)(&RunnerEvent::AgentFinished{label,state:state.into()});
                         }
+                        EngineEvent::SwarmLanded{landed,..}=>{
+                            if let Some(message)=landed.red_from_the_start() {
+                                (output.out)(&RunnerEvent::Log{message});
+                            }
+                        }
                         EngineEvent::SwarmClosed{outcome:SwarmOutcome::Stuck,reason,..}=>{
                             let reason=format!("the swarm is stuck: {reason}");
                             output.diagnostic(&reason);

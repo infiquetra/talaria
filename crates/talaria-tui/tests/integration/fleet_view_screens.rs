@@ -158,6 +158,7 @@ fn parked_workflow_triage_shows_exact_choices_and_confirmation_at_both_widths() 
                 label: "Index checker".into(),
                 detail: "The call needs an operator decision.".into(),
                 stopped,
+                unchecked: false,
                 swarm: false,
             };
             let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);
@@ -226,6 +227,7 @@ fn a_parked_swarm_warns_before_it_is_ended() {
             label: "swarm 1".into(),
             detail: "the swarm made no progress in 4 rounds".into(),
             stopped: false,
+            unchecked: true,
             swarm: true,
         };
         let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);
@@ -244,6 +246,13 @@ fn a_parked_swarm_warns_before_it_is_ended() {
         );
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(text.contains("a resume cannot undo it"), "{text}");
+        update(&mut state, FleetViewInput::Text('n'), 8);
+        assert!(screen(&state).contains("c accept"));
+        update(&mut state, FleetViewInput::Text('c'), 8);
+        let text = screen(&state);
+        assert!(text.contains("y confirm accept"), "{text}");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("which no check has passed"), "{text}");
     }
 }
 

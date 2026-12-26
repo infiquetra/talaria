@@ -204,7 +204,8 @@ failure policy; it does not itself fail the entire workflow. Resume keeps that s
 
 A [swarm that goes in circles](swarms.md#when-it-goes-in-circles) parks in the same way, with cause `stalled` and the
 label `swarm 1`. There `rerun` lets it go on, and `fail` ends it with what it has. One for which
-[no model is open](swarms.md#when-no-model-is-open) parks with cause `no_route`.
+[no model is open](swarms.md#when-no-model-is-open) parks with cause `no_route`, and one whose [last check](swarms.md#checks-on-the-joined-work) came to no answer with
+`no_answer`; that one also takes `accept`.
 
 A parked call waits until it is answered. Nothing times the wait out, and the runner adds no
 limit of its own. Only a swarm that waits for a model goes on by itself, when a limit ends.
@@ -212,7 +213,8 @@ limit of its own. Only a swarm that waits for a model goes on by itself, when a 
 On a local gateway, Alt+L shows active runs and Enter opens the selected run in
 the workflow view. Press Alt+A to review parked calls alongside waiting sessions.
 The card offers `f` to fail the call and, for a stopped agent, `u` to use its next
-reply. Press `r` then `y` to authorize another attempt, which can spend tokens, or
+reply. For a swarm whose last check came to no answer, `c` then `y` ends it without the check.
+Press `r` then `y` to authorize another attempt, which can spend tokens, or
 `a` then `y` to abort the execution. Any other second key cancels the action.
 The card publishes the same answer as `talaria workflow resolve`. Another operator
 may answer first. In that case Talaria keeps the first answer and refreshes the list.

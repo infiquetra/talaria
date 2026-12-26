@@ -75,8 +75,7 @@ impl CheckEnd {
     /// command, was ended by a signal that is no crash, or wanted to ask something. When such a
     /// signal ended a command of the check, the shell makes one of the higher numbers of it.
     pub fn answered(&self) -> bool {
-        let none = matches!(self.exit, None | Some(126 | 127 | 129..=131 | 137 | 143));
-        self.crashed || !(self.asked || none)
+        super::check::answered(self.exit, self.crashed, self.asked)
     }
 }
 

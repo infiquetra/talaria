@@ -37,6 +37,10 @@ pub struct Home {
     /// The call that it was made for, if that was an earlier try.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    /// The commit that the work is compared with, if that is not the one where the turn begins: the
+    /// check failed with this work, and it goes on from there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// What the piece may change.
     pub files: Vec<String>,
 }
@@ -115,7 +119,7 @@ fn folder(path: &str) -> String {
 }
 
 /// Whether `other` is `path` or lies in it. Only a path that ends in `/` has something in it.
-fn covers(path: &str, other: &str) -> bool {
+pub(crate) fn covers(path: &str, other: &str) -> bool {
     match path.ends_with('/') {
         true => folder(other).starts_with(&folder(path)),
         false => plain(path) == plain(other),
@@ -160,11 +164,11 @@ pub(super) fn are_free(pieces: &[Piece], index: usize) -> bool {
     let has_them = |(at, other): (usize, &Piece)| {
         at != index
             && other.result.is_none()
-            && (other.home.is_some() || at < index)
+            && (other.start.is_some() || at < index)
             && shared(&piece.files, &other.files).is_some()
     };
     // Its own try goes on with what it has.
-    piece.home.is_some() || !pieces.iter().enumerate().any(has_them)
+    piece.start.is_some() || !pieces.iter().enumerate().any(has_them)
 }
 
 impl Files {

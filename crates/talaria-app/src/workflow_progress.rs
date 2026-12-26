@@ -622,6 +622,7 @@ fn parked_calls(path: &Path, id: &str) -> Result<Vec<(i64, ParkedCall)>, Journal
                     label: call.label,
                     detail: call.detail,
                     stopped: call.cause == AttentionCause::Stopped,
+                    unchecked: call.cause == AttentionCause::NoAnswer,
                     swarm: call.cause.is_of_a_swarm(),
                 },
             )
@@ -653,6 +654,7 @@ pub(crate) fn publish_parked(
         ParkedAnswer::Rerun => Resolution::Rerun,
         ParkedAnswer::Abort => Resolution::Abort,
         ParkedAnswer::UseReply => Resolution::UseReply,
+        ParkedAnswer::Accept => Resolution::Accept,
     };
     if local.strong_count() == 0 {
         return Err("The local fleet closed before the answer was sent.".into());

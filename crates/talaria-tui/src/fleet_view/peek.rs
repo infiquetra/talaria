@@ -267,8 +267,16 @@ fn parked_card(
     } else if let Some(answer) = state.parked_confirmation() {
         let mut line = hint(&format!("y confirm {}", answer.label()));
         line.push_span(Span::styled(" · any other key cancels", theme.dim));
-        if call.swarm && answer == ParkedAnswer::Fail {
-            let warning = "Ends the swarm with what it has; a resume cannot undo it.";
+        let warning = match answer {
+            ParkedAnswer::Fail if call.swarm => {
+                Some("Ends the swarm with what it has; a resume cannot undo it.")
+            }
+            ParkedAnswer::Accept => Some(
+                "Ends the swarm with its answer, which no check has passed; a resume cannot undo it.",
+            ),
+            _ => None,
+        };
+        if let Some(warning) = warning {
             let warning = word_wrapped(warning, width).into_iter();
             let warning = warning.map(|row| Line::styled(row, theme.needs_you));
             warning.chain([line]).collect()
@@ -278,6 +286,8 @@ fn parked_card(
     } else {
         let immediate = if call.stopped {
             "f fail · u use-reply"
+        } else if call.unchecked {
+            "f fail · c accept"
         } else {
             "f fail"
         };

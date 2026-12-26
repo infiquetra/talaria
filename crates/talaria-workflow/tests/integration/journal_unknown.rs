@@ -104,7 +104,9 @@ async fn operator_answers() {
                 assert_eq!(result(resumed.outcome), json!("ok"));
                 assert_eq!(harness.gateway.stats().sessions, 2);
             }
-            Resolution::UseReply => unreachable!("not among the answers tried"),
+            Resolution::UseReply | Resolution::Accept => {
+                unreachable!("not among the answers tried")
+            }
         }
     }
     let harness = interrupted(&script, OnUnknown::Fail).await;
@@ -459,6 +461,22 @@ async fn use_reply_is_refused_for_a_call_that_was_not_stopped() {
                 matches!(
                     refused,
                     Err(talaria_workflow::runner::AnswerError::NotStopped { .. })
+                ),
+                "{refused:?}"
+            );
+            // And nothing checks the work of one agent.
+            let refused = talaria_workflow::runner::answer_parked(
+                &runs,
+                &run_id,
+                key,
+                *attempt,
+                *episode,
+                Resolution::Accept,
+            );
+            assert!(
+                matches!(
+                    refused,
+                    Err(talaria_workflow::runner::AnswerError::NotOfACheck { .. })
                 ),
                 "{refused:?}"
             );

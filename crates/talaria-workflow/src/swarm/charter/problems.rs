@@ -171,6 +171,19 @@ fn plain(draft: &Draft, key: &str, problem: &str) -> Option<(Setting, String)> {
             };
             (setting, text)
         }
+        ("verifier", rest) => {
+            let setting = match rest {
+                "checks.all" => Setting::LastCheck,
+                _ => Setting::EveryCheck,
+            };
+            let text = match draft.files {
+                None => {
+                    "A swarm that changes no files has nothing to check. Say what may be changed, or take the check out."
+                }
+                Some(_) => "Write a command for the shell, such as `cargo test`.",
+            };
+            (setting, text.into())
+        }
         ("roles", rest) => {
             let (name, rest) = rest.split_once('.')?;
             let roles = &draft.roles;

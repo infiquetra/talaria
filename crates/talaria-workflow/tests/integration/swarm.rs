@@ -103,7 +103,7 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
             "{charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: {tools: ['file'], ladder: [['a']]}, worker: {tools: ['file'], ladder: [['a']]}, verifier: {tools: ['file'], ladder: [['a']]}}}".into(),
             "`roles.verifier` is not supported yet",
         ),
-        (format!("{{{good}, verifier: {{checks: {{all: 'cargo test'}}}}}}"), "`verifier` is not supported yet"),
+        (format!("{{{good}, verifier: {{checks: {{all: 'cargo test'}}}}}}"), "`verifier.checks` needs `charter.files`"),
         (format!("{{{good}, budget: {{tokens: 5}}}}"), "`budget.tokens` is the run's budget: start the run with --budget-tokens"),
         (format!("{{{good}, budget: {{usd: 5}}}}"), "`budget.usd` is not supported yet"),
         (format!("{{{good}, budget: {{held_back: 0.6}}}}"), "`budget.held_back` must be a number from 0 to 0.5"),

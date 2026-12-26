@@ -15,7 +15,7 @@ use crate::{
         self, Choice, JoinAgent, JoinPlan, JoinRequest, NotJoined, Place, Purpose, SavedBecause,
         Selection, SetAside,
     },
-    swarm::land::{Landed, Landing},
+    swarm::land::{Landed, Landing, Tell},
     worktree::{
         GitWorktrees, Start, Without, branch_tip, different, has_changes_of, has_file, independent,
         rev_list,
@@ -112,8 +112,13 @@ impl WorktreeProvider for Starts {
         WorktreeProvider::base(&*self.0.worktrees)
     }
 
-    fn land(&self, landing: &Landing) -> Result<Landed, String> {
-        self.0.worktrees.land(landing)
+    fn land(
+        &self,
+        landing: &Landing,
+        stop: &CancellationToken,
+        running: Tell<'_>,
+    ) -> Result<Landed, String> {
+        self.0.worktrees.land(landing, stop, running)
     }
 }
 

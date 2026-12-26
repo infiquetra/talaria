@@ -312,6 +312,7 @@ fn fleet_formats_show_workflow_progress_alongside_session_needs() {
         label: "Review agent".into(),
         detail: "Waiting for a decision".into(),
         stopped: true,
+        unchecked: false,
         swarm: false,
     };
     running.queue.push(parked.need(2, first.as_of));

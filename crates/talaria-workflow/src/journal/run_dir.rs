@@ -76,6 +76,9 @@ pub enum Resolution {
     /// Take the next turn that settles on the stopped agent's Hermes session as the call's
     /// result. Only a call parked because it was stopped accepts it.
     UseReply,
+    /// End the swarm with its answer, although the last check did not come to one. Only a swarm that
+    /// asks because of that accepts it.
+    Accept,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewManifest {

@@ -18,13 +18,13 @@ use std::{
     time::SystemTime,
 };
 
-mod check;
+pub(crate) mod check;
 mod claims;
 pub(crate) mod mark;
 mod pieces;
 mod record;
 mod run;
-mod search;
+pub(crate) mod search;
 mod select;
 mod words;
 
@@ -38,6 +38,7 @@ pub use run::{HeldRun, Progress, Slot, at_work, slot};
 pub(crate) use run::{new_slot, start_slot};
 pub use search::{Answers, checks_to_find_one};
 pub use select::{Choice, Found, Ledger, Selection, Whereabouts, agent_names, newest_start};
+pub(crate) use words::about;
 pub use words::{check_failed, more_checks, quoted, saved_note, search_takes, why_aside, why_back};
 
 /// Why there is no plan.
@@ -270,8 +271,9 @@ pub(crate) fn plan_of_calls(
     for (swarm, landed) in landed {
         if let Some(branch) = &landed.branch {
             plan.notes.push(format!(
-                "swarm {swarm} joined its finished work itself, into branch {branch} at {}; no check ran on it",
-                &landed.tip[..12.min(landed.tip.len())]
+                "swarm {swarm} joined its finished work itself, into branch {branch} at {}; {}",
+                &landed.tip[..12.min(landed.tip.len())],
+                landed.checks()
             ));
         }
     }
