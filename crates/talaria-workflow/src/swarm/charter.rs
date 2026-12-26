@@ -70,14 +70,27 @@ pub struct Charter {
 pub struct Roles {
     pub coordinator: Role,
     pub worker: Role,
+    /// Judges each criterion when the coordinator says that the work is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<Role>,
+}
+
+/// Whose ladder it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Who {
+    Worker,
+    Coordinator,
+    Verifier,
 }
 impl Roles {
     /// The routes that work on this step can take, best first.
     pub(crate) fn of(&self, step: Step) -> &[Route] {
-        match step.is_lead {
-            true => self.coordinator.step(step.step),
-            false => self.worker.step(step.step),
-        }
+        let role = match step.who {
+            Who::Coordinator => Some(&self.coordinator),
+            Who::Worker => Some(&self.worker),
+            Who::Verifier => self.verifier.as_ref(),
+        };
+        role.map_or(&[], |role| role.step(step.step))
     }
 
     pub(crate) fn on<'a>(&'a self, steps: &'a [Step]) -> impl Iterator<Item = &'a Route> + Clone {
@@ -85,11 +98,11 @@ impl Roles {
     }
 }
 
-/// A step of the ladder of the coordinator, or of the workers. Work goes from one route to another
+/// A step of the ladder of a role. Work goes from one route to another
 /// only within its step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Step {
-    pub is_lead: bool,
+    pub who: Who,
     pub step: usize,
 }
 
@@ -209,6 +222,11 @@ impl Charter {
         self.turns.unwrap_or(TURNS)
     }
 
+    /// How many of them the coordinator and the workers can have. One is kept for the verdict.
+    pub(crate) fn turns_to_work(&self) -> u32 {
+        self.most_turns() - u32::from(self.roles.verifier.is_some())
+    }
+
     /// This charter as `recorded` has it. An older Talaria did not record the newer settings, and
     /// a script that names none of them still means the same swarm.
     pub(crate) fn as_recorded(&self, recorded: &Self) -> Self {
@@ -245,10 +263,14 @@ impl Charter {
     /// One call for each route of each role, to ask whether it can be used. None is ever started.
     pub(crate) fn routes(&self) -> Vec<AgentRequest> {
         let roles = [
-            ("coordinator", &self.roles.coordinator),
-            ("worker", &self.roles.worker),
+            ("coordinator", Some(&self.roles.coordinator)),
+            ("worker", Some(&self.roles.worker)),
+            ("verifier", self.roles.verifier.as_ref()),
         ];
-        let calls = roles.into_iter().flat_map(|(name, role)| {
+        let roles = roles
+            .into_iter()
+            .filter_map(|(name, role)| Some((name, role?)));
+        let calls = roles.flat_map(|(name, role)| {
             role.places().map(move |place| {
                 let mut label = String::from(name);
                 if place.step > 0 {
@@ -350,7 +372,12 @@ impl Reader<'_> {
         }
         let roles = self.object(top.get("roles"), "roles");
         if let Some(roles) = roles {
-            self.known(roles, "roles", &["coordinator", "worker"], &["verifier"]);
+            // The approval of a file has no row for it yet, and nobody may approve what is not shown.
+            let (known, later): (&[&str], &[&str]) = match self.file {
+                None => (&["coordinator", "worker", "verifier"], &[]),
+                Some(_) => (&["coordinator", "worker"], &["verifier"]),
+            };
+            self.known(roles, "roles", known, later);
         }
         let limits = match top.get("budget") {
             None => self.limits(&Map::new()),
@@ -361,6 +388,12 @@ impl Reader<'_> {
         };
         let coordinator = roles.and_then(|roles| self.role(roles, "coordinator"));
         let worker = roles.and_then(|roles| self.role(roles, "worker"));
+        let has_verifier = roles.is_some_and(|roles| roles.contains_key("verifier"));
+        let verifier = roles.filter(|_| has_verifier && self.file.is_none());
+        let verifier = verifier.map(|roles| self.role(roles, "verifier"));
+        if has_verifier && limits.is_some_and(|(_, turns, ..)| turns < 3) {
+            self.say::<()>("`budget.turns` must be at least 3 with `roles.verifier`, because one turn is kept for its verdict");
+        }
         let (at_once, turns, held_back, stall) = limits?;
         Some(Charter {
             goal: goal?,
@@ -370,6 +403,10 @@ impl Reader<'_> {
             roles: Roles {
                 coordinator: coordinator?,
                 worker: worker?,
+                verifier: match verifier {
+                    None => None,
+                    Some(role) => Some(role?),
+                },
             },
             at_once,
             turns: Some(turns),

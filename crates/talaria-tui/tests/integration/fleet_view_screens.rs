@@ -158,7 +158,7 @@ fn parked_workflow_triage_shows_exact_choices_and_confirmation_at_both_widths() 
                 label: "Index checker".into(),
                 detail: "The call needs an operator decision.".into(),
                 stopped,
-                unchecked: false,
+                accept: None,
                 swarm: false,
             };
             let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);
@@ -227,7 +227,7 @@ fn a_parked_swarm_warns_before_it_is_ended() {
             label: "swarm 1".into(),
             detail: "the swarm made no progress in 4 rounds".into(),
             stopped: false,
-            unchecked: true,
+            accept: Some(talaria_core::fleet::Accept::Unchecked),
             swarm: true,
         };
         let mut state = workflow_fleet(run, vec![], vec![call.need(1, NOW - 60.0)]);

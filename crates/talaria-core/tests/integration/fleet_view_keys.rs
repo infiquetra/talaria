@@ -182,7 +182,7 @@ mod triage {
             label: "Check".into(),
             detail: "Agent stopped".into(),
             stopped: true,
-            unchecked: false,
+            accept: None,
             swarm: false,
         }
     }
@@ -247,7 +247,7 @@ mod triage {
         let call = ParkedCall {
             swarm: true,
             stopped: false,
-            unchecked: false,
+            accept: None,
             ..parked()
         };
         let mut state = begin_parked(&call);
@@ -267,7 +267,7 @@ mod triage {
         let call = ParkedCall {
             swarm: true,
             stopped: false,
-            unchecked: true,
+            accept: Some(talaria_core::fleet::Accept::Unchecked),
             ..parked()
         };
         assert!(call.need(1, NOW).choices.contains(&"accept".to_owned()));

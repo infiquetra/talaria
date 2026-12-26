@@ -47,6 +47,8 @@ mod swarm_check_edges;
 mod swarm_checks;
 #[path = "swarm_commit.rs"]
 mod swarm_commit;
+#[path = "swarm_judged.rs"]
+mod swarm_judged;
 #[path = "swarm_landing.rs"]
 mod swarm_landing;
 

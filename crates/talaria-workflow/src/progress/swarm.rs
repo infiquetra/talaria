@@ -12,6 +12,7 @@ use crate::swarm::{
     land::{End, Failure, Landed},
     route::Move,
     state::{PieceOutcome, Question},
+    verdict::Verdict,
 };
 use std::collections::HashMap;
 
@@ -34,6 +35,8 @@ pub struct Board {
     pub ended: Option<Ended>,
     /// How the latest landing ended: where the joined work is.
     pub landed: Option<Landed>,
+    /// What the verifier said last, while no other work has come since.
+    pub verdict: Option<Verdict>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -282,6 +285,7 @@ impl Board {
             pieces: Vec::new(),
             ended: None,
             landed: None,
+            verdict: None,
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -389,6 +393,10 @@ impl Board {
                         last.broke = Some(failure.clone());
                     }
                 }
+                let has_moved = |before: &Landed| before.tip != landed.tip;
+                if self.landed.as_ref().is_none_or(has_moved) {
+                    self.verdict = None;
+                }
                 self.landed = Some(landed.as_ref().clone());
             }
             Post::Route {
@@ -413,6 +421,7 @@ impl Board {
                     }
                 }
             }
+            Post::Verdict { criteria, .. } => self.verdict.clone_from(criteria),
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,
             Post::Closed {
@@ -554,9 +563,18 @@ impl Board {
             .agents
             .iter()
             .filter_map(|agent| Some((agent.swarm.as_deref()?, agent)))
-            .filter(|(turn, _)| turn.swarm == self.number && turn.piece.is_none())
+            .filter(|(turn, _)| turn.swarm == self.number && turn.coordinates())
             .max_by_key(|(turn, _)| turn.session)
             .map(|(_, agent)| agent)
+    }
+
+    /// The agent of the verifier, while it is at work.
+    pub fn verifier_at_work<'a>(&self, agents: &'a RunProgress) -> Option<&'a AgentNode> {
+        agents.agents.iter().find(|agent| {
+            let turn = agent.swarm.as_deref();
+            let is_its = turn.is_some_and(|turn| turn.swarm == self.number && turn.judges());
+            is_its && !agent.state.terminal()
+        })
     }
 
     pub fn tally(&self, agents: Option<&RunProgress>) -> Tally {

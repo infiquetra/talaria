@@ -13,6 +13,7 @@ use super::{
     land::Landed,
     route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
+    verdict::Verdict,
 };
 use crate::{
     engine::{AgentOutcome, BudgetSnapshot, CallId},
@@ -109,6 +110,15 @@ pub enum Post {
     },
     /// The work of these pieces was joined, or not. Their results follow.
     Landed(Box<Landed>),
+    /// What the verifier says of the work. `why` says why there is no verdict.
+    Verdict {
+        /// How many turns of the verifier there were with this one.
+        turn: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        criteria: Option<Verdict>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
     /// Work goes on with another route: the next try of a piece, or from now on all new work of
     /// a role.
     Route {

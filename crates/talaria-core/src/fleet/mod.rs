@@ -13,7 +13,7 @@ mod subscribed;
 pub use crate::attention::{AlertKind, NeedSummary};
 pub use crate::directory::rows::RowKey;
 pub use external::{ExternalNeed, ExternalOption, ExternalSession, FleetBackend};
-pub use queue::{NeedDetail, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall};
+pub use queue::{Accept, NeedDetail, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall};
 pub use registry::{
     CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, PolledApproval, ProfileStatus,
     update,

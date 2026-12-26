@@ -558,7 +558,7 @@ impl FleetHandle {
     ) -> oneshot::Receiver<AnswerResult> {
         let (reply, result) = oneshot::channel();
         if (answer == ParkedAnswer::UseReply && !call.stopped)
-            || (answer == ParkedAnswer::Accept && !call.unchecked)
+            || (answer == ParkedAnswer::Accept && call.accept.is_none())
             || !self
                 .snapshot()
                 .queue

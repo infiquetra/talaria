@@ -274,10 +274,13 @@ impl From<&CharterFile> for Draft {
             criteria,
             files,
             checks,
-            roles: Roles {
-                coordinator,
-                worker,
-            },
+            roles:
+                Roles {
+                    coordinator,
+                    worker,
+                    // A file cannot name one yet.
+                    verifier: _,
+                },
             at_once,
             turns: _,
             held_back,

@@ -1032,3 +1032,47 @@ impl Teller {
         }
     }
 }
+
+/// A swarm with a verifier. Its work is joined, and the coordinator said that it is done.
+pub fn judged() -> Teller {
+    let charter = Charter::parse(&json!({
+        "charter": {
+            "goal": "The footer is drawn once.",
+            "criteria": ["No footer is drawn twice.", "A test shows it."],
+            "files": {"allowed": ["src/"]},
+        },
+        "roles": {
+            "coordinator": {"tools": ["file"], "ladder": [["strong"]]},
+            "worker": {"tools": ["file"], "ladder": [["cheap"]]},
+            "verifier": {"tools": ["file", "terminal"], "ladder": [["strong"]]},
+        },
+        "budget": {"at_once": 3},
+    }))
+    .unwrap();
+    let mut told = Teller::open("footer", charter);
+    let piece = json!({"piece": "draw", "worker": "@heron", "title": "Draw the footer in one place", "why": "It is drawn in two.",
+        "from": "goal", "needs": [], "brief": "Change src/footer.rs.", "done_when": "It is drawn once.", "files": ["src/footer.rs"]});
+    let first = plans("One place draws it.", json!([]), json!([piece]));
+    told.end(1.0, "coordinator #1", 9_000, first);
+    told.changes(&["src/footer.rs"]);
+    told.end(3.0, "@heron draw", 20_000, found("One call is gone."));
+    told.lands(3.1, Says::Passed, &[]);
+    told.end(4.0, "coordinator #2", 9_000, is_drawn_once());
+    told
+}
+fn is_drawn_once() -> AgentOutcome {
+    done(
+        json!({"plan": "Nothing is left.", "questions": [], "pieces": [], "done": true, "answer": "It is drawn once."}),
+    )
+}
+impl Teller {
+    /// The verifier of [`judged`] misses the test, and the coordinator says once more that it is done.
+    pub fn misses_a_test(&mut self) {
+        let verdict = json!({"criteria": [
+            {"criterion": 1, "says": "met", "looked_at": "src/footer.rs has one call.", "missing": ""},
+            {"criterion": 2, "says": "not_met", "looked_at": "No test names the footer.", "missing": "A test that fails with two calls."},
+        ]});
+        self.end(5.0, "verifier #1", 12_000, AgentOutcome::Completed(verdict));
+        self.end(6.0, "coordinator #3", 9_000, is_drawn_once());
+    }
+}

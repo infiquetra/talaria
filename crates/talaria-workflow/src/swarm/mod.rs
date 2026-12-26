@@ -13,6 +13,7 @@ pub mod land;
 mod progress;
 pub mod route;
 pub mod state;
+pub mod verdict;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,18 @@ pub struct SwarmTurn {
     pub start: Option<String>,
 }
 
+impl SwarmTurn {
+    /// It is a turn of the coordinator, and not of a worker or of the verifier.
+    pub fn coordinates(&self) -> bool {
+        self.piece.is_none() && !self.judges()
+    }
+
+    /// It is a turn of the verifier.
+    pub fn judges(&self) -> bool {
+        self.piece.is_none() && self.member == state::VERIFIER
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmOutcome {
@@ -78,7 +91,7 @@ pub struct Asked {
 pub enum Decision {
     /// Go on.
     Rerun,
-    /// Take the answer without the check that did not come to one.
+    /// Take the answer without a check that came to none, or although criteria are not met.
     Accept,
     /// End the swarm with what it has.
     Fail,

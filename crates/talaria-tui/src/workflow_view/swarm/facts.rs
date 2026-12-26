@@ -208,6 +208,9 @@ impl<'a> Facts<'a> {
     pub(super) fn row(&self, focus: &Focus) -> Row {
         let piece = match focus {
             Focus::Goal => return self.goal(),
+            Focus::Coordinator if self.is_judged_now() => {
+                return Row::new('◐', "the verifier looks", Tone::Running);
+            }
             Focus::Coordinator => {
                 // Its turn begins a moment after the last result, and that is no wait.
                 let standing = match self.coordinator() {
@@ -319,6 +322,12 @@ impl<'a> Facts<'a> {
     pub(super) fn most_turns(&self) -> usize {
         let charter = self.board.charter.as_ref();
         charter.map_or(TURNS, Charter::most_turns) as usize
+    }
+
+    /// The verifier is at work.
+    pub(super) fn is_judged_now(&self) -> bool {
+        let is_live = !self.state.swarm.looks_back();
+        is_live && self.board.verifier_at_work(&self.state.progress).is_some()
     }
 
     /// The run and its swarm are over, so the branch with the joined work moves no more.

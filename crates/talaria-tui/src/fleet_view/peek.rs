@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use talaria_core::directory::rows::format_age;
-use talaria_core::fleet::{FleetRow, Outcome, ParkedAnswer, ParkedCall, RowState};
+use talaria_core::fleet::{Accept, FleetRow, Outcome, ParkedAnswer, ParkedCall, RowState};
 use talaria_core::fleet_view::{FleetViewState, glyph, row_detail, title_or_untitled};
 use talaria_core::session::{Cell, NoticeKind, PromptState, SessionState, TurnOutcome, TurnState};
 
@@ -271,9 +271,14 @@ fn parked_card(
             ParkedAnswer::Fail if call.swarm => {
                 Some("Ends the swarm with what it has; a resume cannot undo it.")
             }
-            ParkedAnswer::Accept => Some(
-                "Ends the swarm with its answer, which no check has passed; a resume cannot undo it.",
-            ),
+            ParkedAnswer::Accept => Some(match call.accept {
+                Some(Accept::NotMet) => {
+                    "Ends the swarm as done, although not every criterion was seen as met; a resume cannot undo it."
+                }
+                _ => {
+                    "Ends the swarm with its answer, which no check has passed; a resume cannot undo it."
+                }
+            }),
             _ => None,
         };
         if let Some(warning) = warning {
@@ -286,7 +291,7 @@ fn parked_card(
     } else {
         let immediate = if call.stopped {
             "f fail · u use-reply"
-        } else if call.unchecked {
+        } else if call.accept.is_some() {
             "f fail · c accept"
         } else {
             "f fail"

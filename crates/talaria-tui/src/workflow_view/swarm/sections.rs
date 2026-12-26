@@ -1,4 +1,5 @@
 //! What the page of a card and the inspector beside the map both say.
+use super::super::map::Tone;
 use super::{
     Paint,
     facts::{Facts, Halt, capital, count, tokens},
@@ -22,6 +23,7 @@ use talaria_workflow::{
         files::names,
         land::{Checked, End, Failure, Landed, Says},
         state::{PieceOutcome, Question},
+        verdict::{Finding, Verdict},
     },
 };
 use unicode_width::UnicodeWidthStr;
@@ -135,11 +137,43 @@ pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
     };
     text.plain(&charter.goal);
     text.section("Done means");
-    for criterion in &charter.criteria {
-        text.hang("· ", criterion, text.paint.theme.normal);
+    criteria(facts, facts.board.verdict.as_ref(), text);
+    if charter.roles.verifier.is_some() && facts.is_judged_now() {
+        text.say(
+            "The verifier is looking at the work.",
+            text.paint.tone(Tone::Running),
+        );
     }
+    // It is about the criteria above.
+    needs_you(facts, |ask| ask.cause == AttentionCause::NotMet, text);
     if !shows_first(facts) {
         joined_work(facts, text);
+    }
+}
+
+/// The criteria, with what the verifier says of each.
+pub(super) fn criteria(facts: &Facts<'_>, verdict: Option<&Verdict>, text: &mut Text<'_>) {
+    let Some(charter) = &facts.board.charter else {
+        return;
+    };
+    for (at, criterion) in charter.criteria.iter().enumerate() {
+        let Some(judged) = verdict.and_then(|verdict| verdict.0.get(at)) else {
+            text.hang("· ", criterion, text.paint.theme.normal);
+            continue;
+        };
+        text.hang("· ", criterion, text.paint.theme.normal);
+        let (mark, tone) = match judged.says {
+            Finding::Met => ('✓', Tone::Success),
+            Finding::NotMet => ('✗', Tone::Warning),
+            Finding::CannotTell => ('?', Tone::Warning),
+        };
+        let style = text.paint.tone(tone);
+        text.hang("  ", &format!("{mark} {}", judged.says.words()), style);
+        for part in [&judged.missing, &judged.looked_at] {
+            if !part.is_empty() {
+                text.hang("    ", part, text.paint.theme.muted);
+            }
+        }
     }
 }
 
@@ -170,6 +204,20 @@ fn joined_work(facts: &Facts<'_>, text: &mut Text<'_>) {
                     None => "No check ran on this work. Look at it and test it first.".into(),
                     Some(_) => format!("Look first: {}.", landed.checks()),
                 };
+                text.say(&warning, text.paint.theme.warning);
+            }
+            let open = facts.board.verdict.iter().flat_map(Verdict::open);
+            let open: Vec<_> = open.map(|one| one.criterion.to_string()).collect();
+            if !open.is_empty() {
+                let which = if open.len() == 1 {
+                    "criterion"
+                } else {
+                    "criteria"
+                };
+                let warning = format!(
+                    "The verifier did not see {which} {} as met.",
+                    open.join(", ")
+                );
                 text.say(&warning, text.paint.theme.warning);
             }
             text.plain(&format!("git merge {branch}"));
@@ -234,6 +282,18 @@ pub(super) fn outcome(facts: &Facts<'_>, text: &mut Text<'_>) {
     }
 }
 
+/// The question of the swarm, if it is one of these, and how to answer it.
+fn needs_you(facts: &Facts<'_>, is_one: impl Fn(&Asked) -> bool, text: &mut Text<'_>) {
+    let is_asking = facts.coordinator() == Standing::NeedsYou;
+    let question = facts.board.question(facts.agents).filter(|_| is_asking);
+    if let Some((ask, episode)) = question.filter(|(ask, _)| is_one(ask)) {
+        text.section("Needs you");
+        asks(ask, text);
+        text.quiet("Answer it in the fleet view, or with this command:");
+        text.plain(&facts.state.resolve_command(&ask.key, episode));
+    }
+}
+
 /// What the swarm wants the person to decide.
 pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
     text.say(&capital(&ask.reason), text.paint.theme.warning);
@@ -245,6 +305,10 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
             "After you signed in, answer rerun. After you added credit, stop the run and resume it. For a model that the role does not list, start a new run.",
         );
     }
+    if ask.cause == AttentionCause::NotMet {
+        text.quiet("rerun lets it go on, accept takes the work as it is, fail ends it as not done, abort stops the run.");
+        return;
+    }
     if ask.cause == AttentionCause::NoAnswer {
         text.quiet("rerun runs the check again, accept ends the swarm as done and not checked, fail ends it as not done, abort stops the run.");
         return;
@@ -255,7 +319,7 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
 pub(super) fn verdict(answer: Decision) -> &'static str {
     match answer {
         Decision::Rerun => "Go on.",
-        Decision::Accept => "Finish without the check.",
+        Decision::Accept => "Take the work as it is.",
         Decision::Fail => "End the swarm with what it has.",
     }
 }
@@ -488,14 +552,7 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
         }
     };
     let Some(piece) = id.and_then(|id| facts.board.piece(id)) else {
-        let is_asking = facts.coordinator() == Standing::NeedsYou;
-        let question = facts.board.question(facts.agents).filter(|_| is_asking);
-        if let Some((ask, episode)) = question {
-            text.section("Needs you");
-            asks(ask, text);
-            text.quiet("Answer it in the fleet view, or with this command:");
-            text.plain(&facts.state.resolve_command(&ask.key, episode));
-        }
+        needs_you(facts, |_| true, text);
         let budget = budget.filter(|_| facts.coordinator() == Standing::Stopped);
         return why(held_up.or(budget), text);
     };

@@ -16,7 +16,10 @@ use super::{
     live::{NodeKey, ProgressEffect, ProgressKey, ProgressState},
     swarm::{Board, Boards, Ended, Piece, Standing, at_round},
 };
-use crate::swarm::board::{Line, Post};
+use crate::swarm::{
+    SwarmTurn,
+    board::{Line, Post},
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -425,11 +428,11 @@ impl SwarmView {
     /// What a card used, all its turns together. The goal used what the swarm did.
     pub fn spend_of(&self, card: &Focus, progress: &RunProgress) -> Spend {
         let turns = self.turns(progress).filter(|agent| {
-            let piece = agent.swarm.as_deref().and_then(|turn| turn.piece.as_ref());
+            let turn = agent.swarm.as_deref();
             match card {
                 Focus::Goal => true,
-                Focus::Coordinator => piece.is_none(),
-                Focus::Piece(id) => piece == Some(id),
+                Focus::Coordinator => turn.is_none_or(SwarmTurn::coordinates),
+                Focus::Piece(id) => turn.and_then(|turn| turn.piece.as_ref()) == Some(id),
             }
         });
         self.spend_by(progress, turns)
@@ -443,7 +446,11 @@ impl SwarmView {
     ) -> impl Iterator<Item = &'a AgentNode> {
         let board = self.board();
         self.turns(progress).filter(move |agent| {
-            let piece = agent.swarm.as_deref().and_then(|turn| turn.piece.as_ref());
+            let turn = agent.swarm.as_deref();
+            if turn.is_some_and(SwarmTurn::judges) {
+                return false;
+            }
+            let piece = turn.and_then(|turn| turn.piece.as_ref());
             let piece = piece.and_then(|id| board?.piece(id));
             piece.map(|piece| piece.worker.as_str()) == name
         })
@@ -798,7 +805,7 @@ impl SwarmView {
 /// line that opened the swarm.
 fn about(post: &Post) -> Focus {
     match post {
-        Post::Opened { .. } => Focus::Goal,
+        Post::Opened { .. } | Post::Verdict { .. } => Focus::Goal,
         Post::Route {
             piece: Some(piece), ..
         }

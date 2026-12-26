@@ -164,6 +164,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Start => "starts",
             Kind::Result => "results",
             Kind::Joined => "joined work",
+            Kind::Verdict => "verdicts",
             Kind::Route => "changes of model",
             Kind::Outside => "models outside the charter",
             Kind::Question => "questions to you",
@@ -304,6 +305,22 @@ impl Told {
                 };
                 ("Talaria".into(), "joins", Some(tone), about.join("; "))
             }
+            Post::Verdict { criteria, why, .. } => {
+                let (tone, about) = match criteria {
+                    Some(verdict) if verdict.is_met() => {
+                        (Tone::Success, "every criterion is met".into())
+                    }
+                    Some(verdict) => {
+                        let open = verdict
+                            .open()
+                            .map(|one| format!("{} {}", one.criterion, one.says.words()));
+                        let open: Vec<_> = open.collect();
+                        (Tone::Warning, format!("criterion {}", open.join(", ")))
+                    }
+                    None => (Tone::Warning, why.clone().unwrap_or_default()),
+                };
+                ("Verifier".into(), "verdict", Some(tone), about)
+            }
             Post::Route {
                 kind: Move::Up,
                 piece,
@@ -395,6 +412,7 @@ fn subject(facts: &Facts<'_>, piece: Option<&str>, role: Option<&str>) -> String
             piece.map_or(id, |piece| &piece.title).to_owned()
         }
         (None, Some("worker")) => "New work".into(),
+        (None, Some("verifier")) => "Verifier".into(),
         _ => capital(sections::COORDINATOR),
     }
 }
@@ -491,6 +509,10 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             text.blank();
             text.plain(OUTSIDE);
         }
+        Post::Verdict { criteria, why, .. } => match criteria {
+            Some(verdict) => sections::criteria(facts, Some(verdict), text),
+            None => text.plain(why.as_deref().unwrap_or_default()),
+        },
         Post::Asked(ask) => sections::asks(ask, text),
         Post::Answered { answer, .. } => text.plain(said(line, *answer)),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
