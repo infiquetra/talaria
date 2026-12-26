@@ -89,7 +89,7 @@ selected row are at the bottom of the screen.
 | Ctrl+D | Ask to remove the selected criterion or model. Enter confirms. |
 | Ctrl+E | Open the text in your editor. |
 | Tab | While you write the goal: apply it. In the list of models: choose for this role or for both. |
-| Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes at once, or a held one, does nothing. If a row still needs you, go there. |
+| Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes too soon after another key does nothing, and the screen says so. If a row still needs you, go there. |
 | T | Show the two commands that check the charter and start it from a shell. |
 | ? | Show all keys. |
 | Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. A first goal that you did not apply is thrown away only by a second Esc. A start that is under way goes on. |

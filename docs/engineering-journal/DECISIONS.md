@@ -8,18 +8,20 @@
 
 **Decision.** Ctrl+A shows what a person approves and Enter there starts it
 ([`approval.rs`](../../crates/talaria-app/src/swarm_charter/editor/approval.rs)). Enter does nothing while a row of the
-approval is below the screen. It also does nothing until the approval has been the topmost thing for a quarter of a
-second, and not within three quarters of a second after another Enter, whatever that one was for
-([`run.rs`](../../crates/talaria-cli/src/run.rs)). At the start Talaria compares the commit of the folder and the
-SHA-256 of the file with those on the screen, and reads the charter from the same bytes that it compared. The run gets
-the approved commit and keeps to it ([`swarm_charter.rs`](../../crates/talaria-app/src/swarm_charter.rs)). The run is a
-process of its own, as every detached run is, and the same function starts it as a second opinion
+approval is below the screen. It also does nothing until the end of the approval has been on the screen as the topmost
+thing for a quarter of a second, and not within three quarters of a second after any other key or paste, wherever that
+went. Only the keys that scroll the approval and the Ctrl+A that opens it do not count. The screen says when an Enter
+came too soon ([`run.rs`](../../crates/talaria-cli/src/run.rs)). At the start Talaria compares the commit of the folder
+and the SHA-256 of the file with those on the screen, and reads the charter from the same bytes that it compared. The
+run gets the approved commit and keeps to it ([`swarm_charter.rs`](../../crates/talaria-app/src/swarm_charter.rs)). The
+run is a process of its own, as every detached run is, and the same function starts it as a second opinion
 ([`workflow.rs`](../../crates/talaria-cli/src/workflow.rs)). The chat then watches it as it watches a run of Hyper.
 
 **Rationale.** A start costs money and cannot be taken back, so one key that slipped must not do it. The approval can be
-below a question of the chat, and whoever answers that with Enter may press it twice. The runner already knows why a
-charter cannot start. It now gives each reason with the row of the charter that it is about
-([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs)), so the screen has no rules of its own.
+below a question of the chat, or be there while a person still types a message, and the Enter that ends such a thing is
+not an approval. The runner already knows why a charter cannot start. It now gives each reason with the row of the
+charter that it is about ([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs)), so the screen has no
+rules of its own.
 
 **Consequence.** With many models in a small window a person scrolls before they can start, and in such a window the
 criteria are only counted. The cost counts all tokens of the limit at the highest price. That is no maximum: cache reads

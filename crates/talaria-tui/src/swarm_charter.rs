@@ -42,6 +42,11 @@ const APPROVAL: [(usize, bool, bool); 6] = [
 ];
 /// Instead of what Enter does, while a part of the approval is below the screen.
 const READ_ON: &str = "Enter starts it once you have read to the end.";
+/// Said of an Enter that came before the approval takes one.
+const TOO_SOON: [&str; 2] = [
+    "That Enter came too soon. Wait a second, then press it once.",
+    "Too soon. Wait a second.",
+];
 /// The mark of the selection, the longest label and a gap.
 const LABEL: usize = 15;
 /// Where a text without a label starts.
@@ -49,6 +54,26 @@ const PROSE: usize = 2;
 
 /// Draw the page and say where the text cursor is.
 pub fn draw(page: &Page, area: Rect, buf: &mut Buffer, styles: &ViewStyles) -> Option<(u16, u16)> {
+    draw_page(page, false, area, buf, styles)
+}
+
+/// [`draw`] for an approval that did not take the last Enter, and says so.
+pub fn draw_too_soon(
+    page: &Page,
+    area: Rect,
+    buf: &mut Buffer,
+    styles: &ViewStyles,
+) -> Option<(u16, u16)> {
+    draw_page(page, true, area, buf, styles)
+}
+
+fn draw_page(
+    page: &Page,
+    is_too_soon: bool,
+    area: Rect,
+    buf: &mut Buffer,
+    styles: &ViewStyles,
+) -> Option<(u16, u16)> {
     let theme = styles.workflow_theme();
     let cursor = match page {
         _ if !fits(area) => {
@@ -76,6 +101,7 @@ pub fn draw(page: &Page, area: Rect, buf: &mut Buffer, styles: &ViewStyles) -> O
                 let screen = Screen {
                     editor,
                     is_boxed,
+                    is_too_soon,
                     theme: &theme,
                     styles,
                 };
@@ -98,6 +124,7 @@ pub fn rows_below(page: &Page, area: Rect) -> Option<usize> {
     let screen = Screen {
         editor,
         is_boxed: false,
+        is_too_soon: false,
         theme: &styles.workflow_theme(),
         styles: &styles,
     };
@@ -115,6 +142,7 @@ struct Approval {
 struct Screen<'a> {
     editor: &'a Editor,
     is_boxed: bool,
+    is_too_soon: bool,
     theme: &'a WorkflowTheme,
     styles: &'a ViewStyles,
 }
@@ -126,6 +154,7 @@ impl Screen<'_> {
             is_boxed,
             theme,
             styles,
+            ..
         } = *self;
         let title = match (editor.state(), editor.name()) {
             (State::New, _) | (_, "") => "Swarm charter".to_owned(),
@@ -305,10 +334,19 @@ impl Screen<'_> {
             buf.set_line(room.x, row, line, room.width);
         }
         let last = inner.height - 1;
+        let is_small = area.height < BOXED.1;
         let is_waiting = editor.can_start().is_none();
+        let is_too_soon = self.is_too_soon && shown.below == 0 && !is_waiting;
+        if is_too_soon {
+            let row = if is_small { last } else { last - 1 };
+            put(inner, row, fit(&TOO_SOON, inner.width), theme.warning, buf);
+            if is_small {
+                return;
+            }
+        }
         let (about, style) = match shown.below {
             _ if is_waiting => (editor.message().0, theme.warning),
-            _ if shown.has_box || area.height < BOXED.1 => (String::new(), theme.muted),
+            _ if is_too_soon || shown.has_box || is_small => (String::new(), theme.muted),
             0 => (editor.message().0, theme.muted),
             _ => (READ_ON.into(), theme.muted),
         };
@@ -320,7 +358,7 @@ impl Screen<'_> {
             1.. => &read_on,
             _ if is_waiting => "Esc Back",
             // There is no other row that says it.
-            _ if area.height < BOXED.1 => "Enter Start, costs tokens · Esc Back",
+            _ if is_small => "Enter Start, costs tokens · Esc Back",
             _ => "Enter Approve and start · Esc Back",
         };
         put_hints(inner, last, keys, theme, styles, buf);

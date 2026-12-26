@@ -16,7 +16,7 @@ use talaria_core::{
     models::{Catalog, DisplayZone},
 };
 use talaria_tui::{
-    swarm_charter::{draw, rows_below},
+    swarm_charter::{draw, draw_too_soon, rows_below},
     theme::ColorDepth,
 };
 use talaria_workflow::{
@@ -790,6 +790,37 @@ fn nothing_below_the_screen_is_approved() {
         }
         assert!(says(&shown(&seat.0, at), "Goal"), "{at:?}");
         assert_eq!(rows_below(&seat.0, size(at)), Some(steps));
+    }
+}
+
+/// An Enter that did nothing gets an answer, where there is one to give.
+#[test]
+fn an_enter_that_came_too_soon_is_answered() {
+    let drawn = |page: &Page, (width, height)| {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        draw_too_soon(page, area, &mut buf, &resolved(ColorDepth::TrueColor).views);
+        text(&buf)
+    };
+    let mut seat = Seat::new(|_| ()).approves();
+    for size in [(120, 40), (80, 24)] {
+        let screen = drawn(&seat.0, size);
+        let rows: Vec<_> = screen.lines().rev().skip(1).take(2).collect();
+        assert!(rows[0].contains("Enter Approve and start"), "{screen}");
+        assert!(rows[1].contains("That Enter came too soon. Wait a second, then press it once."));
+    }
+    for size in [(40, 12), (32, 8)] {
+        // What is below the screen is the reason then.
+        assert!(!drawn(&seat.0, size).contains("oo soon"));
+        while rows_below(&seat.0, Rect::new(0, 0, size.0, size.1)) != Some(0) {
+            seat.key("down");
+        }
+        let screen = drawn(&seat.0, size);
+        let row = screen.lines().rev().nth(1).unwrap();
+        assert!(row.contains("Too soon. Wait a second."), "{screen}");
+        for _ in 0..99 {
+            seat.key("up");
+        }
     }
 }
 

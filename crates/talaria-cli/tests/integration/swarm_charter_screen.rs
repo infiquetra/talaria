@@ -344,7 +344,14 @@ fn happens(gateway: &StandaloneGateway, kind: &str, mut payload: Value) {
 /// else was faster.
 #[test]
 fn an_enter_that_was_meant_for_a_card_starts_nothing() {
-    for (gap, is_theirs) in [(60, false), (150, false), (60, true)] {
+    let once = json!("once");
+    for (gap, key, choice) in [
+        (60, "\r", &once),
+        (150, "\r", &once),
+        (300, "1", &once),
+        (300, "\x1b", &json!("deny")),
+        (60, "", &Value::Null),
+    ] {
         let place = Place::new();
         let mut terminal = chat(&place);
         let gateway = &place.gateway;
@@ -353,24 +360,77 @@ fn an_enter_that_was_meant_for_a_card_starts_nothing() {
         happens(gateway, "approval.request", card);
         shows(&mut terminal, "Allow once");
         std::thread::sleep(Duration::from_millis(400));
-        if !is_theirs {
-            terminal.type_keys("\r");
+        if !key.is_empty() {
+            terminal.type_keys(key);
             let answer = gateway.wait_request("approval.respond", 0, WAIT);
-            assert_eq!(answer.unwrap().params["choice"], "once");
+            assert_eq!(answer.unwrap().params["choice"], *choice);
         }
         happens(gateway, "approval.settled", json!({}));
         shows(&mut terminal, "start the swarm?");
         std::thread::sleep(Duration::from_millis(gap));
-        terminal.type_keys("\r");
-        std::thread::sleep(Duration::from_secs(2));
+        // The answer to the card did what it was for.
         let screen = terminal.screen_text();
-        assert!(runs(&place).is_empty(), "{gap} {is_theirs}\n{screen}");
-        assert!(screen.contains("Enter Approve and start"), "{screen}");
-        // Read, and then pressed once more.
+        assert!(!screen.contains(TOO_SOON), "{screen}");
         terminal.type_keys("\r");
-        place.wait_for("the run", || !runs(&place).is_empty());
-        let _runner = Runner(runs(&place).remove(0));
+        starts_only_with_the_next(&place, &mut terminal);
     }
+}
+
+const TOO_SOON: &str = "That Enter came too soon.";
+
+/// The last Enter gets an answer and starts nothing. The next one does, after a while.
+fn starts_only_with_the_next(place: &Place, terminal: &mut Terminal) {
+    shows(terminal, TOO_SOON);
+    std::thread::sleep(Duration::from_secs(2));
+    let screen = terminal.screen_text();
+    assert!(runs(place).is_empty(), "{screen}");
+    assert!(screen.contains("Enter Approve and start"), "{screen}");
+    assert!(!screen.contains(TOO_SOON), "{screen}");
+    terminal.type_keys("\r");
+    place.wait_for("the run", || !runs(place).is_empty());
+    let _runner = Runner(runs(place).remove(0));
+}
+
+/// Somebody writes to the chat and does not see that the approval is there. A terminal that does
+/// not mark what is pasted sends it as keys, all at once.
+#[test]
+fn an_enter_that_ends_a_message_starts_nothing() {
+    for (text, gap) in [("ok go on", 120), ("y", 300), ("please look at this", 0)] {
+        let place = Place::new();
+        let mut terminal = chat(&place);
+        if gap == 0 {
+            terminal.type_keys(&format!("{text}\r"));
+        } else {
+            for key in text.chars() {
+                terminal.type_keys(&key.to_string());
+                std::thread::sleep(Duration::from_millis(gap));
+            }
+            terminal.type_keys("\r");
+        }
+        starts_only_with_the_next(&place, &mut terminal);
+    }
+}
+
+/// As many keys as there are rows, and Enter, before anybody can have read them.
+#[test]
+fn an_enter_on_rows_that_flew_by_starts_nothing() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    terminal.resize(12, 40);
+    shows(&mut terminal, "Read on, ");
+    std::thread::sleep(Duration::from_secs(1));
+    let screen = terminal.screen_text();
+    let (_, rows) = screen.split_once("Read on, ").unwrap();
+    let rows = rows.split(' ').next().unwrap().parse().unwrap();
+    terminal.type_keys(&("\x1b[B".repeat(rows) + "\r"));
+    // The only words that fit there.
+    shows(&mut terminal, "Too soon. Wait a second.");
+    shows(&mut terminal, "costs tokens");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(runs(&place).is_empty(), "{}", terminal.screen_text());
+    terminal.type_keys("\r");
+    place.wait_for("the run", || !runs(&place).is_empty());
+    let _runner = Runner(runs(&place).remove(0));
 }
 
 /// Without the keyboard protocol of newer terminals a held key is the same key many times.
@@ -386,9 +446,7 @@ fn an_enter_that_is_held_down_starts_nothing() {
         terminal.type_keys("\r");
         std::thread::sleep(Duration::from_millis(30));
     }
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(runs(&place).is_empty(), "{}", terminal.screen_text());
-    shows(&mut terminal, "Enter Approve and start");
+    starts_only_with_the_next(&place, &mut terminal);
 }
 
 /// Talaria was closed, and the swarm works on. The files know it, not the memory of the program.

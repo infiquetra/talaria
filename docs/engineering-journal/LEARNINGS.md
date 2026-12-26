@@ -25,8 +25,12 @@ is waited for.
 after the delay of the keyboard, which is 500 ms on many systems and 660 ms by default on X11. By then the quarter was
 over.
 
-**Generalizable rule.** To keep a held key away from something that costs money, ask for a pause since the last press
-that is longer than the keyboard's delay, and count each press, also one that did nothing or went elsewhere.
+The first remedy counted only presses of Enter. Then a card that was answered with `1`, or a message that somebody typed
+without looking, still ended in an Enter that started the swarm.
+
+**Generalizable rule.** To keep a key away from something that costs money, ask for a pause since the last key of any
+kind that is longer than the keyboard's usual delay, count also one that did nothing or went elsewhere, and say when a
+key came too soon. A person can set a longer delay, so do not promise it for every held key.
 
 ## 2026-12-26 — A process of its own is a part of the program until it runs
 

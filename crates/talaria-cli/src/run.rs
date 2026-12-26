@@ -1221,16 +1221,20 @@ fn unix_now() -> f64 {
 }
 
 const CONFIRMATION_GUARD: Duration = Duration::from_millis(250);
-/// A key that is held down comes again after up to about two thirds of a second, and then faster.
+/// The pause between any other key and the Enter that starts a swarm. It is longer than a held key
+/// usually takes to come again: half a second, or two thirds of one on X11. Where a person has set
+/// a longer time than this, a held Enter counts when it comes again.
 const HELD_KEY: Duration = Duration::from_millis(750);
 
 /// An Enter that was meant for something else starts no swarm.
 #[derive(Default)]
 struct StartGuard {
-    /// Since when the whole approval is on the screen, with nothing before it.
-    drawn: Option<Instant>,
-    /// The last Enter, whatever it was for.
-    enter: Option<Instant>,
+    /// Since when a whole approval is on the screen, with nothing before it.
+    shown: Option<Instant>,
+    /// The last key or paste, wherever it went.
+    key: Option<Instant>,
+    /// The approval got an Enter that did not count.
+    is_too_soon: bool,
 }
 
 /// The charter whose approval is open, if there is one.
@@ -1243,11 +1247,18 @@ fn approval_of<'a>(view: &View<'a>) -> Option<&'a swarm_charter::Editor> {
     }
 }
 
+/// Whether Enter would start the swarm, and `area` has no row below it.
+fn is_whole_approval(view: &View<'_>, area: ratatui::layout::Rect) -> bool {
+    approval_of(view).is_some_and(|editor| editor.can_start().is_some())
+        && matches!(view.hivecode_plan, Some(PlanSurface::Charter(page))
+            if talaria_tui::swarm_charter::rows_below(page, area) == Some(0))
+}
+
 impl StartGuard {
-    fn takes_enter(&mut self, now: Instant) -> bool {
-        let is_held = |last| now < last + HELD_KEY;
-        !self.enter.replace(now).is_some_and(is_held)
-            && (self.drawn).is_some_and(|since| now >= since + CONFIRMATION_GUARD)
+    /// From when on an Enter counts, for an approval that is there since `shown`.
+    fn opens(&self, shown: Instant) -> Instant {
+        let shown = shown + CONFIRMATION_GUARD;
+        self.key.map_or(shown, |last| shown.max(last + HELD_KEY))
     }
 }
 
@@ -6966,14 +6977,34 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
         // closes as Esc would before the card takes this input.
         let yield_scale = view.effort_scale.is_some() && self.prompts.takes_keys();
-        let is_enter = matches!(&input, ScreenInput::Terminal(Event::Key(key))
-            if key.code == crossterm::event::KeyCode::Enter && key.kind != KeyEventKind::Release);
-        // Counted wherever it goes.
-        let is_early = is_enter && !self.start_guard.takes_enter(now);
+        let has_approval = self.plan_takes_keys(view) && approval_of(view).is_some();
+        let guard = &self.start_guard;
+        let counts = guard.shown.is_some_and(|shown| now >= guard.opens(shown));
+        let is_early = match &input {
+            ScreenInput::Terminal(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                use crossterm::event::{KeyCode, KeyModifiers};
+                let is_its_own = match key.code {
+                    KeyCode::Up | KeyCode::Down => has_approval,
+                    // This one opens it.
+                    KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
+                        !has_approval && self.planner_takes_keys(view)
+                    }
+                    _ => false,
+                };
+                if !is_its_own {
+                    self.start_guard.key = Some(now);
+                }
+                key.code == KeyCode::Enter && !counts
+            }
+            ScreenInput::Terminal(Event::Paste(_)) => {
+                self.start_guard.key = Some(now);
+                false
+            }
+            _ => false,
+        };
         let mut actions = match input {
-            ScreenInput::Terminal(_)
-                if is_early && self.plan_takes_keys(view) && approval_of(view).is_some() =>
-            {
+            ScreenInput::Terminal(_) if is_early && has_approval => {
+                self.start_guard.is_too_soon = is_whole_approval(view, self.terminal.screen_area());
                 Vec::new()
             }
             ScreenInput::ProfileEdited(_)
@@ -7036,7 +7067,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn draw(&mut self, view: &View<'_>) {
         self.opinion_drawn = None;
-        let approval_drawn = self.start_guard.drawn.take();
+        let shown = self.start_guard.shown.take();
+        let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -7165,8 +7197,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 &view.hivecode_plan
         {
             self.open_overlay(Overlay::HivecodePlan);
-            let draw = |area, buf: &mut ratatui::buffer::Buffer| {
-                talaria_tui::hivecode_plan::draw(plan, area, buf, &self.theme.views)
+            // Said until an Enter counts.
+            let now = Instant::now();
+            let opens = self.start_guard.opens(shown.unwrap_or(now));
+            let too_soon = (is_too_soon && now < opens).then_some(opens);
+            let draw = |area, buf: &mut ratatui::buffer::Buffer| match plan {
+                PlanSurface::Charter(page) if too_soon.is_some() => {
+                    talaria_tui::swarm_charter::draw_too_soon(page, area, buf, &self.theme.views)
+                }
+                _ => talaria_tui::hivecode_plan::draw(plan, area, buf, &self.theme.views),
             };
             if plan.shows_graph() {
                 let _ = self
@@ -7177,9 +7216,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             } else {
                 let _ = self.terminal.draw_overlay_with_cursor(draw);
             }
-            let has_room = talaria_tui::hivecode_plan::fits(self.terminal.screen_area());
-            if has_room && approval_of(view).is_some_and(|editor| editor.can_start().is_some()) {
-                self.start_guard.drawn = approval_drawn.or_else(|| Some(Instant::now()));
+            if is_whole_approval(view, self.terminal.screen_area()) {
+                self.start_guard.shown = shown.or_else(|| Some(Instant::now()));
+                self.start_guard.is_too_soon = too_soon.is_some();
+                self.confirmation_wake = too_soon;
             }
             return;
         }
@@ -17976,15 +18016,17 @@ mod tests {
         let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
         let mut page = Page::Draft(Box::new(editor));
         let mut now = Instant::now();
-        let mut reaches = |page: &Page, code| {
+        let mut comes = |page: &Page, code, modifiers, after| {
             let mut view = state.view();
             view.hivecode_plan = Some(super::PlanSurface::Charter(page));
             screen.draw(&view);
-            let event = crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
-            now += super::HELD_KEY;
+            let event = crossterm::event::Event::Key(KeyEvent::new(code, modifiers));
+            now += after;
             let actions = screen.input(super::ScreenInput::Terminal(event), &view, now);
             matches!(actions[..], [UserAction::SwarmCharter(Input::Key(_))])
         };
+        let pause = super::HELD_KEY;
+        let mut reaches = |page: &Page, code| comes(page, code, KeyModifiers::NONE, pause);
         let mut steps = 0;
         while reaches(&page, KeyCode::Down) {
             assert!(!reaches(&page, KeyCode::Enter), "after {steps} rows");
@@ -17998,6 +18040,33 @@ mod tests {
         assert!(reaches(&page, KeyCode::Enter));
         assert!(reaches(&page, KeyCode::Up));
         assert!(reaches(&page, KeyCode::Esc));
+
+        // Every other key takes a pause before Enter, and those that move in it take none.
+        let (none, moment) = (KeyModifiers::NONE, Duration::from_millis(1));
+        assert!(comes(&page, KeyCode::Char('x'), none, pause));
+        assert!(!comes(&page, KeyCode::Enter, none, pause - moment));
+        assert!(comes(&page, KeyCode::Up, none, pause));
+        assert!(comes(&page, KeyCode::Enter, none, moment));
+        // Nor does the one that opens it.
+        let Page::Draft(editor) = &mut page else {
+            unreachable!()
+        };
+        editor.key(to_input(InputCode::Esc, false));
+        assert!(comes(
+            &page,
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL,
+            pause
+        ));
+        let Page::Draft(editor) = &mut page else {
+            unreachable!()
+        };
+        editor.key(to_input(InputCode::Char('a'), true));
+        editor.look(commit());
+        for _ in 0..steps {
+            editor.key(to_input(InputCode::Down, false));
+        }
+        assert!(comes(&page, KeyCode::Enter, none, moment));
     }
 
     #[tokio::test]

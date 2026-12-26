@@ -93,8 +93,12 @@ When no row needs you any more, press Ctrl+A. The next screen shows what you app
 the folder and its commit, the profile, the models of both roles in the order in which they are used, the limits and the
 revision of the file. In a small window the criteria are only counted; Esc goes back to where they stand in full.
 **Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first; Enter
-works when you have reached the end. An Enter that comes just after the screen appeared, or just after a question that
-was in front of it, does nothing, and neither does a key that you hold down.
+works when you have reached the end.
+
+An Enter there does nothing in the first moment, and for three quarters of a second after any other key or paste, except
+the arrow keys that scroll. The screen says "That Enter came too soon", so wait a second and press it once. An Enter that
+ends a message or answers a question in front of that screen therefore starts nothing. Neither does a key that you hold
+down, unless your system takes longer than that to repeat it.
 
 - **Cost** counts all tokens of the limit at the highest price of the models in the charter. It is no estimate: a swarm
   usually costs much less. It is no upper limit either. Cache reads are not in the token limit, so they come on top, and
