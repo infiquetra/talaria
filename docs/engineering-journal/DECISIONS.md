@@ -18,15 +18,15 @@ detached run is, and the same function starts it as a second opinion
 knows why a charter cannot start. It now gives each reason with the row of the charter that it is about
 ([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs)), so the screen has no rules of its own.
 
-**Consequence.** With many models in a small window a person scrolls before they can start. The cost is a ceiling: all
-tokens at the dearest price. Cache reads are not in the token limit, so even that is not a strict maximum, and the row
-says so. After a restart of Talaria the chat does not know its run any more; `/workflows` lists it.
+**Consequence.** With many models in a small window a person scrolls before they can start. The cost
+counts all tokens of the limit at the highest price. Cache reads are not in the limit, so the row names them beside the
+sum. Who quits while a swarm starts waits for the answer, up to 30 seconds, and reads it in the shell. After a restart of Talaria the chat does not know its run any more; `/workflows` lists it.
 
 **Rejected.** To start it with one key and a time to undo: the first turn is paid for by then. To leave rows out in a
 small window: a person would approve a model that they never saw. An estimate of the real cost: nobody knows how many
 rounds a question takes.
 
-**Revisit when.** The token limit counts cache reads. Then the ceiling is a true maximum.
+**Revisit when.** The token limit counts cache reads. Then the sum is a true maximum.
 
 ### A swarm without an open model asks its coordinator first, then the person
 

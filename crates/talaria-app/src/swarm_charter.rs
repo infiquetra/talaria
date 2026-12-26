@@ -39,7 +39,7 @@ use talaria_workflow::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
-    app::{AppEffect, AppMessage, InputCode, InputKey, notice_lines},
+    app::{AppEffect, AppMessage, InputCode, InputKey, QUIT_WAIT, notice_lines},
     drafts::{
         folder::{Folder, Kind},
         routes::load_roster,
@@ -58,6 +58,8 @@ static CHARTER: Kind = Kind {
 /// The list has the ones that were changed last.
 const MOST_DRAFTS: usize = 100;
 const GIT: Duration = Duration::from_secs(5);
+/// How long the program goes on for a swarm that starts. The gateway is asked for its models.
+const START_LIMIT: Duration = Duration::from_secs(30);
 
 pub enum Input {
     Key(InputKey),
@@ -136,6 +138,8 @@ pub(crate) struct Charters {
     places: Option<Places>,
     sheets: HashMap<RowKey, Sheet>,
     count: u64,
+    /// What became of the starts that the end of the program waited for.
+    last_words: String,
 }
 
 struct Sheet {
@@ -222,6 +226,11 @@ impl NotStarted {
             refused: vec![Refusal { row: None, text }],
             ..Self::default()
         }
+    }
+
+    fn why(&self) -> String {
+        let why: Vec<_> = self.refused.iter().map(|why| why.text.as_str()).collect();
+        why.join("\n")
     }
 }
 
@@ -455,10 +464,9 @@ impl Charters {
             }
             (Ok(Outcome::NotStarted(not)), Some(Page::Draft(editor))) => {
                 if !sheet.is_open && is_here {
-                    let why: Vec<_> = not.refused.iter().map(|why| why.text.as_str()).collect();
                     let text = format!(
                         "The swarm was not started: {}\n/swarm opens its charter.",
-                        why.join("\n")
+                        not.why()
                     );
                     effects.push(notice_lines(&text));
                 }
@@ -498,9 +506,17 @@ impl Charters {
         effects
     }
 
-    /// Writes what no file has yet, before the program ends. `messages` has the results of the
-    /// saves that run already. What else was in it is in `others`, also when this is stopped before
-    /// its end.
+    /// How long the end of the program waits for [`Self::settle`].
+    pub(crate) fn settle_limit(&self) -> Duration {
+        match self.editors().any(Editor::is_starting) {
+            true => START_LIMIT,
+            false => QUIT_WAIT,
+        }
+    }
+
+    /// Writes what no file has yet, before the program ends, and waits for a swarm that starts:
+    /// its start ends with the program. `messages` has the results of the work that runs already.
+    /// What else was in it is in `others`, also when this is stopped before its end.
     pub(crate) async fn settle(
         &mut self,
         messages: &mut UnboundedReceiver<AppMessage>,
@@ -513,7 +529,10 @@ impl Charters {
                 // They are all about files.
                 let no_start = |_| std::future::ready(Err(Vec::new()));
                 job.run(None, PathBuf::new(), no_start).await
-            } else if self.editors().any(Editor::is_saving) {
+            } else if self
+                .editors()
+                .any(|editor| editor.is_saving() || editor.is_starting())
+            {
                 match messages.recv().await {
                     Some(AppMessage::SwarmCharter(finished)) => finished,
                     Some(other) => {
@@ -531,14 +550,44 @@ impl Charters {
             } else {
                 break;
             };
+            self.last_words += &self.last_word(&finished).unwrap_or_default();
             jobs.extend(files(self.finish(None, finished)));
         }
     }
 
+    /// What became of a start, for the shell.
+    fn last_word(&self, finished: &Finished) -> Option<String> {
+        let Some(Page::Draft(editor)) = &self.sheets.get(&finished.owner)?.page else {
+            return None;
+        };
+        let end = match finished.result.as_ref().ok()? {
+            Outcome::Started(run, _) => {
+                let run = file_name(run);
+                let run = sanitize(&run);
+                format!("was started. `talaria workflow list` shows it as {run}.")
+            }
+            Outcome::NotStarted(not) => {
+                let why = not.why();
+                let why: Vec<_> = why.lines().map(sanitize).collect();
+                format!("was not started: {}", why.join("; "))
+            }
+            _ => return None,
+        };
+        let name = editor.name();
+        Some(format!("The swarm of the charter {name} {end}\n"))
+    }
+
     /// Puts every text that could not be saved in the first of `folders` that takes it, and says
-    /// where it is.
+    /// where it is, and what became of a start.
     pub(crate) fn rescue(&self, folders: &[PathBuf]) -> String {
-        let mut told = String::new();
+        let mut told = self.last_words.clone();
+        for editor in self.editors().filter(|editor| editor.is_starting()) {
+            let name = editor.name();
+            told += &format!(
+                "It is not known whether the swarm of the charter {name} was started. Look for it \
+                 with `talaria workflow list` before you start it again.\n"
+            );
+        }
         for (draft, why) in self.editors().filter_map(Editor::unsaved) {
             let (name, text) = (stem(draft), draft.text());
             let put = |folder: &PathBuf| -> io::Result<PathBuf> {

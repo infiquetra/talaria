@@ -2587,11 +2587,8 @@ mod second_opinion_tests {
         let home = tempfile::tempdir().unwrap();
         let path = StaffingTable::default_path(home.path());
         assert!(StaffingTable::load(&path).unwrap().tiers.is_empty());
-        let mut output = Output {
-            out: &mut |_| {},
-            problems: Vec::new(),
-            run_id: None,
-        };
+        let mut ignore = |_: &RunnerEvent| {};
+        let mut output = Output::new(&mut ignore);
         assert_eq!(staffing(Some(&path), false, &mut output).unwrap_err(), 2);
         assert!(output.problems[0].contains(path.to_str().unwrap()));
     }

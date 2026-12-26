@@ -92,12 +92,13 @@ criteria, the commit, the models of both roles in the order in which they are us
 file. **Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first;
 Enter works when you have reached the end.
 
-- **Cost** is the most that the tokens can cost: all of them at the dearest price of the models in the charter. It is a
-  ceiling and no estimate; a swarm usually costs much less. Cache reads are not in the token limit, so they come on top.
-  Without a price for each model the row says that the cost is not known.
+- **Cost** counts all tokens of the limit at the highest price of the models in the charter. Cache reads are not in the
+  limit, so they come on top. It is no estimate: a swarm usually costs much less. Without a price for each model the row
+  says that the cost is not known.
 - Talaria starts exactly the file that you approved. If the file or the commit has changed since, nothing starts, and
   the screen says so. If the gateway cannot use one of the models, the reason is at the row of that role.
-- The swarm runs by itself, also when you close Talaria. Its [screen](#watch-it) opens. Esc goes back to the chat, and
+- The swarm runs by itself, also when you close Talaria. If you close it while the swarm starts, Talaria first waits for
+  the answer and prints it. Its [screen](#watch-it) opens. Esc goes back to the chat, and
   Alt+W to the swarm. `/swarm` alone has it on top of the list while it runs.
 - The charter stays. Start it again and you get a new run.
 

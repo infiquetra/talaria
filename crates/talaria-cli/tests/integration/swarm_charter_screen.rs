@@ -3,7 +3,7 @@
 
 use crate::{
     mock_gateway::{StandaloneGateway, recorded_resume_snapshot},
-    support::{Launch, Terminal},
+    support::{Launch, Terminal, signal},
     workflow_swarm_resume::{Place, Runner, plan},
 };
 use serde_json::{Value, json};
@@ -296,6 +296,35 @@ fn a_swarm_is_started_left_and_found_again() {
     assert!(sent.len() >= 4);
     let chat = json!(chat_id());
     assert!(sent.iter().all(|sent| sent.params["session_id"] != chat));
+}
+
+/// The gateway takes its time, and the person quits meanwhile.
+#[test]
+fn a_start_outlives_the_program_that_began_it() {
+    let place = Place::new();
+    let mut terminal = chat(&place);
+    let (reached, release) = place.gateway.hold_next_handshake();
+    terminal.type_keys("\r");
+    let asked = async { tokio::time::timeout(WAIT, reached).await };
+    place.gateway.block_on(asked).unwrap().unwrap();
+    signal(terminal.pid(), "-TERM");
+    // Longer than the program waits for work that nobody told it of.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!terminal.exited());
+    release.send(()).unwrap();
+    let end = terminal.finish(WAIT).text;
+    let folders = runs(&place);
+    let [run] = &folders[..] else {
+        panic!("{folders:?}\n{end}");
+    };
+    let _runner = Runner(run.clone());
+    let name = run.file_name().unwrap().to_str().unwrap();
+    assert!(end.contains("was started."), "{end}");
+    assert!(end.replace('\n', "").contains(name), "{end}");
+    // It works without the program.
+    let plan = plan(&[], true, "A timer sends both.");
+    place.gateway.end_turn("Coordinator turn 1", Ok(&plan));
+    place.wait_for("the end", || run.join("outcome.json").exists());
 }
 
 /// The configuration of Hermes changed while the charter was open.

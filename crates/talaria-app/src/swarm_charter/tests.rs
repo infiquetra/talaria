@@ -1234,8 +1234,8 @@ async fn the_cost_is_a_ceiling_or_not_known() {
     desk.submit("/swarm big.charter.json").await;
     desk.learn();
     desk.keys("^a").await;
-    let cost = "Cost|at most about $4.50: every token at $9.00 per million, the dearest of these \
-        prices. Cache reads cost extra.";
+    let cost = "Cost|up to about $4.50, plus cache reads: 500,000 tokens at $9.00 per million, \
+        the highest price here";
     assert!(
         approval(&desk).contains(&cost.into()),
         "{:#?}",
@@ -1434,6 +1434,64 @@ async fn a_start_goes_on_while_the_person_is_elsewhere() {
     assert!(desk.finish(effects).await.is_empty());
     assert_eq!(desk.launches.len(), 1);
     assert!(desk.is_closed());
+}
+
+/// A start would end with the program, so the end waits for it, and the shell says what became of
+/// it.
+#[tokio::test]
+async fn a_start_is_not_lost_when_the_program_ends() {
+    let run = || Ok(PathBuf::from("runs/run-1"));
+    let none = || Err(vec![refused(None, "one\nreason"), refused(None, "another")]);
+    let known = "The swarm of the charter find-out-why-two-approval ";
+    for (is_started, answer, told) in [
+        (
+            true,
+            run(),
+            "was started. `talaria workflow list` shows it as run-1.\n",
+        ),
+        (false, none(), "was not started: one; reason; another\n"),
+    ] {
+        let mut desk = ready().await;
+        let limit = desk.state.charters.settle_limit();
+        assert_eq!(limit, QUIT_WAIT);
+        desk.keys("^a").await;
+        let effects = desk.press("enter");
+        assert!(desk.state.charters.settle_limit() > limit);
+        let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        let mut starts = 0;
+        for effect in effects {
+            if let AppEffect::SwarmCharter(job) = effect {
+                starts += 1;
+                let (sender, answer) = (sender.clone(), answer.clone());
+                tokio::spawn(async move {
+                    let launch = |_| async {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        answer
+                    };
+                    let done = job.run(None, PathBuf::new(), launch).await;
+                    sender.send(AppMessage::SwarmCharter(done)).ok();
+                });
+            }
+        }
+        assert_eq!(starts, 1);
+        let mut others = Vec::new();
+        let settling = desk.state.charters.settle(&mut messages, &mut others);
+        settling.await;
+        assert_eq!(desk.state.charters.rescue(&[]), format!("{known}{told}"));
+        assert_eq!(desk.editor().has_run(), is_started);
+    }
+
+    // Without an answer nobody is told that nothing runs.
+    let mut desk = ready().await;
+    desk.keys("^a").await;
+    desk.press("enter");
+    let (_sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let mut others = Vec::new();
+    let settling = desk.state.charters.settle(&mut messages, &mut others);
+    let stopped = tokio::time::timeout(Duration::from_millis(50), settling).await;
+    assert!(stopped.is_err());
+    let told = desk.state.charters.rescue(&[]);
+    assert!(told.starts_with("It is not known whether"), "{told}");
 }
 
 /// What was read is what starts, so a text that comes back from an editor closes the approval.

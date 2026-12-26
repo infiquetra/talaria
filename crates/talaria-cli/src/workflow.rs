@@ -1916,10 +1916,9 @@ pub async fn launch_second_opinion(
             .await
             .map_err(|exit| exit.problems.join(" · "))
     };
-    let started = launch_detached(prepare, Vec::new()).await;
+    let started = launch_detached("/second-opinion", prepare, Vec::new()).await;
     started.map_err(|error| match error {
-        NotLaunched::Refused(error) => error,
-        NotLaunched::Failed(error) => format!("could not start /second-opinion: {error}"),
+        NotLaunched::Refused(error) | NotLaunched::Failed(error) => error,
     })
 }
 
@@ -1943,7 +1942,7 @@ pub async fn launch_swarm(
         })
     };
     let child = ["--local", "--budget-tokens", &tokens.to_string()].map(str::to_owned);
-    let started = launch_detached(prepare, child.into()).await;
+    let started = launch_detached("the swarm", prepare, child.into()).await;
     started.map_err(|error| match error {
         NotLaunched::Refused(refused) => refused,
         NotLaunched::Failed(error) => because(error),
@@ -1981,12 +1980,15 @@ enum NotLaunched<E> {
     Failed(String),
 }
 
-/// Start what `prepare` gives as a process of its own, and give the folder of the run.
+/// Start what `prepare` gives as a process of its own, and give the folder of the run. `name` is
+/// what a person started.
 async fn launch_detached<E: Send + 'static>(
+    name: &'static str,
     prepare: impl AsyncFnOnce() -> Result<execute::PreparedRun, E> + Send + 'static,
     child: Vec<String>,
 ) -> Result<PathBuf, NotLaunched<E>> {
-    let failed = |error: String| NotLaunched::Failed(error);
+    let failed =
+        move |error: String| NotLaunched::Failed(format!("could not start {name}: {error}"));
     // Preparation uses a thread-local event callback and synchronous run-directory I/O.
     // Keep both off the terminal's event loop.
     tokio::task::spawn_blocking(move || {
@@ -2001,6 +2003,24 @@ async fn launch_detached<E: Send + 'static>(
     })
     .await
     .map_err(|e| failed(e.to_string()))?
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_error_names_what_was_to_start() {
+        for name in ["the swarm", "/second-opinion"] {
+            let broken = async || -> Result<execute::PreparedRun, ()> { panic!("on purpose") };
+            let started = launch_detached(name, broken, Vec::new()).await;
+            let Err(NotLaunched::Failed(error)) = started else {
+                panic!("{name} started");
+            };
+            let start = format!("could not start {name}: ");
+            assert!(error.starts_with(&start), "{error}");
+        }
+    }
 }
 
 async fn run_command(args: RunArgs, local: bool) -> u8 {

@@ -25973,9 +25973,10 @@ async fn run_inner<S: Screen>(
             .push_str("Some model choices could not be saved before exit.\n");
     }
     let mut others = Vec::new();
+    let limit = state.charters.settle_limit();
     let settling = state.charters.settle(&mut messages, &mut others);
     // What was not saved in time is rescued below.
-    let _ = tokio::time::timeout(QUIT_WAIT, settling).await;
+    let _ = tokio::time::timeout(limit, settling).await;
     for message in others {
         let _ = executor.sender.send(message);
     }

@@ -5813,7 +5813,7 @@ struct StandaloneInfo {
     control: Mutex<Vec<ControlSeen>>,
     tickets: Mutex<Vec<IssuedTicket>>,
     websockets: Mutex<Vec<Instant>>,
-    second_handshake: Mutex<Option<HandshakeGate>>,
+    held_handshake: Mutex<Option<HandshakeGate>>,
     present: std::sync::atomic::AtomicBool,
     refuse_host_scope: Mutex<bool>,
     refuse_tickets: Mutex<bool>,
@@ -5829,6 +5829,8 @@ struct StandaloneInfo {
 }
 
 struct HandshakeGate {
+    /// Which connection it holds, counted from 1.
+    connection: usize,
     reached: oneshot::Sender<()>,
     release: oneshot::Receiver<()>,
 }
@@ -5942,7 +5944,7 @@ impl StandaloneGateway {
             control: Mutex::new(Vec::new()),
             tickets: Mutex::new(Vec::new()),
             websockets: Mutex::new(Vec::new()),
-            second_handshake: Mutex::new(None),
+            held_handshake: Mutex::new(None),
             present: std::sync::atomic::AtomicBool::new(false),
             refuse_host_scope: Mutex::new(false),
             refuse_tickets: Mutex::new(false),
@@ -6122,11 +6124,17 @@ impl StandaloneGateway {
             1,
             "arm after the first connection"
         );
+        self.hold_next_handshake()
+    }
+
+    /// Hold the next connection as [`Self::hold_second_handshake`] does.
+    pub fn hold_next_handshake(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached, held) = oneshot::channel();
         let (release, wait) = oneshot::channel();
-        let mut gate = plain(&self.info.second_handshake);
+        let mut gate = plain(&self.info.held_handshake);
         assert!(gate.is_none(), "handshake barrier already armed");
         *gate = Some(HandshakeGate {
+            connection: self.websocket_connections() + 1,
             reached,
             release: wait,
         });
@@ -6570,11 +6578,8 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                     sockets.push(Instant::now());
                     sockets.len()
                 };
-                let gate = if connection == 2 {
-                    plain(&info.second_handshake).take()
-                } else {
-                    None
-                };
+                let gate =
+                    plain(&info.held_handshake).take_if(|gate| gate.connection == connection);
                 if let Some(gate) = gate {
                     let _ = gate.reached.send(());
                     if gate.release.await.is_err() {

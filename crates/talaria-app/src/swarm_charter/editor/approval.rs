@@ -1,5 +1,6 @@
 //! What a person agrees to before the swarm starts, and what became of the start.
 
+use talaria_core::text::grouped;
 use talaria_workflow::{
     runner::Refusal,
     staffing::{Price, PriceValue},
@@ -172,7 +173,8 @@ impl Editor {
         }
     }
 
-    /// The most that the tokens can cost, and how that is counted. What it will cost nobody knows.
+    /// The most that the tokens of the limit can cost, and how that is counted. The limit leaves
+    /// cache reads out. What it will cost nobody knows.
     fn cost(&self) -> String {
         let (Some(prices), Some(tokens)) = (&self.prices, self.draft.budget.tokens) else {
             return "…".into();
@@ -201,8 +203,9 @@ impl Editor {
         }
         let dollars = |value| PriceValue::Usd(value).text();
         format!(
-            "at most about {}: every token at {} per million, the dearest of these prices. Cache reads cost extra.",
+            "up to about {}, plus cache reads: {} tokens at {} per million, the highest price here",
             dollars(tokens as f64 * highest / 1e6),
+            grouped(tokens),
             dollars(highest),
         )
     }
