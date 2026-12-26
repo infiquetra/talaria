@@ -79,6 +79,7 @@ enum Item {
         charter: Box<Charter>,
         budget: BudgetReadings,
         left: Option<BudgetSnapshot>,
+        tip: Option<String>,
     },
     Ended {
         call: CallId,
@@ -203,6 +204,7 @@ impl SwarmLog {
                 charter,
                 budget,
                 left,
+                tip,
                 ..
             } => Some(Item::Opened {
                 swarm: *swarm,
@@ -210,6 +212,11 @@ impl SwarmLog {
                 charter: Box::new(charter.clone()),
                 budget: budget.clone(),
                 left: *left,
+                tip: tip.clone(),
+            }),
+            EngineEvent::SwarmLanded { swarm, landed } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Landed(landed.clone()),
             }),
             EngineEvent::SwarmBudget { swarm, left } => Some(Item::Told {
                 swarm: *swarm,
@@ -457,12 +464,14 @@ impl Index {
                     charter,
                     budget,
                     left,
+                    tip,
                     ..
                 } => replay.opened.push(RecordedSwarm {
                     workflow_path: workflow_path.clone(),
                     charter: (**charter).clone(),
                     budget: budget.clone(),
                     left: *left,
+                    tip: tip.clone(),
                 }),
                 Item::Ended {
                     call,
@@ -479,7 +488,7 @@ impl Index {
                 }
                 Item::Told { swarm, told } => {
                     let place = replay.delivered.len();
-                    replay.told.push((*swarm, place, *told));
+                    replay.told.push((*swarm, place, told.clone()));
                 }
             }
         }
@@ -568,15 +577,21 @@ impl Board {
                 workflow_path,
                 charter,
                 left,
+                tip,
                 ..
-            } => self
-                .ledger
-                .opened(*swarm, workflow_path.clone(), (**charter).clone(), *left),
+            } => self.ledger.opened(
+                *swarm,
+                workflow_path.clone(),
+                (**charter).clone(),
+                *left,
+                tip.clone(),
+            ),
             Item::Told { told, .. } => match told {
                 Told::Budget(left) => self.ledger.budget(*left),
                 Told::Answer(answer, source) => self.ledger.answered(*answer, *source),
                 Told::Time(at_ms) => self.ledger.passed(*at_ms),
                 Told::Resumed => self.ledger.resumed(),
+                Told::Landed(landed) => self.ledger.landed(landed.clone()),
             },
             Item::Ended {
                 call,
@@ -774,6 +789,7 @@ mod tests {
                 budget: BudgetReadings::default(),
                 answers: Vec::new(),
                 left: None,
+                tip: None,
             }),
             event_ref: None,
         };

@@ -10,8 +10,8 @@ pub(crate) use git::{
     Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
     different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
 };
+pub(crate) use git::{LandedWork, NOTHING_IN_COMMON, own_changes};
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};
-pub(crate) use git::{names_between, names_of, names_since, new_names};
 pub use provenance::{Start, Without};
 pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
@@ -25,6 +25,7 @@ pub use git::{
 use crate::{
     engine::{AgentRequest, CallId},
     hermes::WorktreeProvider,
+    swarm::land::{Landed, Landing},
 };
 use std::path::{Path, PathBuf};
 
@@ -41,19 +42,36 @@ impl WorktreeProvider for GitWorktrees {
     fn has_branch(&self, call: &CallId) -> bool {
         self.branch_is_there(call).unwrap_or(true)
     }
+    fn base(&self) -> Result<String, String> {
+        self.base(&self.source_root()?)
+    }
+    fn land(&self, landing: &Landing) -> Result<Landed, String> {
+        self.land(landing)
+    }
 }
 
 impl GitWorktrees {
     /// The folder that `request` works in. A start for it was made before, if it has one.
     pub(crate) fn folder_for(&self, request: &AgentRequest) -> Result<PathBuf, String> {
         let call = folder_call(request);
-        // A worker may leave another branch checked out, and who comes after it goes on there.
-        let home = request.swarm.as_ref().and_then(|turn| turn.home.as_ref());
-        let begun = home.and_then(|home| self.begun_folder(&call, home.call.is_some()));
-        match begun {
-            Some(folder) => Ok(folder),
-            None => self.for_call(&call.digest, call.occurrence),
+        // A worker may leave another branch checked out, and who takes over goes on there.
+        let turn = request.swarm.as_deref();
+        let takes_over = turn.is_some_and(|turn| {
+            let home = turn.home.as_ref();
+            home.is_some_and(|home| home.call.is_some())
+        });
+        if let Some(folder) = takes_over.then(|| self.begun_folder(&call)).flatten() {
+            return Ok(folder);
         }
+        let start = turn.and_then(|turn| turn.start.as_ref()).map(|start| {
+            let original = start.clone();
+            let record = Start {
+                original,
+                ..Start::default()
+            };
+            (start.clone(), record)
+        });
+        self.for_call_from(&call.digest, call.occurrence, start)
     }
 }
 

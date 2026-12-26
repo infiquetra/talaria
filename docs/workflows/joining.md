@@ -279,10 +279,8 @@ each with its reason:
 | `cut short`, `failed`, `stopped`, `skipped`, `never finished` | The agent did not complete, so its commits may be half done. |
 | `saved uncommitted work` | Talaria saved these changes from the agent's folder. The agent did not commit them, whether it completed or not. |
 | `only investigated` | The agent worked for a [swarm](swarms.md) on a piece that was not to change files, or coordinated it. |
-| `changed more than its own files` | A piece of a swarm changed files that it [may not change](swarms.md#when-a-swarm-changes-files), and nobody has put it right since. |
-| `nobody could tell what it changed` | Git could not say what a piece of a swarm changed. |
-| `has files that an earlier piece left in doubt` | A piece of a swarm did not finish them, or changed them and may not, and nobody has finished them since. |
-| `not checked out when its last piece was done` | Only one commit is joined from the folder of a swarm. These are on another branch, or a piece that failed left them. |
+| `joined by its swarm already` | The swarm put this work on [its own branch](swarms.md#when-a-swarm-changes-files). A note names it. |
+| `its swarm did not join it` | A piece of a swarm did not finish it, or changed files that it may not change. The board says why. |
 
 Commits that an agent took over from elsewhere count as its work. If it merged your branch,
 fast-forwarded to it or reset to it, commits of yours that are newer than its starting commit

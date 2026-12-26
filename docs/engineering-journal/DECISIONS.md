@@ -22,22 +22,31 @@ and each criterion one by one: they are written for each other.
 
 **Revisit when.** Hermes can stop a side question, or says which model answers it.
 
-### A file of a swarm has one writer, and the next one goes on in the same folder
+### A piece of a swarm answers for all that differs from where it began
 
-**Decision.** A charter lists what may be changed, as files and folders without patterns. A piece gets some of them, and
-its worktree belongs to the piece: a second try and a later piece on the same files go on in it. What differs from the
-folder's start is recorded with the end of each turn. Work with other changes is kept and not joined. A join takes one
-commit from each folder: the last one that a piece finished with and nothing kept back.
+**Decision.** A charter lists what may be changed, as files and folders without patterns, and a file has one writer. When
+a piece is done, the difference between the files in its folder and the commit that it began at becomes one commit on the
+swarm's joined work, whole or not at all. Every turn starts at the newest joined commit. Talaria makes that commit from
+the changed files alone, without a merge or a checkout ([`land.rs`](../../crates/talaria-workflow/src/worktree/git/land.rs)).
+A landing is one line of the journal, a list of pieces with an answer for each.
 
-**Rationale.** Without a join inside the swarm, a second writer that starts from the old code can only make a conflict.
-Whether two patterns overlap can depend on files that do not exist yet. The record lets a resume decide the same without
-asking Git again. A worker can leave any number of branches. To know what they give together, Talaria would have to
-merge them, with the merge programs and the Git version that are there, and could still not say who changed what.
+A worker can go back to an older commit, such as the main branch. So a file counts as changed only if it is neither as it
+was where the piece began nor as it was at the last commit that both lines share. If others changed such a file between
+those two, the piece does not land ([`changed.rs`](../../crates/talaria-workflow/src/worktree/git/changed.rs)).
 
-**Rejected.** Joining every branch that a worker leaves. Starting each piece from the first commit. Letting a piece have the files of two finished ones: no folder
-has the work of both.
+**Rationale.** Nobody else can change a piece's files while it works, so there is nothing to merge. The commits that a
+worker made can bring anything along; the files at the end cannot. This replaces the rules for files in doubt, for
+commits from elsewhere, for side branches and for going on in the folder of an earlier piece.
 
-**Revisit when.** A swarm joins finished pieces while it runs.
+**Consequence.** The commits of the workers are not in the result; its message lists their subjects and their branch.
+Work on another branch, in the stash or in an ignored file is not joined. Another commit of a submodule is refused,
+because nobody can tell whether anybody else has it. A branch is moved only if it is at the recorded commit or if its
+reflog says that Talaria moved it last, and never while somebody uses it. A swarm that was recorded with the earlier
+rules is not resumed.
+
+**Rejected.** Merging the worker's branch: a revert of something foreign would then remove it for everybody.
+
+**Revisit when.** A check shows that two pieces do not work together although they share no file.
 
 ### A swarm starts on the second key, and only as it was shown
 

@@ -17,6 +17,8 @@ pub enum Kind {
     NewWork,
     Start,
     Result,
+    /// Finished work was joined, or not.
+    Joined,
     /// Work goes on with another model.
     Route,
     /// Hermes used a model that the charter does not list.
@@ -38,6 +40,7 @@ impl Kind {
             Post::Piece { .. } => Self::NewWork,
             Post::Started { .. } => Self::Start,
             Post::Result { .. } => Self::Result,
+            Post::Landed(_) => Self::Joined,
             Post::Route { .. } => Self::Route,
             Post::Outside { .. } => Self::Outside,
             Post::Asked(_) => Self::Question,
@@ -85,7 +88,7 @@ pub fn piece_of(post: &Post) -> Option<&str> {
 /// The member that a line is about: the worker of its piece, or who wrote it.
 pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
     match &line.post {
-        Post::Opened { .. } => None,
+        Post::Opened { .. } | Post::Landed(_) => None,
         Post::Planned { .. } | Post::Asked(_) | Post::Answered { .. } | Post::Closed { .. } => {
             Some(COORDINATOR)
         }

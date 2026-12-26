@@ -3,6 +3,7 @@ use super::validate::check_schema;
 use crate::engine::{AgentRequest, CallId, Effort, Isolation};
 use crate::journal::LaunchResolver;
 pub use crate::journal::ResolvedLaunch;
+use crate::swarm::land::{Landed, Landing};
 use futures::future::BoxFuture;
 use std::{path::PathBuf, sync::Arc};
 #[derive(Clone)]
@@ -27,6 +28,14 @@ pub trait WorktreeProvider: Send + Sync + 'static {
     /// can tell.
     fn has_branch(&self, _call: &CallId) -> bool {
         true
+    }
+    /// The commit that a worktree starts from when nothing else is said.
+    fn base(&self) -> Result<String, String> {
+        Err("this provider makes no worktrees".into())
+    }
+    /// Join the work of pieces of a swarm. It may block.
+    fn land(&self, _landing: &Landing) -> Result<Landed, String> {
+        Err("this provider joins no work".into())
     }
     /// What the folder holds and lacks of the work the agent goes on from, for its first message.
     fn told_of_start(&self, _request: &AgentRequest) -> Option<String> {

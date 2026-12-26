@@ -2,11 +2,11 @@
 //! folder with everything in it if it ends in `/`. There are no patterns: whether two of them mean
 //! the same file can depend on files that do not exist yet.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::state::{Piece, PieceOutcome, PieceResult};
+use super::state::Piece;
 
 /// What a charter says about files. Without it a swarm only investigates.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,51 +16,28 @@ pub struct Files {
     pub off_limits: Vec<String>,
 }
 
-/// The files in a folder that differ from what it started with.
+/// What a piece changed until its turn ended: how its folder differs from the commit that it is
+/// compared with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Changed {
     pub files: Vec<String>,
-    /// Those that differ from what the turn's piece found there, if others worked there before.
+    /// The commit with everything, also what was not committed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub since: Option<Vec<String>>,
-    /// Those that are not committed as they are. A join takes only the commit that is checked out.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub left: Vec<String>,
-    /// The branches with other commits than that one, and where they are.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub elsewhere: BTreeMap<String, String>,
-    /// What is there now, for whoever goes on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end: Option<Stand>,
+    pub all: Option<String>,
     /// Why there can be more than these.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown: Option<String>,
-    /// The folder is not there any more, so nobody can go on in it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub gone: bool,
-}
-
-/// What there is in a folder at some moment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stand {
-    /// The commit that is checked out.
-    pub head: String,
-    /// The commit with everything, also what was not committed.
-    pub all: String,
 }
 
 /// The folder of a turn that may change files. It belongs to the piece and not to the turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
-    /// The call that it was made for, if that was an earlier one.
+    /// The call that it was made for, if that was an earlier try.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
-    /// What the piece found there when it began, if others had worked there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<Stand>,
-    /// Its files, and then those of the finished work there.
+    /// What the piece may change.
     pub files: Vec<String>,
 }
 
@@ -176,167 +153,18 @@ pub fn names(files: &[String]) -> String {
     }
 }
 
-/// Where a piece with files can start.
-pub(super) enum Place {
-    /// In this folder, or in a new one.
-    In(Option<String>),
-    /// Another piece works on the same files or in the same folder.
-    Later,
-    /// The files are in the work of these, each in a folder of its own.
-    Apart(String),
-}
-
-impl Piece {
-    /// It has begun, and nobody else may touch its files: also while it waits for another try.
-    fn works(&self) -> bool {
-        self.home.is_some() && self.result.is_none()
-    }
-
-    /// The folder with its work, if there is any to go on with.
-    fn left_work(&self) -> Option<&String> {
-        let keeps = |result: &PieceResult| result.keeps;
-        self.home
-            .as_ref()
-            .filter(|_| self.result.as_ref().is_some_and(keeps))
-    }
-
-    fn is_free(&self) -> bool {
-        self.result.is_some() && self.left_work().is_none()
-    }
-}
-
-/// The pieces whose finished work is in this folder.
-pub(super) fn worked_in<'a>(pieces: &'a [Piece], home: &'a str) -> impl Iterator<Item = &'a Piece> {
-    let is_there = move |piece: &&Piece| piece.left_work().is_some_and(|theirs| theirs == home);
-    pieces.iter().filter(is_there)
-}
-
-/// The files among `changed` that are finished work of others in the folder of this piece, and that it
-/// may not change. Anything else that it put back to how it was at the start is no change.
-pub(super) fn theirs(pieces: &[Piece], index: usize, changed: &[String]) -> Vec<String> {
+/// Whether nobody else has a file of this piece: no piece that works or whose work has still to
+/// land, and none that was handed out before it and waits.
+pub(super) fn are_free(pieces: &[Piece], index: usize) -> bool {
     let piece = &pieces[index];
-    let others = || (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
-    let is_theirs =
-        |file: &&String| !has(&piece.files, file) && others().any(|other| has(&other.files, file));
-    changed.iter().filter(is_theirs).cloned().collect()
-}
-
-/// The files in the folder of this piece that nobody who is done stands for after this turn of it. If
-/// nobody can tell what it changed there, these are all that anybody worked on.
-pub(super) fn doubted(
-    pieces: &[Piece],
-    index: usize,
-    changed: &Changed,
-    is_done: bool,
-) -> Option<Vec<String>> {
-    let piece = &pieces[index];
-    let mut others = (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
-    let is_first = others.next().is_none();
-    let since = match (&changed.since, is_first) {
-        _ if changed.unknown.is_some() => return None,
-        (Some(since), _) => since,
-        (None, true) => &changed.files,
-        (None, false) => return None,
+    let has_them = |(at, other): (usize, &Piece)| {
+        at != index
+            && other.result.is_none()
+            && (other.home.is_some() || at < index)
+            && shared(&piece.files, &other.files).is_some()
     };
-    let is_doubted = |file: &&String| match has(&piece.files, file) {
-        true => !is_done,
-        false => is_still_work(pieces, index, changed, file),
-    };
-    Some(since.iter().filter(is_doubted).cloned().collect())
-}
-
-/// Whether this file differs from the start, or is one that somebody worked on in the folder of
-/// this piece. Any other one is as if nobody had ever touched it.
-pub(super) fn is_still_work(pieces: &[Piece], index: usize, changed: &Changed, file: &str) -> bool {
-    changed.files.iter().any(|other| overlap(other, file)) || has(&all_there(pieces, index), file)
-}
-
-pub(super) fn has(files: &[String], file: &str) -> bool {
-    files.iter().any(|path| covers(path, file))
-}
-
-/// All files that anybody has in the folder of this piece.
-pub(super) fn all_there(pieces: &[Piece], index: usize) -> Vec<String> {
-    let piece = &pieces[index];
-    let others = (piece.home.iter()).flat_map(|home| worked_in(pieces, home));
-    let others = others.filter(|other| other.id != piece.id);
-    let files = others.flat_map(|other| &other.files);
-    files.chain(&piece.files).cloned().collect()
-}
-
-/// A piece with these `files` is done, and stands for them as they are, except for those that it
-/// `left` without a commit.
-pub(super) fn settle(in_doubt: &mut BTreeSet<String>, files: &[String], left: &[String]) {
-    let is_left = |file: &String| left.iter().any(|other| overlap(other, file));
-    in_doubt.retain(|file| !has(files, file) || is_left(file));
-}
-
-/// Name the files that differ in place of a folder that nobody with work there has. Nobody may be
-/// able to have all of it any more.
-pub(super) fn narrow(in_doubt: &mut BTreeSet<String>, there: &[String], changed: &[String]) {
-    let is_wide = |path: &String| path.ends_with('/') && !has(there, path);
-    let wide: Vec<String> = in_doubt
-        .iter()
-        .filter(|path| is_wide(path))
-        .cloned()
-        .collect();
-    in_doubt.retain(|path| !is_wide(path));
-    in_doubt.extend(changed.iter().filter(|file| has(&wide, file)).cloned());
-}
-
-pub(super) fn place(pieces: &[Piece], index: usize) -> Place {
-    let piece = &pieces[index];
-    if piece.home.is_some() {
-        return Place::In(piece.home.clone());
-    }
-    let shares = |other: &&Piece| shared(&piece.files, &other.files).is_some();
-    let left: Vec<_> = (pieces.iter().filter(shares))
-        .filter_map(|other| Some((other.left_work()?, &other.id)))
-        .collect();
-    let home = left.first().map(|(home, _)| *home);
-    if left.iter().any(|(other, _)| Some(*other) != home) {
-        let ids: Vec<&str> = left.iter().map(|(_, id)| id.as_str()).collect();
-        return Place::Apart(ids.join(" and "));
-    }
-    let is_there = |other: &Piece| home.is_some() && other.home.as_ref() == home;
-    // One that was handed out before and still waits goes first. If this one began in another folder,
-    // nobody could have the files of both.
-    let mut before = pieces[..index]
-        .iter()
-        .filter(|other| other.result.is_none());
-    let mut others = pieces.iter().filter(|other| other.works());
-    match before.any(|other| shares(&other))
-        || others.any(|other| shares(&other) || is_there(other))
-    {
-        true => Place::Later,
-        false => Place::In(home.cloned()),
-    }
-}
-
-/// Why nobody can work on the files of these at once.
-pub(super) fn apart(piece: &str, file: &str, ids: &str) -> String {
-    format!(
-        "piece {piece} needs {file}, and its files are also those of {ids}. Each works in a folder of its own, and their work is not joined yet, so nobody can go on with both. Hand out a piece with the files of only one of them, or leave this open and say so in the answer"
-    )
-}
-
-/// The first of the pieces that a new one goes on after, because they share files: its place among
-/// `pieces`. The error says that there are several.
-pub(super) fn line<'a>(
-    id: &str,
-    files: &[String],
-    pieces: impl Iterator<Item = &'a Piece>,
-) -> Result<Option<usize>, String> {
-    let shares = |other: &&Piece| !other.is_free() && shared(files, &other.files).is_some();
-    let others: Vec<&Piece> = pieces.filter(shares).collect();
-    let line = others.first().map(|other| other.line);
-    if others.iter().any(|other| Some(other.line) != line) {
-        let ids: Vec<&str> = others.iter().map(|other| other.id.as_str()).collect();
-        let file = others.last().and_then(|other| shared(files, &other.files));
-        let file = file.map_or("", String::as_str);
-        return Err(apart(id, file, &ids.join(" and ")));
-    }
-    Ok(line)
+    // Its own try goes on with what it has.
+    piece.home.is_some() || !pieces.iter().enumerate().any(has_them)
 }
 
 impl Files {
@@ -356,39 +184,6 @@ impl Files {
             ));
         }
         Ok(wanted)
-    }
-
-    /// What became of the files of a piece that ended.
-    pub(super) fn judge(
-        &self,
-        pieces: &[Piece],
-        index: usize,
-        changed: Option<Changed>,
-        result: &mut PieceResult,
-    ) {
-        let piece = &pieces[index];
-        let Some(home) = &piece.home else { return };
-        let changed = changed.unwrap_or_else(|| Changed::unknown("nobody looked".into()));
-        let is_done = matches!(
-            result.outcome,
-            PieceOutcome::Completed | PieceOutcome::CutShort
-        );
-        let mut owned = piece.files.clone();
-        owned.extend(worked_in(pieces, home).flat_map(|other| other.files.clone()));
-        result.keeps = is_done && (changed.unknown.is_some() || !changed.files.is_empty());
-        result.outside = self.outside(&owned, &changed.files);
-        // What it changed of the finished work before it that it was not given.
-        let mut others = theirs(pieces, index, &changed.since.unwrap_or_default());
-        // What was in doubt before may be as somebody else left it.
-        let is_new = |file: &String| piece.doubted.iter().any(|path| covers(path, file));
-        others.retain(|file| is_new(file) && !result.outside.contains(file));
-        result.outside.extend(others);
-        let has_others = worked_in(pieces, home).next().is_some();
-        if has_others && piece.found.is_none() {
-            let why = "nobody knows what the ones before it had left there";
-            result.unknown = Some(why.into());
-        }
-        result.unknown = changed.unknown.or(result.unknown.take());
     }
 
     /// Whether a piece may have all of this path. If not, why.
