@@ -322,14 +322,18 @@ impl Closures {
         ends.min()
     }
 
-    pub fn any_open(&self, routes: &[Route]) -> bool {
-        routes.iter().any(|route| self.closed(route).is_none())
+    pub fn any_open<'a>(&self, routes: impl IntoIterator<Item = &'a Route>) -> bool {
+        (routes.into_iter()).any(|route| self.closed(route).is_none())
     }
 
     /// Why none of these is open, in words, and when the first opens if that is known.
-    pub fn shut(&self, routes: &[Route]) -> (String, Option<i64>) {
-        let closed = || routes.iter().filter_map(|r| Some((r, self.closed(r)?)));
-        let words = closed().map(|(route, closed)| {
+    pub fn shut<'a>(
+        &self,
+        routes: impl IntoIterator<Item = &'a Route> + Clone,
+    ) -> (String, Option<i64>) {
+        let closed = routes.clone().into_iter();
+        let closed = closed.filter_map(|r| Some((r, self.closed(r)?)));
+        let words = closed.map(|(route, closed)| {
             let until = closed.until_ms.and_then(utc);
             let until = until.map_or(String::new(), |at| format!(", until {at}"));
             format!("{}: {}{until}", route.named(), because(&closed.reason))
