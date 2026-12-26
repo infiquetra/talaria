@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::session::{Cell, Effect, Event, NoticeCell, NoticeKind, SessionState};
 use crate::side::text::{
-    QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE, SIDE_USAGE, side_timeout_notice,
+    QUESTION_NOT_GIVEN, SHELL_EMPTY_HINT, SIDE_UNKNOWN_NOTICE, SIDE_USAGE, shown_question,
+    side_timeout_notice,
 };
 use crate::side::{
     Origin, PendingKind, PendingTask, RequestId, SIDE_ANSWER_TIMEOUT_MS, ShellCell, SideCell,
@@ -194,9 +195,12 @@ pub(crate) fn btw_complete(state: &mut SessionState, payload: &Value) {
             })
         })
     };
-    let (asked, origin, late) = if let Some(index) = by_task.or_else(by_question) {
-        match pending.remove(index).kind {
-            PendingKind::Side { question, .. } => (question, Origin::Here, false),
+    let (request_id, question, origin, late) = if let Some(index) = by_task.or_else(by_question) {
+        let row = pending.remove(index);
+        match row.kind {
+            PendingKind::Side { question, .. } => {
+                (Some(row.request_id), question, Origin::Here, false)
+            }
             PendingKind::Shell { .. } => return,
         }
     } else if let Some(index) = question.and_then(|asked| {
@@ -206,22 +210,36 @@ pub(crate) fn btw_complete(state: &mut SessionState, payload: &Value) {
             .iter()
             .position(|(_, lost)| lost == asked)
     }) {
-        (state.side.unconfirmed.remove(index).1, Origin::Here, false)
+        let question = state.side.unconfirmed.remove(index).1;
+        (None, question, Origin::Here, false)
     } else {
         let shown = question.unwrap_or(QUESTION_NOT_GIVEN).to_string();
         if state.side.timed_out.remove(task_id) {
-            (shown, Origin::Here, true)
+            (None, shown, Origin::Here, true)
         } else {
-            (shown, Origin::Elsewhere, false)
+            (None, shown, Origin::Elsewhere, false)
         }
     };
     state.side.answered.insert(task_id.to_string());
-    state.insert_final(Cell::Side(SideCell {
-        question: asked,
+    let cell = SideCell {
+        question,
         outcome,
         origin,
         late,
-    }));
+    };
+    finish_side(state, request_id, cell);
+}
+
+/// Put the end of a side question into the chat, or, if the charter that asked for a goal still
+/// waits for this `request_id`, where the charter gets it.
+fn finish_side(state: &mut SessionState, request_id: Option<RequestId>, mut cell: SideCell) {
+    let shown = shown_question(&cell.question).to_owned();
+    let is_goal = shown != cell.question;
+    cell.question = shown;
+    match request_id.filter(|_| is_goal) {
+        Some(request_id) => state.side.goals.push((request_id, cell)),
+        None => state.insert_final(Cell::Side(cell)),
+    }
 }
 
 fn allocate(state: &mut SessionState) -> RequestId {
@@ -243,12 +261,13 @@ fn take_pending(
 
 fn settle_side(state: &mut SessionState, request_id: RequestId, outcome: SideOutcome) {
     if let Some(PendingKind::Side { question, .. }) = take_pending(state, request_id, true) {
-        state.insert_final(Cell::Side(SideCell {
+        let cell = SideCell {
             question,
             outcome,
             origin: Origin::Here,
             late: false,
-        }));
+        };
+        finish_side(state, Some(request_id), cell);
     }
 }
 

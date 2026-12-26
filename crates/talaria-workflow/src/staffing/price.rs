@@ -51,6 +51,12 @@ impl Price {
     pub(crate) fn known(&self) -> bool {
         self.input.dollars().is_some() && self.output.dollars().is_some()
     }
+    /// What so many tokens cost in dollars, none of them from a cache.
+    pub fn of(&self, input: u64, output: u64) -> Option<f64> {
+        let (input, output) = (input as f64, output as f64);
+        let dollars = self.input.dollars()? * input + self.output.dollars()? * output;
+        Some(dollars / 1e6)
+    }
     /// The dearer of input and output, in dollars per million tokens.
     pub fn highest(&self) -> Option<f64> {
         Some(self.input.dollars()?.max(self.output.dollars()?))

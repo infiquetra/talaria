@@ -14,6 +14,7 @@ use talaria_app::{
 use talaria_core::{
     directory::rows::RowKey,
     models::{Catalog, DisplayZone},
+    side::{Origin, RequestId, SideCell, SideOutcome},
 };
 use talaria_tui::{
     swarm_charter::{draw, draw_too_soon, rows_below},
@@ -83,6 +84,7 @@ impl Seat {
             folder: "/home/me/code/talaria".into(),
             home: Some("/home/me".into()),
             route,
+            context: Some(48_200),
         };
         let editor = Editor::new(draft, Some(file("approvals-twice")), session);
         let mut seat = Self(Page::Draft(Box::new(editor)));
@@ -289,6 +291,34 @@ fn drafts(running: Option<Running>) -> Page {
 }
 
 /// Every state that a person can bring the screen to.
+/// What a model wrote for the draft of [`Seat::new`].
+const WRITTEN: &str = "GOAL
+Find out how two approval.pending requests for one session can leave Talaria about 1 ms apart, \
+although crates/talaria-app/src/attention.rs keeps them 2 seconds apart.
+
+It was seen twice in the log of the gateway, both times after a reconnect; that is checked. \
+That the timer and the reconnect each send one is only suspected. Ruled out: a second window, \
+because the log names the same connection.
+DONE MEANS
+- The order of events that ends in two requests is described step by step.
+- Each step names the file and the line that causes it, and quotes it.
+- The smallest change that prevents it is described in words, with the reason why no request that is \
+needed gets lost.";
+
+/// The model of the chat was asked for a goal, and said this.
+fn told(text: &str) -> Seat {
+    let mut seat = Seat::new(|_| ()).keys("d enter");
+    seat.editor().asked(Some(RequestId(1)));
+    let cell = SideCell {
+        question: String::new(),
+        outcome: SideOutcome::Answered { text: text.into() },
+        origin: Origin::Here,
+        late: false,
+    };
+    seat.editor().answered(RequestId(1), cell);
+    seat
+}
+
 fn screens() -> Vec<(&'static str, Page)> {
     let whole = || Seat::new(|_| ());
     let coordinator = Spot::Row(Setting::Coordinator);
@@ -314,6 +344,7 @@ fn screens() -> Vec<(&'static str, Page)> {
             folder: "/".into(),
             home: None,
             route: DraftRoute::default(),
+            context: None,
         };
         let draft = Draft::new("", &DraftRoute::default(), None);
         Editor::new(draft, None, session)
@@ -323,6 +354,8 @@ fn screens() -> Vec<(&'static str, Page)> {
         at: "running".into(),
         run: PathBuf::new(),
     };
+    let mut asking = whole().keys("d enter");
+    asking.editor().asked(Some(RequestId(1)));
     let mut again = whole();
     again.editor().started();
     let refused = |row, text: &str| {
@@ -361,6 +394,16 @@ fn screens() -> Vec<(&'static str, Page)> {
                 None,
                 "gateway not found: no gateway serves the profile work",
             ),
+        ),
+        ("offer", whole().keys("d").0),
+        ("asking", asking.0),
+        ("written", told(WRITTEN).0),
+        ("written-open", told(WRITTEN).keys("d").0),
+        ("written-taken", told(WRITTEN).keys("d enter d").0),
+        ("no-goal", told("Which of the two?").0),
+        (
+            "no-goal-open",
+            told(WRITTEN.trim_start_matches("GOAL")).keys("d").0,
         ),
         ("no-commit", no_commit.row(Setting::AtOnce).0),
         ("empty", Page::Draft(Box::new(empty()))),
@@ -500,6 +543,26 @@ fn the_screens_look_like_this() {
         "approval-files",
         small,
         include_str!("../snapshots/swarm_charter/approval-files-80x24.txt"),
+    );
+    pretty(
+        "offer",
+        wide,
+        include_str!("../snapshots/swarm_charter/offer-120x40.txt"),
+    );
+    pretty(
+        "offer",
+        (40, 12),
+        include_str!("../snapshots/swarm_charter/offer-40x12.txt"),
+    );
+    pretty(
+        "written-open",
+        wide,
+        include_str!("../snapshots/swarm_charter/written-120x40.txt"),
+    );
+    pretty(
+        "written-open",
+        small,
+        include_str!("../snapshots/swarm_charter/written-80x24.txt"),
     );
     pretty(
         "starting",
@@ -877,5 +940,39 @@ fn a_message_has_as_many_rows_as_it_needs() {
         let words = format!("Yours is now in {name}.charter.json");
         assert!(says(&screen, &words), "{screen}");
         assert!(screen.contains("> At once"), "{screen}");
+    }
+}
+
+/// Nobody sends a chat to a model without having seen what that costs.
+#[test]
+fn the_price_is_there_before_the_chat_is_sent() {
+    let page = Seat::new(|_| ()).keys("d").0;
+    for size in SIZES {
+        let screen = shown(&page, size);
+        assert!(screen.contains("About $0.09"), "{size:?}\n{screen}");
+        assert!(says(&screen, "strong-model-2"), "{size:?}\n{screen}");
+        assert!(screen.contains("Enter Send"), "{size:?}\n{screen}");
+        let area = Rect::new(0, 0, size.0, size.1);
+        assert_eq!(rows_below(&page, area), Some(0), "{size:?}");
+        let mut buffer = Buffer::empty(area);
+        draw_too_soon(&page, area, &mut buffer, &Default::default());
+        let screen = text(&buffer);
+        assert!(says(&screen, "oo soon."), "{size:?}\n{screen}");
+    }
+}
+
+/// However long it is, all of it can be read before it is taken.
+#[test]
+fn a_goal_that_a_model_wrote_can_be_read_to_its_end() {
+    for size in SIZES {
+        let mut seat = told(WRITTEN).keys("d");
+        let screen = shown(&seat.0, size);
+        assert!(says(&screen, "Find out how"), "{size:?}\n{screen}");
+        for _ in 0..80 {
+            seat.key("down");
+        }
+        let screen = shown(&seat.0, size);
+        assert!(screen.contains("lost."), "{size:?}\n{screen}");
+        assert!(screen.contains("Enter Put it in"), "{size:?}\n{screen}");
     }
 }

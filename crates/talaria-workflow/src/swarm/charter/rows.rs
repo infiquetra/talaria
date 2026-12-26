@@ -113,9 +113,13 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
                 stall,
             },
     } = charter;
+    // The coordinator has no place kept for it while it waits for the workers.
     let agents = match at_once {
-        1 => "1 agent at a time".to_owned(),
-        many => format!("{many} agents at the same time"),
+        1 => "1 agent at a time: the coordinator or a worker".to_owned(),
+        many => {
+            let others = many.saturating_sub(1);
+            format!("{many} agents: {many} workers, or the coordinator and {others}")
+        }
     };
     let rounds = if *stall == 1 { "round" } else { "rounds" };
     let asks = format!("asks you after {stall} {rounds} without progress");
@@ -227,7 +231,8 @@ fn is_whole(route: &DraftRoute) -> bool {
     is_set(&route.model) && is_set(&route.provider) && route.effort.is_some()
 }
 
-fn route_text(route: &DraftRoute) -> String {
+/// In one line, with what is not set.
+pub fn route_text(route: &DraftRoute) -> String {
     let DraftRoute {
         model,
         provider,

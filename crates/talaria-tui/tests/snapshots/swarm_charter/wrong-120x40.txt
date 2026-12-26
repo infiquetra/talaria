@@ -20,7 +20,7 @@
 ││  Workers      small-model-1.1 on provider-two, effort medium       │ │                                             ││
 ││               tools file, terminal                                 │ │                                             ││
 ││                                                                    │ │                                             ││
-││  At once      40 agents at the same time                           │ │                                             ││
+││  At once      40 agents: 40 workers, or the coordinator and 39     │ │                                             ││
 ││               ● Choose 1 to 16.                                    │ │                                             ││
 ││  Tokens       not set                                              │ │                                             ││
 ││               ● Choose 1 or more.                                  │ │                                             ││
