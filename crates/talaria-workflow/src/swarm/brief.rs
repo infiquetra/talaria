@@ -10,11 +10,11 @@ use serde_json::{Map, Value, json};
 use super::{
     files::{all_names, names},
     head,
-    land::{Failure, Kind, Says},
+    land::{Failure, Says},
     route::because,
     shorten,
     state::{
-        ANSWER_LIMIT, Final, LINE_LIMIT, Piece, PieceOutcome, PieceResult, Remark, Swarm,
+        ANSWER_LIMIT, Final, LINE_LIMIT, Piece, PieceOutcome, PieceResult, Reason, Remark, Swarm,
         TEXT_LIMIT, Try,
     },
 };
@@ -673,24 +673,31 @@ fn check_now(swarm: &Swarm) -> String {
     let Some(checked) = &swarm.checked else {
         return String::new();
     };
-    let which = match checked.kind {
-        Kind::Quick => "The check after the last join",
-        Kind::All => "The last check when you said done",
+    let which = match swarm.checked_for {
+        Reason::Start => "The check before anybody began",
+        Reason::Join => "The check after the last join",
+        Reason::Done => "The last check, when you had said done,",
     };
     let command = swarm.command(checked.kind).unwrap_or_default();
     match &checked.says {
         Says::Passed => format!("{which} passed.\n"),
         Says::Nothing { why } => format!("{which} says nothing about the work: it {why}.\n"),
-        Says::Failed(failure) if swarm.is_red_from_the_start() => format!(
-            "The check was red from the start, before anybody changed anything. Mending that can be the goal, or stand in its way. Nobody's work is blamed for it. {}",
-            failed(&command, failure)
-        ),
-        // The remark about its last turn has all of it.
-        Says::Failed(_) if checked.kind == Kind::All => format!("{which} failed.\n"),
-        Says::Failed(failure) => format!(
-            "{which} failed, and not because of any piece alone: it failed before that too. {}",
-            failed(&command, failure)
-        ),
+        Says::Failed(failure) => {
+            let why = match swarm.checked_for {
+                Reason::Start => {
+                    "The check was red from the start, before anybody changed anything. Mending that can be the goal, or stand in its way. Nobody's work is blamed for it.".into()
+                }
+                Reason::Join => format!(
+                    "{which} failed, and not because of any piece alone: it failed before that too."
+                ),
+                Reason::Done => format!("{which} failed."),
+            };
+            // The remark about the last turn has all of it.
+            match &swarm.remark {
+                Some(Remark::CheckFailed { .. }) => why + "\n",
+                _ => format!("{why} {}", failed(&command, failure)),
+            }
+        }
     }
 }
 

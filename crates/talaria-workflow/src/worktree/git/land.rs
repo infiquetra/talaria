@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::atomic::{AtomicU64, Ordering},
 };
 use tokio_util::sync::CancellationToken;
@@ -134,6 +134,12 @@ impl GitWorktrees {
             true => landing.branch.clone(),
             false => Some(self.hold(&repo, landing, &tip)?),
         };
+        // The line in the journal names them, and their folders are made only later.
+        let broke = ends.values().filter_map(|end| match end {
+            End::Broke { commit, .. } => Some(commit),
+            _ => None,
+        });
+        self.keep(&repo, landing.swarm, landing.held.iter().chain(broke))?;
         observe()?;
         let answer = |(work, end): (&Work, End)| Answer {
             piece: work.piece.clone(),
@@ -495,6 +501,50 @@ impl GitWorktrees {
         Ok(names.lines().map(str::to_owned).collect())
     }
 
+    /// Let a ref hold each of these commits, and none hold any other for this swarm. Git removes
+    /// what nothing holds after a while.
+    fn keep<'a>(
+        &self,
+        repo: &Path,
+        swarm: u32,
+        commits: impl Iterator<Item = &'a String>,
+    ) -> Result<(), String> {
+        let place = format!("{}{swarm}/", self.held());
+        let commits: BTreeSet<&String> = commits.collect();
+        for commit in &commits {
+            let args = ["update-ref", &format!("{place}{commit}"), commit];
+            checked(repo, &args.map(OsStr::new))?;
+        }
+        self.let_go(repo, &place, |name| {
+            commits.iter().any(|commit| *commit == name)
+        })
+    }
+
+    /// Remove the refs in `place`, except those with a name that `stays`.
+    fn let_go(&self, repo: &Path, place: &str, stays: impl Fn(&str) -> bool) -> Result<(), String> {
+        let args = ["for-each-ref", "--format=%(refname)", place];
+        for name in text(repo, &args.map(OsStr::new))?.lines() {
+            if !name.strip_prefix(place).is_some_and(&stays) {
+                checked(repo, &["update-ref", "-d", name].map(OsStr::new))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Nobody goes on with this run, so no commit is held for that.
+    pub(super) fn holds_nothing(&self, repo: &Path) -> Result<(), String> {
+        // A run without a swarm has no such file.
+        match self.run_dir.join(crate::swarm::board::FILE).exists() {
+            true => self.let_go(repo, &self.held(), |_| false),
+            false => Ok(()),
+        }
+    }
+
+    /// Where the refs are that hold a commit until its piece has begun again.
+    fn held(&self) -> String {
+        format!("refs/talaria/swarm/{}/", self.run_id)
+    }
+
     /// How the names of the branches with the joined work of this run's swarms begin.
     fn swarm_branches(&self) -> String {
         format!("talaria/swarm/{}-", self.run_id)
@@ -685,6 +735,7 @@ mod tests {
                 tip: self.tip.clone(),
                 branch: self.branch.clone(),
                 check: None,
+                held: Vec::new(),
                 pieces,
             }
         }
@@ -1061,6 +1112,37 @@ mod tests {
         let why = "it changed files that it may not change: `other`";
         assert_eq!(landed.pieces[0].end, End::NotLanded { why: why.into() });
         assert_eq!(landed.tip, start);
+    }
+
+    /// The journal names the commit, and the folder that will have it is made only later.
+    #[test]
+    fn a_commit_is_held_until_its_piece_has_begun_again() {
+        let mut play = play();
+        fs::write(play.run.join(crate::swarm::board::FILE), "").unwrap();
+        let repo = play.repo.clone();
+        let refs = || {
+            git(
+                &repo,
+                &["for-each-ref", "--format=%(objectname)", "refs/talaria/"],
+            )
+        };
+        let waits = git(&repo, &["commit-tree", "HEAD^{tree}", "-m", "waits"]);
+        for held in [vec![waits.clone()], vec![waits.clone()], vec![]] {
+            let mut landing = play.landing(vec![]);
+            landing.held.clone_from(&held);
+            play.provider
+                .land_and(&landing, None, &mut || Ok(()))
+                .unwrap();
+            assert_eq!(refs(), held.concat());
+        }
+        let mut landing = play.landing(vec![]);
+        landing.held = vec![waits.clone()];
+        let done = (play.provider).land_and(&landing, None, &mut || Ok(()));
+        done.unwrap();
+        play.provider.clean_up(true, true).unwrap();
+        assert_eq!(refs(), waits, "that only looked");
+        play.provider.clean_up(true, false).unwrap();
+        assert_eq!(refs(), "");
     }
 
     #[test]

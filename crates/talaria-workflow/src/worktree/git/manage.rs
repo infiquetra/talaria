@@ -1689,9 +1689,7 @@ impl GitWorktrees {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
-        Ok(self
-            .owned(&repo)
-            .into_iter()
+        let entries: Vec<CleanupEntry> = (self.owned(&repo).into_iter())
             .map(|(file, side)| {
                 let mut reasons = veto(&repo, &side.branch);
                 let folder = root.join(side.call());
@@ -1712,7 +1710,15 @@ impl GitWorktrees {
                     kept_branches: Vec::new(),
                 }
             })
-            .collect())
+            .collect();
+        if !dry_run
+            && entries
+                .iter()
+                .all(|entry| entry.action == CleanupAction::Removed)
+        {
+            self.holds_nothing(&repo)?;
+        }
+        Ok(entries)
     }
 
     pub(super) fn settle(

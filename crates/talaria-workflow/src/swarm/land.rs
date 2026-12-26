@@ -6,6 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// It may only say that the swarm goes on: an old build can hide that the check fails.
+pub(crate) const PASSED_ON_AN_OLD_BUILD: &str = "passed, not in a new folder";
+
 /// The work of pieces that are done, in the order in which they ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Landing {
@@ -16,6 +19,8 @@ pub struct Landing {
     /// The branch that holds the tip, once something has landed.
     pub branch: Option<String>,
     pub pieces: Vec<Work>,
+    /// Commits that no branch may have and that pieces still begin at.
+    pub held: Vec<String>,
     /// What has to pass on the joined work. A landing without pieces only runs this on the tip.
     pub check: Option<Check>,
 }
@@ -159,7 +164,8 @@ impl Landed {
             Kind::All => "the last check",
         };
         let said = match &check.says {
-            Says::Passed => format!("{which} passed"),
+            Says::Passed if check.is_new => format!("{which} passed"),
+            Says::Passed => format!("{which} {PASSED_ON_AN_OLD_BUILD}"),
             Says::Failed(_) => format!("{which} failed"),
             Says::Nothing { why } => format!("{which} {why}"),
         };

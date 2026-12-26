@@ -526,7 +526,13 @@ impl Fold {
                     let check = serde_json::from_value(record["event"].clone()).ok();
                     folded.work_join = check.map(|check| WorkJoin::of_swarm(check, line.at_ms));
                 }
-                "engine" if record["event"]["event"] == "swarm_landed" => folded.work_join = None,
+                "engine"
+                    if WorkJoin::ends_with(
+                        record["event"]["event"].as_str().unwrap_or_default(),
+                    ) =>
+                {
+                    folded.work_join = None;
+                }
                 "call_attention" => {
                     parked.insert(key.to_owned());
                 }

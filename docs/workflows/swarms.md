@@ -420,6 +420,7 @@ and no agent waits for a place because of them.
   and pass twice without it. All other work that was joined at the same time stays.
 - **That piece goes back to its worker once,** with the command, its exit code and the end of what it printed. The new
   folder holds the joined project with the work just as it failed. After a second failure the coordinator gets the piece.
+  Until its worker begins again, a ref under `refs/talaria/swarm/` keeps that commit from Git's own clean-up.
 - **Nobody is blamed** when the check fails without the piece too, passes and fails on the same files, or was ended from
   outside. The work is joined, and the coordinator is told what the check says. So a swarm can also mend a build that is
   already broken.
@@ -507,7 +508,8 @@ and the held-back share come together, the turns count, because no larger budget
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
 
 A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`: `passed`,
-`failed` or `not checked`, by the latest check on that commit. A piece with `files` has `landed` with its commit, or `not_landed` with the reason, `work` with the
+`passed, not in a new folder`, `failed` or `not checked`, by the latest check on that commit. The second one means that an old
+build may hide a failure; only a swarm that ends before its last check says it. A piece with `files` has `landed` with its commit, or `not_landed` with the reason, `work` with the
 commit that has it and `outside` with the files that it may not change.
 
 `outcome` is `completed`, `cut_short`, `failed` or `skipped`, and `null` for a piece that never ended. `saved_branch`

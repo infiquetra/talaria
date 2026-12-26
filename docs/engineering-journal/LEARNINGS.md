@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — A commit that only a journal names can be gone when it is needed
+
+**Evidence.** A piece waited to go back to its worker, and the journal had the commit where it was to begin. After
+`git gc`, or by itself two weeks later, every resume ended with "invalid reference".
+`a_piece_that_waits_for_its_worker_survives_a_clean_up_of_git` in
+`crates/talaria-workflow/tests/integration/swarm_check_edges.rs` fails without the ref.
+
+**Mechanism.** Git keeps what a ref reaches. It knows nothing of a file that has the id of a commit.
+
+**Generalizable rule.** Before a record names a commit for later, let a ref hold it, and remove the ref when something else
+does.
+
 ## 2026-12-26 — A linked worktree is not a place to run somebody's command in
 
 **Evidence.** A check that was an ordinary pre-commit script ran `git stash`, tested, and ran `git stash pop`. In a clean

@@ -621,6 +621,13 @@ impl WorkJoin {
             usual_ms: check.usual_ms,
         }
     }
+    /// Whether this event of the engine says that no check of a swarm is at work any more.
+    pub(crate) fn ends_with(event: &str) -> bool {
+        matches!(
+            event,
+            "swarm_landed" | "swarm_not_joined" | "swarm_paused" | "swarm_closed"
+        )
+    }
     /// Whether a person should look at it. Nothing ends it by itself.
     pub fn may_hang(&self, now_ms: i64) -> bool {
         let Self::SwarmCheck {

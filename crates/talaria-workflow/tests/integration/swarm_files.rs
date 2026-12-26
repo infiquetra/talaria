@@ -1104,3 +1104,52 @@ proptest! {
         plays_with_files(steps)?;
     }
 }
+
+/// A piece came back from the check, and then no model is open for its worker. The coordinator gives
+/// it up and hears where the work is, and the piece ends once.
+#[test]
+fn a_piece_that_came_back_and_is_given_up_names_its_work() {
+    let route = |model: &str| json!({"model": model, "provider": model, "effort": "high"});
+    let role = |models: &[&str]| {
+        let routes: Vec<Value> = models.iter().map(|model| route(model)).collect();
+        json!({"tools": ["file"], "ladder": [routes]})
+    };
+    let charter = Charter::parse(&json!({
+        "charter": {"goal": "Fix it.", "criteria": ["It is fixed."], "files": {"allowed": ["src/"]}},
+        "roles": {"coordinator": role(&["boss"]), "worker": role(&["one", "two"])},
+        "budget": {"at_once": 4},
+        "verifier": {"checks": {"quick": "quick"}},
+    }))
+    .unwrap();
+    let mut play = Play::with(charter, None);
+    check_says(&mut play, Says::Passed);
+    hands_out(&mut play, "coordinator #1", &[writes("p", &["src/a"])]);
+    ends(&mut play, "@p p", &["src/a"]);
+    let landing = play.swarm.landing().unwrap().clone();
+    let broke = |_: &str| End::Broke {
+        commit: "failed".into(),
+        base: "before".into(),
+        failure: failure(),
+    };
+    tells(&mut play, landed(&landing, broke));
+    while let Some(label) = workers(&play).first().map(|label| (*label).to_owned()) {
+        play.fails(&label, stopped(3, "auth"));
+    }
+    let turn = coordinator(&play);
+    let says = json!({"plan": "I do without.", "drop": ["p"], "done": true, "answer": "x"});
+    play.says(&turn, says, 4);
+    let given_up = posted(&play, "p").unwrap();
+    assert_eq!(
+        (&given_up["outcome"], &given_up["work"]),
+        (&json!("skipped"), &json!("work")),
+        "{given_up}"
+    );
+    check_says(&mut play, Says::Failed(failure()));
+    let turn = coordinator(&play);
+    assert!(told(&play).contains("What it did is commit work."));
+    play.actions.clear();
+    play.says(&turn, json!({"plan": "y", "done": true, "answer": "x"}), 5);
+    check_says(&mut play, Says::Passed);
+    assert_eq!(play.result()["status"], "done");
+    assert_eq!(posted(&play, "p"), None, "it ended before");
+}

@@ -654,3 +654,337 @@ fn whoever_reads_of_a_mended_piece_is_not_told_to_give_it_out_again() {
     }
     assert!(told.is_empty(), "{told:#?}");
 }
+
+fn id_of(folder: &Path) -> String {
+    folder.file_name().unwrap().to_str().unwrap().to_owned()
+}
+fn nth(folder: &Path, nth: u64) -> Value {
+    let mut landings = landings(folder).into_iter();
+    landings
+        .find(|landing| landing["nth"] == nth)
+        .unwrap_or_default()
+}
+
+/// The compiler of `the_swarm_is_done_only_if_the_check_passes_on_its_commit`.
+const COMPILE: &str = "mkdir -p dist; for f in src/*.ts; do test -e $f && cp $f dist/$(basename $f .ts).js; done; test -e src/main || exit 0; test -e dist/lib.js";
+fn compiled() -> (Harness, RunRequest) {
+    let made = checked(
+        json!({"quick": COMPILE}),
+        &[
+            json!([one("p", "src/lib.ts"), one("m", "src/main")]),
+            json!([one("q", "src/")]),
+        ],
+        vec![
+            ("You are @p,", Box::new(|f| put(f, "src/lib.ts"))),
+            ("You are @m,", Box::new(|f| put(f, "src/main"))),
+            (
+                "You are @q,",
+                Box::new(|f| {
+                    if f.join("src/lib.ts").exists() {
+                        git(f, &["mv", "src/lib.ts", "src/library.ts"]);
+                    }
+                }),
+            ),
+        ],
+    );
+    commit_file(&made.1.cwd, ".gitignore", "dist/\n");
+    made
+}
+fn passes_in_a_new_folder(repo: &Path, commit: &str, check: &str) -> bool {
+    let other = tempfile::tempdir().unwrap();
+    let fresh = other.path().join("fresh");
+    let place = fresh.display().to_string();
+    git(repo, &["worktree", "add", "-q", "--detach", &place, commit]);
+    let mut sh = std::process::Command::new("sh");
+    let sh = sh.args(["-c", check]).current_dir(&fresh);
+    sh.status().unwrap().success()
+}
+
+/// The turns or the tokens are used up. The folder that stays may only say that the swarm goes on.
+#[test]
+fn a_swarm_that_ends_stuck_does_not_say_that_its_work_passed() {
+    let mut told = Vec::new();
+    for (turns, tokens) in [
+        (7, 100_000),
+        (8, 100_000),
+        (60, 40),
+        (60, 50),
+        (60, 60),
+        (60, 70),
+    ] {
+        let (h, mut request) = checked(
+            json!({"quick": COMPILE}),
+            &[
+                json!([one("p", "src/lib.ts"), one("m", "src/main")]),
+                json!([one("q", "src/")]),
+                json!([]),
+                json!([]),
+                json!([]),
+                json!([]),
+                json!([]),
+                json!([]),
+            ],
+            vec![
+                ("You are @p,", Box::new(|f| put(f, "src/lib.ts"))),
+                ("You are @m,", Box::new(|f| put(f, "src/main"))),
+                (
+                    "You are @q,",
+                    Box::new(|f| {
+                        git(f, &["mv", "src/lib.ts", "src/library.ts"]);
+                    }),
+                ),
+            ],
+        );
+        commit_file(&request.cwd, ".gitignore", "dist/\n");
+        request.budget_tokens = Some(tokens);
+        add(&h, &format!("budget: {{turns: {turns}, at_once: 1}}"));
+        let repo = request.cwd.clone();
+        let worker = Worker::start(Start::New(request), services(&h.wire, true));
+        let folder = run_folder(&worker);
+        let id = id_of(&folder);
+        let mut ask = None;
+        waits(20, || {
+            let events = worker.events();
+            ask = events
+                .iter()
+                .find(|event| event["event"] == "parked")
+                .cloned();
+            ask.is_some() || events.iter().any(|event| event["event"] == "run_finished")
+        });
+        if let Some(ask) = &ask {
+            let key = ask["key"].as_str().unwrap();
+            answer_parked(&h.runs, &id, key, 0, 0, Resolution::Fail).unwrap();
+        }
+        let (exit, _) = worker.finish();
+        let outcome = outcome_file(&folder);
+        let result = match outcome["result"].is_null() {
+            true => outcome["so_far"].clone(),
+            false => outcome["result"].clone(),
+        };
+        let each: Vec<String> = (landings(&folder).iter())
+            .map(|one| format!("{}/{}", one["check"]["is_new"], one["check"]["says"]))
+            .collect();
+        let commit = result["commit"].as_str().unwrap_or_default();
+        let is_good = !commit.is_empty() && passes_in_a_new_folder(&repo, commit, COMPILE);
+        assert!(!commit.is_empty(), "{outcome}");
+        let line = format!(
+            "turns {turns}, tokens {tokens}, asked {}: exit {} {} because {}; checks {}; passes in a new folder: {is_good}; {each:?}",
+            ask.map_or(Value::Null, |ask| ask["cause"].clone()),
+            exit.code,
+            result["status"],
+            result["reason"],
+            result["checks"]
+        );
+        if result["checks"] == "passed" && !is_good {
+            told.push(line);
+        }
+    }
+    assert!(told.is_empty(), "{told:#?}");
+}
+
+/// The last check fails and the one after the last join had passed. What is the coordinator told?
+#[test]
+fn the_coordinator_hears_what_is_true_when_the_last_check_fails() {
+    let (h, request) = compiled();
+    add(&h, "budget: {turns: 9}");
+    let (code, folder, _, h, _) = ends((h, request));
+    let checks: Vec<String> = (landings(&folder).iter())
+        .map(|one| {
+            format!(
+                "{} {} pieces {}",
+                one["nth"],
+                one["check"]["says"],
+                one["pieces"].as_array().unwrap().len()
+            )
+        })
+        .collect();
+    let told = prompts(&h, "the last check failed")
+        .into_iter()
+        .next()
+        .unwrap();
+    let at = told.find("The check after the last join");
+    assert!(
+        !told.contains("it failed before that too"),
+        "exit {code}; the checks were {checks:?}; the coordinator is told: {:?}",
+        at.map(|at| &told[at..(at + 130).min(told.len())])
+    );
+}
+
+/// Nobody has said done, and the first check is the only one that ran.
+#[test]
+fn the_coordinator_hears_what_is_true_when_only_the_first_check_ran() {
+    let (h, request) = checked(
+        json!({"all": "false"}),
+        &[json!([one("p", "src/")]), json!([one("q", "src/q")])],
+        vec![
+            (
+                "You are @p,",
+                Box::new(|f| {
+                    let sub = f.join("src/sub");
+                    fs::create_dir_all(&sub).unwrap();
+                    git(&sub, &["init", "-q"]);
+                    put(&sub, "x");
+                    git(&sub, &["add", "x"]);
+                    let me = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+                    git(&sub, &[&me[..], &["commit", "-q", "-m", "x"]].concat());
+                    git(f, &["add", "src/sub"]);
+                    git(f, &["commit", "-q", "-m", "sub"]);
+                }),
+            ),
+            ("You are @q,", Box::new(|f| put(f, "src/q"))),
+        ],
+    );
+    add(&h, "budget: {turns: 6}");
+    let (_, folder, _, h, _) = ends((h, request));
+    let told = prompts(&h, "Coordinator turn 2").pop().unwrap();
+    let landings = landings(&folder);
+    let at = told.find("## Where the swarm stands").unwrap();
+    assert_eq!(landings[1]["pieces"][0]["end"], "not_landed", "the setup");
+    assert!(
+        !told.contains("when you said done failed"),
+        "nobody had said done yet; the landings before that turn: {} {}; the coordinator is told: {:?}",
+        landings[0],
+        landings[1],
+        told[at..]
+            .lines()
+            .find(|line| line.contains("when you said done"))
+    );
+}
+
+/// A piece waits to go back to its worker, and meanwhile the person cleans up Git's store, or Git
+/// does that by itself after two weeks. The folder of the worker had the work, and that is held.
+#[test]
+fn a_piece_that_waits_for_its_worker_survives_a_clean_up_of_git() {
+    let (h, request) = checked(
+        json!({"quick": "! test -e src/bad"}),
+        &[json!([
+            writes(swarm_piece("p", "@p", "x"), &["src/p", "src/bad"]),
+            held("q", "src/q")
+        ])],
+        vec![
+            (
+                "You are @p,",
+                Box::new(|f| match f.join("src/bad").exists() {
+                    true => fs::remove_file(f.join("src/bad")).unwrap(),
+                    false => {
+                        put(f, "src/p");
+                        put(f, "src/bad");
+                    }
+                }),
+            ),
+            ("You are @q,", Box::new(|f| put(f, "src/q"))),
+        ],
+    );
+    add(&h, "budget: {at_once: 1, turns: 20}");
+    let repo = request.cwd.clone();
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| nth(&folder, 2)["pieces"][0]["end"] == "broke");
+    worker.kill();
+    let commit = nth(&folder, 2)["pieces"][0]["commit"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    git(&repo, &["gc", "-q", "--prune=now"]);
+    release(&h, "You are @q,");
+    let resume = Start::Resume(h.resume(&id_of(&folder)));
+    let (exit, _) = Worker::start(resume, services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{commit}: {:?}", exit.problems);
+    // Its folder had it next, so nothing else holds a commit any more.
+    let refs = ["for-each-ref", "refs/talaria/"];
+    assert_eq!(git(&repo, &refs), "");
+}
+
+/// The script goes on after the swarm could not join its work. What does a list of the runs say?
+#[test]
+fn a_check_that_ended_is_not_shown_as_running() {
+    let (h, request) = swarm_harness(&format!(
+        "try {{ return await {}; }} catch (e) {{ return await agent('hold on after', {{label: 'after'}}); }}",
+        writing_swarm()
+    ));
+    let quick = "test -e src/p || exit 0; cd ../.. && mv checks old && ln -s old checks; exit 1";
+    add_checks(&h, &json!({"quick": quick}));
+    h.wire.answer(
+        "Coordinator turn",
+        &swarm_plan(json!([one("p", "src/p")]), false, ""),
+    );
+    h.wire
+        .answer("You are @", r#"{"summary":"Changed.","not_done":[]}"#);
+    h.wire.work("You are @p,", |f| put(f, "src/p"));
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| !prompts(&h, "hold on after").is_empty());
+    let events: Vec<String> = records(&folder)
+        .iter()
+        .filter_map(|line| line["event"]["event"].as_str().map(str::to_owned))
+        .filter(|name| name.starts_with("swarm_"))
+        .collect();
+    let shown = at(&folder);
+    // The same a quarter of an hour later.
+    let journal = folder.join("journal.jsonl");
+    let text = fs::read_to_string(&journal).unwrap();
+    let old = |line: &str| {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        if line["event"]["event"] == "swarm_checking" {
+            line["at_ms"] = json!(line["at_ms"].as_i64().unwrap() - 15 * 60_000);
+        }
+        format!("{line}\n")
+    };
+    let copy = folder.with_file_name("copy");
+    fs::create_dir(&copy).unwrap();
+    for file in fs::read_dir(&folder).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_file() {
+            fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+        }
+    }
+    fs::write(
+        copy.join("journal.jsonl"),
+        text.lines().map(old).collect::<String>(),
+    )
+    .unwrap();
+    let lock = fs::File::open(copy.join("run.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let later = talaria_workflow::runner::runs::summarize_run(&copy);
+    drop(worker);
+    assert!(
+        !shown.contains("running the check"),
+        "the swarm is over ({events:?}) and the run is shown as {shown:?}; a quarter of an hour later as {:?} with {} parked: {:?} {:?}",
+        later.status,
+        later.parked,
+        later.at(),
+        later.warning
+    );
+}
+
+/// The worker has no idea what to do about it, and says so. Who has the commit that the result names?
+#[test]
+fn a_branch_holds_the_work_that_the_result_names() {
+    let (h, request) = checked(
+        json!({"quick": "! test -e src/bad"}),
+        &[json!([one("p", "src/bad")])],
+        vec![(
+            "You are @p,",
+            Box::new(|f| {
+                if !f.join("src/bad").exists() {
+                    commit_file(f, "src/bad", "new\n");
+                }
+            }),
+        )],
+    );
+    let (_, _, outcome, _h, repo) = ends((h, request));
+    let piece = &outcome["result"]["pieces"][0];
+    let work = piece["work"].as_str().unwrap().to_owned();
+    let holders = git(
+        &repo,
+        &["for-each-ref", "--format=%(refname)", "--contains", &work],
+    );
+    git(&repo, &["gc", "-q", "--prune=now"]);
+    let mut show = std::process::Command::new("git");
+    let show = show.arg("-C").arg(&repo).args(["cat-file", "-e", &work]);
+    let is_there = show.status().unwrap().success();
+    assert!(
+        !holders.is_empty() && is_there,
+        "the result says {piece}; branches that hold {work}: {holders:?}; there after a clean up: {is_there}"
+    );
+}
