@@ -375,6 +375,19 @@ fn a_resume_starts_what_waits() {
     assert_eq!(play.on(), [("coordinator #1 (try 3)", "deputy")]);
 }
 
+/// The coordinator was about to hear that the workers have no model, and can do so in minutes.
+#[test]
+fn nobody_is_asked_for_the_workers_while_the_coordinator_can_go_on_soon() {
+    let mut play = all_limited(json!({}));
+    play.fails("coordinator #2", limited(4, 2 * MINUTE));
+    play.fails("coordinator #2 (try 2)", limited(5, 3 * MINUTE));
+    assert_eq!((play.on(), asked(&play)), (vec![], None));
+    assert_eq!(play.swarm.opens_at(), Some(2 * MINUTE));
+    play.passes(2 * MINUTE);
+    assert_eq!(play.on(), [("coordinator #2 (try 3)", "lead")]);
+    assert!(play.running[0].prompt.contains(TOLD));
+}
+
 /// To go on without a model would only lead to the next question.
 #[test]
 fn a_stalled_swarm_without_a_model_asks_for_the_model() {
