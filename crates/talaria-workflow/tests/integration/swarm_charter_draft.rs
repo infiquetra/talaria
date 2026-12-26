@@ -1,0 +1,309 @@
+//! A charter while a person writes it: what it starts with, what may be missing, and the rows that
+//! show it.
+use serde_json::{Value, json};
+use talaria_workflow::{
+    engine::Effort,
+    staffing::StaffingTable,
+    swarm::charter::{
+        draft::{Draft, DraftRoute},
+        file,
+        rows::{Row, Setting},
+    },
+};
+
+const STAFFING: &str = "[defaults]\ntier = 'cheap'\n[tiers.cheap]\nmodel = 'small'\nprovider = 'two'\neffort = 'low'\n[tiers.strong]\nmodel = 'big'\nprovider = 'one'\n";
+const GOAL: &str = "Find out why two approval requests go out 1 ms apart.";
+
+fn session() -> DraftRoute {
+    DraftRoute {
+        model: "strong-model".into(),
+        provider: "one".into(),
+        effort: Some(Effort::High),
+        tier: None,
+    }
+}
+fn draft_with(staffing: &str) -> Draft {
+    let table = StaffingTable::parse(staffing).unwrap();
+    Draft::new(GOAL, &session(), Some(&table))
+}
+fn row(rows: &[Row], setting: Setting) -> &Row {
+    rows.iter().find(|row| row.setting == setting).unwrap()
+}
+fn shown(rows: &[Row]) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        let mut label = row.setting.label();
+        for line in &row.lines {
+            out.push(format!("{label}|{}{}", line.mark, line.text));
+            label = "";
+        }
+    }
+    out
+}
+fn missing(draft: &Draft) -> Vec<Setting> {
+    let rows = draft.rows().into_iter();
+    rows.filter(|row| row.is_missing)
+        .map(|row| row.setting)
+        .collect()
+}
+
+#[test]
+fn one_sentence_is_a_whole_draft() {
+    let draft = draft_with(STAFFING);
+    assert_eq!(
+        shown(&draft.rows()),
+        [
+            "Goal|Find out why two approval requests go out 1 ms apart.",
+            "Done means|1 The goal has an answer, step by step.",
+            "|2 Every claim names the file and line, or the command and its output, that shows it.",
+            "|3 What stayed unsure or was not looked at is said.",
+            "Coordinator|strong-model on one, effort high",
+            "|tools file",
+            "Workers|small on two, effort low",
+            "|tools file, terminal",
+            "At once|4 agents at the same time",
+            "Tokens|500,000 tokens",
+            "Turns|60 turns",
+            "Kept back|the last 75,000 tokens for the final answer (15%)",
+            "No progress|asks you after 4 rounds without progress",
+            "Name|find-out-why-two-approval",
+            "Description|the same as the goal",
+        ]
+    );
+    let ready = draft.check().unwrap();
+    assert_eq!(ready.tokens, 500_000);
+    assert_eq!(ready.charter.goal, GOAL);
+    assert_eq!(missing(&draft), []);
+    // The reader is told where the route came from.
+    let kept: Value = serde_json::from_str(&draft.text()).unwrap();
+    assert_eq!(kept["roles"]["worker"]["ladder"][0][0]["tier"], "cheap");
+}
+
+#[test]
+fn a_draft_takes_what_the_staffing_table_has() {
+    let workers = |draft: &Draft| row(&draft.rows(), Setting::Workers).lines[0].text.clone();
+    let limited = "[limits]\nmax_in_flight = 2\n[budget]\ntokens = 80000\n";
+    let draft = draft_with(limited);
+    assert_eq!(
+        (draft.budget.at_once, draft.budget.tokens),
+        (2, Some(80_000))
+    );
+    assert_eq!(workers(&draft), "strong-model on one, effort high");
+    let wide = draft_with("[limits]\nmax_in_flight = 64\n");
+    assert_eq!(wide.budget.at_once, 4);
+    // A tier need not name an effort, and a charter must.
+    let table = STAFFING.replace("'cheap'\n[", "'strong'\n[");
+    assert_eq!(workers(&draft_with(&table)), "big on one, effort high");
+    let without = Draft::new(GOAL, &session(), None);
+    without.check().unwrap();
+    assert_eq!(without.budget.at_once, 4);
+}
+
+#[test]
+fn a_draft_says_what_is_missing_and_is_kept_as_it_is() {
+    let table = StaffingTable::parse(STAFFING).unwrap();
+    let nobody = Draft::new(GOAL, &DraftRoute::default(), Some(&table));
+    assert_eq!(missing(&nobody), [Setting::Coordinator]);
+    let coordinator = row(&nobody.rows(), Setting::Coordinator).clone();
+    assert_eq!(coordinator.lines[0].text, "model not set, effort not set");
+    let problems = nobody.check().unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .all(|p| p.contains("roles.coordinator.ladder"))
+    );
+
+    let mut empty = Draft::new("  ", &session(), Some(&table));
+    assert_eq!(missing(&empty), [Setting::Goal, Setting::Description]);
+    assert_eq!(row(&empty.rows(), Setting::Goal).lines[0].text, "not set");
+    empty.criteria.clear();
+    empty.budget.tokens = None;
+    empty.roles.worker.tools.clear();
+    empty.roles.worker.ladder[0][0].effort = None;
+    let gaps = [
+        Setting::Goal,
+        Setting::DoneMeans,
+        Setting::Workers,
+        Setting::Tokens,
+        Setting::Description,
+    ];
+    assert_eq!(missing(&empty), gaps);
+    let workers = row(&empty.rows(), Setting::Workers).clone();
+    assert_eq!(workers.lines[0].text, "small on two, effort not set");
+    assert_eq!(workers.lines[1].text, "tools not set");
+    assert_eq!(empty.check().unwrap_err().len(), 6);
+
+    for draft in [&nobody, &empty] {
+        assert_eq!(Draft::parse(&draft.text()).as_ref(), Some(draft));
+    }
+    // Even a file with nothing in it can be worked on.
+    let bare = Draft::parse("{}").unwrap();
+    assert_eq!(missing(&bare).len(), 7);
+    assert_eq!(Draft::parse(&bare.text()), Some(bare));
+}
+
+/// Every value of a file that decides something, by its path.
+fn values(value: &Value, path: &str, found: &mut Vec<String>) {
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object {
+                values(value, &format!("{path}/{key}"), found);
+            }
+        }
+        Value::Array(items) => {
+            for (at, value) in items.iter().enumerate() {
+                values(value, &format!("{path}/{at}"), found);
+            }
+        }
+        _ => found.push(path.to_owned()),
+    }
+}
+
+/// Whoever adds a setting has to add its row.
+#[test]
+fn every_setting_has_a_row() {
+    let mut draft = draft_with(STAFFING);
+    draft.description = "Short.".into();
+    let whole: Value = serde_json::from_str(&draft.text()).unwrap();
+    let mut paths = Vec::new();
+    values(&whole, "", &mut paths);
+    // The label of a route is for the reader; Talaria never looks it up.
+    paths.retain(|path| !path.ends_with("/tier"));
+    assert_eq!(paths.len(), 20, "{paths:#?}");
+    for path in paths {
+        let mut other = whole.clone();
+        let value = other.pointer_mut(&path).unwrap();
+        *value = match (&*value, path.as_str()) {
+            (Value::Number(n), "/budget/held_back") => json!(n.as_f64().unwrap() + 0.07),
+            (Value::Number(n), _) => json!(n.as_u64().unwrap() + 1),
+            (_, path) if path.ends_with("/effort") => json!("max"),
+            _ => json!("another"),
+        };
+        let other = Draft::parse(&other.to_string()).unwrap();
+        assert_ne!(other.rows(), draft.rows(), "{path} has no row");
+        let ready = other.check().unwrap();
+        assert_eq!(ready.rows(), other.rows(), "{path} is not what runs");
+    }
+}
+
+#[test]
+fn a_charter_is_shown_as_it_runs() {
+    let route = json!({"model": "m", "provider": "p", "effort": "high", "tier": "strong"});
+    let second = json!({"model": "n", "provider": "q", "effort": "low"});
+    let role = |tools: Value| json!({"tools": tools, "ladder": [[route, second]]});
+    let short = json!({
+        "name": "footer", "description": "Why.", "session_id": "a-chat", "goal": "One\n\n  two\r\nthree",
+        "criteria": ["a\nb"], "budget": {"tokens": 1000},
+        "roles": {"coordinator": role(json!(["file"])), "worker": role(json!(["web"]))},
+    })
+    .to_string();
+    let ready = file::parse(&short, None).unwrap();
+    // What the file leaves out is shown too.
+    let expected = [
+        "Goal|One",
+        "|",
+        "|  two",
+        "|three",
+        "Done means|1 a",
+        "|  b",
+        "Coordinator|m on p, effort high",
+        "|or, if that cannot go on, n on q, effort low",
+        "|tools file",
+        "Workers|m on p, effort high",
+        "|or, if that cannot go on, n on q, effort low",
+        "|tools web",
+        "At once|4 agents at the same time",
+        "Tokens|1,000 tokens",
+        "Turns|60 turns",
+        "Kept back|the last 150 tokens for the final answer (15%)",
+        "No progress|asks you after 4 rounds without progress",
+        "Name|footer",
+        "Description|Why.",
+    ];
+    assert_eq!(shown(&ready.rows()), expected);
+    let draft = Draft::parse(&short).unwrap();
+    assert_eq!(draft.rows(), ready.rows());
+    // Working on it loses neither the chat nor the labels.
+    let kept: Value = serde_json::from_str(&draft.text()).unwrap();
+    assert_eq!(kept["session_id"], "a-chat");
+    assert_eq!(kept["roles"]["worker"]["ladder"][0][0], route);
+
+    let mut many = draft.clone();
+    many.criteria = (1..=10).map(|n| format!("c{n}")).collect();
+    many.budget.at_once = 1;
+    many.budget.held_back = 0.0;
+    many.budget.stall = 1;
+    let rows = shown(&many.rows());
+    for line in [
+        "Done means| 1 c1",
+        "|10 c10",
+        "At once|1 agent at a time",
+        "Kept back|nothing",
+        "No progress|asks you after 1 round without progress",
+    ] {
+        assert!(rows.iter().any(|row| row == line), "{line}: {rows:#?}");
+    }
+}
+
+/// Saving a draft must not drop what it did not understand.
+#[test]
+fn a_draft_is_not_made_of_a_file_that_holds_more() {
+    let whole: Value = serde_json::from_str(&draft_with(STAFFING).text()).unwrap();
+    let changes: [(&str, Value); 6] = [
+        ("/files", json!({"allowed": []})),
+        ("/goal", json!(7)),
+        ("/criteria", json!("one")),
+        ("/budget/at_once", json!("four")),
+        ("/roles/worker/ladder", json!([["cheap"]])),
+        ("/roles/worker/ladder/0/0/effort", json!("huge")),
+    ];
+    for (path, value) in changes {
+        let mut odd = whole.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        odd.pointer_mut(parent).unwrap()[key] = value;
+        let odd = odd.to_string();
+        assert_eq!(Draft::parse(&odd), None, "{path}");
+        assert!(!file::parse(&odd, None).unwrap_err().is_empty(), "{path}");
+    }
+    let twice = whole
+        .to_string()
+        .replacen("\"goal\":", "\"goal\":\"a\",\"goal\":", 1);
+    assert_eq!(Draft::parse(&twice), None);
+    assert_eq!(Draft::parse("[]"), None);
+}
+
+#[test]
+fn the_name_follows_the_goal_until_somebody_writes_another() {
+    let mut draft = Draft::new("", &session(), None);
+    assert_eq!(draft.name, "swarm");
+    for (goal, name) in [
+        ("Why?", "why"),
+        (
+            "Don't stop: README.md, crates/talaria-core and all the rest",
+            "dont-stop-readme-md-crates",
+        ),
+        ("Warum hängt der Test?", "warum-der-test"),
+        ("なぜ", "swarm"),
+    ] {
+        draft.set_goal(goal);
+        assert_eq!(draft.name, name);
+        assert_eq!(
+            (draft.goal.as_str(), draft.description.as_str()),
+            (goal, goal)
+        );
+        draft.check().unwrap();
+    }
+    let word = "x".repeat(300);
+    draft.set_goal(&format!(" {word}\nmore "));
+    assert_eq!(draft.goal, format!("{word}\nmore"));
+    assert_eq!(draft.name, "x".repeat(40));
+    assert_eq!(draft.description, format!("{}…", "x".repeat(200)));
+    draft.check().unwrap();
+    draft.name = "mine".into();
+    draft.description = "My own.".into();
+    draft.set_goal("Another");
+    assert_eq!(
+        (draft.name.as_str(), draft.description.as_str()),
+        ("mine", "My own.")
+    );
+}

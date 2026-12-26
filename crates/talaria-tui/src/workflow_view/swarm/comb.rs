@@ -606,7 +606,7 @@ fn middle_state(facts: &Facts<'_>, coordinator: Standing) -> Option<Row> {
                 return Some(Row::new(glyph, "answered", tone));
             }
             RunState::Completed | RunState::CompletedWithFailures => {
-                return Some(Row::new('!', "no answer", Tone::Warning));
+                return Some(Row::new('!', facts.no_answer(), Tone::Warning));
             }
             over => return Some(Row::new(glyph, super::over_words(over), tone)),
         }

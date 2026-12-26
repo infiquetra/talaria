@@ -531,6 +531,9 @@ fn next_step(facts: &Facts<'_>) -> Option<&'static str> {
                 "nothing left to do"
             }
             Some(SwarmOutcome::Done) => "the swarm has its answer",
+            Some(SwarmOutcome::Stuck) if facts.answer_so_far().is_some() => {
+                "the swarm ended, unfinished"
+            }
             Some(SwarmOutcome::Stuck) => "the swarm ended without an answer",
             None if facts.is_idle() && tally.total == 0 => "none, the first round never ended",
             None if facts.is_idle() => "it stopped before the next round",

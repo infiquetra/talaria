@@ -88,6 +88,8 @@ mod hermes_validate;
 mod hyper_shared_files;
 #[path = "integration/join_pieces.rs"]
 mod join_pieces;
+#[path = "integration/join_search.rs"]
+mod join_search;
 #[path = "integration/journal_bench.rs"]
 mod journal_bench;
 #[path = "integration/journal_blobs.rs"]
@@ -204,6 +206,8 @@ mod swarm;
 mod swarm_answers;
 #[path = "integration/swarm_budget.rs"]
 mod swarm_budget;
+#[path = "integration/swarm_charter_draft.rs"]
+mod swarm_charter_draft;
 #[path = "integration/swarm_charter_file.rs"]
 mod swarm_charter_file;
 #[path = "integration/swarm_edges.rs"]

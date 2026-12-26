@@ -1,7 +1,7 @@
 //! Doctor scrubbing keeps redaction and uses the shared unsafe-character table.
 
 use talaria_core::doctor::scrub_text;
-use talaria_core::text::{Replacement, SanitizeOptions, sanitize, sanitize_with_options};
+use talaria_core::text::{Replacement, SanitizeOptions, grouped, sanitize, sanitize_with_options};
 
 const HOSTILE: &[char] = &[
     '\u{2028}',
@@ -71,4 +71,12 @@ fn sanitize_with_options_shares_zero_width_policy_and_keeps_layout_newlines() {
         .as_ref(),
         "ab"
     );
+}
+
+#[test]
+fn grouped_puts_commas_between_thousands() {
+    assert_eq!(grouped(0), "0");
+    assert_eq!(grouped(999), "999");
+    assert_eq!(grouped(2_000), "2,000");
+    assert_eq!(grouped("1234567"), "1,234,567");
 }
