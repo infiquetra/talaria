@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ no-lost-wakeups                 │ Pieces  1/4 done                        │ Tokens  191.0k of 2.0M                   │
+│ ◐ Round 1                       │ ━━━━━━━─────────────────────            │ ━━━───────────────────────────────────   │
+│ Elapsed 20m12s                  │ 3 working                               │ $0.04 of $5.00 · 5 unpriced              │
+│[Swarm] Map  Team  Board                                                                           Round ◂ Start [1] ▸│
+│Coordinator  Three places can lose a wake-up. Each gets a fix of its own.                                             │
+│Check        ◐ running for 2m06s, usually 1m05s · cargo test -p queue                                                 │
+│┌─ Flush the log writer before it sleeps ────────────────────────────────────────────────────────────────────────────┐│
+││ ◐ working ↑ step 2  piece log · @plover · round 1                                        o opens @plover’s session ││
+││ Assignment                                              │ Tries                                                    ││
+││ Change src/log.rs so that no wake-up is lost.           │ 1 step 1 of 2 · minimax-m3.1-flash on ollama-cloud       ││
+││                                                         │   low effort                                             ││
+││ Done when                                               │   ↺ the check failed with its work                       ││
+││ Its tests pass.                                         │ 2 step 1 of 2 · minimax-m3.1-flash on ollama-cloud       ││
+││                                                         │   low effort                                             ││
+││ May change                                              │   ↺ the check failed with its work                       ││
+││ `src/log.rs`                                            │   ↑ moved up to gpt-6-sol, because the check failed      ││
+││                                                         │     twice                                                ││
+││ Why it was added in round 1                             │ 3 step 2 of 2 · gpt-6-sol on openai-codex · high effort  ││
+││ The trace names it.                                     │                                                          ││
+││ Added by the coordinator 3m00s into the run.            │ Spend                                                    ││
+││                                                         │ 80.0k tokens · cost unknown                              ││
+││ What it starts from                                     │                                                          ││
+││ The goal.                                               │ What happened                                            ││
+││                                                         │ 13m00s  started, try 3                                   ││
+││ Result                                                  │ 13m00s  moved up from minimax-m3.1-flash on              ││
+││ Not written yet.                                        │         ollama-cloud, effort low to gpt-6-sol on         ││
+││                                                         │         openai-codex, effort high: the check failed      ││
+││ What the check printed                                  │         twice with its work                              ││
+││ It ended with exit code 101. All that it printed is in  │ 10m00s  started, try 2                                   ││
+││ checks/3.log, in the folder of the run.                 │ 3m00s   started                                          ││
+││ test timer::never_early ... FAILED                      │ 3m00s   added · coordinator                              ││
+││ assertion failed: woke >= due                           │                                                          ││
+││                                                         │                                                          ││
+││                                                         │                                                          ││
+│└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│
+│                                                                                                                      │
+│←→ Piece · [ Back a round · o Session                                                                                 │
+│p Pause · X Stop · r Replay · Tab Map · Esc Back                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

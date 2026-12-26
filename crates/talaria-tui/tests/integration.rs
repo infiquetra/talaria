@@ -29,6 +29,8 @@ mod swarm_long_texts;
 mod swarm_story;
 #[path = "integration/swarm_view.rs"]
 mod swarm_view;
+#[path = "integration/swarm_watch.rs"]
+mod swarm_watch;
 #[path = "integration/theme_readability.rs"]
 mod theme_readability;
 #[path = "support/theme_scenarios.rs"]

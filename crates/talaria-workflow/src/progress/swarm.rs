@@ -8,8 +8,9 @@ use super::{AgentNode, AgentState, RunProgress, RunState};
 use crate::swarm::{
     Asked, SwarmOutcome,
     board::{Line, Post},
-    charter::Charter,
-    land::Landed,
+    charter::{Charter, Route},
+    land::{End, Failure, Landed},
+    route::Move,
     state::{PieceOutcome, Question},
 };
 use std::collections::HashMap;
@@ -74,7 +75,47 @@ pub struct Piece {
     pub round: usize,
     /// The calls it was started as, oldest first.
     pub calls: Vec<String>,
+    /// The same calls, with what is known of each try.
+    pub tries: Vec<Try>,
+    /// Who let it start above the first step of the ladder.
+    pub raised: Option<Moved>,
     pub report: Option<Report>,
+}
+
+/// One try of a piece.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Try {
+    pub call: String,
+    /// The step of the ladder that it is on, from 1, and how many there are, if more than one.
+    pub step: Option<[usize; 2]>,
+    /// How the check failed with its work.
+    pub broke: Option<Failure>,
+    /// Why the next try has another model.
+    pub moved: Option<Moved>,
+}
+
+/// Work went on with another model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    pub kind: Move,
+    /// `runner`, or `coordinator` with its own words as the reason.
+    pub by: String,
+    pub from: Route,
+    pub to: Route,
+    pub reason: String,
+}
+
+impl Piece {
+    /// The step of the ladder that it is on, if that is not the first.
+    pub fn higher_step(&self) -> Option<usize> {
+        let [step, _] = self.tries.last()?.step?;
+        (step > 1).then_some(step)
+    }
+
+    /// How the check failed last with its work.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.tries.iter().rev().find_map(|one| one.broke.as_ref())
+    }
 }
 
 /// How a piece ended.
@@ -120,7 +161,15 @@ pub enum Standing {
     /// Its agent waits for a person.
     NeedsYou,
     Stopping,
+    /// Its worker is done, and its work is being joined and checked.
+    Joining,
     Done,
+    /// Done, and its work is on the branch of the swarm.
+    Joined,
+    /// Done, and its work is not on the branch.
+    NotJoined,
+    /// The check failed with its work, so another try is to come.
+    SentBack,
     CutShort,
     Failed,
     Skipped,
@@ -137,8 +186,8 @@ impl Standing {
     pub fn weight(self) -> u8 {
         match self {
             Self::NeedsYou => 3,
-            Self::Working | Self::Queued | Self::Stopping => 2,
-            Self::Waiting => 1,
+            Self::Working | Self::Queued | Self::Stopping | Self::Joining => 2,
+            Self::Waiting | Self::SentBack => 1,
             _ => 0,
         }
     }
@@ -161,6 +210,8 @@ pub struct Tally {
     /// Ended with a report, the ones that were cut short included.
     pub done: usize,
     pub cut_short: usize,
+    /// Those of them whose work is not on the branch.
+    pub not_joined: usize,
     pub working: usize,
     pub queued: usize,
     pub needs_you: usize,
@@ -285,12 +336,22 @@ impl Board {
                     files: files.clone(),
                     round: self.rounds.len(),
                     calls: Vec::new(),
+                    tries: Vec::new(),
+                    raised: None,
                     report: None,
                 });
             }
-            Post::Started { piece, call, .. } => {
+            Post::Started {
+                piece, call, step, ..
+            } => {
                 if let Some(piece) = self.piece_mut(piece) {
                     piece.calls.push(call.clone());
+                    piece.tries.push(Try {
+                        call: call.clone(),
+                        step: *step,
+                        broke: None,
+                        moved: None,
+                    });
                 }
             }
             Post::Result {
@@ -319,7 +380,39 @@ impl Board {
                     });
                 }
             }
-            Post::Landed(landed) => self.landed = Some(landed.as_ref().clone()),
+            Post::Landed(landed) => {
+                for answer in &landed.pieces {
+                    if let End::Broke { failure, .. } = &answer.end
+                        && let Some(piece) = self.piece_mut(&answer.piece)
+                        && let Some(last) = piece.tries.last_mut()
+                    {
+                        last.broke = Some(failure.clone());
+                    }
+                }
+                self.landed = Some(landed.as_ref().clone());
+            }
+            Post::Route {
+                kind,
+                piece: Some(piece),
+                from,
+                to,
+                reason,
+                ..
+            } => {
+                let moved = Moved {
+                    kind: *kind,
+                    by: line.by.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    reason: reason.clone(),
+                };
+                if let Some(piece) = self.piece_mut(piece) {
+                    match piece.tries.last_mut() {
+                        Some(last) => last.moved = Some(moved),
+                        None => piece.raised = Some(moved),
+                    }
+                }
+            }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,
             Post::Closed {
@@ -371,6 +464,8 @@ impl Board {
     pub fn standing(&self, piece: &Piece, agents: Option<&RunProgress>) -> Standing {
         if let Some(report) = &piece.report {
             return match report.outcome {
+                PieceOutcome::Completed if report.landed.is_some() => Standing::Joined,
+                PieceOutcome::Completed if report.not_landed.is_some() => Standing::NotJoined,
                 PieceOutcome::Completed => Standing::Done,
                 PieceOutcome::CutShort => Standing::CutShort,
                 PieceOutcome::Failed => Standing::Failed,
@@ -388,7 +483,18 @@ impl Board {
                 Standing::Waiting
             };
         };
+        if !over && piece.tries.last().is_some_and(|last| last.broke.is_some()) {
+            return Standing::SentBack;
+        }
         match agents.map(|agents| (agents.for_call(call, 0), agents.run.state)) {
+            // Its result comes when its work has landed.
+            Some((Some(agent), RunState::Running))
+                if !over
+                    && !piece.files.is_empty()
+                    && agent_standing(agent, RunState::Running) == Standing::Done =>
+            {
+                Standing::Joining
+            }
             Some((Some(agent), run)) => agent_standing(agent, run),
             _ if over => Standing::Stopped,
             Some((None, _)) => Standing::Queued,
@@ -459,12 +565,15 @@ impl Board {
             let standing = self.standing(piece, agents);
             tally.total += 1;
             tally.cut_short += usize::from(standing == Standing::CutShort);
+            tally.not_joined += usize::from(standing == Standing::NotJoined);
             *match standing {
-                Standing::Done | Standing::CutShort => &mut tally.done,
-                Standing::Working | Standing::Stopping => &mut tally.working,
+                Standing::Done | Standing::Joined | Standing::NotJoined | Standing::CutShort => {
+                    &mut tally.done
+                }
+                Standing::Working | Standing::Stopping | Standing::Joining => &mut tally.working,
                 Standing::Queued => &mut tally.queued,
                 Standing::NeedsYou => &mut tally.needs_you,
-                Standing::Waiting => &mut tally.waiting,
+                Standing::Waiting | Standing::SentBack => &mut tally.waiting,
                 Standing::Failed => &mut tally.failed,
                 Standing::Skipped => &mut tally.skipped,
                 Standing::Stopped => &mut tally.stopped,
