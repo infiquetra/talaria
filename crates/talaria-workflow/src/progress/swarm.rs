@@ -9,6 +9,7 @@ use crate::swarm::{
     Asked, SwarmOutcome,
     board::{Line, Post},
     charter::Charter,
+    land::Landed,
     state::{PieceOutcome, Question},
 };
 use std::collections::HashMap;
@@ -30,6 +31,8 @@ pub struct Board {
     /// In the order the coordinator handed them out.
     pub pieces: Vec<Piece>,
     pub ended: Option<Ended>,
+    /// How the latest landing ended: where the joined work is.
+    pub landed: Option<Landed>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -81,13 +84,12 @@ pub struct Report {
     pub summary: String,
     pub not_done: Vec<String>,
     pub saved_branch: Option<String>,
-    /// What it changed and was not allowed to, and why there can be more.
+    /// The commit that its work landed as.
+    pub landed: Option<String>,
+    /// Why it did not land, what it changed and was not allowed to, and the commit that has it.
+    pub not_landed: Option<String>,
     pub outside: Vec<String>,
-    /// What is there that nobody has finished.
-    pub in_doubt: Vec<String>,
-    /// The branches with commits that are not joined.
-    pub elsewhere: Vec<String>,
-    pub unknown: Option<String>,
+    pub work: Option<String>,
     /// The latest round when it came.
     pub round: usize,
 }
@@ -228,6 +230,7 @@ impl Board {
             rounds: Vec::new(),
             pieces: Vec::new(),
             ended: None,
+            landed: None,
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -297,9 +300,9 @@ impl Board {
                 not_done,
                 saved_branch,
                 outside,
-                unknown,
-                in_doubt,
-                elsewhere,
+                landed,
+                not_landed,
+                work,
             } => {
                 let round = self.rounds.len();
                 if let Some(piece) = self.piece_mut(piece) {
@@ -309,13 +312,14 @@ impl Board {
                         not_done: not_done.clone(),
                         saved_branch: saved_branch.clone(),
                         outside: outside.clone(),
-                        in_doubt: in_doubt.clone(),
-                        unknown: unknown.clone(),
-                        elsewhere: elsewhere.clone(),
+                        landed: landed.clone(),
+                        not_landed: not_landed.clone(),
+                        work: work.clone(),
                         round,
                     });
                 }
             }
+            Post::Landed(landed) => self.landed = Some(landed.clone()),
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,
             Post::Closed {

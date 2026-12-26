@@ -12,9 +12,10 @@ use std::{
 
 mod aside;
 mod changed;
-pub(crate) use changed::{names_between, names_of, names_since, new_names};
+pub(crate) use changed::{NOTHING_IN_COMMON, own_changes};
 mod expiry;
 mod join;
+mod land;
 mod manage;
 mod merge;
 mod save;
@@ -34,6 +35,9 @@ pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};
 pub(crate) use untouched::UNTOUCHED;
 
+/// By the call of a folder: the commit with all its work, and the one that this landed as.
+pub(crate) type LandedWork = BTreeMap<String, (String, String)>;
+
 /// One provider owns a run's provenance and serialises its local Git operations.
 pub struct GitWorktrees {
     run_dir: PathBuf,
@@ -41,8 +45,8 @@ pub struct GitWorktrees {
     run_id: String,
     /// The commit of [`Self::starting_from`].
     starts_from: Option<String>,
-    /// What a join takes from the folders of a swarm, read when somebody lists or removes them.
-    finished: OnceLock<Result<BTreeMap<String, crate::join::Looked>, String>>,
+    /// What landed of the folders of a swarm, read when somebody lists or removes them.
+    finished: OnceLock<Result<LandedWork, String>>,
     initial_error: Option<String>,
     state: Mutex<State>,
 }
@@ -771,7 +775,6 @@ impl GitWorktrees {
                     repo_root: repo.clone(),
                     base_dirty: dirty(&repo),
                     making: false,
-                    again: false,
                     start: from.map(|(_, start)| start),
                 })?,
             }
@@ -810,7 +813,6 @@ impl GitWorktrees {
                     base_dirty: dirty(&repo),
                     making: !branch_exists || start.is_some(),
                     start,
-                    again: false,
                 }
             };
             if side.making {

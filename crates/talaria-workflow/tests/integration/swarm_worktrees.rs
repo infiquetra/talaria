@@ -17,6 +17,7 @@ use talaria_workflow::{
         SettledTurn,
         fake_gateway::{FakeGateway, ScriptRule},
     },
+    swarm::land::{Landed, Landing},
     worktree::GitWorktrees,
 };
 
@@ -54,6 +55,12 @@ impl WorktreeProvider for Folders {
     }
     fn has_branch(&self, call: &CallId) -> bool {
         self.git.has_branch(call)
+    }
+    fn base(&self) -> Result<String, String> {
+        WorktreeProvider::base(&self.git)
+    }
+    fn land(&self, landing: &Landing) -> Result<Landed, String> {
+        WorktreeProvider::land(&self.git, landing)
     }
 }
 
