@@ -209,11 +209,12 @@ fn foreign_folder_at_the_path_fails_closed() {
     fs::create_dir_all(&path).unwrap();
     fs::write(path.join("keep"), "untouched").unwrap();
     let p = f.provider();
+    let (at, repo) = (path.display(), f.repo.canonicalize().unwrap());
     assert_eq!(
         p.worktree_for(&r).unwrap_err(),
         format!(
-            "worktree path exists but is not this run's worktree: {}",
-            path.display()
+            "{at} is the place of a worktree of {}, and what is there is not one. Nothing was changed. This moves it out of the way, and then the run can be resumed: mv {at} {at}.moved",
+            repo.display()
         )
     );
     assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "untouched");

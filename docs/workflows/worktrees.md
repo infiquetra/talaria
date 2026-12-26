@@ -82,6 +82,13 @@ parent repository's identity to pass these checks. Its
 sidecar identity and repository must also match. Reuse preserves edits and the sidecar.
 A mismatched folder or sidecar fails closed; it never falls back to the source folder.
 
+The message then says what is there and gives a command that helps. When an agent switched its folder to
+another branch, or to none, the message names it and the branch the run expects. The command is
+`git switch -C` with the run's branch when the folder has every commit of that branch, or when the branch
+is gone, so nothing is left behind. Otherwise it is `git switch`, which moves no branch, and the message
+says what becomes of the commits in the folder. Anything that is not a worktree of the repository is to
+be moved aside. After the command the run can be resumed.
+
 A folder with the correct repository and branch but no sidecar can recover provenance
 on its next provider call. Recovery must publish a listable, removable sidecar before
 returning success. Until that explicit call, `list()` hides sidecar-less worktrees and
