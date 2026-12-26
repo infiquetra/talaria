@@ -367,6 +367,41 @@ fn a_check_without_files_is_said_at_the_check() {
     }
 }
 
+/// The words of the last check can lean on those of the other one only when that is there.
+#[test]
+fn a_person_reads_where_a_check_runs_also_when_there_is_only_one() {
+    let runs = "Runs on your computer, as you, with code that agents wrote";
+    for (quick, all, told) in [
+        (Some("a"), None, vec![runs]),
+        (None, Some("b"), vec![runs]),
+        (
+            Some("a"),
+            Some("b"),
+            vec![runs, "Runs in the same way, each time"],
+        ),
+    ] {
+        let mut draft = draft_with(STAFFING);
+        draft.files = Some(Files {
+            allowed: vec!["src/".into()],
+            off_limits: vec![],
+        });
+        let [quick, all] = [quick, all].map(|command| command.map(str::to_owned));
+        let checks = Checks { quick, all };
+        draft.verifier = Some(DraftVerifier { checks });
+        let rows = draft.rows();
+        let is_check = |row: &&Row| matches!(row.setting, Setting::EveryCheck | Setting::LastCheck);
+        let said: Vec<&str> = rows
+            .iter()
+            .filter(is_check)
+            .map(|row| row.lines[1].text.as_str())
+            .collect();
+        assert_eq!(said.len(), told.len());
+        for (said, told) in said.iter().zip(told) {
+            assert!(said.starts_with(told), "{said}");
+        }
+    }
+}
+
 #[test]
 fn a_problem_is_said_at_its_row_in_plain_words() {
     assert_eq!(told(&draft_with(STAFFING)), (vec![], 0));

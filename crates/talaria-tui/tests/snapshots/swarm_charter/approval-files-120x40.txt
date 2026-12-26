@@ -4,9 +4,9 @@
 ││  Goal          This folder is the source of Talaria, a Rust        │ │  From Enter on it costs tokens.             ││
 ││                terminal client. Its fleet view lists all sessions  │ │                                             ││
 ││                of a gateway. For a session that waits for …        │ │  It changes files, in copies of the         ││
-││  Done means    1 The exact order of events that leads to two       │ │  project. Each copy ends up as a branch,    ││
-││                  requests right after each other is described step │ │  and talaria workflow join puts them        ││
-││                  by step.                                          │ │  together.                                  ││
+││  Done means    1 The exact order of events that leads to two       │ │  project. Finished work is joined at once,  ││
+││                  requests right after each other is described step │ │  on a new branch. Your folder and your      ││
+││                  by step.                                          │ │  branches stay as they are.                 ││
 ││                2 The function and the lines that cause it are      │ │                                             ││
 ││                  named with file and line number, and quoted.      │ │  It runs by itself, also when you leave     ││
 ││                3 The smallest change that would prevent it is      │ │  this chat or close Talaria.                ││

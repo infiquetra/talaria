@@ -15,7 +15,7 @@ const NOT_SET: &str = "not set";
 pub const EVERY_CHECK: &str = "Runs on your computer, as you, with code that agents wrote: once at the start, after every join, once more at the end, and when it fails as often as it takes to be sure whose work broke it.";
 const LAST_CHECK: &str =
     "Runs in the same way, each time the coordinator says that the work is done.";
-/// The same for somebody who does not see the check above it.
+/// The same when the other check, on which those words lean, is not there or not in view.
 pub const ONLY_LAST_CHECK: &str = "Runs on your computer, as you, with code that agents wrote: once at the start, and each time the coordinator says that the work is done.";
 /// Stands before a model that is only for when the ones above it cannot go on.
 pub const OTHERWISE: &str = "or, if that cannot go on, ";
@@ -178,9 +178,13 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
     }
     // A person approves what runs on their computer, so it is there word for word, with how often.
     if let Some(DraftVerifier { checks }) = verifier {
+        let last = match checks.quick {
+            Some(_) => LAST_CHECK,
+            None => ONLY_LAST_CHECK,
+        };
         for (setting, command, when) in [
             (Setting::EveryCheck, &checks.quick, EVERY_CHECK),
-            (Setting::LastCheck, &checks.all, LAST_CHECK),
+            (Setting::LastCheck, &checks.all, last),
         ] {
             if let Some(command) = command {
                 let mut row = written(setting, command);
