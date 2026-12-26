@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ no-lost-wakeups                 │ Pieces  4/4 done                        │ Tokens  308.0k of 2.0M                   │
+│ ✓ Finished                      │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━━━━━─────────────────────────────────   │
+│ Took 30m00s                     │ nothing left to do                      │ $0.16 of $5.00 · 7 unpriced              │
+│[Swarm] Map  Team  Board                                                                   Round ◂ Start 1 2 3 [End] ▸│
+│Coordinator  All fixes are in.                                                                                        │
+│Check        ✓ passed at 29m00s · cargo test --workspace                                                              │
+│┌─ Goal ─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐│
+││ ✓ answered                                                                                                         ││
+││ Answer                                                  │ Limits                                                   ││
+││ No wake-up is lost any more: the check and the sleep    │ At once   5 agents                                       ││
+││ hold one lock.                                          │ Turns     11 of 60                                       ││
+││                                                         │ Tokens    308.0k of 2.0M                                 ││
+││ Joined work                                             │ Cost      $0.16 of $5.00 · 7 unpriced                    ││
+││ 4 pieces on branch                                      │                                                          ││
+││ talaria/swarm/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1, at commit   │                                                          ││
+││ 2bcdef0123.                                             │                                                          ││
+││ git merge talaria/swarm/01JB2X9Q4M8Z7K3T5V6W8Y0A1C-1    │                                                          ││
+││                                                         │                                                          ││
+││ Checks                                                  │                                                          ││
+││ ✓ passed at 29m00s                                      │                                                          ││
+││ always    cargo test -p queue                           │                                                          ││
+││ at end    cargo test --workspace                        │                                                          ││
+││                                                         │                                                          ││
+││ Goal                                                    │                                                          ││
+││ The queue must not lose a wake-up at shutdown.          │                                                          ││
+││                                                         │                                                          ││
+││ Done means                                              │                                                          ││
+││ · The shutdown test passes 300 times in a row.          │                                                          ││
+││                                                         │                                                          ││
+││                                                         │                                                          ││
+││                                                         │                                                          ││
+││                                                         │                                                          ││
+││                                                         │                                                          ││
+││                                                         │                                                          ││
+│└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│
+│                                                                                                                      │
+│←→ Piece · [ Back a round                                                                                             │
+│v Result · Space Coordinator · r Replay · Tab Map · Esc Back                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

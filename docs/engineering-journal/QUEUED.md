@@ -417,6 +417,13 @@ is fixed. On our side it would be enough to compare the size of the terminal wit
 - In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
 - The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
 
+### The board of a swarm has no times of its own
+
+**Evidence.** A line of the board happened when the call in its `after` ended. A view knows when a check ran only from the
+journal, so a page made of the board alone cannot say it.
+
+**Worth it when.** Somebody reads boards without their journals.
+
 ### Folders of a swarm with uncommitted files that have landed
 
 - `worktrees prune` keeps such a folder and says that `--force` loses nothing. It could remove the folder by itself.
