@@ -23,10 +23,12 @@ fn ends((h, request): (Harness, RunRequest)) -> (i32, PathBuf, Value, Harness, P
     let result = outcome_file(&folder);
     (exit.code, folder, result, h, repo)
 }
+#[cfg(target_os = "linux")]
 fn is_alive(ids: &str) -> bool {
     let is_there = |id: &str| Path::new(&format!("/proc/{id}")).exists();
     ids.split_whitespace().any(is_there)
 }
+#[cfg(target_os = "linux")]
 fn end_all(ids: &str) {
     for id in ids.split_whitespace() {
         let _ = std::process::Command::new("kill").args(["-9", id]).status();
