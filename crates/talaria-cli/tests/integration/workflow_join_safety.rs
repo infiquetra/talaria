@@ -58,7 +58,7 @@ fn killed_in_its_check(run: &Run, then: &str) -> String {
     let child = command.spawn().unwrap();
     until("the check never started", || ran.exists());
     kill(child);
-    let lock = fs::File::open(run.dir.join("joins/1/join.lock")).unwrap();
+    let lock = fs::File::open(run.dir.join("joins/1/checkout.lock")).unwrap();
     fs::write(&go, "").unwrap();
     until("the old check never ended", || lock.try_lock().is_ok());
     lock.unlock().unwrap();
@@ -110,14 +110,18 @@ fn a_link_in_place_of_anything_a_join_keeps_costs_nobody_a_file_or_folder() {
     refused(&run, &again, &folder, "a file and not a folder");
     assert_eq!(fs::read_to_string(&folder).unwrap(), "keep");
     fs::remove_file(&folder).unwrap();
+    // A folder can have come there by a copy or a backup, so the join goes on beside it.
     fs::rename(other.0.join("1/checkout"), &folder).unwrap();
-    let what = "not the folder this join made, or its .git was changed";
-    refused(&run, &again, &folder, what);
+    let output = run.join_run(RUN, &again);
+    let said = err(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}{}", out(&output));
+    let note = format!(
+        "it runs in {0}-2, because {0} is not the folder this join made",
+        folder.display()
+    );
+    assert!(said.contains(&note), "{said}");
     fs::rename(&folder, other.0.join("1/checkout")).unwrap();
     other.assert_whole("the folder");
-    // With everything back in its place the join goes on.
-    fs::rename(&kept, &folder).unwrap();
-    join(&run, &again[..2], 0);
 }
 
 #[test]
@@ -761,23 +765,45 @@ fn a_file_in_the_place_of_a_joins_folder_is_named() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
 }
 
+/// A kill can leave the folder of the check at any point: empty, half filled or without its `.git`.
+#[test]
+fn a_join_killed_while_the_folder_of_its_check_is_made_goes_on() {
+    for keeps in [None, Some(".git"), Some("README.md")] {
+        let run = one_agent();
+        let check = killed_in_its_check(&run, "true");
+        for entry in fs::read_dir(run.dir.join("joins/1/checkout")).unwrap() {
+            let path = entry.unwrap().path();
+            match keeps {
+                Some(name) if path.ends_with(name) => {}
+                _ if path.is_dir() => fs::remove_dir_all(path).unwrap(),
+                _ => fs::remove_file(path).unwrap(),
+            }
+        }
+        join(&run, &["--check", &check], 0);
+    }
+}
+
 /// `git worktree add` names the repository in the folder first, and writes the rest after that.
 #[test]
 fn a_join_killed_while_git_makes_its_folder_goes_on() {
     let run = one_agent();
-    let check = killed_in_its_check(&run, "true");
-    let data = run.repo.join(".git/worktrees/checkout");
-    for file in ["HEAD", "commondir", "index"] {
-        fs::remove_file(data.join(file)).unwrap();
-    }
-    fs::write(data.join("locked"), "initializing").unwrap();
-    for entry in fs::read_dir(run.dir.join("joins/1/checkout")).unwrap() {
-        let path = entry.unwrap().path();
-        if !path.ends_with(".git") {
-            fs::remove_file(path).unwrap();
-        }
-    }
-    join(&run, &["--check", &check], 0);
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    // This Git breaks off in the middle of the work.
+    let script = format!(
+        "case \" $* \" in *' worktree add '*) for last; do :; done; data='{0}'/.git/worktrees/merging; '{1}' \"$@\" || exit; cd '{2}'/joins/1/merging && ls -A | grep -v '^.git$' | xargs rm -rf; rm \"$data/HEAD\" \"$data/commondir\" \"$data/index\"; echo initializing > \"$data/locked\"; exit 1;; esac",
+        run.repo.display(),
+        real.trim(),
+        run.dir.display(),
+    );
+    let path = crate::hyper_joined_work::other_git(run.temp.path(), &script);
+    let mut command = run.command(RUN, &["--check", "true", "--yes"]);
+    let output = command.env("PATH", path).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert!(run.dir.join("joins/1/merging/.git").exists());
+    join(&run, &["--check", "true"], 0);
 }
 
 #[test]

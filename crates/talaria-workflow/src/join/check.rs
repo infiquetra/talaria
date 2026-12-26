@@ -9,10 +9,10 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+use super::mark::{GRACE, Mark, start_of};
+
 /// How often to look whether the check has ended or is to stop.
 const LOOK: Duration = Duration::from_millis(50);
-/// How long a check that is to stop has for it before it is killed.
-const GRACE: Duration = Duration::from_secs(5);
 
 /// How a check ended.
 pub(super) enum Ended {
@@ -24,14 +24,15 @@ pub(super) enum Ended {
 }
 
 /// Run `command` in `folder` until it ends, and tell `started` its process group. Whatever it
-/// started and left running in its group is ended with it.
+/// started and left running is ended with it: all of its group, and all that carries `mark`.
 ///
-/// `lock` is its standard input. It is empty, and a check that outlives Talaria still holds it.
+/// `lock` is its standard input. It is empty, and what outlives Talaria still holds it.
 pub(super) fn run(
     command: &str,
     folder: &Path,
     log: &Path,
     lock: &File,
+    mark: &Mark,
     stop: &CancellationToken,
     started: impl FnOnce(u32) -> Result<(), String>,
 ) -> Result<Ended, String> {
@@ -48,6 +49,8 @@ pub(super) fn run(
         .stdin(Stdio::from(lock.try_clone().map_err(cannot)?))
         .stdout(Stdio::from(log.try_clone().map_err(cannot)?))
         .stderr(Stdio::from(log));
+    let (name, value) = mark.variable();
+    shell.env(name, value);
     // They can point Git at another repository or change what it does.
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"GIT_") {
@@ -55,24 +58,25 @@ pub(super) fn run(
         }
     }
     let mut child = shell.spawn().map_err(cannot)?;
+    let mark = &mark.since(start_of(child.id()).as_deref());
     let noted = started(child.id());
     let ended = loop {
         match child.try_wait() {
             Ok(None) if asks(&child) => {
-                end(&mut child, GRACE);
+                end(&mut child, mark, GRACE);
                 break Ok(Ended::Asking);
             }
             Ok(None) if noted.is_ok() && !stop.is_cancelled() => std::thread::sleep(LOOK),
             Ok(None) => {
-                end(&mut child, GRACE);
+                end(&mut child, mark, GRACE);
                 break Ok(Ended::Stopped);
             }
             Ok(Some(status)) => {
-                end(&mut child, Duration::ZERO);
+                end(&mut child, mark, Duration::ZERO);
                 break Ok(Ended::Itself(status));
             }
             Err(e) => {
-                end(&mut child, Duration::ZERO);
+                end(&mut child, mark, Duration::ZERO);
                 break Err(cannot(e));
             }
         }
@@ -134,9 +138,10 @@ fn group(child: &Child) -> Option<rustix::process::Pid> {
     rustix::process::Pid::from_raw(id)
 }
 
-/// End the check's process group: ask first when there is time for it, then kill.
+/// End the check's process group and what carries its mark: ask first when there is time for it,
+/// then kill.
 #[cfg(unix)]
-fn end(child: &mut Child, grace: Duration) {
+fn end(child: &mut Child, mark: &Mark, grace: Duration) {
     use rustix::{
         io::Errno,
         process::{Signal, kill_process_group, test_kill_process_group},
@@ -151,12 +156,18 @@ fn end(child: &mut Child, grace: Duration) {
         let _ = kill_process_group(group, signal);
         // One that stands still sees the signal when it goes on.
         let _ = kill_process_group(group, Signal::CONT);
+        mark.signal(signal == Signal::KILL);
         let until = Instant::now() + wait;
-        while Instant::now() < until {
+        loop {
             // A child nobody waited for keeps its group alive.
             let _ = child.try_wait();
-            if test_kill_process_group(group) == Err(Errno::SRCH) {
+            let is_gone = test_kill_process_group(group) == Err(Errno::SRCH);
+            // What was just started had no signal yet.
+            if is_gone && !mark.signal(signal == Signal::KILL) {
                 return;
+            }
+            if Instant::now() >= until {
+                break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -176,7 +187,7 @@ fn asks(_child: &Child) -> bool {
 }
 
 #[cfg(not(unix))]
-fn end(child: &mut Child, _grace: Duration) {
+fn end(child: &mut Child, _mark: &Mark, _grace: Duration) {
     let _ = child.kill();
     let _ = child.wait();
 }

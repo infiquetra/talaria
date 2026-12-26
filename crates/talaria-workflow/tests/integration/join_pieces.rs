@@ -510,8 +510,7 @@ async fn a_failing_check_makes_no_branch_and_keeps_its_log_and_folder() {
     assert_eq!(git(&folder, &["rev-parse", "HEAD"]), joined.commit);
     assert_eq!(f.join(&request).await.unwrap(), joined);
     // It does not name a folder the person has removed.
-    let remove = ["worktree", "remove", "--force", folder.to_str().unwrap()];
-    git(&f.repo, &remove);
+    fs::remove_dir_all(&folder).unwrap();
     assert_eq!(f.join(&request).await.unwrap().folder, None);
 }
 
@@ -873,25 +872,435 @@ async fn what_a_check_leaves_running_is_ended_with_it() {
     until("the helper is left", || !alive(pid.trim())).await;
 }
 
+/// Go on with a join as if it had been killed during its check, and give the note of the new check.
+async fn check_again(f: &Fixture, request: &JoinRequest) -> (Result<Joined, NotJoined>, String) {
+    let kept = f.record();
+    let before = kept.iter().position(|line| line.contains("check_started"));
+    let kept = kept[..before.unwrap()].join("\n") + "\n";
+    fs::write(f.records().join("join.jsonl"), kept).unwrap();
+    let note = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let told = note.clone();
+    let checking = move |check: talaria_workflow::join::Checking<'_>| {
+        *told.lock().unwrap() = check.note.unwrap_or_default().to_owned();
+    };
+    let stop = CancellationToken::new();
+    let again = join_pieces(request.clone(), f.records(), stop, checking).await;
+    let note = note.lock().unwrap().clone();
+    (again, note)
+}
+
+/// A server of a test is often in a group of its own, and so is everything below `timeout`.
 // Other systems have no `setsid` command.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn what_left_the_group_of_a_check_keeps_no_lock() {
+async fn what_left_the_group_of_a_check_ends_with_it() {
     let f = Fixture::new();
     let pid = f.root.join("pid");
     let check = format!(
-        "exec 3<&0; setsid sh -c 'echo $$ > \"{0}\"; exec sleep 1000' & while [ ! -s '{0}' ]; do sleep 0.02; done",
+        "setsid sh -c 'echo $$ > \"{0}\"; exec sleep 1000' & while [ ! -s '{0}' ]; do sleep 0.02; done",
         pid.display()
     );
     let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(&check));
     let joined = f.join(&request).await.unwrap();
-    let pid = fs::read_to_string(&pid).unwrap();
-    assert!(alive(pid.trim()));
-    // It still has the check's input open, which is the lock's file. That holds nobody up.
-    let again = f.join(&request).await;
-    let killed = Command::new("kill").arg(pid.trim()).status();
-    assert!(killed.unwrap().success());
-    assert_eq!(again.unwrap(), joined);
+    assert_eq!(joined.branch.as_deref(), Some("joined/one"));
+    assert!(!alive(fs::read_to_string(&pid).unwrap().trim()));
+    // The same when the join is stopped.
+    fs::remove_file(&pid).unwrap();
+    git(&f.repo, &["branch", "-q", "-D", "joined/one"]);
+    let check = format!(
+        "timeout 500 sh -c 'echo $$ > \"{}\"; exec sleep 1000'",
+        pid.display()
+    );
+    let request = f.request(vec![f.piece("other", "only.txt", "only\n")], Some(&check));
+    let stop = CancellationToken::new();
+    let records = f.root.join("stopped");
+    let join = tokio::spawn(join_pieces(request, records, stop.clone(), |_| {}));
+    let is_written = || fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
+    until("the check never started", is_written).await;
+    stop.cancel();
+    assert_eq!(join.await.unwrap(), Err(NotJoined::Stopped));
+    assert!(!alive(fs::read_to_string(&pid).unwrap().trim()));
+}
+
+/// Somebody took the mark away, so nobody finds this one. It holds nobody up, and the next check
+/// does not run beside it in the same folder.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_cannot_be_found_keeps_its_folder_and_the_next_check_gets_another() {
+    let f = Fixture::new();
+    let request = f.request(
+        vec![f.piece("only", "only.txt", "only\n")],
+        Some("pwd; false"),
+    );
+    let first = f.join(&request).await.unwrap();
+    // As a check that outlived its Talaria has it.
+    let lock = fs::File::open(f.records().join("checkout.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (again, note) = check_again(&f, &request).await;
+    assert_eq!(first.folder.unwrap(), f.records().join("checkout"));
+    assert_eq!(
+        again.unwrap().folder.unwrap(),
+        f.records().join("checkout-2")
+    );
+    assert!(
+        note.contains("checkout-2") && note.contains("still at work"),
+        "{note}"
+    );
+}
+
+/// Many servers write their state over the place where their environment was, and with it goes the
+/// mark of the check.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_that_writes_over_its_environment_ends_with_its_check() {
+    let f = Fixture::new();
+    let pid = f.root.join("pid");
+    // One stays in the folder. The other goes away and keeps a file open there.
+    for goes in ["", "open(KEPT, \">kept\"); chdir(\"/\");"] {
+        let _ = fs::remove_file(&pid);
+        let server = format!(
+            "$0 = \"server: ready\"; {goes} open(F, \">{0}\"); print F \"$$\\n\"; close(F); sleep 60",
+            pid.display()
+        );
+        let check = format!(
+            "setsid -f perl -e '{server}' >/dev/null 2>&1 </dev/null
+            while [ ! -s '{0}' ]; do sleep 0.02; done
+            ! grep -q TALARIA_CHECK /proc/$(cat '{0}')/environ",
+            pid.display()
+        );
+        let request = f.request(
+            vec![f.piece(&format!("one{}", goes.len()), "a", "a\n")],
+            Some(&check),
+        );
+        let records = f.root.join(format!("records{}", goes.len()));
+        let joined = join_pieces(request, records, CancellationToken::new(), |_| {}).await;
+        let joined = joined.unwrap();
+        assert!(joined.branch.is_some(), "{:?}", joined.check);
+        git(&f.repo, &["branch", "-q", "-D", "joined/one"]);
+        let pid = fs::read_to_string(&pid).unwrap();
+        assert!(!alive(pid.trim()), "the server {goes} still runs: {pid}");
+    }
+}
+
+/// A person can open the folder in a shell or an editor while the check runs. Such an editor has
+/// helpers that write over their environment as well.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn who_only_looks_at_the_folder_of_a_check_is_not_ended_with_it() {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+    let f = Fixture::new();
+    let (started, go) = (f.root.join("started"), f.root.join("go"));
+    let check = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+        started.display(),
+        go.display()
+    );
+    let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(&check));
+    let join = tokio::spawn(join_pieces(
+        request,
+        f.records(),
+        CancellationToken::new(),
+        |_| {},
+    ));
+    until("the check never started", || started.exists()).await;
+    let folder = f.records().join("checkout");
+    let mut shell = Command::new("sleep");
+    shell.arg("60").current_dir(&folder);
+    let mut reader = Command::new("sleep");
+    let file = fs::File::open(folder.join("only.txt")).unwrap();
+    reader.arg("60").stdin(Stdio::from(file));
+    // Its helper is in the same group, or in another one of the same terminal.
+    let editor = |name: &str, start: &[&str], own_group: &str| {
+        let helper = f.root.join(name);
+        let text = format!(
+            "{own_group} $of = getppid(); $0 = \"editor: helper\"; open(F, \">{}\"); print F \"$$\\n\"; close(F); select(undef, undef, undef, 0.05) while getppid() == $of",
+            helper.display()
+        );
+        let mut editor = Command::new(start[0]);
+        editor
+            .args(&start[1..])
+            .args(["-c", "perl -e \"$0\" & wait", &text])
+            .current_dir(&folder);
+        (editor, helper)
+    };
+    let (mut one, first) = editor("first", &["sh"], "");
+    one.process_group(0);
+    let (other, second) = editor("second", &["setsid", "sh"], "setpgrp;");
+    let mut looking = [shell, reader, one, other].map(|mut command| command.spawn().unwrap());
+    let is_written = |file: &Path| fs::read_to_string(file).is_ok_and(|text| text.ends_with('\n'));
+    until("no helper", || is_written(&first) && is_written(&second)).await;
+    let helpers = [first, second].map(|file| fs::read_to_string(file).unwrap().trim().to_owned());
+    for helper in &helpers {
+        let environment = fs::read(format!("/proc/{helper}/environ")).unwrap();
+        assert!(!environment.windows(5).any(|part| part == b"PATH="));
+    }
+    fs::write(&go, "").unwrap();
+    let joined = join.await.unwrap().unwrap();
+    let mut all = looking
+        .iter()
+        .map(|child| child.id().to_string())
+        .collect::<Vec<_>>();
+    all.extend(helpers);
+    let ended: Vec<_> = all.iter().filter(|pid| !alive(pid)).collect();
+    for child in &mut looking {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert!(joined.branch.is_some());
+    assert!(ended.is_empty(), "{ended:?} of {all:?} were ended");
+}
+
+/// The number of a process is somebody else's sooner or later.
+#[tokio::test]
+async fn the_number_of_a_check_goes_away_with_it() {
+    let f = Fixture::new();
+    // The shell can be faster than the note about it.
+    let check = "i=0; until [ -s ../checkout.group ] || [ $i -gt 999 ]; do i=$((i+1)); sleep 0.01; done; cat ../checkout.group; false";
+    let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(check));
+    let joined = f.join(&request).await.unwrap();
+    let log = fs::read_to_string(&joined.check.unwrap().log).unwrap();
+    assert!(!log.contains("No such file"), "{log}");
+    let left = fs::read_to_string(f.records().join("checkout.group"));
+    assert!(left.is_err(), "still noted: {left:?}");
+}
+
+/// After a restart the disk can have another number, and a folder from a backup is a new one.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_folder_of_a_check_is_known_after_a_restart_and_a_copy() {
+    let f = Fixture::new();
+    let request = f.request(
+        vec![f.piece("only", "only.txt", "only\n")],
+        Some("touch kept; false"),
+    );
+    f.join(&request).await.unwrap();
+    let (folder, made) = (
+        f.records().join("checkout"),
+        f.records().join("checkout.made"),
+    );
+    let restart = || {
+        let noted = fs::read_to_string(&made).unwrap();
+        fs::write(&made, format!("9{noted}")).unwrap();
+    };
+    let copy = || {
+        let before = f.root.join("before");
+        fs::rename(&folder, &before).unwrap();
+        let copied = Command::new("cp")
+            .arg("-a")
+            .args([&before, &folder])
+            .status();
+        assert!(copied.unwrap().success());
+    };
+    for (what, change) in [("restart", &restart as &dyn Fn()), ("copy", &copy)] {
+        fs::write(folder.join("old"), "").unwrap();
+        change();
+        let (again, note) = check_again(&f, &request).await;
+        let again = again.unwrap_or_else(|why| panic!("after a {what}: {why:?}"));
+        assert_eq!(
+            (again.folder.as_ref(), &*note),
+            (Some(&folder), ""),
+            "{what}"
+        );
+        assert!(folder.join("kept").exists() && !folder.join("old").exists());
+    }
+}
+
+/// When Talaria cannot tell, it removes nothing and takes the next name.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_may_be_somebody_elses_stays_and_the_check_runs_beside_it() {
+    let f = Fixture::new();
+    let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some("false"));
+    f.join(&request).await.unwrap();
+    let (folder, made) = (
+        f.records().join("checkout"),
+        f.records().join("checkout.made"),
+    );
+    let (beside, aside) = (f.records().join("checkout-2"), f.root.join("aside"));
+    let noted = fs::read(&made).unwrap();
+    fs::write(folder.join("keep.txt"), "keep").unwrap();
+    let write = |text: &[u8]| fs::write(&made, text).unwrap();
+    let swap = || {
+        write(&noted);
+        fs::rename(&folder, &aside).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("keep.txt"), "keep").unwrap();
+    };
+    let gone = || fs::remove_file(&made).unwrap();
+    let changes: [(&str, &dyn Fn()); 5] = [
+        ("empty", &|| write(b"")),
+        ("lines", &|| write(b"\n\n")),
+        ("broken", &|| write(b"\xff\x00 1")),
+        ("gone", &gone),
+        ("swapped", &swap),
+    ];
+    for (what, change) in changes {
+        change();
+        let (again, note) = check_again(&f, &request).await;
+        let again = again.unwrap_or_else(|why| panic!("{what}: {why:?}"));
+        assert_eq!(again.folder.as_ref(), Some(&beside), "{what}");
+        let why = format!("because {} is not the folder", folder.display());
+        assert!(
+            note.contains(&why) && note.contains("delete it"),
+            "{what}: {note}"
+        );
+        assert_eq!(
+            fs::read(folder.join("keep.txt")).unwrap(),
+            b"keep",
+            "{what}"
+        );
+        // Asked again, it names the folder that has the files of the check.
+        let asked = f.join(&request).await.unwrap();
+        assert_eq!(asked.folder.as_ref(), Some(&beside), "{what}");
+    }
+    // Also the right folder is nothing to remove, or to write in, through a link.
+    fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&aside, &folder).unwrap();
+    let (refused, _) = check_again(&f, &request).await;
+    let link = format!("{} is a link to {}", folder.display(), aside.display());
+    assert!(
+        matches!(&refused, Err(NotJoined::Refused(why)) if why.contains(&link)),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(aside.join("keep.txt")).unwrap(), b"keep");
+}
+
+/// A check can write beside its folder, where Talaria keeps notes.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_link_a_check_leaves_beside_its_folder_makes_talaria_write_elsewhere() {
+    for files in [
+        "checkout.group",
+        "checkout.made checkout-2.made checkout-2.group",
+    ] {
+        let f = Fixture::new();
+        let theirs = f.root.join("theirs");
+        fs::write(&theirs, "keep").unwrap();
+        let check = format!(
+            "for file in {files}; do ln -sf '{}' ../$file; done; false",
+            theirs.display()
+        );
+        let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(&check));
+        f.join(&request).await.unwrap();
+        for _ in 0..2 {
+            let (again, _) = check_again(&f, &request).await;
+            assert_eq!(fs::read_to_string(&theirs).unwrap(), "keep", "{files}");
+            again.unwrap();
+        }
+    }
+}
+
+/// A part of a split index is in a file of its own, which nothing here takes along.
+#[tokio::test]
+async fn the_index_of_a_check_is_in_one_piece() {
+    let f = Fixture::new();
+    git(&f.repo, &["config", "core.splitIndex", "true"]);
+    let check = "git config --type=bool core.splitIndex; touch new; git add new; ls .git";
+    let request = f.request(vec![f.piece("only", "only.txt", "only\n")], Some(check));
+    let joined = f.join(&request).await.unwrap();
+    let log = fs::read_to_string(&joined.check.unwrap().log).unwrap();
+    assert!(
+        log.starts_with("false\n") && log.contains("\nindex\n"),
+        "{log}"
+    );
+    assert!(!log.contains("sharedindex"), "{log}");
+}
+
+/// A check finds what it would find in a clone of the project, and nothing it does with Git reaches
+/// the project.
+#[tokio::test]
+async fn a_check_has_a_repository_of_its_own() {
+    let f = Fixture::new();
+    git(&f.repo, &["config", "user.name", "Person"]);
+    git(&f.repo, &["config", "user.email", "p@example.invalid"]);
+    git(
+        &f.repo,
+        &["config", "alias.greet", "!echo hello from the project"],
+    );
+    git(&f.repo, &["tag", "v1"]);
+    git(&f.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    // Talaria keeps commits by such names, and no check has a use for them.
+    git(&f.repo, &["update-ref", "refs/talaria/kept/one", "HEAD"]);
+    git(
+        &f.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    fs::create_dir_all(f.repo.join(".git/info")).unwrap();
+    fs::write(f.repo.join(".git/info/exclude"), "private\n").unwrap();
+    let piece = f.piece("only", "docs/only.txt", "only\n");
+    // The person has only a part checked out, and has put something away.
+    fs::write(f.repo.join("shared.txt"), "the work of a day\n").unwrap();
+    git(&f.repo, &["stash", "push", "-q", "-m", "mine"]);
+    git(&f.repo, &["sparse-checkout", "set", "docs"]);
+    let before = f.theirs();
+    let check = r#"set -e
+        git stash list
+        git for-each-ref refs/talaria
+        git greet
+        git describe --tags
+        git diff --name-only main
+        git diff --name-only origin/HEAD
+        ls shared.txt docs/only.txt
+        touch private; git status --short
+        git config user.name CI
+        echo changed >> shared.txt
+        git stash -q; git stash pop -q
+        git commit -qam "by the check"
+        git branch -D main -q
+        git tag -d v1 >/dev/null
+        git log -1 --format="%an %s""#;
+    let request = f.request(vec![piece], Some(check));
+    let joined = f.join(&request).await.unwrap();
+    let log = fs::read_to_string(&joined.check.as_ref().unwrap().log).unwrap();
+    let told: Vec<&str> = log.lines().collect();
+    assert_eq!(told[0], "hello from the project", "{log}");
+    assert!(told[1].starts_with("v1-"), "{log}");
+    let rest = [
+        "docs/only.txt",
+        "docs/only.txt",
+        "docs/only.txt",
+        "shared.txt",
+        "CI by the check",
+    ];
+    assert_eq!(told[2..], rest, "{log}");
+    assert!(joined.branch.is_some(), "{log}");
+    assert_eq!(f.theirs(), before);
+    let stash = git(&f.repo, &["stash", "list", "--format=%gs"]);
+    assert_eq!(stash, "On main: mine");
+}
+
+/// The object format, the end of a shallow history and a path that Git writes in quotes.
+#[tokio::test]
+async fn a_check_runs_in_any_kind_of_repository() {
+    for is_other_format in [false, true] {
+        let mut f = Fixture::new();
+        let source = f.root.join("with \"quotes\" and # é");
+        if is_other_format {
+            fs::create_dir(&source).unwrap();
+            git(
+                &source,
+                &["init", "-q", "-b", "main", "--object-format=sha256"],
+            );
+            commit(&source, &[("README.md", "start\n")], "start");
+        } else {
+            commit(&f.repo, &[("README.md", "more\n")], "more");
+            let from = format!("file://{}", f.repo.display());
+            let to = source.to_str().unwrap();
+            git(&f.root, &["clone", "-q", "--depth=1", &from, to]);
+        }
+        f.repo = source;
+        f.start = git(&f.repo, &["rev-parse", "HEAD"]);
+        let piece = f.piece("only", "only.txt", "only\n");
+        let check = "git log --format=%s && git fsck --no-dangling";
+        let joined = f.join(&f.request(vec![piece], Some(check))).await.unwrap();
+        let log = fs::read_to_string(&joined.check.as_ref().unwrap().log).unwrap();
+        assert!(joined.branch.is_some(), "{log}");
+        assert!(log.contains("only work"), "{log}");
+    }
 }
 
 #[cfg(unix)]

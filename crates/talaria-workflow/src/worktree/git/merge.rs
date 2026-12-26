@@ -77,31 +77,10 @@ impl JoinFolder {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.folder
-    }
-
     /// Run a command that changes something, with nothing in the repository's configuration
     /// starting a program or changing other files than those the commits name.
     fn change(&self, at: &Path, args: &[&OsStr]) -> Result<Output, String> {
-        let settings = [
-            "submodule.recurse=false",
-            "merge.directoryRenames=false",
-            "rerere.enabled=false",
-            "gc.auto=0",
-            "maintenance.auto=false",
-        ];
-        let settings = settings.iter().flat_map(|setting| ["-c", setting]);
-        let all: Vec<&OsStr> = settings.map(OsStr::new).chain(args.to_vec()).collect();
-        let lock = self.lock.try_clone();
-        let lock = lock.map_err(|e| format!("cannot hand the join's lock to git: {e}"))?;
-        let mut command = plain_command(at, &all)?;
-        command
-            .envs(APPLY_ENV)
-            .envs(self.signed.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::from(lock));
-        finishes(&mut command);
-        command.output().map_err(|e| format!("cannot run git: {e}"))
+        changing(at, args, &self.lock, &self.signed)
     }
 
     /// The folder can have been changed for a link since the last look.
@@ -162,21 +141,13 @@ impl JoinFolder {
         read.is_ok() && kept.is_some() && kept == common.ok().map(|at| at.join("worktrees"))
     }
 
-    fn done(output: Output) -> Result<(), String> {
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(complaint(&output))
-        }
-    }
-
     /// Make the folder new, with `commit` checked out on no branch.
     pub fn make(&self, commit: &str) -> Result<(), Unchanged> {
         self.remove()?;
         let args = ["worktree", "add", "--detach"].map(OsStr::new);
         let place = [self.folder.as_os_str(), commit.as_ref()];
         self.change(&self.repo, &[&args[..], &place].concat())
-            .and_then(Self::done)
+            .and_then(done)
             .map_err(|e| format!("cannot make the join's folder: {e}").into())
     }
 
@@ -203,7 +174,7 @@ impl JoinFolder {
                 .map_err(|e| format!("cannot remove {}: {e}", self.folder.display()))?;
         }
         if known()? {
-            remove().and_then(Self::done)?;
+            remove().and_then(done)?;
         }
         Ok(())
     }
@@ -382,7 +353,7 @@ impl JoinFolder {
     pub fn back_to(&self, commit: &str) -> Result<(), Unchanged> {
         for args in [&["reset", "--hard", commit][..], &["clean", "-ffdxq"]] {
             let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-            Self::done(self.change_here(&args)?)
+            done(self.change_here(&args)?)
                 .map_err(|e| format!("cannot undo a merge that stopped: {e}"))?;
         }
         Ok(())
@@ -402,6 +373,43 @@ impl JoinFolder {
             Some(tip) => Ok(Some(tip)),
             None => Err(complaint(&made)),
         }
+    }
+}
+
+/// Run a command that changes something at `at`, with nothing in the repository's configuration
+/// starting a program or changing other files than those the commits name. `lock` is its standard
+/// input, so a command that goes on after Talaria was killed still holds it.
+pub(super) fn changing(
+    at: &Path,
+    args: &[&OsStr],
+    lock: &File,
+    signed: &[(&'static str, OsString)],
+) -> Result<Output, String> {
+    let settings = [
+        "submodule.recurse=false",
+        "merge.directoryRenames=false",
+        "rerere.enabled=false",
+        "gc.auto=0",
+        "maintenance.auto=false",
+    ];
+    let settings = settings.iter().flat_map(|setting| ["-c", setting]);
+    let all: Vec<&OsStr> = settings.map(OsStr::new).chain(args.to_vec()).collect();
+    let lock = lock.try_clone();
+    let lock = lock.map_err(|e| format!("cannot hand the join's lock to git: {e}"))?;
+    let mut command = plain_command(at, &all)?;
+    command
+        .envs(APPLY_ENV)
+        .envs(signed.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::from(lock));
+    finishes(&mut command);
+    command.output().map_err(|e| format!("cannot run git: {e}"))
+}
+
+pub(super) fn done(output: Output) -> Result<(), String> {
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(complaint(&output))
     }
 }
 
@@ -729,11 +737,11 @@ mod tests {
             join.make(&tips[0]).unwrap();
             let merged = join.merge(&tips[0], &tips[1], "Join").unwrap();
             assert!(matches!(merged, Merge::Conflict(_)));
-            let left = told(join.path(), &["status", "--porcelain"]).unwrap();
+            let left = told(join.folder.as_path(), &["status", "--porcelain"]).unwrap();
             assert_eq!(left, "", "{strategy}");
         }
         join.remove().unwrap();
-        assert!(!join.path().exists());
+        assert!(!join.folder.as_path().exists());
     }
 
     #[cfg(unix)]
@@ -745,7 +753,7 @@ mod tests {
         join.make(&start).unwrap();
         // What a merge leaves that wanted a link here and broke off.
         let outside = f.root.join("outside");
-        let docs = join.path().join("docs");
+        let docs = join.folder.as_path().join("docs");
         fs::remove_dir_all(&docs).unwrap();
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("guide"), "the only copy").unwrap();
@@ -765,7 +773,7 @@ mod tests {
             fs::create_dir(repo.join(".git/worktrees")).unwrap();
         }
         let data = |repo: &Path| repo.join(".git/worktrees/folder").display().to_string();
-        let file = join.path().join(".git");
+        let file = join.folder.as_path().join(".git");
         let begun = format!("gitdir: {}\n", data(&f.repo));
         for (text, own) in [
             (begun.as_str(), true),
@@ -778,16 +786,16 @@ mod tests {
             (&data(&f.repo), false),
             ("", false),
         ] {
-            fs::create_dir(join.path()).unwrap();
+            fs::create_dir(join.folder.as_path()).unwrap();
             fs::write(&file, text).unwrap();
             assert_eq!(join.own().is_ok(), own, "{text}");
-            fs::remove_dir_all(join.path()).unwrap();
+            fs::remove_dir_all(join.folder.as_path()).unwrap();
         }
-        fs::create_dir(join.path()).unwrap();
+        fs::create_dir(join.folder.as_path()).unwrap();
         fs::write(&file, &begun).unwrap();
-        fs::write(join.path().join("work"), "").unwrap();
+        fs::write(join.folder.as_path().join("work"), "").unwrap();
         assert!(join.own().is_err());
-        fs::remove_file(join.path().join("work")).unwrap();
+        fs::remove_file(join.folder.as_path().join("work")).unwrap();
         #[cfg(unix)]
         {
             let aside = f.root.join("aside");

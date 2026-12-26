@@ -20,6 +20,7 @@ use std::{
 
 mod check;
 mod claims;
+pub(crate) mod mark;
 mod pieces;
 mod record;
 mod run;

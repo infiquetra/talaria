@@ -100,7 +100,9 @@ async fn work(request: &JoinRequest, records: &Path) -> Result<(Joined, Option<u
             None => "The check runs".into(),
         };
         let log = safe(&check.log.display().to_string());
-        tell(&format!("{which}. What it prints is in {log}\n"));
+        let note = check.note.map(|note| format!("; {}", safe(note)));
+        let note = note.unwrap_or_default();
+        tell(&format!("{which}{note}. What it prints is in {log}\n"));
     };
     let work = join_pieces(request.clone(), records.to_owned(), stop.clone(), checking);
     tokio::pin!(work);
@@ -333,9 +335,8 @@ fn report(
             "The joined files are in {}",
             safe(&folder.display().to_string())
         );
-        let [repo, folder] =
-            [&request.repo, folder].map(|path| shell_quoted(&path.display().to_string()));
-        let command = format!("git -C {repo} worktree remove --force {folder}");
+        let folder = shell_quoted(&folder.display().to_string());
+        let command = format!("rm -rf {folder}");
         // Cleaned for the terminal it would be another command.
         if safe(&command) == command {
             let _ = writeln!(text, "Remove them with: {command}");

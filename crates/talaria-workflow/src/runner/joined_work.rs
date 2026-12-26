@@ -442,7 +442,7 @@ impl End<'_> {
             // A run killed now has to know the join for its own when it goes on.
             let _ = on_disk.recv();
         }
-        // The check of a runner that was killed can still be there, and no time limits it.
+        // A Git command of a runner that was killed can still be at work.
         let mut waiting = false;
         while let Some(why) = join::busy(&slot.records) {
             if self.stop.is_cancelled() {
@@ -467,9 +467,11 @@ impl End<'_> {
         let checking = move |check: join::Checking<'_>| {
             let step = WorkJoin::Checking;
             let log = check.log.display().to_string();
+            let note = check.note.map(|note| format!("; {}", sanitize(note)));
             let text = format!(
-                "{}; what it prints is in {}",
+                "{}{}; what it prints is in {}",
                 step.describe(),
+                note.unwrap_or_default(),
                 sanitize(&log)
             );
             let event = EngineEvent::WorkJoin { step };

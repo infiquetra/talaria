@@ -438,6 +438,69 @@ fn inherited_git_variables_reach_neither_the_merges_nor_the_check() {
     assert!(log.contains("joins/1/checkout\n"), "{log}");
 }
 
+/// Many people have another name and other addresses for the folder that the work of a company is
+/// in. The check runs in a folder of Talaria.
+#[test]
+fn what_the_person_set_for_the_place_of_the_project_holds_in_the_check() {
+    let (run, _) = finished(&[("parser", "parser.rs", "parser\n")]);
+    let home = run.temp.path().canonicalize().unwrap().join("home");
+    let config = format!(
+        "[user]\n\tname = Private\n\temail = me@private.invalid\n\
+         [filter \"loud\"]\n\tsmudge = tr a-z A-Z\n\tclean = tr A-Z a-z\n\
+         [includeIf \"gitdir:{}/\"]\n\tpath = work\n[init]\n\tdefaultBranch = last\n",
+        run.repo.display()
+    );
+    let work = r#"[user]
+	name = Work
+	email = "me #\tor \"I\" \\ @work.invalid"
+[include]
+	path = more
+[alias]
+	greet = !echo hello from work
+[url "https://a \"quoted\" \\ mirror.invalid/A.b/"]
+	insteadOf = work:
+[pull]
+	rebase
+[core]
+	hooksPath = /hooks/of/work
+	worktree = /nowhere
+[init]
+	defaultBranch = first
+[filter "loud"]
+	required
+"#;
+    let more = "[alias]\n\tgreet = !false\n\tmore = !echo more\n";
+    for (file, text) in [(".gitconfig", &*config), ("work", work), ("more", more)] {
+        fs::write(home.join(file), text).unwrap();
+    }
+    git(&run.repo, &["config", "user.name", "Project"]);
+    fs::create_dir_all(run.repo.join(".git/info")).unwrap();
+    let attributes = run.repo.join(".git/info/attributes");
+    fs::write(attributes, "parser.rs filter=loud\n").unwrap();
+    let check = r#"cat parser.rs; git config user.name; git config user.email; git greet; git more
+        git ls-remote --get-url work:one
+        git config --type=bool pull.rebase; git config core.hooksPath || echo no hooks
+        git config init.defaultBranch; git rev-parse --show-toplevel"#;
+    join(&run, &["--check", check], 0);
+    let folder = run.dir.join("joins/1");
+    let log = fs::read_to_string(folder.join("check.log")).unwrap();
+    let told: Vec<&str> = log.lines().collect();
+    let folder = folder.join("checkout").display().to_string();
+    let expected = [
+        "PARSER",
+        "Project",
+        "me #\tor \"I\" \\ @work.invalid",
+        "hello from work",
+        "more",
+        "https://a \"quoted\" \\ mirror.invalid/A.b/one",
+        "true",
+        "no hooks",
+        "last",
+        &folder,
+    ];
+    assert_eq!(told, expected, "{log}");
+}
+
 /// A `git` for the command that waits at one step until the file `go` is there. `mark` is part of
 /// the arguments of that step. The file `held` says that it waits.
 pub(crate) struct Waiting {
@@ -555,12 +618,11 @@ fn a_join_killed_during_its_check_runs_only_the_check_again() {
         ("second", "second.txt", "second\n"),
     ]);
     let root = run.temp.path().canonicalize().unwrap();
-    let (ran, go) = (root.join("ran"), root.join("go"));
-    // Its patience ends, so that a check started by mistake fails this test instead of hanging it.
+    let ran = root.join("ran");
+    // The first one waits. Its patience ends, so that it can say that nobody ended it.
     let check = format!(
-        "echo x >> '{}'; for i in $(seq 1500); do [ -e '{}' ] && break; sleep 0.02; done",
-        ran.display(),
-        go.display()
+        "echo x >> '{0}'; [ $(wc -l < '{0}') -gt 1 ] || {{ sleep 20; echo y >> '{0}'; }}",
+        ran.display()
     );
     let mut command = run.command(RUN, &["--check", &check, "--yes"]);
     command
@@ -580,14 +642,8 @@ fn a_join_killed_during_its_check_runs_only_the_check_again() {
     assert!(err(&refused).contains("still running"), "{}", err(&refused));
     kill(child);
     let lines = record(&run, 1);
-    let group = lines.last().unwrap()["process"].as_u64().unwrap();
-    let refused = run.join_run(RUN, &["--check", &check, "--yes"]);
-    assert!(
-        err(&refused).contains(&format!("process group {group}")),
-        "{}",
-        err(&refused)
-    );
-    go_on(&run, &["--check", &check, "--yes"], &go);
+    // Nobody waits for the old check. It is ended.
+    join(&run, &["--check", &check], 0);
     assert_eq!(record(&run, 1)[..lines.len()], lines);
     assert_eq!(fs::read_to_string(&ran).unwrap(), "x\nx\n");
     assert_eq!(joined_branches(&run), branch(1));

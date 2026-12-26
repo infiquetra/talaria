@@ -12,7 +12,9 @@ use std::{
 
 mod aside;
 mod changed;
+mod checked;
 pub(crate) use changed::{NOTHING_IN_COMMON, own_changes};
+pub(crate) use checked::CheckFolder;
 mod expiry;
 mod join;
 mod land;

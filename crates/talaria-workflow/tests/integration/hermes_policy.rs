@@ -44,6 +44,8 @@ fn first_turn_names_the_worktree_for_an_isolated_agent() {
     );
     assert!(text.contains("relative paths"));
     assert!(text.contains("do not change to the source checkout"));
+    // One stash belongs to all copies of the project.
+    assert!(text.contains("Do not use `git stash`"));
     assert!(text.ends_with("Report one finding."));
     let mut shared = common::launch();
     shared.cwd = Some("/work/proj".into());

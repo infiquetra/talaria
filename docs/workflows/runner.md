@@ -186,8 +186,8 @@ the run. It takes the check from the approved script, never from the arguments i
 stop request or a signal ends the check with everything it started, and the run ends as aborted.
 `resume` then replays the agents' answers and goes on with the same join: merges that were recorded
 are not made again, a check that was cut short runs again on the same commit, and a check that had
-passed does not. If the runner was killed and its check is still at work, the resumed run waits for
-it first. A check that had failed in the moment before the run was closed runs once more, as the next
+passed does not. If the runner was killed and its check is still at work, the resumed run ends it
+first. A check that had failed in the moment before the run was closed runs once more, as the next
 join. A run that is resumed and gets more work also makes a new join with the next number.
 
 An unknown admission parks by default. The notice contains the exact command to answer its

@@ -2,6 +2,47 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-26 — What a process or a disk was called says little about what it is now
+
+**Evidence.** Each of these is a test that failed before the change. A server that sets its title was not found after its
+check, and kept the port that the next check needed (`a_server_that_writes_over_its_environment_ends_with_its_check` in
+`crates/talaria-workflow/tests/integration/join_pieces.rs`). The noted number of a process group ended a process that no
+check had started (`a_group_that_is_not_shown_to_be_the_checks_is_not_ended` in
+`crates/talaria-workflow/src/worktree/git/checked.rs`). With another device number every join that went on was refused
+(`the_folder_of_a_check_is_known_after_a_restart_and_a_copy`, beside the first).
+
+**Mechanism.** `setproctitle` writes over the memory that `/proc/<pid>/environ` shows. The helpers of an editor do that
+too, so a missing mark alone proves nothing. The system gives the number of a process to others after a while. A device
+number belongs to one mount, and an inode to one copy.
+
+**Generalizable rule.** Note an identity with something that others cannot come to have by chance: a process with its
+start, a folder with a label inside it. Without that proof, end nothing and remove nothing, and say so.
+
+## 2026-12-26 — A linked worktree is not a place to run somebody's command in
+
+**Evidence.** A check that was an ordinary pre-commit script ran `git stash`, tested, and ran `git stash pop`. In a clean
+folder there was nothing to put away, so the second command took the newest stash of the person. The folder was removed
+later, and their work with it. `a_check_has_a_repository_of_its_own` in
+`crates/talaria-workflow/tests/integration/join_pieces.rs` has this and other ways.
+
+**Mechanism.** `git worktree add` gives a folder its own `HEAD` and index. The stash, all branches and the configuration
+belong to the repository, and that is the one of the person.
+
+**Generalizable rule.** Code that nobody has read gets a repository of its own, which borrows the objects. A linked
+worktree separates files and nothing else.
+
+## 2026-12-26 — A process group does not hold everything that a command started
+
+**Evidence.** `timeout 900 cargo test` went on after its run was stopped, and the next run waited for it without a word.
+`what_left_the_group_of_a_check_ends_with_it` in `crates/talaria-workflow/tests/integration/join_pieces.rs` fails if only
+the group is ended.
+
+**Mechanism.** `timeout` puts what it starts into a new group, so that it can end that. So do many tests that start a
+server. What is left also keeps every lock that it inherited, whoever closes it elsewhere.
+
+**Generalizable rule.** Give the command a variable of its own in the environment, and end whatever carries it. Unlock
+explicitly, and never wait without a limit for something that nobody can see.
+
 ## 2026-12-26 — "Add no second goal" made a model leave out what the person asked last
 
 **Evidence.** The question that lets a model write the goal of a charter was tried on seven made-up chats with a small

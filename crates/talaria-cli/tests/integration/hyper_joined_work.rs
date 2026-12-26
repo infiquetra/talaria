@@ -523,11 +523,11 @@ fn an_assignment_starts_from_the_work_it_depends_on_and_everyone_is_told() {
 }
 
 #[test]
-fn a_resume_waits_for_the_check_of_a_runner_that_was_killed() {
+fn a_resume_ends_the_check_of_a_runner_that_was_killed() {
     let hyper = Hyper::new();
     let (ran, go) = (hyper.home.path().join("ran"), hyper.home.path().join("go"));
     let check = format!(
-        "echo x >> {}; while [ ! -e {} ]; do sleep 0.05; done",
+        "echo x >> {0}; while [ ! -e {1} ]; do sleep 0.05; done; echo y >> {0}",
         ran.display(),
         go.display()
     );
@@ -540,7 +540,7 @@ fn a_resume_waits_for_the_check_of_a_runner_that_was_killed() {
     wait_for(&ran);
     let run = folders(&hyper.runs()).remove(0);
     let id = run.file_name().unwrap().to_str().unwrap();
-    // The system ends the runner at once. The check goes on, in the folder of the join.
+    // The system ends the runner at once. The check goes on, and nothing would ever end it.
     runner.kill().unwrap();
     runner.wait().unwrap();
 
@@ -550,25 +550,18 @@ fn a_resume_waits_for_the_check_of_a_runner_that_was_killed() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let resume = resume.spawn().unwrap();
-    let journal = run.join("journal.jsonl");
     let until = Instant::now() + LIMIT;
-    while !fs::read_to_string(&journal)
-        .unwrap()
-        .contains("the join waits: ")
-    {
-        assert!(Instant::now() < until, "the resumed run did not wait");
+    let runs = || fs::read_to_string(&ran).unwrap();
+    while runs() != "x\nx\n" {
+        assert!(Instant::now() < until, "the check did not run again");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(
-        fs::read_to_string(&ran).unwrap(),
-        "x\n",
-        "two checks at once"
-    );
     fs::write(&go, "").unwrap();
     let output = resume.wait_with_output().unwrap();
     let text = shown(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
-    assert_eq!(fs::read_to_string(&ran).unwrap(), "x\nx\n", "{text}");
+    // The first one never came to its end.
+    assert_eq!(runs(), "x\nx\ny\n", "{text}");
     let branch = format!("talaria/joined/{id}-1");
     assert_eq!(
         git(&hyper.repo, &["show", &format!("{branch}:grammar.txt")]),

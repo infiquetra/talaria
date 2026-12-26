@@ -3,7 +3,7 @@
 
 use crate::{
     workflow_join_check::{
-        LIMIT, branch, finished, go_on, holds, join, joined_branches, kill, record, short, until,
+        LIMIT, branch, finished, holds, join, joined_branches, kill, record, short, until,
     },
     workflow_join_cli::{RUN, Run, commit, err, git, out},
     workflow_join_safety::on_terminal,
@@ -524,7 +524,8 @@ fn a_search_killed_during_a_check_runs_only_that_check_again() {
     kill(child);
     let lines = record(&run, 1);
     // The search goes on without the option as well: it was begun.
-    let text = go_on(&run, &search[..3], &go);
+    fs::write(&go, "").unwrap();
+    let text = join(&run, &search[..2], 5);
     assert!(text.contains("  fixer (1 commit): "), "{text}");
     adds_up(&text, 3);
     assert_eq!(record(&run, 1)[..lines.len()], lines);
@@ -550,7 +551,8 @@ fn git_that_breaks_while_a_search_begins_says_nothing_about_the_work() {
         "--no-walk",
         " check-ref-format ",
         "^{tree}",
-        " worktree add ",
+        " init ",
+        " checkout ",
     ] {
         fs::write(&fault, what).unwrap();
         let mut command = run.command(RUN, &[&SEARCH[..], &["--yes"]].concat());
