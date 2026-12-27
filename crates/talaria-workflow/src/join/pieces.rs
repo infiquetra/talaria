@@ -125,8 +125,7 @@ pub struct Failing {
     pub conflicts: Vec<Clash>,
 }
 
-/// Text that a piece added at the same place of a document as other work did. The result has both,
-/// one after the other.
+/// Text that a piece added at the same place of these files as other work did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeptBoth {
     pub piece: usize,
@@ -201,6 +200,9 @@ pub struct Checking<'a> {
     pub search: Option<(usize, usize)>,
     /// Why it does not run in the usual folder.
     pub note: Option<&'a str>,
+    /// Whether it runs again, because it failed on programs with the text of several pieces at the
+    /// same place. They count as conflicts now.
+    pub again: bool,
 }
 
 /// How a join ended.
@@ -215,8 +217,11 @@ pub struct Joined {
     pub search: Option<Search>,
     /// In the order they came back in.
     pub came_back: Vec<CameBack>,
-    /// The pieces that landed so, in the order they were merged.
+    /// The pieces that landed so, in the order they were merged. The result has both texts, one
+    /// after the other.
     pub kept_both: Vec<KeptBoth>,
+    /// Those that had landed so in programs, before the check failed with that.
+    pub not_both: Vec<KeptBoth>,
     /// `None` when the check failed, or no piece landed.
     pub branch: Option<String>,
     /// The join's folder, when it is still there: after a failed check, for looking at it, or
@@ -444,6 +449,7 @@ fn run(
                 let search = record.state.search.as_ref();
                 let search = search.map(|_| record.state.most_checks().max(number + 1));
                 let search = search.map(|most| (number + 1, most));
+                let again = search.is_none() && number > 0;
                 let (log, started) = (records.join(log_name(number)), Instant::now());
                 let started_in = |process| {
                     checked.began(process)?;
@@ -453,6 +459,7 @@ fn run(
                         log: &log,
                         search,
                         note,
+                        again,
                     });
                     Ok(())
                 };
@@ -480,6 +487,7 @@ fn run(
                 Line::CheckFinished(end)
             }
             (Next::SetAside(at), _) => set_aside(&record.state, at),
+            (Next::TakeOut(at), _) => take_out(&record.state, at),
             (Next::Nothing, _) => Line::Searching {
                 tree: tree_of(&request.repo, &request.start).map_err(failed)?,
             },
@@ -553,6 +561,7 @@ fn result(
         }),
         came_back: state.came_back(),
         kept_both: state.kept_both(),
+        not_both: state.not_both.clone(),
         branch: state.published.then(|| state.request.branch.clone()),
         folder: left.then(|| folder.path().to_owned()),
         left_alone: left_alone.map(|found| format!("{} is {}", found.path.display(), found.what)),
@@ -608,7 +617,7 @@ fn merge(
     let mut kept_both = Vec::new();
     for tip in &piece.tips {
         let at = merges.last().map_or(state.commit(), |last| last).to_owned();
-        let merged = folder.merge(&at, tip, &message);
+        let merged = folder.merge(&at, tip, &message, state.both());
         let why = match merged.map_err(|error| match error {
             Unchanged::Failed(why) => Unchanged::Failed(format!("{name}: {why}")),
             error => error,
@@ -655,6 +664,16 @@ fn set_aside(state: &State, at: usize) -> Line {
             log: log_name(log.unwrap_or_default()).into(),
             conflicts: Vec::new(),
         }),
+    }
+}
+
+/// Set the piece aside that is at the place `at` of those that are done, as if both texts could not
+/// stay in a program.
+fn take_out(state: &State, at: usize) -> Line {
+    let done = &state.pieces[at];
+    Line::SetAside {
+        piece: state.request.pieces[done.piece].name.clone(),
+        why: SetAside::Conflict(done.in_programs()),
     }
 }
 

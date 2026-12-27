@@ -88,8 +88,8 @@ Saved, not joined:
   the files and the agents that changed them too, and the rest goes on. The exit code is then 5. When
   Talaria cannot find out what else changed a file, for example after it was moved, it says so.
 - **Two entries in one changelog are no conflict.** When agents only added text at the same place of a
-  document, the branch has [all of it](#documents-that-several-agents-added-to), and the report names the
-  document.
+  file, the branch can have [all of it](#text-that-several-agents-added-at-one-place), and the report names
+  the file.
 - **A failed check makes no branch.** The exit code is 1. The report names the log and the folder with
   the joined files, which stays for a look at it, and the command that removes the folder. Talaria can
   [find the work that makes it fail](#when-the-check-fails).
@@ -134,30 +134,38 @@ and give the same command again. Only a folder in the place of `checkout` does n
 check runs beside it, and Talaria says that you can delete it yourself if you need nothing in it. Talaria
 knows its own folder again after a restart, and when you copied it or got it back from a backup.
 
-Apart from [text added to documents](#documents-that-several-agents-added-to), Talaria merges only what
+Apart from [text that was only added](#text-that-several-agents-added-at-one-place), Talaria merges only what
 Git can merge by itself. When the repository's own configuration names a merge
 program (`merge.<name>.driver`), it refuses, because an agent could have written that. Move it to your
 global configuration if it is yours.
 
-### Documents that several agents added to
+### Text that several agents added at one place
 
-Many agents add an entry to the same changelog or journal, each at the top of the same list. Git calls that
-a conflict, because it does not know which entry comes first. Talaria keeps them all, one after the other in
-the order the work is joined, and says so:
+Many agents add an entry to the same changelog, or a test at the end of the same file. Git calls that a
+conflict, because it does not know which one comes first. Talaria keeps them all, one after the other in the
+order the work is joined, and says so:
 
 ```text
 In docs/CHANGELOG.md, tests and docs added text where other work had added some too. All of it is there, in the order it was joined.
+In src/lib.rs, docs added text where other work had added some too. All of it is there, in the order it was joined, and the check passed with it.
 ```
 
-- This is for documents: files that end in `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc` or `.org`. In a
-  program the order can matter, so there it stays a conflict.
+- **In documents** it always does that: files that end in `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc` or
+  `.org`.
+- **In programs and all other files** the order can matter, and two pieces of code may not get along. There it
+  does it only when a check runs on the result. If that check fails, Talaria takes such places for the
+  conflicts that Git sees in them, joins the work again and checks once more. So a branch can only have more
+  work in it than without this, at the price of one more check when the first one fails. The report says that
+  too. Without a check, with `--no-check`, it stays a conflict.
+- **Your check is the only judge.** What it does not look at, such as the order of rules in a style sheet, only
+  you can see. The report names every file, so that you know where to look.
 - Both must only have added text there. When one of them changed or removed a line at that place, it is a
   conflict, and so is a new file that two agents made under the same name.
 - Every added block stays whole. If two agents added the same heading above their entries, it is there twice.
 - The work is set aside as a whole all the same when anything else in it conflicts. The report then names
   only what stands in the way.
-- A document that `.gitattributes` keeps from being merged as text, with `-merge` or `binary`, stays a
-  conflict.
+- A file that `.gitattributes` keeps from being merged as text, with `-merge` or `binary`, stays a conflict.
+  So does work that meets other work in more than 200 files.
 
 ### When the check fails
 

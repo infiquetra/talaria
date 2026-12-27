@@ -1,9 +1,10 @@
-//! Text that two sides of a merge added at the same place of a document.
+//! Text that two sides of a merge added at the same place of a file.
 //!
 //! Git stops there, because nobody told it which text comes first. For two entries of a changelog
 //! that does not matter, and refusing the work of an agent for it helps nobody. So both texts stay,
-//! each of them whole. Anything else that Git cannot merge stays a conflict: a line that a side
-//! changed or removed, and every file that is not a document, where the order can matter.
+//! each of them whole. In a program the order can matter, and there they only stay when somebody
+//! runs a check on the result. Anything else that Git cannot merge stays a conflict: a line that a
+//! side changed or removed, and a file that both made.
 
 use super::{
     join::look,
@@ -17,8 +18,19 @@ use std::collections::HashSet;
 /// `.txt` for `requirements.txt` and `.mdx` for the code it can have.
 const DOCUMENTS: [&str; 6] = ["md", "markdown", "rst", "adoc", "asciidoc", "org"];
 
-/// More of one character in a row than this is no document.
+/// More of one character in a row than this is no text that somebody wrote.
 const LONGEST_RUN: usize = 1000;
+/// Each file takes Git a few commands. Two who meet in more files than this did not just add
+/// something to each.
+const MOST_FILES: usize = 200;
+
+/// Where both texts may stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Both {
+    InDocuments,
+    /// Also in programs and all other text.
+    Everywhere,
+}
 
 /// A file as Git has it when it cannot merge it: at the common commit, on the side that is there,
 /// and on the one that comes in.
@@ -31,17 +43,21 @@ struct Side {
 }
 
 impl JoinFolder {
-    /// Merge `tip` into `from` where Git has stopped, with both texts in each document where the two
-    /// only added some at the same place. The answer is the merge commit, or the files that stand in
-    /// the way of it, and then nothing has changed.
+    /// Merge `tip` into `from` where Git has stopped, with both texts in each file where they may
+    /// stay and the two only added some at the same place. The answer is the merge commit, or the
+    /// files that stand in the way of it, and then nothing has changed.
     pub(super) fn with_both(
         &self,
         from: &str,
         tip: &str,
         message: &str,
+        may_stay: Both,
     ) -> Result<Result<String, Vec<Vec<u8>>>, Unchanged> {
         let files = self.stopped_at()?;
-        let as_text = self.merged_as_text(&files)?;
+        if files.len() > MOST_FILES {
+            return Ok(Err(files.into_keys().collect()));
+        }
+        let as_text = self.merged_as_text(&files, may_stay)?;
         let scratch = {
             self.look()?;
             // Below the folder of the join, which is cleaned after a kill as well.
@@ -112,16 +128,20 @@ impl JoinFolder {
         Ok(files)
     }
 
-    /// The documents among `files` that nobody has told Git to merge in another way, or not at all.
-    fn merged_as_text(&self, files: &BTreeMap<Vec<u8>, Sides>) -> Result<HashSet<Vec<u8>>, String> {
+    /// Those of `files` where both texts may stay, and that nobody has told Git to merge in another
+    /// way, or not at all.
+    fn merged_as_text(
+        &self,
+        files: &BTreeMap<Vec<u8>, Sides>,
+        may_stay: Both,
+    ) -> Result<HashSet<Vec<u8>>, String> {
         let mut text = HashSet::new();
-        let documents: Vec<OsString> = files
+        let may = files
             .keys()
-            .filter(|name| is_document(name))
-            .map(|name| os_path(name).into())
-            .collect();
+            .filter(|name| may_stay == Both::Everywhere || is_document(name));
+        let files: Vec<OsString> = may.map(|name| os_path(name).into()).collect();
         // Some at a time: Git answers while it still reads, and a command line has its limits.
-        for some in documents.chunks(FEW) {
+        for some in files.chunks(FEW) {
             let ask = ["check-attr", "-z", "merge", "--"].map(OsStr::new);
             let some: Vec<&OsStr> = some.iter().map(OsString::as_os_str).collect();
             let told = success(run(&self.folder, &[&ask[..], &some].concat())?)?;
@@ -173,7 +193,8 @@ impl JoinFolder {
     }
 }
 
-fn is_document(name: &[u8]) -> bool {
+/// Whether people read this file and no program does.
+pub(crate) fn is_document(name: &[u8]) -> bool {
     let name = String::from_utf8_lossy(name);
     let kind = Path::new(&*name).extension().and_then(OsStr::to_str);
     kind.is_some_and(|kind| DOCUMENTS.iter().any(|one| kind.eq_ignore_ascii_case(one)))

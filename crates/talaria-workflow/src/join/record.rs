@@ -9,6 +9,7 @@ use super::{
 use crate::{
     runner::files::sync_dir,
     untrusted_file::{open_own, open_read_only},
+    worktree::{Both, is_document},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,7 +36,7 @@ pub(super) enum Line {
         piece: String,
         merges: Vec<String>,
         tree: String,
-        /// The documents that have what this added and what others added at the same place.
+        /// The files that have what this added and what others added at the same place.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         kept_both: Vec<Clash>,
     },
@@ -91,6 +92,9 @@ pub(super) enum Next {
     Check(usize),
     /// Set aside the one at this place among them, because the check does not pass with it.
     SetAside(usize),
+    /// Set aside the one at this place among them, because the check does not pass with text of
+    /// several pieces at the same place of a program. It is the first that has such text.
+    TakeOut(usize),
     Publish,
     Nothing,
 }
@@ -115,6 +119,13 @@ impl Done {
             _ => None,
         }
     }
+
+    /// The programs in which it has text beside that of others.
+    pub fn in_programs(&self) -> Vec<Clash> {
+        let files = self.kept_both.iter();
+        let programs = files.filter(|clash| !is_document(clash.file.as_bytes()));
+        programs.cloned().collect()
+    }
 }
 
 /// What the lines of a record add up to.
@@ -129,6 +140,8 @@ pub(super) struct State {
     pub checks: Vec<CheckEnd>,
     /// The tree of the start, when the join looks for the pieces that make the check fail.
     pub search: Option<String>,
+    /// The pieces with text beside that of others in a program, when the check failed with that.
+    pub not_both: Vec<KeptBoth>,
     /// How many checks had ended when the second look began.
     pub searched: usize,
     pub published: bool,
@@ -143,6 +156,7 @@ impl State {
             check_process: None,
             checks: Vec::new(),
             search: None,
+            not_both: Vec::new(),
             searched: 0,
             published: false,
         }
@@ -210,7 +224,8 @@ impl State {
         let found = found + usize::from(more);
         // With only one, the second look finds its answer among those of the search.
         let again = if found > 1 { 2 * found } else { 0 };
-        1 + found * checks_to_find_one(joined) + again
+        let first = 1 + usize::from(!self.not_both.is_empty());
+        first + found * checks_to_find_one(joined) + again
     }
 
     /// The pieces that the search set aside for the check.
@@ -289,7 +304,17 @@ impl State {
         back.collect()
     }
 
-    /// The pieces that landed with text beside that of others in a document.
+    /// Where text of several pieces may stay at the same place. In a program only a check can say
+    /// whether that works, and only until it has failed for the first time.
+    pub fn both(&self) -> Both {
+        let may = self.request.check.is_some() && self.not_both.is_empty();
+        match may && self.search.is_none() {
+            true => Both::Everywhere,
+            false => Both::InDocuments,
+        }
+    }
+
+    /// The pieces that landed with text beside that of others.
     pub fn kept_both(&self) -> Vec<KeptBoth> {
         let kept = self.pieces.iter().filter(|done| !done.kept_both.is_empty());
         let kept = kept.map(|done| KeptBoth {
@@ -338,8 +363,15 @@ impl State {
         match (self.search.is_some(), self.checks.last()) {
             _ if self.request.check.is_none() => Next::Publish,
             (false, None) => Next::Check(self.pieces.len()),
+            // It ran before something was taken out.
+            (false, Some(check)) if check.commit != self.commit() => Next::Check(self.pieces.len()),
             (false, Some(check)) if check.passed => Next::Publish,
-            (false, Some(_)) => Next::Nothing,
+            (false, Some(check)) => {
+                let both = |done: &Done| !done.in_programs().is_empty();
+                let first = self.pieces.iter().position(both);
+                let first = first.filter(|_| check.answered() && self.not_both.is_empty());
+                first.map_or(Next::Nothing, Next::TakeOut)
+            }
             (true, _) => match self.step() {
                 Step::Check(pieces) => Next::Check(pieces),
                 Step::Blame(piece) => Next::SetAside(piece),
@@ -356,7 +388,7 @@ impl State {
         // The piece it is about, and its place among those that are done.
         let (number, at) = match next {
             Next::Merge(piece) => (piece, self.pieces.len()),
-            Next::SetAside(at) => (self.pieces[at].piece, at),
+            Next::SetAside(at) | Next::TakeOut(at) => (self.pieces[at].piece, at),
             _ => (0, 0),
         };
         match (next, line) {
@@ -377,9 +409,17 @@ impl State {
                 tree,
                 kept_both,
             }),
-            (Next::Merge(_) | Next::SetAside(_), Line::SetAside { piece, why })
-                if named(number, &piece) =>
-            {
+            (
+                Next::Merge(_) | Next::SetAside(_) | Next::TakeOut(_),
+                Line::SetAside { piece, why },
+            ) if named(number, &piece) => {
+                if let Next::TakeOut(_) = next {
+                    let both = self.pieces[at..].iter().map(|done| KeptBoth {
+                        piece: done.piece,
+                        files: done.in_programs(),
+                    });
+                    self.not_both = both.filter(|one| !one.files.is_empty()).collect();
+                }
                 self.pieces.truncate(at);
                 self.pieces.push(Done {
                     piece: number,
@@ -508,7 +548,7 @@ mod tests {
     type Work = BTreeSet<usize>;
 
     /// Pieces without a repository: what is joined is the set of the pieces it holds.
-    #[derive(Debug, Default)]
+    #[derive(Clone, Debug, Default)]
     struct World {
         pieces: usize,
         bad: Work,
@@ -520,6 +560,9 @@ mod tests {
         needs: Vec<(usize, usize)>,
         /// The second one has the files of the first one too, and not its history.
         copied: Vec<(usize, usize)>,
+        /// These add text at the same place of a program. Some checks do not pass with that.
+        both: Vec<(usize, usize)>,
+        spoils: bool,
         /// These change no file, and some of them have a history that the check does not pass.
         empty: Work,
         told: Work,
@@ -572,6 +615,15 @@ mod tests {
                 ..world
             }
         }
+        /// The pieces in `held` that added text at the same place of a program as this one.
+        fn beside(&self, held: &Work, piece: usize) -> Vec<usize> {
+            let pairs = self
+                .both
+                .iter()
+                .flat_map(|&(one, two)| [(one, two), (two, one)]);
+            let beside = pairs.filter(|(one, other)| *one == piece && held.contains(other));
+            beside.map(|(_, other)| other).collect()
+        }
         /// What there is with this piece on top of `held`, when it fits.
         fn merged(&self, held: &Work, piece: usize) -> Option<Work> {
             let mut brings = Work::from([piece]);
@@ -590,7 +642,9 @@ mod tests {
             let bad = !self.bad.is_disjoint(held) || !self.told.is_disjoint(held);
             let lacks = |(one, other): &(usize, usize)| held.contains(one) && !held.contains(other);
             let apart = self.together.iter().any(both) || self.needs.iter().any(lacks);
-            !self.start_fails && !bad && !apart
+            let mut held_both = self.both.iter().filter(|pair| both(pair));
+            let spoilt = self.spoils && held_both.next().is_some();
+            !self.start_fails && !bad && !apart && !spoilt
         }
         fn tree(&self, held: &Work) -> String {
             let copied = |piece: &usize| {
@@ -644,13 +698,24 @@ mod tests {
                     Next::Merge(at) => {
                         let old = held(state.commit());
                         let piece = at.to_string();
-                        match self.merged(&old, at) {
+                        let beside = self.beside(&old, at);
+                        let fits = beside.is_empty() || state.both() == Both::Everywhere;
+                        let beside = beside.iter().map(usize::to_string).collect();
+                        let beside = Clash {
+                            file: "main.rs".into(),
+                            also_changed_by: beside,
+                            changed_at_start: false,
+                        };
+                        match self.merged(&old, at).filter(|_| fits) {
                             None => Line::SetAside {
                                 piece,
                                 why: SetAside::NoSharedHistory,
                             },
                             Some(new) => Line::Landed {
-                                kept_both: Vec::new(),
+                                kept_both: (!beside.also_changed_by.is_empty())
+                                    .then_some(beside)
+                                    .into_iter()
+                                    .collect(),
                                 piece,
                                 tree: self.tree(&new),
                                 merges: (new != old)
@@ -701,6 +766,13 @@ mod tests {
                             }),
                         }
                     }
+                    Next::TakeOut(at) => {
+                        let done = &state.pieces[at];
+                        Line::SetAside {
+                            piece: done.piece.to_string(),
+                            why: SetAside::Conflict(done.in_programs()),
+                        }
+                    }
                     Next::Nothing => Line::Searching { tree: "[]".into() },
                     Next::Publish => Line::Published,
                 };
@@ -728,7 +800,7 @@ mod tests {
     fn places(state: &State) -> Vec<char> {
         let place = |done: &Done| match done.place {
             Place::Landed => 'l',
-            Place::SetAside(SetAside::NoSharedHistory) => 'c',
+            Place::SetAside(SetAside::NoSharedHistory | SetAside::Conflict(_)) => 'c',
             Place::SetAside(_) => 'f',
         };
         let searched = state.pieces.iter().take(state.request.pieces.len());
@@ -779,6 +851,44 @@ mod tests {
             blamed += failing;
         }
         assert!(blamed > 500);
+    }
+
+    #[test]
+    fn two_texts_in_a_program_cost_one_check_at_most_and_never_a_piece() {
+        let mut any = Any(5);
+        let (mut stayed, mut taken_out) = (0, 0);
+        for _ in 0..1500 {
+            let world = World::any(&mut any);
+            let both = any.pairs(world.pieces, 4);
+            let world = World {
+                spoils: any.below(2) == 0,
+                // Neither has a history of its own that would bring the other.
+                built_on: vec![],
+                both,
+                ..world
+            };
+            let state = world.join(&mut any);
+            // The same work where such text is a conflict from the start.
+            let plain = World {
+                clash: [&world.clash[..], &world.both].concat(),
+                both: vec![],
+                ..world.clone()
+            };
+            let plain = plain.join(&mut any);
+            if state.checks[0].passed {
+                assert!(state.published && state.checks.len() == 1, "{world:?}");
+                assert_eq!(state.not_both, [], "{world:?}");
+                stayed += state.kept_both().len();
+                continue;
+            }
+            assert_eq!(places(&state), places(&plain), "{world:?}");
+            assert_eq!(state.published, plain.published, "{world:?}");
+            assert_eq!(state.kept_both(), [], "{world:?}");
+            let more = usize::from(!state.not_both.is_empty());
+            assert!(state.checks.len() <= plain.checks.len() + more, "{world:?}");
+            taken_out += more;
+        }
+        assert!(stayed > 100 && taken_out > 100, "{stayed} {taken_out}");
     }
 
     #[test]
