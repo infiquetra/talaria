@@ -739,7 +739,9 @@ impl Worker {
         (result, self.events.lock().unwrap().clone())
     }
     fn kill(mut self) -> Vec<Value> {
-        self.abort.take().unwrap().send(()).unwrap();
+        // A run can come to its end just before this, and then nobody is there to hear it. For
+        // whoever resumes it that is one more moment to be killed at.
+        let _ = self.abort.take().unwrap().send(());
         self.thread.take().unwrap().join().unwrap();
         let events = self.events();
         // The engine has a thread of its own, which ends a little later. A killed process has none.
