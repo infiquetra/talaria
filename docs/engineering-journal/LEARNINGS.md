@@ -2,6 +2,35 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-27 — A wait has to look at the thing it waits for
+
+**Evidence.** Four times in two days a test failed on GitHub that had passed there before, because it waited for something
+next to what it needed. `until_recorded` in `crates/talaria-workflow/tests/integration/swarm_journal.rs` looked again only
+when the journal grew, and its caller waited for a line of the board, which is written after the journal. The tests of
+`crates/talaria-app/tests/integration/subagent_wire.rs` counted 50 turns of the runtime and expected an answer that comes
+through a socket. A test of the swarm's screen read the outcome of the run as soon as the swarm had finished. With 250 ms
+between journal and board, and 3 ms before each answer, 33 of these tests fail every time, and all pass after the change.
+
+**Mechanism.** Each stand-in is right as long as the machine is quick, because the two things then happen together. A paused
+clock hides it further: it orders timers, not the network.
+
+**Generalizable rule.** Wait for the state that the next line reads. If it comes from the other side of a socket, send
+something after it and wait until that is back. To find such a wait, make the gap wider on purpose.
+
+## 2026-12-27 — A line that says "finished" has to be the last thing that is written
+
+**Evidence.** A run wrote `run_finished` to its journal and then its result to `outcome.json`. Killed between the two, it
+counted as finished without a result, and `workflow resume` said "stored result unavailable" from then on.
+`a_run_whose_result_is_not_stored_has_not_finished` in `crates/talaria-workflow/tests/integration/runner_execute.rs` fails
+without the change. `a_run_with_checks_can_be_killed_anywhere` in `swarm_checks.rs` beside it failed once in a way that this
+explains.
+
+**Mechanism.** A resume goes through a run again until its journal says that it is over. What comes after that line is never
+made up for.
+
+**Generalizable rule.** Store what a record promises before the record. Test it with a store that fails, which is the same on
+every machine, and not with a kill at the right moment.
+
 ## 2026-12-26 — Copies of a Rust project that share a build folder test each other's code
 
 **Evidence.** In a real swarm all copies had one `CARGO_TARGET_DIR`. A worker reported that all 1,565 tests of

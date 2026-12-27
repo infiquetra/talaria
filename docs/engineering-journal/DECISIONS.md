@@ -2,6 +2,25 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-27
+
+### A run stores its result before it says that it finished
+
+**Decision.** `outcome.json` is written first and `run_finished` after it
+([`execute.rs`](../../crates/talaria-workflow/src/runner/execute.rs), `finish_after` in the journal). If the result cannot be
+stored, the run has not finished, and a resume takes everything from the journal and tries again.
+
+**Rationale.** A resume never goes through a finished run again, so that no agent is paid twice. A result that is missing
+then is missing for good.
+
+**Consequence.** For a moment there is an outcome of a run that is not over. Whether it is over is for the journal to say,
+as before.
+
+**Rejected.** Going through a completed run again when its result is missing. That needs Hermes and the staffing of today for
+a run that somebody only wants to read.
+
+**Revisit when.** The journal itself holds the result.
+
 ## 2026-12-26
 
 ### A swarm is done when somebody who did none of the work sees every criterion as met
