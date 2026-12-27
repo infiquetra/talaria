@@ -3228,6 +3228,57 @@ fn a_loaded_session_asks_the_approval_that_was_already_waiting_once() {
     }
 }
 
+/// The editor shows where the command runs and why Hermes asks, whichever way the card reaches it.
+#[test]
+fn an_editor_is_told_where_a_command_runs_and_why_hermes_asks() {
+    let card = |facts: bool| {
+        let mut card = json!({
+            "kind": "approval", "prompt_id": "place", "execution_generation": 1,
+            "command": "ls -a", "description": "List the fixture folder",
+            "choices": ["once", "deny"], "timeout_s": 60,
+        });
+        if facts {
+            card["why"] = json!("Asked because approvals are set to Manual.");
+            card["runs_on"] = json!("device");
+            card["boundary"] = json!({
+                "host": "device", "availability": "verified",
+                "mounts": {"scope": "device", "source": "configured"},
+                "network": {"policy": "unrestricted", "source": "configured"},
+            });
+        }
+        card
+    };
+    for (waiting, facts) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("waiting: {waiting}, facts: {facts}");
+        let rig = Rig::new();
+        let mut editor = rig.editor(false);
+        let prompts = if waiting {
+            json!([card(facts)])
+        } else {
+            json!([])
+        };
+        rig.gateway
+            .push_method_result("session.resume", snapshot_with_waiting(prompts));
+        load(&mut editor, 2);
+        if !waiting {
+            rig.gateway
+                .block_on(rig.gateway.approval_request_with(card(facts)));
+        }
+        let asked = editor.server_request("session/request_permission");
+        let call = &asked["params"]["toolCall"];
+        assert_eq!(call["title"], "List the fixture folder", "{case}");
+        let expected = if facts {
+            json!([{"type": "content", "content": {"type": "text", "text":
+                "Runs on your own computer, not where the agent runs.\n\n\
+                 Hermes: Asked because approvals are set to Manual."}}])
+        } else {
+            Value::Null
+        };
+        assert_eq!(call["content"], expected, "{case}");
+        editor.disconnect();
+    }
+}
+
 /// Hermes 1.1 asks about several scheduled jobs on one card and refuses an allow that does not
 /// name them. The editor is told the number first, whichever way the card reaches it.
 #[test]

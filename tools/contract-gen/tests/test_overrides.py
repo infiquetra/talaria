@@ -31,6 +31,25 @@ class ArchivedTruncatedTests(unittest.TestCase):
         self.assertIn("remove the override", str(caught.exception))
 
 
+class AdditionTests(unittest.TestCase):
+    """Hermes sends the machine of an approval with a snapshot, but declares it only for the event."""
+
+    def contract(self, **declared) -> dict:
+        return {"components": {"schemas": {
+            "CanonicalPendingPrompt": {"type": "object", "properties": {"why": {"type": "string"}, **declared}}}}}
+
+    def test_the_snapshot_prompt_gains_the_machine(self) -> None:
+        document = contract_gen.preprocess_schemas(self.contract())
+        properties = document["$defs"]["CanonicalPendingPrompt"]["properties"]
+        self.assertEqual(sorted(properties), ["boundary", "runs_on", "why"])
+        self.assertIsNone(properties["runs_on"]["default"])
+
+    def test_a_contract_that_declares_the_field_is_fatal(self) -> None:
+        with self.assertRaises(contract_gen.ContractError) as caught:
+            contract_gen.preprocess_schemas(self.contract(runs_on={"type": "string"}))
+        self.assertIn("remove the addition", str(caught.exception))
+
+
 class BuilderTests(unittest.TestCase):
     """Builders were three quarters of the generated source and nearly unused."""
 

@@ -55,6 +55,14 @@ SCHEMA_REMOVALS = (
     ("PromptRecheckDetachedHoldResult", "status", "title", "distinct inline Status enums must not collapse"),
     ("ProviderAuthChangedPayload", "status", "title", "distinct inline Status enums must not collapse"),
 )
+# Fields stock Hermes sends in a result that its contract does not declare there. Without them the
+# typed read drops them. An open object keeps a newer Hermes's values from failing the whole read.
+SCHEMA_ADDITIONS = (
+    ("CanonicalPendingPrompt", "runs_on", {"type": "string"},
+     "gateway/session_pending_controls.py sends the machine of an approval with a snapshot too"),
+    ("CanonicalPendingPrompt", "boundary", {"additionalProperties": True, "type": "object"},
+     "and what Hermes knows about it"),
+)
 KNOWN_DISCRIMINATORS = {
     "ConnectorPolicyLayer.body": "mode",
     "ConnectorPolicyGetResult.effective": "mode",
@@ -266,6 +274,12 @@ def preprocess_schemas(contract):
     for name, prop, keyword, _reason in SCHEMA_REMOVALS:
         if name in schemas and prop in schemas[name].get("properties", {}):
             schemas[name]["properties"][prop].pop(keyword, None)
+    for name, prop, schema, _reason in SCHEMA_ADDITIONS:
+        if name in schemas:
+            properties = schemas[name].setdefault("properties", {})
+            if prop in properties:
+                raise ContractError("Hermes now declares {}.{}; remove the addition".format(name, prop))
+            properties[prop] = {"anyOf": [copy.deepcopy(schema), {"type": "null"}], "default": None}
     # This union admits every JSON value. Typify 0.8.0 instead emits flattened
     # optional fields that reject scalar text; normalize the equivalent schema
     # at the recorded received site, without changing unrelated unions.

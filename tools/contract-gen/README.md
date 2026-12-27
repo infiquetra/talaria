@@ -42,7 +42,8 @@ of Talaria, and the scheduled workflow step does not fail the workflow. Binding 
 are reported separately. The source workspace is never modified.
 
 Schema preprocessing removes closed-object markers and the keyword exceptions
-listed in `SCHEMA_REMOVALS`. The 13 discriminator constants
+listed in `SCHEMA_REMOVALS`. It adds the fields of `SCHEMA_ADDITIONS`, which stock Hermes
+sends but does not declare, and stops when Hermes starts to declare one. The 13 discriminator constants
 become singleton enums without titles. The existing WaitBarrierTarget enum and
 unrelated constants stay intact. Remaining inline string enums with the same
 title must have the same values. At MessageCompletePayload.text only, a union

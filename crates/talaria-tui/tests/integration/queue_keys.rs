@@ -181,6 +181,7 @@ fn approval_card_blocks_selection() {
         command: Some("echo hi".to_string()),
         description: None,
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec!["allow".to_string(), "deny".to_string()],
         multi_select: false,
         edit: None,
