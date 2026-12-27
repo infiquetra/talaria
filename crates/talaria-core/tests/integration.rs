@@ -255,6 +255,8 @@ mod pager_copy;
 mod permissions_command;
 #[path = "integration/permissions_profile.rs"]
 mod permissions_profile;
+#[path = "integration/permissions_saved_rules.rs"]
+mod permissions_saved_rules;
 #[path = "integration/permissions_state.rs"]
 mod permissions_state;
 #[path = "integration/picker_state.rs"]
@@ -313,6 +315,8 @@ mod rewind_text;
 mod rewind_turns;
 #[path = "integration/safety_log.rs"]
 mod safety_log;
+#[path = "integration/seat_record.rs"]
+mod seat_record;
 #[path = "integration/seat_status.rs"]
 mod seat_status;
 #[path = "integration/session_cost.rs"]
