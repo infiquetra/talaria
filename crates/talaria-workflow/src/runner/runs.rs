@@ -270,7 +270,9 @@ impl RunAttention {
         };
         let list = |name: &str| outcome[name].as_array().cloned().unwrap_or_default();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        let leftovers = list("leftover_edits");
+        // What an agent of a swarm only tried out is no work that somebody could miss.
+        let mut leftovers = list("leftover_edits");
+        leftovers.retain(|entry| entry["tried_out"] != true);
         let mut saved = BTreeSet::new();
         for entry in list("failed_agents")
             .iter()
@@ -988,6 +990,7 @@ mod attention_tests {
                     {"path": "/w/a", "changed_files": 1, "saved_branch": "b1"},
                     {"path": "/w/c", "changed_files": 2, "saved_branch": "b2"},
                     {"path": "/w/d", "changed_files": 1},
+                    {"path": "/w/v", "changed_files": 1, "saved_branch": "b3", "tried_out": true},
                     {"path": "/project", "changed_files": 0, "in_place": true, "agents": ["e"]}
                 ],
                 "result": {"status": "partial", "items": []}

@@ -2268,13 +2268,19 @@ async fn execute_inner(
     let (run_path, run_id) = (dir.path().to_owned(), dir.run_id().as_str().to_owned());
     let turns = journal.swarm_turns().map_err(|e| e.to_string())?;
     let (leftover_edits, save_problems) = tokio::task::spawn_blocking(move || {
-        super::leftover::leftover_folders(&records, &run_path, &run_id, &mut |call| {
-            if *turns.get(call)? {
-                worktrees.why_it_stays(call)
-            } else {
-                Some("its turn did not finish".into())
-            }
-        })
+        super::leftover::leftover_folders(
+            &records,
+            &run_path,
+            &run_id,
+            &|call| turns.contains_key(call),
+            &mut |call| {
+                if *turns.get(call)? {
+                    worktrees.why_it_stays(call)
+                } else {
+                    Some("its turn did not finish".into())
+                }
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())?;

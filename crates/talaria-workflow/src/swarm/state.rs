@@ -504,7 +504,9 @@ impl Swarm {
     pub fn has_fallbacks(&self) -> bool {
         let roles = &self.charter.roles;
         let has_more = |role: &Role| role.places().nth(1).is_some();
-        has_more(&roles.coordinator) || has_more(&roles.worker)
+        has_more(&roles.coordinator)
+            || has_more(&roles.worker)
+            || roles.verifier.as_ref().is_some_and(has_more)
     }
 
     /// A call for each route of each role, to ask about. None is ever started.
@@ -841,7 +843,7 @@ impl Swarm {
                 self.judge_again();
             }
             Decision::Accept if ask.cause == AttentionCause::NotMet => {
-                self.accept_the_work(&ask.reason);
+                self.accept_the_work(judging::without_hint(&ask.reason));
             }
             Decision::Accept => {
                 let why = format!(
@@ -859,7 +861,8 @@ impl Swarm {
                     ResolutionSource::Operator => "you ended it",
                     _ => "the run was started with --on-unknown fail",
                 };
-                self.end(SwarmOutcome::Stuck, format!("{}, and {who}", ask.reason));
+                let reason = judging::without_hint(&ask.reason);
+                self.end(SwarmOutcome::Stuck, format!("{reason}, and {who}"));
             }
         }
         self.go_on(&mut actions);
@@ -1718,7 +1721,15 @@ impl Swarm {
         } else {
             "before the work was done; the answer says how far it got"
         };
-        format!("the swarm used all of its {most} {} {but}", self.turns())
+        let turns = self.turns();
+        // The rest is kept for a verdict.
+        if self.used() < most && self.charter.roles.verifier.is_some() {
+            let used = self.used();
+            return format!(
+                "the swarm used all of the {turns} that it had for the work, {used} of its {most}, {but}"
+            );
+        }
+        format!("the swarm used all of its {most} {turns} {but}")
     }
 
     /// Start whatever can start now, or close. Afterwards something runs or lands, or the swarm is

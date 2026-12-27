@@ -56,6 +56,16 @@ fn the_verifier_has_the_joined_work_and_what_it_changes_stays_with_it() {
     );
     let board = fs::read_to_string(ended.folder.join("board.jsonl")).unwrap();
     assert_eq!(board.matches("\"type\":\"verdict\"").count(), 1);
+    // The change stays on a branch, and nobody takes it for work that is missing.
+    let outcome = outcome_file(&ended.folder);
+    let left = outcome["leftover_edits"].as_array().unwrap();
+    let mut left = left.iter().filter(|left| left["tried_out"] == true);
+    let (Some(left), None) = (left.next(), left.next()) else {
+        panic!("{outcome}");
+    };
+    let saved = left["saved_branch"].as_str().unwrap();
+    let files = git(&repo, &["ls-tree", "--name-only", saved, "src/"]);
+    assert!(files.contains("src/tried"), "{files}");
 }
 
 #[test]

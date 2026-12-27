@@ -9,6 +9,17 @@ const MOST_NOES: u32 = 2;
 /// Turns of the verifier in a row that came to no verdict before the person is asked.
 const MOST_SILENT: u32 = 2;
 
+/// What a question ends with when no turn is left for the coordinator, or for the verifier.
+const NONE_TO_MEND: &str = ". No turn is left to mend it, so accept or fail.";
+const NONE_TO_JUDGE: &str = ". No turn is left for a verdict, so accept or fail.";
+
+/// The reason of a question without what it says about the answer.
+pub(super) fn without_hint(reason: &str) -> &str {
+    let hints = [NONE_TO_MEND, NONE_TO_JUDGE];
+    let mut without = hints.iter().filter_map(|hint| reason.strip_suffix(hint));
+    without.next().unwrap_or(reason)
+}
+
 /// Where the verdict stands.
 #[derive(Clone, Debug, Default)]
 pub(in crate::swarm) struct Judging {
@@ -81,7 +92,7 @@ impl Swarm {
             return;
         }
         if self.used() >= self.charter.most_turns() {
-            let why = "no turn is left for it";
+            let why = "it had no other turn";
             return self.ask_about_the_verdict(Some(why), actions);
         }
         match self.next(Seat::Verifier) {
@@ -138,7 +149,8 @@ impl Swarm {
             Err(why) => {
                 // The next one may do better. After that the person decides.
                 self.judging.silent += 1;
-                if self.judging.silent >= MOST_SILENT {
+                let is_last = self.used() >= self.charter.most_turns();
+                if self.judging.silent >= MOST_SILENT || is_last {
                     self.ask_about_the_verdict(Some(&why), actions);
                 }
                 return;
@@ -157,7 +169,7 @@ impl Swarm {
         }
         self.judging.noes += 1;
         // Without a turn for the coordinator nobody could mend it.
-        if self.judging.noes >= MOST_NOES || last == Some(Final::Turns) {
+        if self.judging.noes >= MOST_NOES || self.used() >= self.charter.turns_to_work() {
             return self.ask_about_the_verdict(None, actions);
         }
         self.goes_back(verdict);
@@ -175,7 +187,7 @@ impl Swarm {
 
     /// The person decides. `silent` says why there is no verdict on this work.
     fn ask_about_the_verdict(&mut self, silent: Option<&str>, actions: &mut Vec<Action>) {
-        let reason = match (silent, self.verdict()) {
+        let mut reason = match (silent, self.verdict()) {
             (None, Some(verdict)) => format!(
                 "the coordinator says that the work is done, and the verifier did not see all of it as met: {}",
                 verdict.named(&self.charter.criteria)
@@ -185,6 +197,12 @@ impl Swarm {
                 why.unwrap_or("nobody knows why")
             ),
         };
+        // To go on would only end the swarm, or ask the same again.
+        if silent.is_some() && self.used() >= self.charter.most_turns() {
+            reason.push_str(NONE_TO_JUDGE);
+        } else if silent.is_none() && self.used() >= self.charter.turns_to_work() {
+            reason.push_str(NONE_TO_MEND);
+        }
         self.ask(AttentionCause::NotMet, reason, None, actions);
     }
 

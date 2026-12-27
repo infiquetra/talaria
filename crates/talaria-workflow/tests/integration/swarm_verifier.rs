@@ -229,6 +229,44 @@ fn one_turn_is_kept_for_the_verdict() {
     assert!(few.contains("kept for its verdict"), "{few}");
 }
 
+/// The coordinator had no final turn yet, and after the verdict there is none left for it.
+#[test]
+fn finished_work_without_a_turn_to_mend_it_is_the_persons_to_decide() {
+    for (answer, status) in [
+        (Decision::Accept, "done"),
+        (Decision::Fail, "stuck"),
+        (Decision::Rerun, "stuck"),
+    ] {
+        let mut play = play(true, 5);
+        works(&mut play, "p");
+        is_done(&mut play, "Fixed.");
+        judges(&mut play, "verifier #1", "not_met");
+        let hint = ". No turn is left to mend it, so accept or fail.";
+        assert!(asks(&play).ends_with(hint), "{}", asks(&play));
+        answers(&mut play, answer);
+        let result = play.result();
+        assert_eq!(result["status"], status);
+        let reason = result["reason"].as_str().unwrap();
+        assert!(!reason.contains("accept or fail"), "{reason}");
+        if answer == Decision::Rerun {
+            let all = "used all of the turns that it had for the work, 4 of its 5, before";
+            assert!(reason.contains(all), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn without_a_turn_for_the_verdict_the_question_says_so() {
+    let mut play = play(true, 4);
+    works(&mut play, "p");
+    is_done(&mut play, "Fixed.");
+    play.says("verifier #1", json!("All is well."), 3);
+    let hint = ". No turn is left for a verdict, so accept or fail.";
+    assert!(asks(&play).ends_with(hint), "{}", asks(&play));
+    answers(&mut play, Decision::Rerun);
+    assert!(asks(&play).ends_with(hint), "{}", asks(&play));
+}
+
 #[test]
 fn a_verifier_without_a_verdict_gets_one_more_turn() {
     let mut play = play(true, 20);
@@ -348,6 +386,8 @@ proptest! {
     ) {
         let mut play = play(files, turns);
         let (mut paid, mut met, mut now) = (0, false, 1);
+        // The coordinator said done, the verdict was no, and nobody has said anything since.
+        let mut finished = false;
         for (at, (how, answer, flag)) in steps.into_iter().enumerate() {
             now += 1;
             if let Some(Action::Close(closed)) = play.actions.last() {
@@ -355,6 +395,7 @@ proptest! {
                 let accepted = result["verdict"]["accepted_by_you"] == true;
                 prop_assert_eq!(result["status"] == "done", met || accepted, "{}", result);
                 prop_assert!(paid <= turns, "{paid} of {turns}");
+                prop_assert!(!finished, "nobody was asked: {}", result);
                 break;
             }
             if play.swarm.landing().is_some() {
@@ -362,6 +403,7 @@ proptest! {
                 continue;
             }
             let Some(turn) = play.running.first().cloned() else {
+                finished = false;
                 let answer = match answer {
                     0 => Decision::Fail,
                     1 => Decision::Accept,
@@ -377,6 +419,7 @@ proptest! {
                 continue;
             };
             paid += 1;
+            finished = false;
             let place = turn.swarm.as_ref().unwrap();
             match (how, &place.piece) {
                 (0, _) => {
@@ -390,6 +433,7 @@ proptest! {
                 (_, Some(_)) => ends(&mut play, &turn.label, if files { &["src/a"] } else { &[] }),
                 (_, None) if place.member == "verifier" => {
                     met = how > 6;
+                    finished = !met;
                     play.says(&turn.label, verdict("met", if met { "met" } else { "not_met" }), now);
                 }
                 (2..=5, None) => {

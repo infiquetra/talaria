@@ -546,13 +546,15 @@ screen has a row for it.
 - **What it reads.** The goal, the criteria, the commit at the start and the one with the joined work, and the last check.
   Not the plan, the reports or the answer, because those would lead its look. In a swarm that changes no files the answer is
   the work, so there it gets the answer to check.
-- **What it may do.** Read, run commands and change files in a folder of its own. Nothing of that is kept.
+- **What it may do.** Read, run commands and change files in a folder of its own. Nothing of that becomes part of the
+  work. If it leaves changes, the folder stays and they are [saved to a branch](worktrees.md#saving-work-an-agent-left-uncommitted),
+  like those of every agent, and the end of the run says that they are not part of the work.
 - **What it says.** For each criterion `met`, `not_met` or `cannot_tell`, with what it looked at and what is missing. A
   criterion that it leaves out is one that it cannot tell.
 
 After the first no the coordinator gets what is missing and goes on. After the second, or when the coordinator says done again
 and nothing has changed, the swarm asks you with cause `not_met`. It also asks if two turns of the verifier in a row came to no
-verdict.
+verdict, or if no turn is left to go on with. The question says so, and then only `accept` and `fail` lead anywhere.
 
 | Answer | Effect |
 | --- | --- |

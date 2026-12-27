@@ -579,9 +579,23 @@ fn leftovers_text(untracked: &Value, leftover: &Value) -> String {
     let list = leftover.as_array().map(Vec::as_slice).unwrap_or_default();
     let (in_place, worktrees): (Vec<&Value>, Vec<&Value>) =
         list.iter().partition(|folder| folder["in_place"] == true);
-    if !worktrees.is_empty() {
-        text.push_str("Uncommitted changes left in agent working folders:\n");
-        for folder in worktrees {
+    let (tried_out, worktrees): (Vec<&Value>, Vec<&Value>) =
+        (worktrees.into_iter()).partition(|folder| folder["tried_out"] == true);
+    for (title, folders) in [
+        (
+            "Uncommitted changes left in agent working folders:\n",
+            worktrees,
+        ),
+        (
+            "What agents of the swarm only tried out in their folders (no part of the work):\n",
+            tried_out,
+        ),
+    ] {
+        if folders.is_empty() {
+            continue;
+        }
+        text.push_str(title);
+        for folder in folders {
             let changes = match folder["changed_files"].as_u64().unwrap_or(0) {
                 0 => "git could not count the changes".to_owned(),
                 1 => "1 changed file".to_owned(),
@@ -2532,6 +2546,7 @@ mod leftover_text_tests {
             &json!([
                 {"path": "/w/one", "changed_files": 2, "saved_branch": "talaria/wf/r/c-0-saved"},
                 {"path": "/w/two", "changed_files": 0},
+                {"path": "/w/three", "changed_files": 1, "tried_out": true},
                 {"path": "/project", "changed_files": 0, "in_place": true,
                  "agents": ["writer", "checker"]}
             ]),
@@ -2543,7 +2558,7 @@ mod leftover_text_tests {
             "{text}"
         );
         assert!(
-            text.contains("  /w/two: git could not count the changes\n"),
+            text.contains("  /w/two: git could not count the changes\nWhat agents of the swarm only tried out in their folders (no part of the work):\n  /w/three: 1 changed file\n"),
             "{text}"
         );
         assert!(
