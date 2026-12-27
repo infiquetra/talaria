@@ -1,5 +1,5 @@
-//! The members of the swarm one below the other, first the coordinator and the verifier: what each does, what it
-//! runs on, how often it was asked and what it used.
+//! The members of the swarm one below the other, first the coordinator and the verifier: what each
+//! does, what it runs on, how often it was asked and what it used.
 use super::{
     super::workflow_block,
     Paint, draw_parts,
@@ -365,10 +365,15 @@ impl Cells {
 
 /// What the coordinator does, in the words of someone who looks at it now.
 fn coordinator(facts: &Facts<'_>) -> (State, String) {
+    // The verifier has a row of its own.
+    if facts.is_judged_now() && !facts.is_idle() {
+        return (State::of(Standing::Waiting), "Waits for the verdict".into());
+    }
     let state = facts.row(&Focus::Coordinator);
     let rounds = facts.board.rounds.len();
     let about = match facts.coordinator() {
         Standing::Done => "Gave the answer".into(),
+        _ if facts.waits_for_you() => "Waits for your answer".into(),
         Standing::Failed | Standing::Stopped if facts.answer_so_far().is_some() => {
             "Answer unfinished".into()
         }

@@ -357,6 +357,11 @@ impl<'a> Facts<'a> {
         charter.map_or(TURNS, Charter::most_turns) as usize
     }
 
+    /// The swarm asks the person something, and goes on with the answer.
+    pub(super) fn waits_for_you(&self) -> bool {
+        !self.is_idle() && self.board.question(self.agents).is_some()
+    }
+
     /// The verifier has worked by the moment looked at, or does.
     pub(super) fn has_judge_turns(&self) -> bool {
         let mut turns = self.state.swarm.verifier_turns(&self.state.progress);

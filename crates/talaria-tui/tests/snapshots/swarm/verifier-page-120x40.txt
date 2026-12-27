@@ -1,7 +1,7 @@
 ┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ footer                          │ Pieces  1/1 done                        │ Tokens  59.0k of 2.0M                    │
 │ ◐ Round 3                       │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━─────────────────────────────────────   │
-│ Elapsed 6m30s                   │ the coordinator plans what comes next   │ $0.18 of $5.00 · 1 unpriced              │
+│ Elapsed 6m30s                   │ it waits for your answer                │ $0.18 of $5.00 · 1 unpriced              │
 │[Swarm] Map  Team  Board                                                                       Round ◂ Start 1 2 [3] ▸│
 │Coordinator  Nothing is left.                                                                                         │
 │┌─ Verifier ─────────────────────────────────────────────────────────────────────────────────────────────────────────┐│

@@ -310,3 +310,61 @@ fn the_page_of_the_verifier_has_every_turn() {
         assert!(text.contains(part), "{part}: {text}");
     }
 }
+
+/// Whoever has the next step is named in the head, and the row of the coordinator fits to it.
+#[test]
+fn the_head_and_the_team_say_who_has_the_next_step() {
+    let at = |told: story::Teller, minute: f64| {
+        let told = told.goes_on(minute);
+        let mut seat = Seat::first(&told, "now", 120, 40);
+        show(&mut seat, Tab::Team);
+        let text = seat.text();
+        let row = text
+            .lines()
+            .find(|row| row.contains("  Coordinator  ") || row.contains("> Coordinator  "));
+        (text.clone(), row.expect("it has a row").to_owned())
+    };
+    let looks = story::judged();
+    let mut plans = story::judged();
+    plans.says_no();
+    let mut asks = story::judged();
+    asks.misses_a_test();
+    // Every question of the swarm counts, and not only the one about a verdict.
+    let mut has_no_model = story::judged_on(&["strong", "cheap"]);
+    has_no_model.cut_off(4.4, "verifier #1", "auth", None);
+    has_no_model.cut_off(4.5, "verifier #1 (try 2)", "auth", None);
+    for (told, minute, next, state, about) in [
+        (
+            looks,
+            4.5,
+            "the verifier judges the work",
+            "○ waiting",
+            "Waits for the verdict",
+        ),
+        (
+            plans,
+            5.5,
+            "the coordinator plans what comes next",
+            "◐ planning",
+            "Plans round 3",
+        ),
+        (
+            asks,
+            6.5,
+            "it waits for your answer",
+            "● needs you",
+            "Waits for your answer",
+        ),
+        (
+            has_no_model,
+            4.6,
+            "it waits for your answer",
+            "● needs you",
+            "Waits for your answer",
+        ),
+    ] {
+        let (text, row) = at(told, minute);
+        assert!(text.contains(next), "{next}: {text}");
+        assert!(row.contains(state) && row.contains(about), "{about}: {row}");
+    }
+}
