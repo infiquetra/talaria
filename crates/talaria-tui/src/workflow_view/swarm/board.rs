@@ -171,6 +171,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Question => "questions to you",
             Kind::Answer => "your answers",
             Kind::Note => "your notes",
+            Kind::Stop => "what you stopped",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -278,6 +279,7 @@ impl Told {
                     PieceOutcome::CutShort => ("cut short", Tone::Warning),
                     PieceOutcome::Failed => ("failed", Tone::Failure),
                     PieceOutcome::Skipped => ("skipped", Tone::Muted),
+                    PieceOutcome::Stopped => ("stopped", Tone::Muted),
                 };
                 let about = format!("{}: {summary}", title(piece));
                 (line.by.clone(), what, Some(tone), about)
@@ -385,6 +387,17 @@ impl Told {
                         ("You".into(), what, Some(Tone::Warning), about)
                     }
                 }
+            }
+            Post::Stop { stop, refused } => {
+                let about = title(&stop.piece);
+                let (tone, about) = match refused {
+                    None => (Tone::Normal, about),
+                    Some(why) => (
+                        Tone::Warning,
+                        format!("nothing to stop, because {why}: {about}"),
+                    ),
+                };
+                ("You".into(), "stop", Some(tone), about)
             }
             Post::Read { notes } => {
                 let who = match line.by.as_str() {
@@ -548,6 +561,9 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             let ids = std::slice::from_ref(&note.id);
             noted(facts, ids).for_each(|noted| sections::note(facts, noted, text));
         }
+        Post::Stop { refused, .. } => text.plain(refused.as_deref().unwrap_or(
+            "You stopped this piece. Its work is kept, and the coordinator decides how the swarm goes on without it.",
+        )),
         Post::Read { notes } => {
             noted(facts, notes).for_each(|noted| sections::note(facts, noted, text));
         }

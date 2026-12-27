@@ -19,6 +19,6 @@
 ││Coordinator  1 new piece for @heron            │ │                          ││
 │└───────────────────────────────────────────────┘ └──────────────────────────┘│
 │                                                                              │
-│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session · x Stop piece            │
 │p Pause · X Stop · n Note · i Hide inspector · r Replay · Tab Map · Esc Close │
 └──────────────────────────────────────────────────────────────────────────────┘

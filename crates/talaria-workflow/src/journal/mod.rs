@@ -5,7 +5,6 @@ mod durable;
 pub mod fake_gateway;
 mod hivecode;
 mod keys;
-pub(crate) mod notes;
 mod port;
 mod reader;
 mod record;
@@ -13,6 +12,7 @@ mod replay;
 mod run_dir;
 mod store;
 mod swarm;
+pub(crate) mod wishes;
 pub(crate) use blobs::event as stored_engine_event;
 pub(crate) use blobs::load as load_report_blob;
 /// A finished call's kept outcome, with a value kept in a blob read back.

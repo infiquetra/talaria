@@ -32,8 +32,8 @@ pub struct RunJournal {
     poll: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Whoever takes the answers of the person. Two at once would take the same one.
     taking: tokio::sync::Mutex<()>,
-    /// The notes that the swarm was handed, which may not be on record yet.
-    pub(super) handed_notes: Mutex<std::collections::HashSet<String>>,
+    /// The wishes that the swarm was handed, which may not be on record yet.
+    pub(super) handed_wishes: Mutex<std::collections::HashSet<String>>,
     appends: tokio::sync::RwLock<()>,
     #[cfg(feature = "fake-gateway")]
     observer: Mutex<Option<AppendObserver>>,
@@ -174,7 +174,7 @@ impl RunJournal {
             _lock: lock,
             poll: Mutex::new(None),
             taking: tokio::sync::Mutex::new(()),
-            handed_notes: Mutex::default(),
+            handed_wishes: Mutex::default(),
             appends: tokio::sync::RwLock::new(()),
             #[cfg(feature = "fake-gateway")]
             observer: Mutex::new(None),
@@ -355,6 +355,7 @@ impl RunJournal {
                 | EngineEvent::SwarmBudget { .. }
                 | EngineEvent::SwarmAnswered { .. }
                 | EngineEvent::SwarmNote { .. }
+                | EngineEvent::SwarmStop { .. }
                 | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::SwarmTime { .. }
                 | EngineEvent::SwarmLanded { .. }
@@ -407,6 +408,30 @@ impl RunJournal {
             }
             changed.changed().await.map_err(|_| JournalError::Closed)?;
         }
+    }
+    /// The person stopped the piece that this call works on.
+    pub(crate) fn is_stopped(&self, call: &CallId) -> Result<bool, JournalError> {
+        let index = self.index.lock().map_err(io_error)?;
+        Ok(index.swarms.stopped().contains(call))
+    }
+    pub(crate) async fn until_stopped(&self, call: &CallId) -> Result<(), JournalError> {
+        let mut changed = self.changed.subscribe();
+        while !self.is_stopped(call)? {
+            self.check()?;
+            changed.changed().await.map_err(|_| JournalError::Closed)?;
+        }
+        Ok(())
+    }
+    /// The keys of the calls that work on a piece the person stopped and have not ended yet.
+    pub(crate) fn stopped_keys(&self) -> Result<std::collections::BTreeSet<String>, JournalError> {
+        let index = self.index.lock().map_err(io_error)?;
+        let has_ended = |key: &String| {
+            let last = index.calls.get(key).and_then(|call| call.last());
+            last.is_some_and(|line| matches!(line.record, Record::CallFinished { .. }))
+        };
+        let stopped = index.swarms.stopped().iter();
+        let keys = stopped.filter_map(|call| index.swarms.key(call).cloned());
+        Ok(keys.filter(|key| !has_ended(key)).collect())
     }
     pub async fn finish(&self, outcome: RunOutcomeKind) -> Result<(), JournalError> {
         self.finish_after(outcome, |_| Ok(())).await

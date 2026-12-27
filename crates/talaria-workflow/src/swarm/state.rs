@@ -35,6 +35,7 @@ use crate::{
 
 mod judging;
 mod noting;
+mod stopping;
 
 pub(crate) const COORDINATOR: &str = "coordinator";
 pub(crate) const VERIFIER: &str = "verifier";
@@ -106,6 +107,8 @@ pub enum PieceOutcome {
     CutShort,
     Failed,
     Skipped,
+    /// The person stopped it.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +177,8 @@ pub(super) struct Piece {
     raised: Option<Raised>,
     /// A model did the work and it ended by itself, for good or bad.
     was_tried: bool,
+    /// The person stopped it. It may still have to end.
+    is_stopped: bool,
     /// What it may change. One without files investigates.
     pub files: Vec<String>,
     /// Those of them that it was not given.
@@ -234,7 +239,8 @@ impl Piece {
             result.not_landed.get_or_insert(NOT_MENDED.into());
             result.work = Some(work);
         }
-        if result.outcome == PieceOutcome::Failed && result.saved_branch.is_none() {
+        let is_cut_off = matches!(result.outcome, PieceOutcome::Failed | PieceOutcome::Stopped);
+        if is_cut_off && result.saved_branch.is_none() {
             let saved = |earlier: &Try| earlier.saved_branch.clone();
             result.saved_branch = self.tries.iter().rev().find_map(saved);
         }
@@ -403,6 +409,8 @@ pub struct Swarm {
     reading: Vec<usize>,
     /// What the person told it, oldest first.
     notes: Vec<noting::Taken>,
+    /// The ids of the wishes to stop a piece.
+    stops: Vec<String>,
     /// The ids of the notes that it could not take.
     refused: Vec<String>,
     /// The notes that the coordinator's current turn got.
@@ -483,6 +491,7 @@ impl Swarm {
             wake: true,
             reading: Vec::new(),
             notes: Vec::new(),
+            stops: Vec::new(),
             refused: Vec::new(),
             reading_notes: Vec::new(),
             answer: String::new(),
@@ -640,6 +649,8 @@ impl Swarm {
                     let can_rise = piece.step + 1 < self.charter.roles.worker.ladder.len();
                     // A stronger model cannot do either what the piece does not allow.
                     let gives_up = piece.broke.len() > 1 && !result.not_done.is_empty();
+                    // It was done before the stop came, and nobody tries it again.
+                    let gives_up = gives_up || piece.is_stopped;
                     if (!is_spent || can_rise) && !gives_up && self.ending.is_none() {
                         if let Some(from) = piece.on.clone().filter(|_| is_spent) {
                             piece.step += 1;
@@ -1012,6 +1023,12 @@ impl Swarm {
             return false;
         };
         self.closures.now(end.at_ms);
+        // No other model goes on with what the person stopped.
+        if let Seat::Worker(index) = seat
+            && self.is_ended_by_the_stop(index, outcome)
+        {
+            return false;
+        }
         let (AgentOutcome::Failed { reason } | AgentOutcome::FailedWithReport { reason, .. }) =
             outcome
         else {
@@ -1557,6 +1574,7 @@ impl Swarm {
             raised,
             on: None,
             was_tried: false,
+            is_stopped: false,
             needs,
             brief: clip(order.brief.trim(), TEXT_LIMIT),
             done_when: clip(order.done_when.trim(), TEXT_LIMIT),
@@ -1652,6 +1670,19 @@ impl Swarm {
                 cut_short.saved_branch.clone(),
             ),
             AgentOutcome::Skipped => ended(PieceOutcome::Skipped, "The turn was skipped.", None),
+            AgentOutcome::Failed { reason }
+            | AgentOutcome::FailedWithReport { reason, .. }
+            | AgentOutcome::NotStarted { reason }
+            | AgentOutcome::Stopped { reason }
+            | AgentOutcome::Abort { reason }
+                if self.is_ended_by_the_stop(index, outcome) =>
+            {
+                ended(
+                    PieceOutcome::Stopped,
+                    &stopping::words(),
+                    saved_branch(reason, self.pieces[index].folder().as_ref()),
+                )
+            }
             AgentOutcome::Failed { reason }
             | AgentOutcome::FailedWithReport { reason, .. }
             | AgentOutcome::NotStarted { reason }
@@ -2049,7 +2080,9 @@ impl Swarm {
                 PieceOutcome::CutShort => "cut short at its step limit",
                 PieceOutcome::Failed => "failed",
                 PieceOutcome::Skipped => "skipped",
+                PieceOutcome::Stopped => "stopped by the person",
             },
+            None if piece.is_stopped => "being stopped by the person",
             None if piece.lands.is_some() => "done, and its work is being joined",
             None if piece.call.is_some() => "running",
             None if piece.raised.as_ref().is_some_and(|up| up.by == RUNNER) => {

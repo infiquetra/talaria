@@ -14,6 +14,8 @@ pub(super) struct Progress {
     quiet: u32,
     /// That was one round too many, and the person has not been asked yet.
     is_due: bool,
+    /// The person stopped a piece in this round, so that it brought nothing says nothing.
+    is_excused: bool,
     /// How many of the pieces belong to this round or an earlier one. It is over once a
     /// coordinator turn that could be used has read the results of all of them. So workers that
     /// end one by one make one round.
@@ -31,6 +33,7 @@ impl Progress {
             limit,
             quiet: 0,
             is_due: false,
+            is_excused: false,
             round: 0,
             opened: BTreeMap::new(),
             closed: BTreeSet::new(),
@@ -44,7 +47,7 @@ impl Progress {
     pub fn warning(&self, is_there: impl Iterator<Item = bool>) -> Option<u32> {
         let quiet = self.quiet + 1;
         let late = quiet >= self.limit?.div_ceil(2);
-        (late && self.is_over(is_there)).then_some(quiet)
+        (late && !self.is_excused && self.is_over(is_there)).then_some(quiet)
     }
 
     fn is_over(&self, mut is_there: impl Iterator<Item = bool>) -> bool {
@@ -74,14 +77,20 @@ impl Progress {
         let is_over = self.is_over(is_read.clone());
         if news {
             self.again();
-        } else if is_over {
+        } else if is_over && !self.is_excused {
             self.quiet += 1;
             self.is_due = self.limit.is_some_and(|limit| self.quiet >= limit);
         }
         if news || is_over || self.round == 0 {
             self.round = is_read.count() + new;
+            self.is_excused = false;
         }
         self.is_due
+    }
+
+    /// The person stopped a piece.
+    pub fn excuse(&mut self) {
+        self.is_excused = true;
     }
 
     /// Something moved, or the person wants it to go on.

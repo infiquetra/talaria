@@ -611,6 +611,7 @@ fn note_kind(source: super::StopSource) -> &'static str {
         super::StopSource::WorkflowViewRestart => "agent_restart",
         super::StopSource::RunStop => "run_stop",
         super::StopSource::Budget => "budget_stop",
+        super::StopSource::Piece => "piece_stop",
     }
 }
 fn note_source(kind: &str) -> Option<super::StopSource> {
@@ -619,6 +620,7 @@ fn note_source(kind: &str) -> Option<super::StopSource> {
         "agent_restart" => Some(super::StopSource::WorkflowViewRestart),
         "run_stop" => Some(super::StopSource::RunStop),
         "budget_stop" => Some(super::StopSource::Budget),
+        "piece_stop" => Some(super::StopSource::Piece),
         _ => None,
     }
 }

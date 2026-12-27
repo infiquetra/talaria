@@ -14,6 +14,7 @@ use crate::swarm::{
     route::Move,
     state::{PieceOutcome, Question},
     verdict::Verdict,
+    wishes::Stop,
 };
 use std::collections::HashMap;
 
@@ -42,6 +43,8 @@ pub struct Board {
     pub judged: Vec<Judged>,
     /// What the person told the swarm, oldest first.
     pub notes: Vec<Noted>,
+    /// The pieces that the person stopped, and why that changed nothing.
+    pub stops: Vec<(Stop, Option<String>)>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -87,6 +90,8 @@ pub struct Piece {
     pub tries: Vec<Try>,
     /// Who let it start above the first step of the ladder.
     pub raised: Option<Moved>,
+    /// The person stopped it. Its turn may still have to end.
+    pub is_stopped: bool,
     pub report: Option<Report>,
 }
 
@@ -207,6 +212,8 @@ pub enum Standing {
     CutShort,
     Failed,
     Skipped,
+    /// The person stopped it.
+    StoppedByYou,
     /// Its agent ended and the swarm did not hear of it, as when the budget ran out, or no agent
     /// got its turn. A resume starts that turn again. When the run is over, also whoever was still
     /// at work.
@@ -252,6 +259,7 @@ pub struct Tally {
     pub waiting: usize,
     pub failed: usize,
     pub skipped: usize,
+    pub stopped_by_you: usize,
     pub stopped: usize,
     pub never_started: usize,
 }
@@ -319,6 +327,7 @@ impl Board {
             verdict: None,
             judged: Vec::new(),
             notes: Vec::new(),
+            stops: Vec::new(),
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -375,6 +384,7 @@ impl Board {
                     calls: Vec::new(),
                     tries: Vec::new(),
                     raised: None,
+                    is_stopped: false,
                     report: None,
                 });
             }
@@ -478,6 +488,14 @@ impl Board {
                     }
                 }
             }
+            Post::Stop { stop, refused } => {
+                if let Some(piece) = self.piece_mut(&stop.piece)
+                    && refused.is_none()
+                {
+                    piece.is_stopped = true;
+                }
+                self.stops.push((stop.clone(), refused.clone()));
+            }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,
             Post::Closed {
@@ -535,12 +553,16 @@ impl Board {
                 PieceOutcome::CutShort => Standing::CutShort,
                 PieceOutcome::Failed => Standing::Failed,
                 PieceOutcome::Skipped => Standing::Skipped,
+                PieceOutcome::Stopped => Standing::StoppedByYou,
             };
         }
         if self.is_held_up(Some(&piece.id), agents) {
             return Standing::Stopped;
         }
         let over = self.over(agents);
+        if piece.is_stopped && !over {
+            return Standing::Stopping;
+        }
         let Some(call) = piece.calls.last() else {
             return if over {
                 Standing::NeverStarted
@@ -681,6 +703,7 @@ impl Board {
                 Standing::Waiting | Standing::SentBack => &mut tally.waiting,
                 Standing::Failed => &mut tally.failed,
                 Standing::Skipped => &mut tally.skipped,
+                Standing::StoppedByYou => &mut tally.stopped_by_you,
                 Standing::Stopped => &mut tally.stopped,
                 Standing::NeverStarted => &mut tally.never_started,
             } += 1;

@@ -23,6 +23,7 @@ use crate::{
         board::{Ledger, Written},
         charter::Charter,
         route::TurnEnd,
+        wishes::Wish,
     },
 };
 use std::{
@@ -150,6 +151,7 @@ pub(super) fn recorded_order(executions: &[Execution]) -> Vec<CallId> {
 #[derive(Default)]
 pub(crate) struct SwarmLog {
     turns: BTreeMap<CallId, SwarmTurn>,
+    stopped: BTreeSet<CallId>,
     keys: BTreeMap<CallId, String>,
     /// The ordinary calls the script has had an outcome of in the current execution.
     handed: BTreeMap<CallId, OutcomeKind>,
@@ -240,7 +242,11 @@ impl SwarmLog {
             }),
             EngineEvent::SwarmNote { swarm, note } => Some(Item::Told {
                 swarm: *swarm,
-                told: Told::Note(note.clone()),
+                told: Told::Wish(Wish::Note(note.clone())),
+            }),
+            EngineEvent::SwarmStop { swarm, stop, .. } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Wish(Wish::Stop(stop.clone())),
             }),
             EngineEvent::AgentFinished {
                 call_id,
@@ -257,10 +263,18 @@ impl SwarmLog {
             _ => None,
         }
     }
-    /// Whether the person's note with this id was taken.
-    pub fn has_note(&self, id: &str) -> bool {
-        let is_it = |item: &Item| matches!(item, Item::Told { told: Told::Note(note), .. } if note.id == id);
-        self.items.iter().any(is_it)
+    /// Whether the person's wish with this id was taken.
+    pub fn has_wish(&self, id: &str) -> bool {
+        self.items.iter().any(|item| {
+            let Item::Told { told, .. } = item else {
+                return false;
+            };
+            matches!(told, Told::Wish(wish) if wish.id() == id)
+        })
+    }
+    /// The turns that end because the person stopped their piece.
+    pub fn stopped(&self) -> &BTreeSet<CallId> {
+        &self.stopped
     }
     /// Refuse an event that does not follow from what is recorded. This is asked before the line
     /// is written, because a journal that has such a line cannot be opened again.
@@ -292,6 +306,11 @@ impl SwarmLog {
                 ..
             } if !self.is_turn(call_id) && had_outcome(kind) => {
                 self.handed.insert(call_id.clone(), kind.clone());
+            }
+            EngineEvent::SwarmStop {
+                call: Some(call), ..
+            } => {
+                self.stopped.insert(call.clone());
             }
             EngineEvent::SwarmOpened { answers, .. } => {
                 // Also when it opens again: a script that other agents led to the same goal
@@ -601,7 +620,7 @@ impl Board {
                 Told::Time(at_ms) => self.ledger.passed(*at_ms),
                 Told::Resumed => self.ledger.resumed(),
                 Told::Landed(landed) => self.ledger.landed(landed.clone()),
-                Told::Note(note) => self.ledger.noted(note.clone()),
+                Told::Wish(wish) => self.ledger.wished(wish.clone()),
             },
             Item::Ended {
                 call,

@@ -35,6 +35,6 @@
 ││                                                                            │ │                                     ││
 │└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
 │● @crane needs you on “Check part 8 of the parser” · o opens its session                                              │
-│↑↓ Move · Enter Open · [ Back a round · o Session                                                                     │
+│↑↓ Move · Enter Open · [ Back a round · o Session · x Stop piece                                                      │
 │p Pause · X Stop · n Note · i Hide inspector · Tab Board · Esc Close                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

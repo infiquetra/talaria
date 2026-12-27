@@ -27,6 +27,8 @@ mod swarm_lists;
 mod swarm_long_texts;
 #[path = "integration/swarm_note.rs"]
 mod swarm_note;
+#[path = "integration/swarm_stop.rs"]
+mod swarm_stop;
 #[path = "../../talaria-workflow/tests/support/swarm_story.rs"]
 mod swarm_story;
 #[path = "integration/swarm_view.rs"]

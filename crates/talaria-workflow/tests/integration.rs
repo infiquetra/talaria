@@ -238,6 +238,8 @@ mod swarm_random;
 mod swarm_rules;
 #[path = "integration/swarm_stall.rs"]
 mod swarm_stall;
+#[path = "integration/swarm_stopped.rs"]
+mod swarm_stopped;
 #[path = "integration/swarm_verifier.rs"]
 mod swarm_verifier;
 #[path = "integration/swarm_worktrees.rs"]

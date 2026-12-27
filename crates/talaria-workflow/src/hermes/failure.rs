@@ -61,6 +61,7 @@ pub(super) fn stop_reason(outcome: &str, meta: &Value, final_text: Option<&str>)
             "the Talaria workflow view stopped it so that it can be restarted"
         }
         Some(StopSource::Budget) => "the runner stopped it because the run's budget ran out",
+        Some(StopSource::Piece) => "the runner stopped it because the person stopped its piece",
         None => {
             "Talaria's runner did not send this stop; a person or Hermes did, for example with a key press in a window showing the agent's session, or Hermes itself when it interrupts a turn"
         }

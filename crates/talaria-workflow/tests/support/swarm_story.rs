@@ -17,6 +17,7 @@ use talaria_workflow::{
         notes::{Note, Reader},
         route::{TurnEnd, Used},
         state::{Action, Swarm},
+        wishes::Stop,
     },
 };
 
@@ -515,6 +516,16 @@ impl Teller {
         let last = self.last.clone();
         self.follow(minute, last.as_deref(), actions);
         self.moment(minute, "note");
+    }
+
+    /// The person stops a piece.
+    pub fn stops_piece(&mut self, minute: f64, piece: &str) {
+        let id = format!("stop-{}", self.lines);
+        let piece = piece.to_owned();
+        let actions = self.swarm.stopped(Stop { id, piece });
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, "stop");
     }
 
     /// The run ends before its swarm does.

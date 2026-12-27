@@ -511,6 +511,7 @@ fn counts(facts: &Facts<'_>, room: usize, paint: Paint<'_>) -> Vec<Span<'static>
         (tally.queued, "queued", Tone::Muted),
         (tally.waiting, "waiting", Tone::Muted),
         (tally.skipped, "skipped", Tone::Muted),
+        (tally.stopped_by_you, "stopped by you", Tone::Muted),
         (tally.stopped, "stopped", Tone::Warning),
         (tally.never_started, "never started", Tone::Muted),
         (tally.cut_short, "cut short", Tone::Warning),
@@ -859,16 +860,36 @@ fn asks(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<String> {
 }
 
 /// The question that has to be answered before another key counts.
-fn question(keys: Keys<'_>) -> Option<String> {
+fn question(keys: Keys<'_>, width: u16) -> Option<String> {
     let text = keys.state.confirmation_text()?;
-    if !keys.state.asks_to_stop_run() {
-        return Some(text.to_owned());
-    }
-    let yes = [Action::StopRun, Action::ProgressConfirm].map(|yes| keys.of(&[yes]));
-    let yes: Vec<_> = yes.into_iter().flatten().collect();
+    let piece = keys.state.asks_to_stop_piece();
+    let stops = match (keys.state.asks_to_stop_run(), piece) {
+        (true, _) => Action::StopRun,
+        (_, Some(_)) => Action::StopAgent,
+        _ => return Some(text.to_owned()),
+    };
+    let yes = [stops, Action::ProgressConfirm].map(|yes| keys.of(&[yes]));
+    let yes = yes.into_iter().flatten().collect::<Vec<_>>().join(" or ");
     let no = keys.of(&[Action::CloseView]);
-    let no = no.map_or(String::new(), |no| format!(" · {no} cancels"));
-    Some(format!("stop run? {} confirms{no}", yes.join(" or ")))
+    let end = |cancels: &str| {
+        let no = no.as_ref();
+        no.map_or(String::new(), |no| format!(" · {no} {cancels}"))
+    };
+    let Some(piece) = piece else {
+        return Some(format!("stop run? {yes} confirms{}", end("cancels")));
+    };
+    // The keys stay readable where the line is short.
+    let ends = [
+        format!("? Its work is kept · {yes} confirms{}", end("cancels")),
+        format!("? {yes} stops it{}", end("cancels")),
+        format!("? {yes}{}", end("cancels")),
+    ];
+    let lead = "Stop piece ";
+    let room = |end: &String| usize::from(width).saturating_sub(lead.width() + end.width());
+    let fits = ends.iter().find(|end| piece.width() <= room(end));
+    let end = fits.unwrap_or(&ends[2]);
+    let piece = clean(piece, u16::try_from(room(end)).unwrap_or(u16::MAX));
+    Some(format!("{lead}{piece}{end}"))
 }
 
 /// What a person writes to an agent. The end of it is where they are.
@@ -901,7 +922,7 @@ fn writes(state: &ProgressState, width: u16) -> Option<String> {
 
 /// What the last key asks or did.
 fn said(keys: Keys<'_>, width: u16) -> Option<String> {
-    let asks = question(keys).or_else(|| writes(keys.state, width));
+    let asks = question(keys, width).or_else(|| writes(keys.state, width));
     asks.or_else(|| keys.state.footer.clone())
 }
 
@@ -993,7 +1014,9 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
     }
     if facts.can_steer() {
         first.push(bound(&[Steer], "Steer", 2));
-        first.push(bound(&[StopAgent], "Stop agent", 2));
+    }
+    if let Some(what) = facts.can_stop() {
+        first.push(bound(&[StopAgent], what, 2));
     }
     // On the board there has to be room for what the filter does.
     let rank = u8::from(is_board);

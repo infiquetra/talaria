@@ -1,0 +1,24 @@
+┌ Swarm run · no-lost-wakeups ─────────────────────────────────────────────────┐
+│◐ Round 1 · 21m00s  2/4 done · 1 working · 1 stopped by you        200.0k/2.0M│
+│[Swarm] Map  Team  Board                                       Round ◂ 0 [1] ▸│
+│Three places can lose a wake-up. Each gets a fix of its own.                  │
+│Check  ✓ passed 2m00s ago · cargo test -p queue                               │
+│┌─ Flush the log writer before it sleeps ────────────────────────────────────┐│
+││ — stopped by you  piece log · @plover · round 1  o opens @plover’s session ││
+││ Result                                                                     ││
+││ The person stopped this piece.                                             ││
+││                                                                            ││
+││ What the check printed                                                     ││
+││ It ended with exit code 101. All that it printed is in checks/3.log, in    ││
+││ the folder of the run.                                                     ││
+││ test timer::never_early ... FAILED                                         ││
+││ assertion failed: woke >= due                                              ││
+││                                                                            ││
+││ Not joined                                                                 ││
+││ it is not finished                                                         ││
+││ Commit c0ffee has it.                                                      ││
+│└──────────────────────────────────────────────────────────────── 1–12 of 49 ┘│
+│                                                                              │
+│↑↓ Scroll · ←→ Piece · [ Back a round · o Session                             │
+│p Pause · X Stop · n Note · r Replay · Tab Map · Esc Back                     │
+└──────────────────────────────────────────────────────────────────────────────┘

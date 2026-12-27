@@ -862,6 +862,7 @@ fn about(post: &Post) -> Focus {
         Post::Piece { piece, .. } | Post::Started { piece, .. } | Post::Result { piece, .. } => {
             Focus::Piece(piece.clone())
         }
+        Post::Stop { stop, .. } => Focus::Piece(stop.piece.clone()),
     }
 }
 
@@ -952,6 +953,21 @@ impl RunProgress {
     }
 }
 
+/// Ask whether the piece in focus has to end.
+fn ask_to_stop(s: &mut ProgressState) {
+    let (Focus::Piece(id), Some(board)) = (s.swarm.card().clone(), s.swarm.board_now()) else {
+        return;
+    };
+    match crate::runner::stops::why_not(board, &id) {
+        Err(why) => s.refuse(why),
+        Ok(()) => {
+            let prompt =
+                format!("stop piece {id}? its work is kept · x or y confirms · esc cancels");
+            s.confirm_stop(id, prompt);
+        }
+    }
+}
+
 /// Handle a key while the swarm, its map or a page is on the screen, or return `None` for one
 /// that means the same everywhere.
 pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<ProgressEffect>> {
@@ -1005,6 +1021,10 @@ pub(super) fn key_input(s: &mut ProgressState, key: &ProgressKey) -> Option<Vec<
                 }
                 None => s.refuse("no agents need attention"),
             }
+            return Some(vec![]);
+        }
+        ProgressKey::StopAgent if matches!(s.swarm.card(), Focus::Piece(_)) => {
+            ask_to_stop(s);
             return Some(vec![]);
         }
         ProgressKey::Steer | ProgressKey::StopAgent => {

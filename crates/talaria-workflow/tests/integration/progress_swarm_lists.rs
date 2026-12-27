@@ -448,7 +448,7 @@ fn the_selected_member_can_be_steered_stopped_and_opened() {
         works(&mut state, session_id);
         keys(&mut state, &[ProgressKey::StopAgent]);
         let asks = state.confirmation_text().unwrap();
-        assert!(asks.starts_with("stop agent @plover force?"), "{asks}");
+        assert!(asks.starts_with("stop piece force?"), "{asks}");
         keys(&mut state, &[ProgressKey::CloseView]);
         assert!(state.confirmation_text().is_none());
         keys(&mut state, &[ProgressKey::Steer]);
@@ -476,26 +476,32 @@ fn the_selected_member_can_be_steered_stopped_and_opened() {
 #[test]
 fn nobody_works_on_the_goal_or_on_a_piece_that_waits_or_is_done() {
     let mut state = opened(&shutdown(), "coordinator #9");
-    for (card, why) in [
-        (
-            Focus::Goal,
-            "The goal has no agent. Select a piece or the coordinator.",
-        ),
+    let goal = "The goal has no agent. Select a piece or the coordinator.";
+    for (card, steer, stop) in [
+        (Focus::Goal, goal, Some(goal)),
+        // A piece can be stopped before anybody works on it.
         (
             piece("proof"),
             "This piece has not started, so no agent works on it yet.",
+            None,
         ),
         (
             piece("hang"),
             "Its turn is over, so it cannot be steered or stopped.",
+            Some("The piece hang has ended already."),
         ),
     ] {
         press(&mut state, SwarmKey::Focus(card));
-        for key in [ProgressKey::Steer, ProgressKey::StopAgent] {
+        for (key, why) in [
+            (ProgressKey::Steer, Some(steer)),
+            (ProgressKey::StopAgent, stop),
+        ] {
             state.footer = None;
             keys(&mut state, &[key]);
-            assert_eq!(state.footer.as_deref(), Some(why));
+            assert_eq!(state.footer.as_deref(), why);
+            assert_eq!(state.confirmation_text().is_some(), why.is_none());
         }
+        keys(&mut state, &[ProgressKey::CloseView]);
     }
 }
 

@@ -154,6 +154,11 @@ enum Confirmation {
         key: String,
         prompt: String,
     },
+    /// Stop this piece of the swarm.
+    StopPiece {
+        piece: String,
+        prompt: String,
+    },
 }
 
 pub struct ProgressState {
@@ -337,11 +342,20 @@ impl ProgressState {
         let question = self.confirmation.as_ref();
         question.is_some_and(|(question, _)| matches!(question, Confirmation::StopRun))
     }
+    /// The piece that the person is asked about, if that is what is asked.
+    pub fn asks_to_stop_piece(&self) -> Option<&str> {
+        match self.confirmation.as_ref()? {
+            (Confirmation::StopPiece { piece, .. }, _) => Some(piece),
+            _ => None,
+        }
+    }
     pub fn confirmation_text(&self) -> Option<&str> {
         self.confirmation.as_ref().map(|(c, _)| match c {
             Confirmation::Restart(_) => "restart? r or y confirms · esc cancels",
             Confirmation::StopRun => "stop run? shift+x or y confirms · esc cancels",
-            Confirmation::StopAgent { prompt, .. } => prompt.as_str(),
+            Confirmation::StopAgent { prompt, .. } | Confirmation::StopPiece { prompt, .. } => {
+                prompt.as_str()
+            }
         })
     }
     fn matches(&self, a: &super::AgentNode) -> bool {
@@ -634,6 +648,10 @@ impl ProgressState {
         self.pending_files
             .insert(id, (request.clone(), self.now_ms));
         ProgressEffect::WriteControl(id, request)
+    }
+    pub(super) fn confirm_stop(&mut self, piece: String, prompt: String) {
+        self.confirmation = Some((Confirmation::StopPiece { piece, prompt }, self.now_ms));
+        self.revision += 1;
     }
     pub(super) fn refuse(&mut self, text: impl Into<String>) {
         self.footer = Some(text.into());
@@ -1147,6 +1165,16 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
         }
         ProgressInput::ControlDone(id, outcome) => {
             if let Some((request, at_ms)) = state.pending_files.remove(&id) {
+                if let ControlRequest::StopPiece { piece } = &request {
+                    state.refuse(match outcome {
+                        ControlOutcome::Refused { reason } => reason,
+                        _ if state.no_live_runner => format!(
+                            "Nobody works on this run now. The piece {piece} is stopped when it goes on."
+                        ),
+                        _ => format!("The piece {piece} is being stopped. Its work is kept."),
+                    });
+                    return effects;
+                }
                 if let ControlRequest::Note { .. } = &request {
                     match outcome {
                         ControlOutcome::Left { id } => state.note_left(id),
@@ -1202,7 +1230,9 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                             ControlRequest::AgentStop { key, .. } => {
                                 effects.extend(noted(state, &key));
                             }
-                            ControlRequest::Resume | ControlRequest::Note { .. } => {}
+                            ControlRequest::Resume
+                            | ControlRequest::Note { .. }
+                            | ControlRequest::StopPiece { .. } => {}
                         }
                     }
                     ControlOutcome::AlreadyRequested => state.refuse("already requested"),
@@ -1687,13 +1717,19 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
                 (&confirmation, &key),
                 (Confirmation::Restart(_), ProgressKey::RestartAgent)
                     | (Confirmation::StopRun, ProgressKey::StopRun)
-                    | (Confirmation::StopAgent { .. }, ProgressKey::StopAgent)
+                    | (
+                        Confirmation::StopAgent { .. } | Confirmation::StopPiece { .. },
+                        ProgressKey::StopAgent
+                    )
             );
         s.revision += 1;
         if accepted {
             return match confirmation {
                 Confirmation::StopRun => vec![s.write(ControlRequest::Stop)],
                 Confirmation::Restart(key) => restart(s, &key),
+                Confirmation::StopPiece { piece, .. } => {
+                    vec![s.write(ControlRequest::StopPiece { piece })]
+                }
                 Confirmation::StopAgent { key, .. } => {
                     start_agent(s, &key, GatewayAction::Interrupt, None)
                 }

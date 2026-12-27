@@ -58,7 +58,8 @@ PageDown, opens the sheet and leaves closing it to Esc.
 ## Workflow swarm
 
 A run with a [swarm](workflows/swarms.md#watch-it) opens on a honeycomb of its members, with a map of its pieces, its
-team and its board behind it. The keys above work there too. Steer and stop agent mean the agent of what is selected.
+team and its board behind it. The keys above work there too. Steer means the agent of what is selected.
+Stop agent stops the [selected piece](workflows/swarms.md#stop-one-piece) for good, or the turn of the coordinator.
 Filter works on the board, and shows only the lines about the same member, then the same piece, then of the same kind,
 then all. A turn of a swarm cannot be restarted. The keys below are fixed. A key that you bind to a workflow action
 above keeps that meaning.

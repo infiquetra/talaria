@@ -224,7 +224,7 @@ fn play_with_checks(quick: Option<&str>, all: Option<&str>) -> Play {
     Play::with(charter, None)
 }
 /// The waiting landing ends with this answer of its check, and with all its work on the tip.
-fn check_says(play: &mut Play, says: Says) {
+pub(super) fn check_says(play: &mut Play, says: Says) {
     let landing = play.swarm.landing().unwrap().clone();
     let check = landing.check.as_ref().unwrap();
     let commit = |piece: &str| End::Landed {

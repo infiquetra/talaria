@@ -19,6 +19,7 @@ use crate::{
         land::{Landed, Landing, Running},
         notes::Note,
         route::TurnEnd,
+        wishes::{Stop, Wish},
     },
 };
 
@@ -135,8 +136,8 @@ pub enum Told {
     Time(i64),
     /// How a landing ended.
     Landed(Landed),
-    /// The person left a note.
-    Note(Note),
+    /// The person left a note, or stopped a piece.
+    Wish(Wish),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -166,9 +167,9 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
         Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
     }
-    /// Wait for the next note that the person leaves for this swarm. One that was handed out stays
-    /// with whoever keeps it until it is on record.
-    fn note(&self, _swarm: u32) -> BoxFuture<'static, Note> {
+    /// Wait for what the person wants next of this swarm. A wish that was handed out stays with
+    /// whoever keeps it until it is on record.
+    fn wish(&self, _swarm: u32) -> BoxFuture<'static, Wish> {
         Box::pin(std::future::pending())
     }
     /// The commit that a swarm changes files from.
@@ -582,6 +583,15 @@ pub enum EngineEvent {
         swarm: u32,
         #[serde(flatten)]
         note: Note,
+    },
+    /// The person stopped a piece of the open swarm.
+    SwarmStop {
+        swarm: u32,
+        #[serde(flatten)]
+        stop: Stop,
+        /// The turn that has to end for it. It ends without another try, now and on a resume.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<CallId>,
     },
     /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
     SwarmPaused {

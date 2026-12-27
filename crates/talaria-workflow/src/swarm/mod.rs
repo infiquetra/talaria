@@ -15,6 +15,7 @@ mod progress;
 pub mod route;
 pub mod state;
 pub mod verdict;
+pub mod wishes;
 
 use serde::{Deserialize, Serialize};
 

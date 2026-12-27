@@ -190,6 +190,9 @@ pub enum WorkflowCommand {
     /// Leave a note for a running swarm. It is read at the start of the next turn of whom it is for,
     /// and interrupts nobody.
     Note(NoteArgs),
+    /// Stop one piece of a running swarm. Its work is kept, and the coordinator is told that you
+    /// stopped it.
+    StopPiece(StopPieceArgs),
     /// Ask a finished run to run a failed agent again; `workflow resume` then runs it while
     /// finished agents stay kept.
     Restart(RestartArgs),
@@ -489,6 +492,22 @@ pub struct NoteArgs {
     /// worker.
     #[arg(long, value_name = "NAME", default_value = "coordinator", value_parser = required_text)]
     pub to: String,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
+    #[arg(long, value_parser = required_path)]
+    pub runs_dir: Option<PathBuf>,
+    /// Print one JSON object instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+#[derive(Clone, Debug, Args)]
+pub struct StopPieceArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
+    #[arg(value_name = "RUN", value_parser = required_text)]
+    pub target: String,
+    /// The id of the piece, as the screen and the board show it.
+    #[arg(value_name = "PIECE", value_parser = required_text)]
+    pub piece: String,
     /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
     /// configuration folder.
     #[arg(long, value_parser = required_path)]
@@ -1694,6 +1713,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             }
         }
         WorkflowCommand::Note(args) => note_command(&args),
+        WorkflowCommand::StopPiece(args) => stop_piece_command(&args),
         WorkflowCommand::Restart(args) => restart_command(args),
         WorkflowCommand::Result(args) => result_command(args),
         WorkflowCommand::RecoverReport {
@@ -1864,6 +1884,71 @@ fn note_command(args: &NoteArgs) -> u8 {
             "id": left.note.id,
             "to": left.note.to,
             "state": state,
+            "says": says,
+        });
+        let printed = print(&format!("{line}\n"));
+        return if state == "refused" { 1 } else { printed };
+    }
+    if state == "refused" {
+        return fail(says, 1);
+    }
+    print(&format!("{}\n", safe(&says)))
+}
+/// How long the command waits for the turn of a piece to end.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn stop_piece_command(args: &StopPieceArgs) -> u8 {
+    use runner::PieceStop;
+    let runs = runner::runs_dir(args.runs_dir.as_deref());
+    let dir = match runner::find_run(&runs, &args.target) {
+        Ok(dir) => dir,
+        Err(e) => return fail(e, 2),
+    };
+    let left = match runner::stop_piece(&dir, &args.piece) {
+        Ok(left) => left,
+        Err(e) => return fail(e, 1),
+    };
+    let ended = match left.wait(STOP_WAIT) {
+        Ok(ended) => ended,
+        Err(e) => return fail(e, 1),
+    };
+    let piece = &args.piece;
+    let mut branch = None;
+    let (state, says) = match ended {
+        PieceStop::Ended { saved_branch } => {
+            let kept = match &saved_branch {
+                Some(name) => format!(" What it had not committed is on branch {name}."),
+                None => String::new(),
+            };
+            branch = saved_branch;
+            ("stopped", format!("The piece {piece} is stopped.{kept}"))
+        }
+        PieceStop::WasFirst => (
+            "ended_first",
+            format!(
+                "The piece {piece} ended by itself before the stop reached it, and its result counts."
+            ),
+        ),
+        PieceStop::Stopping => (
+            "stopping",
+            format!("The piece {piece} is being stopped, and its turn has not ended yet."),
+        ),
+        PieceStop::Waits { has_runner: true } => (
+            "waiting",
+            "The run has not taken it yet, and will.".to_owned(),
+        ),
+        PieceStop::Waits { has_runner: false } => (
+            "waiting",
+            format!("Nobody works on this run now. The piece {piece} is stopped when it goes on."),
+        ),
+        PieceStop::Refused(why) => ("refused", why),
+    };
+    if args.json {
+        let line = json!({
+            "event": "stop_piece",
+            "piece": piece,
+            "state": state,
+            "saved_branch": branch,
             "says": says,
         });
         let printed = print(&format!("{line}\n"));

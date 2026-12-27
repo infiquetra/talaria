@@ -15,6 +15,7 @@ pub mod resolver;
 pub mod runs;
 mod services;
 mod starts;
+pub(crate) mod stops;
 pub(crate) mod swarm_checks;
 pub(crate) mod swarm_work;
 pub mod worktrees;
@@ -37,6 +38,7 @@ pub use runs::{
     run_attention, runs_dir, runs_dir_flag, workflows_dir,
 };
 pub use services::{ConfigSource, RestConfigSource, RunnerServices};
+pub use stops::{PieceStop, StopLeft, stop_piece};
 
 /// Discovery rows and selection for the progress viewer's run picker.
 #[derive(Clone, Debug)]

@@ -1,11 +1,14 @@
-//! The notes that the person left and the runner has not taken yet: a file for each in `notes`, in
-//! the folder of the run. It is removed once the journal has the note.
+//! What the person wants of a running swarm and the runner has not taken yet: a file for each wish in
+//! `wishes`, in the folder of the run. It is removed once the journal has it.
 
 use super::{
     JournalError, RunJournal, io_error,
     run_dir::{private_dir, private_file, random_hex, sync_dir},
 };
-use crate::swarm::notes::{LONGEST, Note, Reader};
+use crate::swarm::{
+    notes::{LONGEST, Note, Reader},
+    wishes::{Stop, Wish},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -15,22 +18,40 @@ use std::{
     time::Duration,
 };
 
-const FOLDER: &str = "notes";
+const FOLDER: &str = "wishes";
 /// The most bytes that such a file can need: every letter escaped, and the rest of it.
 const MOST_BYTES: u64 = LONGEST as u64 * 12 + 1_000;
 
 #[derive(Debug, Serialize, Deserialize)]
-struct NoteFile {
+struct WishFile {
     v: u32,
     swarm: u32,
     #[serde(flatten)]
-    note: Note,
+    wish: Wish,
 }
 
 /// Leave a note for swarm `swarm` of the run in this folder.
 pub(crate) fn leave(run: &Path, swarm: u32, to: Reader, text: &str) -> Result<Note, String> {
-    let id = random_hex().map_err(|error| error.to_string())?;
-    let note = Note::new(id, to, text)?;
+    let note = Note::new(new_id()?, to, text)?;
+    write(run, swarm, Wish::Note(note.clone()))?;
+    Ok(note)
+}
+
+/// Want this piece of swarm `swarm` to end.
+pub(crate) fn stop(run: &Path, swarm: u32, piece: &str) -> Result<Stop, String> {
+    let stop = Stop {
+        id: new_id()?,
+        piece: piece.into(),
+    };
+    write(run, swarm, Wish::Stop(stop.clone()))?;
+    Ok(stop)
+}
+
+fn new_id() -> Result<String, String> {
+    random_hex().map_err(|error| error.to_string())
+}
+
+fn write(run: &Path, swarm: u32, wish: Wish) -> Result<(), String> {
     let write = || {
         let folder = run.join(FOLDER);
         match private_dir(&folder) {
@@ -38,27 +59,23 @@ pub(crate) fn leave(run: &Path, swarm: u32, to: Reader, text: &str) -> Result<No
             _ => {}
         }
         if !folder.symlink_metadata()?.is_dir() {
-            return Err(std::io::Error::other("`notes` is no folder"));
+            return Err(std::io::Error::other("`wishes` is no folder"));
         }
-        let file = NoteFile {
-            v: 1,
-            swarm,
-            note: note.clone(),
-        };
-        let tmp = folder.join(format!(".tmp-{}", note.id));
+        let id = wish.id().to_owned();
+        let file = WishFile { v: 1, swarm, wish };
+        let tmp = folder.join(format!(".tmp-{id}"));
         let mut out = private_file(&tmp, true)?;
         out.write_all(&serde_json::to_vec(&file)?)?;
         out.sync_all()?;
-        let linked = fs::hard_link(&tmp, place(&folder, &note.id));
+        let linked = fs::hard_link(&tmp, place(&folder, &id));
         fs::remove_file(tmp)?;
         linked?;
         sync_dir(&folder)
     };
-    write().map_err(|error| format!("the note could not be written: {error}"))?;
-    Ok(note)
+    write().map_err(|error| format!("it could not be written: {error}"))
 }
 
-/// Take back a note that no runner has taken. False when it is gone already.
+/// Take back a wish that no runner has taken. False when it is gone already.
 pub(crate) fn take_back(run: &Path, id: &str) -> bool {
     fs::remove_file(place(&run.join(FOLDER), id)).is_ok()
 }
@@ -67,7 +84,7 @@ fn place(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!("{id}.json"))
 }
 
-/// The files that are there, by their name. None for a run that nobody left a note for.
+/// The files that are there, by their name. None for a run of which nobody wants anything.
 fn files(run: &Path) -> std::io::Result<Vec<PathBuf>> {
     let folder = run.join(FOLDER);
     match folder.symlink_metadata() {
@@ -91,7 +108,7 @@ fn files(run: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn read(path: &Path) -> Result<NoteFile, String> {
+fn read(path: &Path) -> Result<WishFile, String> {
     let found = path.symlink_metadata().map_err(|error| error.to_string())?;
     if !found.is_file() || found.len() > MOST_BYTES {
         return Err("it is no ordinary file, or too long".into());
@@ -105,47 +122,50 @@ fn read(path: &Path) -> Result<NoteFile, String> {
     let mut part = file.take(MOST_BYTES + 1);
     part.read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    let read: NoteFile = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let read: WishFile = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let named = path.file_stem().and_then(|name| name.to_str());
-    if read.v != 1 || named != Some(&read.note.id) {
+    if read.v != 1 || named != Some(read.wish.id()) {
         return Err("its name or its version is wrong".into());
     }
-    // Whoever wrote it, its text is as clean as one from here.
-    let note = Note::new(read.note.id, read.note.to, &read.note.text)?;
-    Ok(NoteFile { note, ..read })
+    let wish = match read.wish {
+        // Whoever wrote it, its text is as clean as one from here.
+        Wish::Note(note) => Wish::Note(Note::new(note.id, note.to, &note.text)?),
+        wish => wish,
+    };
+    Ok(WishFile { wish, ..read })
 }
 
 impl RunJournal {
-    fn has_note(&self, id: &str) -> Result<bool, JournalError> {
-        Ok(self.index.lock().map_err(io_error)?.swarms.has_note(id))
+    fn has_wish(&self, id: &str) -> Result<bool, JournalError> {
+        Ok(self.index.lock().map_err(io_error)?.swarms.has_wish(id))
     }
 
-    /// Wait for the next note for this swarm. The file of one that is on record is removed.
-    pub(crate) async fn next_note(self: &Arc<Self>, swarm: u32) -> Note {
+    /// Wait for the next wish for this swarm. The file of one that is on record is removed.
+    pub(crate) async fn next_wish(self: &Arc<Self>, swarm: u32) -> Wish {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         loop {
             ticks.tick().await;
-            // An error is not worth a run, and the next look may find the note.
-            if let Ok(Some(note)) = self.look_for_notes(swarm) {
-                return note;
+            // An error is not worth a run, and the next look may find it.
+            if let Ok(Some(wish)) = self.look_for_wishes(swarm) {
+                return wish;
             }
         }
     }
 
-    fn look_for_notes(&self, swarm: u32) -> Result<Option<Note>, JournalError> {
+    fn look_for_wishes(&self, swarm: u32) -> Result<Option<Wish>, JournalError> {
         for path in files(self.dir.path())? {
             let Ok(read) = read(&path) else {
                 // Whoever left it is told that nobody took it.
                 fs::rename(&path, path.with_extension("rejected"))?;
                 continue;
             };
-            if self.has_note(&read.note.id)? {
+            if self.has_wish(read.wish.id())? {
                 fs::remove_file(&path)?;
                 continue;
             }
-            let mut handed = self.handed_notes.lock().map_err(io_error)?;
-            if read.swarm == swarm && handed.insert(read.note.id.clone()) {
-                return Ok(Some(read.note));
+            let mut handed = self.handed_wishes.lock().map_err(io_error)?;
+            if read.swarm == swarm && handed.insert(read.wish.id().to_owned()) {
+                return Ok(Some(read.wish));
             }
         }
         Ok(None)
@@ -168,7 +188,9 @@ mod tests {
         assert_ne!(first.id, second.id);
         let found = files(run.path()).unwrap();
         assert_eq!(found.len(), 2);
-        let one = found.iter().find(|path| read(path).unwrap().note == first);
+        let one = found
+            .iter()
+            .find(|path| matches!(read(path).unwrap().wish, Wish::Note(note) if note == first));
         assert_eq!(read(one.unwrap()).unwrap().swarm, 1);
         #[cfg(unix)]
         {
@@ -180,6 +202,19 @@ mod tests {
         assert!(take_back(run.path(), &first.id));
         assert!(!take_back(run.path(), &first.id));
         assert_eq!(files(run.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stop_and_a_note_are_told_apart() {
+        let run = tempfile::tempdir().unwrap();
+        let wanted = stop(run.path(), 2, "parser").unwrap();
+        let found = files(run.path()).unwrap();
+        let file = read(&found[0]).unwrap();
+        assert_eq!((file.swarm, file.wish), (2, Wish::Stop(wanted)));
+        let path = run.path().join(FOLDER).join("odd.json");
+        let both = br#"{"v":1,"swarm":1,"id":"odd","piece":"parser","text":"Hello."}"#;
+        fs::write(&path, both).unwrap();
+        assert!(read(&path).is_err());
     }
 
     #[test]

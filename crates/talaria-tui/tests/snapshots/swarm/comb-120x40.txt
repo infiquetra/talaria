@@ -35,6 +35,6 @@
 ││@curlew  tests/lost_wakeup.rs fails in 0.2 s on the old code, in 38 of 38 r…│ │                                     ││
 │└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
 │● @dunlin needs you on “Check the retry timer” · o opens its session                                                  │
-│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session · x Stop piece                                                    │
 │p Pause · X Stop · n Note · i Hide inspector · r Replay · Tab Map · Esc Close                                         │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

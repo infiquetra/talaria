@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ no-lost-wakeups                 │ Pieces  2/4 done                        │ Tokens  200.0k of 2.0M                   │
+│ ◐ Round 1                       │ ━━━━━━━━━━━━━━──────────────            │ ━━━───────────────────────────────────   │
+│ Elapsed 21m00s                  │ 1 working · 1 stopped by you            │ $0.04 of $5.00 · 6 unpriced              │
+│ Swarm [Map] Team  Board                                                                           Round ◂ Start [1] ▸│
+│Coordinator  Three places can lose a wake-up. Each gets a fix of its own.                                             │
+│Check        ✓ passed 2m00s ago · cargo test -p queue                                                                 │
+│┌ Branch map ────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││   Start                                  Round 1                           │ │ Flush the log writer before it      ││
+││ ┌─ Goal ──────────────────────────┐    ┌─ Check and sleep in one step ───┐ │ │ sleeps                              ││
+││ │ ◇ open                          │ ┌──┤ ✓ joined                round 1 │ │ │ — stopped by you · round 1          ││
+││ └─ you ─────────────────────────┬─┘ │  └─ @heron · low ──────────────────┘ │ │ piece log                           ││
+││                                 │   │                                      │ │                                     ││
+││ ┌─ Coordinator ─────────────────┴─┐ │  ┌─ Stop the retry timer from wak… ┐ │ │ Agent     @plover                   ││
+││ │ ◐ planning                      ├─┼──┤ ◐ working ↺ sent back   round 1 │ │ │ Model     gpt-6-sol                 ││
+││ └─ gpt-6-sol · high ──────────────┘ │  └─ @dunlin · low ─────────────────┘ │ │ Provider  openai-codex              ││
+││                                     │                                      │ │ Effort    high                      ││
+││                                     │  ┏━ > Flush the log writer before… ┓ │ │ Spend     89.0k tokens              ││
+││                                     ├──┨ — stopped by you        round 1 ┃ │ │           cost unknown              ││
+││                                     │  ┗━ @plover · gpt-6-sol · high ━━━━┛ │ │                                     ││
+││                                     │                                      │ │ Result                              ││
+││                                     │  ┌─ Count the wake-ups ────────────┐ │ │ The person stopped this piece.      ││
+││                                     └──┤ ✓ joined                round 1 │ │ │                                     ││
+││                                        └─ @wren · low ───────────────────┘ │ │ Why it was added                    ││
+││                                                                            │ │ The trace names it.                 ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · n Note · i Hide inspector · Tab Team · Esc Close                                                   │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
