@@ -44,6 +44,16 @@ const UNKNOWN: &str = "may lack work of";
 
 pub(super) struct Starts(Arc<Inner>);
 
+/// The work that a folder starts from, in one commit.
+#[derive(Default)]
+struct Together {
+    commit: String,
+    /// Why the work of an agent is not in it, by the name of the agent.
+    aside: BTreeMap<String, String>,
+    /// What to say of the documents that have the text of several.
+    both_kept: Vec<String>,
+}
+
 struct Inner {
     worktrees: Arc<GitWorktrees>,
     kept: Option<Kept>,
@@ -190,13 +200,24 @@ impl Inner {
             .map(|one| one.tip.as_str())
             .chain([&*original])
             .collect();
-        let (commit, aside) = match independent(repo, &tips)?.as_slice() {
+        let together = match independent(repo, &tips)?.as_slice() {
             // The work of one of them is built on all the rest.
-            [one] => (one.clone(), BTreeMap::new()),
+            [one] => Together {
+                commit: one.clone(),
+                ..Together::default()
+            },
             _ => self.put_together(call, &plan, &original, stop)?,
         };
+        let Together {
+            commit,
+            aside,
+            both_kept,
+        } = together;
 
-        let mut start = Start::default();
+        let mut start = Start {
+            both_kept,
+            ..Start::default()
+        };
         let there = rev_list(repo, &[&commit], &[&original])?;
         let there: BTreeSet<&str> = there.iter().map(|commit| commit.id.as_str()).collect();
         let names = join::agent_names(&plan);
@@ -239,15 +260,14 @@ impl Inner {
         Ok((commit, start))
     }
 
-    /// Join the work in `plan` for `call`. It also gives for each agent whose work is not in the
-    /// commit why.
+    /// Join the work in `plan` for `call`.
     fn put_together(
         &self,
         call: &CallId,
         plan: &JoinPlan,
         original: &str,
         stop: &CancellationToken,
-    ) -> Result<(String, BTreeMap<String, String>), String> {
+    ) -> Result<Together, String> {
         let choice = Choice {
             base: Some(original.to_owned()),
             ..Choice::default()
@@ -280,20 +300,30 @@ impl Inner {
             // must not find a start that was made without it.
             _ if stop.is_cancelled() => Err("stopped".into()),
             Ok(joined) => {
+                let both_kept = join::both_kept(&selection.pieces, &joined.kept_both);
                 let aside = names
                     .zip(joined.pieces)
                     .filter_map(|(name, place)| match place {
                         Place::SetAside(why) => Some((name.clone(), why_aside(&name, why))),
                         Place::Landed => None,
                     });
-                Ok((joined.commit, aside.collect()))
+                Ok(Together {
+                    commit: joined.commit,
+                    aside: aside.collect(),
+                    both_kept,
+                })
             }
             // The agent gets to work all the same, from the first work that is one commit.
             Err(NotJoined::Refused(why)) => {
                 let first = selection.pieces.iter().find(|piece| piece.tips.len() == 1);
                 let commit = first.map_or(original, |piece| &piece.tips[0]).to_owned();
                 let why = format!("it could not be joined: {why}");
-                Ok((commit, names.map(|name| (name, why.clone())).collect()))
+                let aside = names.map(|name| (name, why.clone())).collect();
+                Ok(Together {
+                    commit,
+                    aside,
+                    both_kept: Vec::new(),
+                })
             }
             Err(error) => Err(told(error)),
         }

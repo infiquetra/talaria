@@ -86,6 +86,8 @@ mod hermes_port;
 mod hermes_validate;
 #[path = "integration/hyper_shared_files.rs"]
 mod hyper_shared_files;
+#[path = "integration/join_both.rs"]
+mod join_both;
 #[path = "integration/join_pieces.rs"]
 mod join_pieces;
 #[path = "integration/join_search.rs"]

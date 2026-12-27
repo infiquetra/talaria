@@ -568,6 +568,8 @@ impl End<'_> {
             takes,
         });
         result.folder = joined.folder.map(|folder| folder.display().to_string());
+        let both = join::both_kept_of(plan, &selection.pieces, &joined.kept_both);
+        result.notes.extend(both);
         let alone = joined.left_alone.into_iter();
         result
             .notes

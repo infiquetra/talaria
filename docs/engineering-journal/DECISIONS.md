@@ -4,6 +4,26 @@
 
 ## 2026-12-27
 
+### A join keeps both texts where two agents only added some to a document
+
+**Decision.** When Git stops at a place of a document where both sides only added text, a join takes both blocks, whole and in
+the order it merges ([`both.rs`](../../crates/talaria-workflow/src/worktree/git/both.rs)). The report names the document.
+Everything else that Git cannot merge stays a conflict and sets the work aside, as before.
+
+**Rationale.** Measured on 31 groups of this repository's own past pull requests, each joined 32 wide from one commit: Git
+alone took 57% of the branches that fit there and this takes 95%. Nearly all that was refused before were two entries at the
+top of the same journal or changelog. No line of a joined branch was missing in the results.
+
+**Consequence.** Entries can stand in another order than a person would choose, and a heading that two agents added is there
+twice. A test that counts entries can fail with both, which the check of the join finds.
+
+**Rejected.** `merge=union` of Git: it takes the two blocks apart, drops lines they have in common, and in the same groups
+left one line of an entry that somebody had reworded. An option to turn it on: the report says what happened, and the person
+merges the branch.
+
+**Revisit when.** A check runs on the joined work, which could then show whether both texts can stay in a program too. With
+that, 98% of the branches would have fitted, and the groups with a conflict in a program would go from 48% to 13%.
+
 ### A run stores its result before it says that it finished
 
 **Decision.** `outcome.json` is written first and `run_finished` after it
