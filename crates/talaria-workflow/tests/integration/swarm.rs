@@ -113,8 +113,8 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         (format!("{{{good}, budget: {{agents: 5}}}}"), "unknown option `budget.agents`; allowed: at_once, turns, held_back, stall"),
         (format!("{{{good}, budget: {{stall: 0}}}}"), "`budget.stall` must be a whole number from 1 to 50"),
         (format!("{{{good}, budget: {{wait_minutes: 2}}}}"), "unknown option `budget.wait_minutes`"),
-        (format!("{{{good}, budget: {{at_once: 0}}}}"), "`budget.at_once` must be a whole number from 1 to 16"),
-        (format!("{{{good}, budget: {{at_once: 1.5}}}}"), "`budget.at_once` must be a whole number from 1 to 16"),
+        (format!("{{{good}, budget: {{at_once: 0}}}}"), "`budget.at_once` must be a whole number from 1 to 20"),
+        (format!("{{{good}, budget: {{at_once: 1.5}}}}"), "`budget.at_once` must be a whole number from 1 to 20"),
         (format!("{{{good}, budgets: {{}}}}"), "unknown option `budgets`"),
         (format!("{{{good}, budget: {{at_once: () => 1}}}}"), "function or symbol"),
     ];

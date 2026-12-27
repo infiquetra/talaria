@@ -8,7 +8,8 @@ Use a [Hyper plan](hyper.md) if you can write down the assignments now. Use one 
 
 A swarm only investigates, unless its charter names [files that it may change](#when-a-swarm-changes-files). Agents may
 edit files in their own [worktree](worktrees.md), but nothing that an investigation changes is joined or handed on.
-There is no verifier yet: the answer is what the coordinator says it is.
+The answer is what the coordinator says it is, unless you have [somebody else judge
+it](#somebody-else-judges-the-work).
 
 ## Start one
 
@@ -40,7 +41,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | `charter.files` | [What the swarm may change](#when-a-swarm-changes-files): `allowed`, and `off_limits` for exceptions. Without it nothing is changed |
 | `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds steps of 1 to 8 models each, [the best one of a step first](#when-a-model-cannot-go-on). The workers can have up to 4 steps, [the weakest first](#stronger-models-for-harder-work), and the coordinator has one. Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
 | `roles.verifier` | Optional. `tools`, and a `ladder` with one step. It [judges the finished work](#somebody-else-judges-the-work) |
-| `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
+| `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 20, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
 | `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
 | `budget.stall` | After how many [rounds without progress](#when-it-goes-in-circles) the swarm asks you: 1 to 50, 4 if you leave it out |

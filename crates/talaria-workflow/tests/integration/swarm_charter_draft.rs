@@ -535,7 +535,7 @@ fn a_problem_is_said_at_its_row_in_plain_words() {
         (
             |draft| draft.budget.at_once = 40,
             Setting::AtOnce,
-            "Choose 1 to 16.",
+            "Choose 1 to 20.",
         ),
         (
             |draft| draft.budget.tokens = None,

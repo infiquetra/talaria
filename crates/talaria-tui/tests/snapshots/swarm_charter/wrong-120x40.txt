@@ -23,7 +23,7 @@
 ││  Verifier      none: the coordinator alone says when it is done    │ │                                             ││
 ││                                                                    │ │                                             ││
 ││  At once       40 agents: 40 workers, or the coordinator and 39    │ │                                             ││
-││                ● Choose 1 to 16.                                   │ │                                             ││
+││                ● Choose 1 to 20.                                   │ │                                             ││
 ││  Tokens        not set                                             │ │                                             ││
 ││                ● Choose 1 or more.                                 │ │                                             ││
 ││  Turns         60 turns                                            │ │                                             ││

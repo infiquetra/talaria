@@ -103,7 +103,7 @@ impl Setting {
         }
     }
 
-    /// The limits in words, such as "1 to 16".
+    /// The limits in words, such as "1 to 20".
     pub fn range(self) -> Option<String> {
         let (least, most) = self.limits()?;
         let sign = if self == Self::KeptBack { "%" } else { "" };

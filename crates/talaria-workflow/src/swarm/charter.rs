@@ -25,7 +25,7 @@ use crate::{
 };
 
 const AT_ONCE: u32 = 4;
-const MOST_AT_ONCE: u64 = 16;
+const MOST_AT_ONCE: u64 = 20;
 pub(super) const MOST_TURNS: u64 = 500;
 const STALL: u32 = 4;
 const MOST_STALL: u64 = 50;
