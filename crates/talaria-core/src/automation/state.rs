@@ -187,6 +187,15 @@ pub struct ControlView {
     pub revision: String,
 }
 
+/// Continues a paused goal, on every Hermes version this client supports.
+pub(crate) const CONTINUE_GOAL: &str = "/goal resume";
+
+/// How Hermes 1.1 begins the reason of a goal that paused because the person has to do something.
+const WAITS_FOR_REPLY: &str = "waiting on you: ";
+
+/// The reason of a goal that the person paused with `/goal pause`.
+const PAUSED_BY_PERSON: &str = "user-paused";
+
 /// A goal as the rows read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoalView {
@@ -215,6 +224,13 @@ pub struct GoalView {
 }
 
 impl GoalView {
+    /// The goal paused until the person has done something and says so.
+    pub(crate) fn waits_for_reply(&self) -> bool {
+        self.paused_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(WAITS_FOR_REPLY))
+    }
+
     /// The explicit verdict the work panel shows for this goal.
     #[must_use]
     pub fn panel_verdict(&self) -> Option<&str> {
@@ -352,6 +368,25 @@ impl AutomationState {
     /// The current or most recently finished goal for the focused session.
     pub fn panel_goal(&self) -> Option<&GoalView> {
         self.panel_goal.as_ref()
+    }
+
+    /// What the empty message box offers, given the prompt Hermes suggests. For a paused goal it
+    /// is the command that continues it: a suggestion such as "go on" would be an ordinary message
+    /// and leave the goal paused. A goal that the person paused does not push a suggestion aside,
+    /// and one that waits for the person goes on with their reply.
+    #[must_use]
+    pub fn offered_prompt<'a>(&self, suggested: Option<&'a str>) -> Option<&'a str> {
+        let paused = self
+            .view()
+            .and_then(|view| view.goal.as_ref())
+            .filter(|goal| goal.status == "paused" && !goal.waits_for_reply());
+        match paused {
+            None => suggested,
+            Some(goal) if goal.paused_reason.as_deref() == Some(PAUSED_BY_PERSON) => {
+                suggested.or(Some(CONTINUE_GOAL))
+            }
+            Some(_) => Some(CONTINUE_GOAL),
+        }
     }
 
     /// The shown view, when one is ready.

@@ -2938,8 +2938,9 @@ impl<W: io::Write> TuiScreen<W> {
         }
     }
 
-    /// The prompt Hermes suggests, while the message box can show it and take it: the box is
-    /// empty and has the keyboard, and nothing runs in the session.
+    /// The prompt Hermes suggests or the command that continues a paused goal, while the message
+    /// box can show it and take it: the box is empty and has the keyboard, and nothing runs in the
+    /// session.
     fn suggested_prompt<'v>(&self, view: &View<'v>) -> Option<&'v str> {
         use talaria_core::voice::VoicePhase;
         let free = self.composer.is_empty()
@@ -2964,9 +2965,8 @@ impl<W: io::Write> TuiScreen<W> {
                     VoicePhase::Unknown | VoicePhase::Off | VoicePhase::Ready
                 )
             });
-        view.state
-            .filter(|_| free)
-            .and_then(|state| state.suggested_prompt())
+        let state = view.state.filter(|_| free)?;
+        view.automation.offered_prompt(state.suggested_prompt())
     }
 
     /// Put the suggested prompt into the message box when `key` accepts it. It is not sent: the
@@ -11776,6 +11776,55 @@ mod tests {
                 .any(|action| matches!(action, UserAction::Submit(text) if text == SUGGESTION)),
             "Enter sends the accepted text"
         );
+    }
+
+    /// A session with a paused goal offers the command that continues it, in the same way.
+    #[test]
+    fn a_paused_goal_waits_in_the_empty_box_as_the_command_that_continues_it() {
+        use hermes_client::liveness::{LinkEvent, LinkState};
+        let goal = |status: &str, reason: serde_json::Value| {
+            json!({
+                "goal": {
+                    "title": "Write the release notes", "status": status, "turns_used": 3,
+                    "max_turns": 20, "subgoals": [], "gates": [], "paused_reason": reason,
+                    "contract": {
+                        "outcome": "", "verification": "", "constraints": "",
+                        "boundaries": "", "stop_when": "",
+                    },
+                },
+                "loop": null, "heartbeat": null, "revision": format!("{status} {reason}"),
+                "updated_at": 1_790_000_000,
+            })
+        };
+        let mut state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let _ = update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 1 })),
+        );
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let _ = talaria_core::automation::update(
+            &mut state.automation,
+            talaria_core::automation::AutomationEvent::Attached {
+                session_id: "local-session-1".into(),
+            },
+        );
+        for (raw, offered) in [
+            (goal("active", json!(null)), false),
+            (goal("paused", json!("user-paused")), true),
+            (goal("paused", json!("waiting on you: pay it")), false),
+        ] {
+            let _ = talaria_core::automation::update(
+                &mut state.automation,
+                talaria_core::automation::AutomationEvent::ControlUpdated {
+                    session_id: "local-session-1".into(),
+                    raw,
+                },
+            );
+            let shown = draw_rows(&mut screen, &state).join("\n");
+            assert_eq!(shown.contains("› /goal resume "), offered, "{shown}");
+            assert_eq!(shown.contains("Tab accept"), offered, "{shown}");
+        }
     }
 
     #[test]
