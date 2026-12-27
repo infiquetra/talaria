@@ -127,7 +127,7 @@ proptest! {
 
     #[test]
     fn the_same_deliveries_give_the_same_actions(
-        at_once in 1u32..=16,
+        at_once in 1u32..=20,
         script in prop::collection::vec((any::<u8>(), says()), 0..70),
     ) {
         let (actions, deliveries) = play(at_once, &script);

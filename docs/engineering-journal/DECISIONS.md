@@ -4,6 +4,34 @@
 
 ## 2026-12-27
 
+### Ten agents at once by default, and at most 20 in a swarm
+
+**Decision.** `DEFAULT_MAX_IN_FLIGHT` in [`table.rs`](../../crates/talaria-workflow/src/staffing/table.rs) is 10 instead
+of 5, and `budget.at_once` of a swarm goes to 20 instead of 16. A new swarm still starts with 4. The operator said yes to
+both numbers.
+
+**Rationale.** Measured with a stock Hermes (ae5e62d0fa) and a local stand-in for the model that writes 20 pieces of text
+a second, on 4 cores that everything shared. Hermes is one process and can use about one core. Middle of three runs,
+while all agents work:
+
+| | 5 agents | 10 agents | 20 agents | 30 agents |
+| --- | --- | --- | --- | --- |
+| Cores that Hermes uses | 0.27 | 0.45 | 0.82 | 1.09 |
+| First word of a prompt in another window, middle | 0.1 s | 0.1 s | 0.3 s | 2.1 s |
+| The same, longest wait | 0.1 s | 0.3 s | 2.0 s | 10.7 s |
+| The whole run, a turn takes about a minute | 62 s | 63 s | 71 s | 82 s |
+
+Ten agents finish twice the work of five in the same time and other windows do not feel it. At 20 the core is nearly full.
+
+**Consequence.** A provider without a number of its own gets the ten too. One that allows fewer requests at a time
+answers with a limit, and the scheduler waits; [`staffing.md`](../workflows/staffing.md) says to set a number for it.
+
+**Rejected.** 30 in a swarm: the core is full for the whole run, and a prompt in another window waits for seconds. More
+than 4 for a new swarm: a swarm that starts small costs less while its coordinator finds out what the work is.
+
+**Revisit when.** Hermes runs its agents in more than one process, or models write much faster: ten agents with 60 pieces
+a second use as much as 20 with 20.
+
 ### A piece that the person moves changes its step with its next turn
 
 **Decision.** The turn that runs goes on. The rules keep the wanted step beside the one that the turn is on
@@ -136,6 +164,24 @@ as before.
 a run that somebody only wants to read.
 
 **Revisit when.** The journal itself holds the result.
+
+### An agent may push a release tag after the operator's yes
+
+**Decision.** An agent may push the tag of a release when the operator has said yes to publishing that version from that
+commit. Every release needs a yes of its own. A yes to preparing one, to an earlier candidate or to merging is not one.
+The tag is annotated, on a commit of `main` whose own checks are green, and `release.yml` does the rest: nobody creates
+the release by hand. A tag that exists is never moved or deleted.
+
+**Rationale.** The operator asked for it. Until now an agent prepared everything and the operator pasted three commands,
+which added nothing: the decision is the yes. What the rule protected stays. A published version cannot be taken back,
+and only the operator decides when there is one.
+
+**Consequence.** Nothing changes on GitHub. The rule that version tags cannot be moved or deleted, the required checks
+and the checks in `release.yml` hold for an agent as for everybody.
+
+**Rejected.** A standing yes for release candidates: each one goes to people who chose to follow them.
+
+**Revisit when.** The operator wants releases on a schedule.
 
 ## 2026-12-26
 
@@ -3194,6 +3240,8 @@ is removed, which the operator has decided for a later release.
 **Context.** On 2026-11-11 the operator said: "Default, but something about this seems inflexible as well. Can we not signal that there is a new version of hermes? Maybe somehow automatically update talaria based on hermes updates. I don't know, we are missing something in the talaria ecosystem that keeps talaria in sync with hermes. They are, at least currently, coupled and we should try to keep talaria working with the latest and maybe considering some sort of release making table. Such that anyone using it knows what release of each match." The same day the operator also said: "Agree, we don't want to request any updates to hermes if we can avoid it... we want talaria working with stock hermes, not a patched version." Those words are why a watcher may signal a new Hermes release. The watcher opens an issue titled "Hermes <tag> is ready to sync" when the pin move passes. The watcher opens an issue titled "Hermes <tag> needs a manual sync" when that preparation fails. A person opens the pull request titled "Sync with Hermes <tag>" from the link in the ready issue. This entry states no cadence for Hermes releases.
 
 **Decision.** A sync pull request is reviewed and merged like any other pull request. The watcher opens an issue titled "Hermes <tag> is ready to sync" when the pin move passes. The watcher opens an issue titled "Hermes <tag> needs a manual sync" when that preparation fails. A person opens the pull request titled "Sync with Hermes <tag>" from the link in the ready issue. A merged sync ships in the next release. A patch release for it is cut when the operator asks, with a release card. The release tag is always the operator's. No agent pushes that tag.
+
+**Changed on 2026-12-27 (the last two sentences).** An agent may push a release tag once the operator has said yes to that release. See [the entry of that day](#an-agent-may-push-a-release-tag-after-the-operators-yes).
 
 **Rejected.** Treating the merge itself as a patch release with no release card. An agent pushing the release tag. Naming a Hermes release cadence the operator did not state.
 

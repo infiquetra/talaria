@@ -53,7 +53,7 @@ fn every_problem_is_named_at_once() {
     broken["goal"] = json!(" ");
     broken["criteria"] = json!([]);
     broken["budgets"] = json!({});
-    broken["budget"] = json!({"at_once": 17});
+    broken["budget"] = json!({"at_once": 21});
     broken["roles"]["worker"]["ladder"][0][0]["effort"] = json!("huge");
     broken["roles"]["coordinator"]
         .as_object_mut()
@@ -65,7 +65,7 @@ fn every_problem_is_named_at_once() {
         "`name` must",
         "`goal` must be a non-blank string",
         "`criteria` must be a non-empty array",
-        "`budget.at_once` must be a whole number from 1 to 16",
+        "`budget.at_once` must be a whole number from 1 to 20",
         "`budget.tokens` must be a whole number above 0",
         "`roles.coordinator.tools` must be a non-empty array",
         "`roles.worker.ladder.effort` must be one of none, minimal, low",
