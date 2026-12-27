@@ -96,9 +96,13 @@ impl Harness {
             prices,
         }
     }
+    /// With no limit on starts, which has tests of its own beside the scheduler.
     pub async fn start(&self, budget: RunBudget) -> (Scheduler, SchedulerEvents) {
+        let mut config =
+            SchedulerConfig::from_table(&self.table, budget, "fixture", self.prices.clone());
+        config.starts.at_once = 64;
         Scheduler::start(
-            SchedulerConfig::from_table(&self.table, budget, "fixture", self.prices.clone()),
+            config,
             self.cache.clone(),
             self.path.clone(),
             self.clock.clone(),

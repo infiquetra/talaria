@@ -61,6 +61,8 @@ struct Waiting {
 struct State {
     width: u32,
     in_flight: u32,
+    /// The calls whose agents have not begun yet, and since when they were let in.
+    starts: BTreeMap<u64, (String, OffsetDateTime)>,
     lanes: BTreeMap<LaneId, Lane>,
     profiles: BTreeMap<String, Profile>,
     queue: VecDeque<Waiting>,
@@ -103,6 +105,7 @@ impl Scheduler {
                 .any(|p| !(1..=64).contains(&p.max_in_flight))
             || cfg.cooldown.is_zero()
             || cfg.roster_min_interval.is_zero()
+            || cfg.starts.at_once == 0
             || cfg.budget.tokens == Some(0)
             || cfg
                 .budget
@@ -129,6 +132,7 @@ impl Scheduler {
             state: Mutex::new(State {
                 width,
                 in_flight: 0,
+                starts: BTreeMap::new(),
                 lanes: BTreeMap::new(),
                 profiles: BTreeMap::from([(
                     profile,
@@ -194,6 +198,27 @@ impl Scheduler {
             drop(s);
             self.inner.wake.notify_one();
         }
+    }
+    /// The agent of this session has begun its work, so another one may start.
+    pub fn has_begun(&self, session_id: &str) {
+        let mut s = self.inner.lock();
+        if s.starts.is_empty() {
+            return;
+        }
+        // The journal names the call of a session before anything is sent to it.
+        if let Err(e) = self.inner.fold(&mut s, false) {
+            s.journal_error = Some(e);
+        }
+        let State {
+            starts, accounting, ..
+        } = &mut *s;
+        starts.retain(|_, (call, _)| {
+            let mut sessions = accounting.sessions.iter();
+            !sessions.any(|((key, _), session)| key == call && session == session_id)
+        });
+        self.inner.drain(&mut s);
+        drop(s);
+        self.inner.wake.notify_one();
     }
     pub fn status(&self) -> SchedulerStatus {
         let s = self.inner.lock();
@@ -479,9 +504,16 @@ impl Inner {
                 reattached,
             },
         );
+        let number = s.next;
+        s.next = s.next.wrapping_add(1);
+        // A session that goes on has begun long ago.
+        if !reattached {
+            s.starts.insert(number, (key.clone(), self.clock.now()));
+        }
         let inner = self.clone();
         GatePermit::new(move || {
             let mut s = inner.lock();
+            s.starts.remove(&number);
             s.in_flight = s.in_flight.saturating_sub(1);
             let lane = inner.lane(&mut s, &id);
             lane.in_flight = lane.in_flight.saturating_sub(1);
@@ -592,7 +624,7 @@ impl Inner {
         if l.in_flight >= l.width {
             return Some(WaitReason::LaneCap);
         }
-        None
+        (s.starts.len() >= self.cfg.starts.at_once).then_some(WaitReason::Starts)
     }
     fn drain(self: &Arc<Self>, s: &mut State) {
         let now = self.clock.now();
@@ -616,6 +648,9 @@ impl Inner {
                 },
             );
         }
+        let at_most = self.cfg.starts.at_most;
+        s.starts
+            .retain(|_, (_, since)| later(*since, at_most) > now);
         let mut blocked = BTreeSet::new();
         let mut remaining = VecDeque::new();
         while let Some(mut w) = s.queue.pop_front() {
@@ -930,6 +965,12 @@ async fn pump(weak: Weak<Inner>) {
                     s.lanes
                         .values()
                         .filter_map(|l| l.pause.as_ref().and_then(|(t, _)| *t)),
+                )
+                .chain(
+                    s.starts
+                        .values()
+                        .filter(|_| !waiting.is_empty())
+                        .map(|(_, since)| later(*since, inner.cfg.starts.at_most)),
                 )
                 .min();
             let delay = next.map(|t| {
