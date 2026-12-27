@@ -2,6 +2,32 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-27 — Whoever loses a race has to look at what won it
+
+**Evidence.** `a_stop_is_the_same_wherever_the_run_is_killed` in
+`crates/talaria-workflow/tests/integration/swarm_halted.rs` failed once on a Mac at GitHub. The work of an agent was on
+`…-saved-2`, and `…-saved` had the same work. With 700 ms between the look at the branch and its creation in
+`save_in` (`crates/talaria-workflow/src/worktree/git/save.rs`), the test fails every time, and it passes with the fix.
+
+**Mechanism.** A save looks whether a branch has this work already and takes the next name if it has other work. When the
+branch appeared after the look, creating it failed, and the save took the next name without a second look. A runner that
+is killed can still have a save under way when the next one saves the same folder.
+
+**Generalizable rule.** When creating something fails because it exists by now, compare it with what you wanted to make
+before you go on. Test it with several at once from one start.
+
+## 2026-12-27 — A program can be faster than the note about it
+
+**Evidence.** `a_link_the_check_puts_in_place_of_the_records_folder_costs_nobody_a_folder` in
+`crates/talaria-cli/tests/integration/workflow_join_safety.rs` failed once, in a full run on a busy machine: the check had
+moved the folder of the join away before Talaria wrote the number of its process there. With 150 ms before that note, and
+400 ms in the check between moving the folder and putting a link there, the test fails every time. It passes with the fix.
+
+**Mechanism.** The number is known only when the program runs, and by then the program can do anything, also with the
+folder in which the note belongs. Behind a link, the note went to somebody else's folder.
+
+**Generalizable rule.** Open the file for the note before you start the program, and write the number into the open file.
+
 ## 2026-12-27 — Git goes on in the background after a commit
 
 **Evidence.** `no_link_an_agent_commits_leads_a_join_outside` in

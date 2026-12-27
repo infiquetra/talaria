@@ -451,8 +451,9 @@ fn run(
                 let search = search.map(|most| (number + 1, most));
                 let again = search.is_none() && number > 0;
                 let (log, started) = (records.join(log_name(number)), Instant::now());
+                let group = checked.group_note().map_err(failed)?;
                 let started_in = |process| {
-                    checked.began(process)?;
+                    group.write(process)?;
                     record.add(Line::CheckStarted { process })?;
                     let note = checked.note();
                     checking(Checking {
