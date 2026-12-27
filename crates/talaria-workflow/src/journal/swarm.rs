@@ -727,6 +727,8 @@ pub(crate) struct Raised {
     pub usd: Option<f64>,
     /// A raise gave its swarm room to go on.
     pub has_room: bool,
+    /// The raises that waited, by their ids. One that comes later is not in these numbers.
+    pub seen: BTreeSet<String>,
 }
 
 /// The budget that a run has which started with `stored`: with what was raised since, and with the
@@ -752,8 +754,10 @@ pub(crate) fn raised_budget(
     if !waiting.is_empty() || !raises.is_empty() {
         last = last_rules(dir, records)?;
     }
+    let mut seen = BTreeSet::new();
     if let Some((number, rules)) = &mut last {
         for (_, raise) in waiting.into_iter().filter(|(swarm, _)| swarm == number) {
+            seen.insert(raise.id.clone());
             if rules.why_no_raise(&raise).is_none() {
                 raises.push(raise.to);
                 rules.raised(raise);
@@ -775,6 +779,7 @@ pub(crate) fn raised_budget(
         tokens,
         usd,
         has_room,
+        seen,
     })
 }
 

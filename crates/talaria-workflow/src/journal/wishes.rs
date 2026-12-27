@@ -182,10 +182,12 @@ impl RunJournal {
         }
     }
 
-    /// The next raise that was left before this execution.
+    /// The next raise that the budget of this execution was made with. One that came after that is
+    /// taken like any other wish, and then the budget goes up.
     pub(crate) fn waiting_raise(&self, swarm: u32) -> Option<Wish> {
-        let is_raise = |wish: &Wish| matches!(wish, Wish::Raise(_));
-        self.look_for_wishes(swarm, is_raise).ok().flatten()
+        let seen = self.seen_raises.get();
+        let is_seen = |wish: &Wish| matches!(wish, Wish::Raise(raise) if seen.is_some_and(|ids| ids.contains(&raise.id)));
+        self.look_for_wishes(swarm, is_seen).ok().flatten()
     }
 
     fn look_for_wishes(

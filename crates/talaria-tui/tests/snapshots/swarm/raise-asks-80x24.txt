@@ -16,9 +16,9 @@
 ││╲  ◐ ↑ step 2   ╱             ╲   ◐ joining   ╱│ │ Effort    low            ││
 │┌ Limits of the swarm ───────────────────────────────────────────────────────┐│
 ││ Raise the limits from 2,000,000 tokens, $5.00 and 60 turns to 3,000,000    ││
-││ tokens, $5.00 and 90 turns? Nobody knows what 1,000,000 more tokens cost:  ││
-││ no model of the charter has a price. The run stops at $5.00, as far as     ││
-││ its costs are reported.                                                    ││
+││ tokens, $5.00 and 90 turns? What 1,000,000 more tokens cost is not known,  ││
+││ because no price is listed for gpt-6-sol or minimax-m3.1-flash. The run    ││
+││ stops at $5.00, as far as its costs are reported.                          ││
 ││ Revision ce5e0f653fd7                                                      ││
 │└ y Raise them · Esc Back ───────────────────────────────────────────────────┘│
 └──────────────────────────────────────────────────────────────────────────────┘

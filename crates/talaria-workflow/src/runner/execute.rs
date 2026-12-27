@@ -276,6 +276,8 @@ pub struct PreparedRun {
     restart_keys: Vec<String>,
     /// The token budget of a resume, when a charter had approved another number.
     other_budget: Option<u64>,
+    /// The raises that the budget was made with.
+    seen_raises: std::collections::BTreeSet<String>,
     /// Held from the moment a new run's folder exists until its journal is open, so the run
     /// lists as starting in between. A resumed run has none.
     start_lock: Option<StartLock>,
@@ -833,6 +835,7 @@ async fn prepare(
         preflight,
         restart_keys: Vec::new(),
         other_budget: None,
+        seen_raises: Default::default(),
         start_lock,
     })
 }
@@ -1463,6 +1466,7 @@ async fn resume(
             preflight,
             restart_keys: pending_restarts.into_iter().collect(),
             other_budget,
+            seen_raises: given.seen,
             start_lock: None,
         }))
     }
@@ -1711,6 +1715,7 @@ pub async fn run_child_with_options(
             },
             restart_keys: Vec::new(),
             other_budget: None,
+            seen_raises: Default::default(),
             start_lock,
         })
     }
@@ -1883,11 +1888,13 @@ async fn execute_inner(
         preflight,
         restart_keys,
         other_budget,
+        seen_raises,
         start_lock,
     } = prepared;
     let (journal, _, warnings) = RunJournal::open_with_budget(dir, &source, other_budget)
         .await
         .map_err(|e| e.to_string())?;
+    let _ = journal.seen_raises.set(seen_raises);
     // The journal's writer lock is held from here on, so the run lists as running.
     if let Some(lock) = start_lock {
         lock.release();

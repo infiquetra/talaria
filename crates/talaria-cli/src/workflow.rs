@@ -1968,7 +1968,7 @@ fn raise_command(args: &RaiseArgs) -> u8 {
             "state": state,
             "now": offer.now,
             "to": offer.now.with(&offer.to),
-            "most_usd": offer.extra.most_usd,
+            "about_usd": offer.extra.about_usd,
             "unpriced": offer.extra.unpriced,
             "charter_revision": offer.revision,
             "says": says,

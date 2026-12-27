@@ -648,8 +648,8 @@ On the screen, `b` opens a field with what is used, what is allowed now and what
 row. When only a few turns are left, or little of the tokens or the money, the screen says so and names the key.
 
 You give the new number for the whole run, not what comes on top, and a limit can only go up. Nothing is raised by one
-key: first comes a question. It shows the limits before and after, and what the extra tokens can cost at the highest
-price in the charter. If a model has no known price, it says that. `y` raises them. In a terminal the command asks the
+key: first comes a question. It shows the limits before and after, and about what the extra tokens cost, without cache
+reads, at the highest price in the charter. It says so if no price is listed for a model. `y` raises them. In a terminal the command asks the
 same. Without one it prints a **revision**, which names the charter and the numbers before and after, and raises them when
 you give that with `--charter-revision`. If somebody else was faster, the numbers are other ones and yours are refused.
 
@@ -663,6 +663,9 @@ you give that with `--charter-revision`. If somebody else was faster, the number
 A number that you give to `resume --budget-tokens` or `--budget-usd` counts instead of the one that you raised to, for that
 resume, and the resume says so. The board has a line for every raise, and for one that was refused the reason. An older
 Talaria cannot read a run in which you raised something.
+
+**An agent with a terminal can run this command like any other of yours.** The limits protect you from work that takes longer
+than you thought, not from an agent that wants to pass them.
 
 ## When it goes in circles
 

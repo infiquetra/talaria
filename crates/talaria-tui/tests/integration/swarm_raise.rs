@@ -88,7 +88,7 @@ fn nothing_is_raised_without_an_answer() {
     for part in [
         "from 2,000,000 tokens",
         "to 3,000,000 tokens",
-        "Nobody knows what",
+        "is not known, because",
         "Revision",
     ] {
         assert!(text.contains(part), "{part}: {text}");

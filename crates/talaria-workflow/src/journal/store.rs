@@ -34,6 +34,8 @@ pub struct RunJournal {
     taking: tokio::sync::Mutex<()>,
     /// The wishes that the swarm was handed, which may not be on record yet.
     pub(super) handed_wishes: Mutex<std::collections::HashSet<String>>,
+    /// The raises that the budget of this execution was made with.
+    pub(crate) seen_raises: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     appends: tokio::sync::RwLock<()>,
     #[cfg(feature = "fake-gateway")]
     observer: Mutex<Option<AppendObserver>>,
@@ -175,6 +177,7 @@ impl RunJournal {
             poll: Mutex::new(None),
             taking: tokio::sync::Mutex::new(()),
             handed_wishes: Mutex::default(),
+            seen_raises: std::sync::OnceLock::new(),
             appends: tokio::sync::RwLock::new(()),
             #[cfg(feature = "fake-gateway")]
             observer: Mutex::new(None),

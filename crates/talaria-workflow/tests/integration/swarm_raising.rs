@@ -2,6 +2,7 @@
 use super::{swarm_checks::prompts, swarm_landing::waits_for_lines, *};
 use talaria_workflow::{
     runner::{Offer, Taken, offer_raise},
+    staffing::RosterSource,
     swarm::limits::Limits,
 };
 
@@ -265,5 +266,44 @@ fn a_raise_while_the_budget_stops_the_agents_waits_for_the_resume() {
     releases(&h, "@two");
     let (code, said) = resumes(&h, &folder, None);
     assert_eq!(code, 0, "{said:?}");
+    assert_eq!(raises(&folder), [(100_000, None)]);
+}
+
+/// Hermes is asked for its models, and meanwhile the person does something.
+struct Meanwhile(Box<dyn Fn() + Send + Sync>);
+impl RosterSource for Meanwhile {
+    fn fetch(
+        &self,
+        _profile: &str,
+    ) -> BoxFuture<'static, Result<Value, talaria_workflow::staffing::RosterError>> {
+        (self.0)();
+        Box::pin(async { Ok(roster(true)) })
+    }
+}
+
+/// The person resumes the run and raises its limits at once, while the resume still gets ready. That
+/// raise counts for this execution like any other.
+#[test]
+fn a_raise_while_a_resume_gets_ready_counts() {
+    let (h, worker, folder) = two_at_work();
+    worker.kill();
+    let place = folder.clone();
+    let source = Meanwhile(Box::new(move || {
+        if raises(&place).is_empty() {
+            offers(&place, tokens(100_000)).accept().unwrap();
+        }
+    }));
+    let services = RunnerServices::new(
+        Arc::new(h.wire.clone()),
+        Arc::new(source),
+        Arc::new(SystemClock),
+        services(&h.wire, true).port_config,
+    );
+    let resumed = Worker::start(Start::Resume(h.resume(&id(&folder))), services);
+    wait_for(|| raises(&folder).iter().any(|(_, refused)| refused.is_none()));
+    releases(&h, "@one");
+    releases(&h, "@two");
+    let (exit, _) = resumed.finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
     assert_eq!(raises(&folder), [(100_000, None)]);
 }

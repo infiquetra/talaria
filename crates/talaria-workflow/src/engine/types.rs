@@ -173,7 +173,8 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn wish(&self, _swarm: u32) -> BoxFuture<'static, Wish> {
         Box::pin(std::future::pending())
     }
-    /// The next raise of the limits that the person left before this execution of the run began.
+    /// The next raise of the limits that the budget of this execution was made with. It was left
+    /// before that.
     fn waiting_raise(&self, _swarm: u32) -> Option<Wish> {
         None
     }

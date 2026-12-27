@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::charter::{Charter, MOST_TURNS, Route};
-use crate::{engine::BudgetSnapshot, staffing::PriceBook};
+use crate::{
+    engine::BudgetSnapshot,
+    staffing::{Price, PriceBook, PriceValue},
+};
 
 /// What a run and its swarm may use, all in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -133,8 +136,10 @@ pub(crate) fn of_budget(budget: &BudgetSnapshot, turns: Option<u32>) -> Limits {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
     pub tokens: u64,
-    /// All of them at the highest price in the charter. `None` if no price is known.
-    pub most_usd: Option<f64>,
+    /// All of them at the highest price that is known. `None` if there is none. It is no upper
+    /// limit: cache reads are not in the tokens, and turns that run when a limit is reached can
+    /// pass it.
+    pub about_usd: Option<f64>,
     /// The models of the charter without a price.
     pub unpriced: Vec<String>,
 }
@@ -162,12 +167,10 @@ pub fn extra(charter: &Charter, prices: &PriceBook, tokens: u64) -> Extra {
                 model, provider, ..
             } => (model, prices.of(provider, model)),
         };
-        let price =
-            price.and_then(|price| Some(price.input.dollars()?.max(price.output.dollars()?)));
-        match price {
+        match price.and_then(Price::highest) {
             Some(price) => {
                 let usd = tokens as f64 * price / 1_000_000.0;
-                found.most_usd = Some(found.most_usd.map_or(usd, |most| most.max(usd)));
+                found.about_usd = Some(found.about_usd.map_or(usd, |about| about.max(usd)));
             }
             None if !found.unpriced.contains(name) => found.unpriced.push(name.clone()),
             None => {}
@@ -179,23 +182,30 @@ pub fn extra(charter: &Charter, prices: &PriceBook, tokens: u64) -> Extra {
 impl Extra {
     /// For the question that comes before a raise. `cap` is the limit on money after it.
     pub fn words(&self, cap: Option<f64>) -> String {
-        let mut text = match self.most_usd {
-            _ if self.tokens == 0 => return String::new(),
-            Some(usd) => format!(
-                "{} more tokens cost at most about ${usd:.2} more, at the highest price in the charter.",
-                grouped(self.tokens)
-            ),
-            None => format!(
-                "Nobody knows what {} more tokens cost: no model of the charter has a price.",
-                grouped(self.tokens)
-            ),
-        };
-        if self.most_usd.is_some() && !self.unpriced.is_empty() {
-            text.push_str(&format!(
-                " {} has no known price, so it can be more.",
-                self.unpriced.join(", ")
-            ));
+        if self.tokens == 0 {
+            return String::new();
         }
+        let tokens = grouped(self.tokens);
+        let about = self.about_usd.filter(|usd| *usd > 0.0);
+        let about = about.map(|usd| PriceValue::Usd(usd).text());
+        let mut text = match (self.unpriced.is_empty(), about) {
+            (true, None) => format!(
+                "{tokens} more tokens cost nothing, because all of these models are listed as free."
+            ),
+            (true, Some(about)) => format!(
+                "{tokens} more tokens cost about {about} more plus cache reads, at the highest price in the charter. It can end a little higher."
+            ),
+            (false, about) => {
+                let unknown = self.unpriced.join(" or ");
+                let others = about.map(|about| {
+                    format!(" With the other models it is about {about} plus cache reads.")
+                });
+                format!(
+                    "What {tokens} more tokens cost is not known, because no price is listed for {unknown}.{}",
+                    others.unwrap_or_default()
+                )
+            }
+        };
         if let Some(cap) = cap {
             text.push_str(&format!(
                 " The run stops at ${cap:.2}, as far as its costs are reported."
@@ -241,24 +251,36 @@ mod tests {
     }
 
     #[test]
-    fn a_price_that_nobody_knows_is_named() {
-        let none = Extra {
-            tokens: 5,
-            ..Extra::default()
+    fn a_price_says_what_is_not_in_it() {
+        let extra = |about_usd, unpriced: &[&str]| Extra {
+            tokens: 1_000,
+            about_usd,
+            unpriced: unpriced.iter().map(|&model| model.into()).collect(),
         };
-        assert!(none.words(None).starts_with("Nobody knows"));
-        let some = Extra {
-            most_usd: Some(1.5),
-            unpriced: vec!["weak".into()],
-            ..none
-        };
-        let words = some.words(Some(9.0));
-        for part in [
-            "about $1.50 more",
-            "weak has no known price",
-            "stops at $9.00",
+        for (extra, parts) in [
+            (
+                extra(Some(1.5), &[]),
+                &["about $1.50 more plus cache reads", "a little higher"][..],
+            ),
+            (extra(Some(0.0), &[]), &["listed as free"]),
+            (
+                extra(None, &["weak"]),
+                &["not known, because no price is listed for weak."],
+            ),
+            (
+                extra(Some(1.5), &["weak", "old"]),
+                &["for weak or old", "other models it is about $1.50"],
+            ),
+            (extra(Some(0.0), &["weak"]), &["not known"]),
         ] {
-            assert!(words.contains(part), "{words}");
+            let words = extra.words(Some(9.0));
+            assert!(
+                !words.contains("at most") && !words.contains("$0"),
+                "{words}"
+            );
+            for part in parts.iter().chain(&["stops at $9.00"]) {
+                assert!(words.contains(part), "{part}: {words}");
+            }
         }
     }
 }
