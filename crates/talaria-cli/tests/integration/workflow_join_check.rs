@@ -140,8 +140,8 @@ Commits: 3 landed, 0 set aside, 0 left out, 0 saved.
 #[test]
 fn a_conflict_is_named_with_its_rival_and_exits_five() {
     let (run, ids) = finished(&[
-        ("intro", "README.md", "start\nintro\n"),
-        ("tidy", "README.md", "start\ntidy\n"),
+        ("intro", "README.md", "intro\n"),
+        ("tidy", "README.md", "tidy\n"),
         ("docs", "docs.md", "docs\n"),
     ]);
     let text = join(&run, &["--no-check"], 5);
@@ -418,8 +418,8 @@ fn agents_with_different_starts_need_a_base() {
 #[test]
 fn inherited_git_variables_reach_neither_the_merges_nor_the_check() {
     let (mut run, _) = finished(&[
-        ("intro", "README.md", "start\nintro\n"),
-        ("tidy", "README.md", "start\ntidy\n"),
+        ("intro", "README.md", "intro\n"),
+        ("tidy", "README.md", "tidy\n"),
     ]);
     run.env.extend([
         ("GIT_DIR", "/nowhere"),
@@ -716,9 +716,9 @@ fn a_run_with_nothing_to_join_makes_no_branch() {
 fn work_that_fits_nowhere_makes_no_branch() {
     let mut run = Run::new();
     let intro = run.agent("intro");
-    fs::write(intro.tree.join("README.md"), "start\nintro\n").unwrap();
+    fs::write(intro.tree.join("README.md"), "intro\n").unwrap();
     git(&intro.tree, &["commit", "-qam", "intro"]);
-    fs::write(run.repo.join("README.md"), "start\nmine\n").unwrap();
+    fs::write(run.repo.join("README.md"), "mine\n").unwrap();
     git(&run.repo, &["commit", "-qam", "mine"]);
     run.complete(&intro);
     run.end("completed");
