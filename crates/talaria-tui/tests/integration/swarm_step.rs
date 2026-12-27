@@ -45,15 +45,17 @@ fn done(seat: &mut Seat, effects: &[ProgressEffect], outcome: ControlOutcome) {
 fn the_field_and_the_question_look_like_this() {
     let picture = include_str!("../snapshots/swarm/step-120x40.txt");
     pretty_eq(&at_work((120, 40)).text(), picture);
-    let mut seat = at_work((80, 24));
-    let effects = seat.press(Enter);
-    done(
-        &mut seat,
-        &effects,
-        ControlOutcome::Offered(Box::new(offer())),
-    );
+    let asks = |size| {
+        let mut seat = at_work(size);
+        let effects = seat.press(Enter);
+        let offered = ControlOutcome::Offered(Box::new(offer()));
+        done(&mut seat, &effects, offered);
+        seat.text()
+    };
     let picture = include_str!("../snapshots/swarm/step-asks-80x24.txt");
-    pretty_eq(&seat.text(), picture);
+    pretty_eq(&asks((80, 24)), picture);
+    let picture = include_str!("../snapshots/swarm/step-asks-40x12.txt");
+    pretty_eq(&asks((40, 12)), picture);
     let picture = include_str!("../snapshots/swarm/step-40x12.txt");
     pretty_eq(&at_work((40, 12)).text(), picture);
 }

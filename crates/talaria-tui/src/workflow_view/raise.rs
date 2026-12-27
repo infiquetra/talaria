@@ -61,6 +61,29 @@ fn rows(field: &RaiseField, numbers: &Numbers, theme: &WorkflowTheme) -> Vec<Lin
     lines
 }
 
+/// Keep as many rows as there is room for. If some are left out, the last one says so: nobody should
+/// agree to a question of which a part is missing without a word.
+pub(super) fn fit(
+    lines: &mut Vec<Line<'static>>,
+    (width, room): (u16, usize),
+    theme: &WorkflowTheme,
+) {
+    let all = lines.len();
+    if all <= room {
+        return;
+    }
+    lines.truncate(room.saturating_sub(1));
+    let more = all - lines.len();
+    let texts = [
+        format!("{more} more lines. Make the window larger to read all of it."),
+        format!("{more} more lines: enlarge the window."),
+        format!("{more} more lines"),
+    ];
+    let text = texts.iter().find(|text| text.width() <= width.into());
+    let text = text.unwrap_or(&texts[2]).clone();
+    lines.push(Line::styled(text, theme.warning));
+}
+
 pub(super) fn draw(
     area: Rect,
     keys: Keys<'_>,
@@ -100,7 +123,7 @@ pub(super) fn draw(
         }
         None => {}
     }
-    lines.truncate(room);
+    fit(&mut lines, (inside, room), theme);
     let height = (lines.len() + 2) as u16;
     let place = Rect::new(area.x + 1, area.bottom() - 1 - height, width, height);
     Clear.render(place, buf);

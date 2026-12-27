@@ -1,5 +1,5 @@
 //! The field for another step of a piece, and the question that comes before it counts.
-use super::{Keys, WorkflowTheme, workflow_block};
+use super::{Keys, WorkflowTheme, raise::fit, workflow_block};
 use crate::{
     history::{sanitize, word_wrapped},
     theme::surfaces::ViewStyles,
@@ -7,7 +7,6 @@ use crate::{
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::Style,
     text::Line,
     widgets::{Clear, Widget},
 };
@@ -30,7 +29,7 @@ pub(super) fn draw(
         return;
     }
     let inside = width - 4;
-    let mut lines: Vec<(String, Style)> = Vec::new();
+    let mut lines: Vec<Line<'static>> = Vec::new();
     // What stands before the text of a row is as wide in the rows below it.
     let mut say = |lead: &str, text: &str, style| {
         let indent = lead.width() as u16;
@@ -41,7 +40,7 @@ pub(super) fn draw(
             } else {
                 &" ".repeat(indent.into())
             };
-            lines.push((format!("{lead}{row}"), style));
+            lines.push(Line::styled(format!("{lead}{row}"), style));
         }
     };
     if let Some(offer) = &field.question {
@@ -71,7 +70,7 @@ pub(super) fn draw(
     if let Some(problem) = &state.footer {
         say("", problem, theme.warning);
     }
-    lines.truncate(room);
+    fit(&mut lines, (inside, room), theme);
     let height = (lines.len() + 2) as u16;
     let place = Rect::new(area.x + 1, area.bottom() - 1 - height, width, height);
     Clear.render(place, buf);
@@ -89,8 +88,8 @@ pub(super) fn draw(
     workflow_block(title, theme, styles)
         .title_bottom(Line::styled(hint, theme.muted))
         .render(place, buf);
-    for (y, (text, style)) in lines.into_iter().enumerate() {
+    for (y, line) in lines.into_iter().enumerate() {
         let row = Rect::new(place.x + 2, place.y + 1 + y as u16, inside, 1);
-        Line::styled(text, style).render(row, buf);
+        line.render(row, buf);
     }
 }

@@ -7,6 +7,6 @@
 ││           high · where it is now   ││
 ││ It is on the last step. For        ││
 ││ stronger models, start a new run   ││
-││ with a charter that has another    ││
+││ 2 more lines: enlarge the window.  ││
 │└ Enter · Up Down · Esc ─────────────┘│
 └──────────────────────────────────────┘

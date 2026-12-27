@@ -58,6 +58,8 @@ fn the_field_and_the_question_look_like_this() {
     pretty_eq(&sees((120, 40), false), picture);
     let picture = include_str!("../snapshots/swarm/raise-asks-80x24.txt");
     pretty_eq(&sees((80, 24), true), picture);
+    let picture = include_str!("../snapshots/swarm/raise-asks-40x12.txt");
+    pretty_eq(&sees((40, 12), true), picture);
     let picture = include_str!("../snapshots/swarm/raise-40x12.txt");
     pretty_eq(&sees((40, 12), false), picture);
 }

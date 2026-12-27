@@ -181,6 +181,47 @@ fn a_step_that_is_closed_can_be_chosen() {
     assert_eq!(moves(&mut play, "q", 2), None);
 }
 
+const ANOTHER: &str = "Another model did this piece before";
+
+/// A limit ends the first turn on the new step. The model that goes on has not done the work that
+/// failed either.
+#[test]
+fn a_limit_on_the_new_step_does_not_make_the_work_its_own() {
+    let mut play = with_a_check();
+    hands_out(&mut play, &[write("p")]);
+    moves(&mut play, "p", 2);
+    breaks(&mut play, "@p p");
+    moves(&mut play, "p", 1);
+    breaks(&mut play, "@p p (try 2)");
+    assert_eq!(model(&play, "@p p (try 3)"), "one");
+    assert!(play.running("@p p (try 3)").prompt.contains(ANOTHER));
+    play.fails("@p p (try 3)", stopped(5, "rate_limit"));
+    assert_eq!(model(&play, "@p p (try 4)"), "two");
+    let brief = &play.running("@p p (try 4)").prompt;
+    assert!(brief.contains(ANOTHER), "{brief}");
+}
+
+/// A piece that was sent back waits for a place. It goes to another step and back before it starts.
+#[test]
+fn a_piece_that_came_back_to_its_step_has_the_same_model() {
+    let mut play = with_a_check();
+    let others: Vec<_> = ["a", "b", "c", "d"]
+        .map(|id| writes(id, &[&format!("src/{id}2")]))
+        .into();
+    hands_out(&mut play, &[vec![write("p")], others].concat());
+    // The last of the others takes the place of `p`.
+    breaks(&mut play, "@p p");
+    assert!(!play.swarm.on_step("p").unwrap().is_busy);
+    assert_eq!(moves(&mut play, "p", 2), None);
+    assert_eq!(moves(&mut play, "p", 1), None);
+    ends(&mut play, "@a a", &["src/a2"]);
+    lands(&mut play);
+    assert_eq!(model(&play, "@p p (try 2)"), "one");
+    let brief = &play.running("@p p (try 2)").prompt;
+    assert!(brief.contains("You did this piece before"), "{brief}");
+    assert_eq!(kinds(&play), []);
+}
+
 /// Both models of the first step are closed and the person is asked. Another step is an answer.
 #[test]
 fn a_move_to_an_open_model_answers_the_question() {

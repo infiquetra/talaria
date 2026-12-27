@@ -183,8 +183,8 @@ pub(super) struct Piece {
     raised: Option<Raised>,
     /// The step that its next turn starts on, because the person moved it.
     moves_to: Option<usize>,
-    /// It changed its step, and nobody has started on the new one yet.
-    is_moved: bool,
+    /// The step of the work with which the check failed last.
+    broke_on: usize,
     /// How often the check had failed with it when it came to this step.
     broke_before: usize,
     /// A model did the work and it ended by itself, for good or bad.
@@ -288,9 +288,9 @@ impl Piece {
         })
     }
 
-    /// Its next try is the first on this step, and not its first at all.
+    /// The models of another step did the work with which the check failed last.
     pub fn is_moved(&self) -> bool {
-        self.is_moved && self.on.is_some()
+        self.broke_on != self.step
     }
 
     /// The step that its next turn starts on.
@@ -313,7 +313,7 @@ impl Piece {
             reason: reason.into(),
         });
         (self.step, self.moves_to) = (step, None);
-        (self.is_moved, self.broke_before) = (true, self.broke.len());
+        self.broke_before = self.broke.len();
     }
 
     fn is_waiting(&self) -> bool {
@@ -695,6 +695,7 @@ impl Swarm {
                 } => {
                     let piece = &mut self.pieces[index];
                     piece.broke.push(failure);
+                    piece.broke_on = piece.on_step;
                     let here = piece.broke.len() - piece.broke_before;
                     let is_spent = here.is_multiple_of(MOST_BROKE);
                     let can_rise = piece.step + 1 < self.charter.roles.worker.ladder.len();
@@ -1646,7 +1647,7 @@ impl Swarm {
             on: None,
             on_step: 0,
             moves_to: None,
-            is_moved: false,
+            broke_on: 0,
             broke_before: 0,
             was_tried: false,
             is_stopped: false,
@@ -2018,7 +2019,6 @@ impl Swarm {
                 self.pieces[index].home = Some(call.digest.clone());
             }
             self.pieces[index].call = Some(call);
-            self.pieces[index].is_moved = false;
             let turn = (Seat::Worker(index), route);
             self.running.insert(self.sessions, turn);
         }
