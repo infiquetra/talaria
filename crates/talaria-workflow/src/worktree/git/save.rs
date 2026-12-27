@@ -693,30 +693,19 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
             format!("{branch}-{number}")
         };
         let reference = format!("refs/heads/{name}");
-        let existing = git_text(
-            folder,
-            &[
-                "rev-parse".as_ref(),
-                "--verify".as_ref(),
-                "--quiet".as_ref(),
-                format!("{reference}^{{commit}}").as_ref(),
-            ],
-            &[],
-        )
-        .ok()
-        .filter(|tip| !tip.is_empty());
-        if let Some(tip) = existing {
-            let same = git_text(
-                folder,
-                &[
-                    "rev-parse".as_ref(),
-                    format!("{tip}^{{tree}}").as_ref(),
-                    format!("{tip}^").as_ref(),
-                ],
-                &[],
-            )
-            .is_ok_and(|both| both.lines().eq([tree.as_str(), head.as_str()]));
-            if same {
+        let finds = |what: &str| {
+            let args = ["rev-parse", "--verify", "--quiet", what].map(OsStr::new);
+            let found = git_text(folder, &args, &[]).ok();
+            found.filter(|found| !found.is_empty())
+        };
+        let holds_it = |tip: &str| {
+            let both = [format!("{tip}^{{tree}}"), format!("{tip}^")];
+            let args = ["rev-parse", &both[0], &both[1]].map(OsStr::new);
+            git_text(folder, &args, &[])
+                .is_ok_and(|both| both.lines().eq([tree.as_str(), head.as_str()]))
+        };
+        if let Some(tip) = finds(&format!("{reference}^{{commit}}")) {
+            if holds_it(&tip) {
                 return Ok(saved(name));
             }
             continue;
@@ -757,22 +746,12 @@ fn save_in(folder: &Folder, branch: &str, message: &str) -> Result<SavedWork, St
             &[],
         ) {
             Ok(_) => return Ok(saved(name)),
-            Err(_)
-                if git_text(
-                    folder,
-                    &[
-                        "rev-parse".as_ref(),
-                        "--verify".as_ref(),
-                        "--quiet".as_ref(),
-                        reference.as_ref(),
-                    ],
-                    &[],
-                )
-                .is_ok_and(|tip| !tip.is_empty()) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(format!("cannot create branch {name}: {error}")),
+            Err(error) => match finds(&reference) {
+                // Somebody else was faster, perhaps with the same work.
+                Some(tip) if holds_it(&tip) => return Ok(saved(name)),
+                Some(_) => {}
+                None => return Err(format!("cannot create branch {name}: {error}")),
+            },
         }
     }
     unreachable!("the branch numbers never run out")
@@ -823,6 +802,36 @@ mod tests {
             ],
         );
         (temp, repo, tree)
+    }
+
+    /// A runner that was killed can still be saving when the next one saves the same folder.
+    #[test]
+    fn two_saves_at_once_of_the_same_work_make_one_branch() {
+        for _ in 0..12 {
+            let (_temp, repo, tree) = fixture();
+            fs::write(tree.join("new.txt"), "new").unwrap();
+            let start = std::sync::Barrier::new(4);
+            let names: Vec<_> = std::thread::scope(|scope| {
+                let save = || {
+                    start.wait();
+                    save_uncommitted(&tree, "agent-saved", "saved work").unwrap()
+                };
+                let saves: Vec<_> = (0..4).map(|_| scope.spawn(save)).collect();
+                saves.into_iter().map(|one| one.join().unwrap()).collect()
+            });
+            for saved in names {
+                assert_eq!(saved.branch.as_deref(), Some("agent-saved"));
+            }
+            let all = git(
+                &repo,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:short)",
+                    "refs/heads/agent-*",
+                ],
+            );
+            assert_eq!(all, "agent-saved");
+        }
     }
 
     #[test]

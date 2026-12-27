@@ -46,6 +46,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 - `talaria update` no longer stops on systems whose GitHub CLI is too old to check where a build comes from, such as Ubuntu 24.04. It checks the SHA-256 checksum, says that provenance was not checked and which GitHub CLI you need, and goes on. With `--require-attestation` it still stops.
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
+- A run that was stopped by force while it saved an agent's unfinished work no longer leaves a second branch, `…-saved-2`, with the same work when you resume it. No work was ever lost by this.
 - With Hermes 1.1, a background result that is answered in the same turn as your prompt is shown as a note from Hermes. Before, it looked like a message you had written.
 - A card that asks for a sudo password, a secret or a vault code no longer disappears while Hermes still waits for the answer, and an answered card no longer comes back. This could happen when two requests were handled at the same moment.
 - A request for a password, a secret or a vault code that comes while you switch to its session is shown when the session opens. Before, it could be missed, and Hermes waited for an answer nobody was asked for.
