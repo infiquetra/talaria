@@ -1229,6 +1229,44 @@ async fn answer_from_peek_sends_exact_respond() {
     );
 }
 
+/// A schedule card for several jobs can be ticked in the fleet view too.
+#[tokio::test]
+async fn an_answer_from_peek_names_the_jobs_with_a_tick() {
+    let (home, gateway) = home_and_gateway();
+    let mut seeded = snapshot("local-3f2a", true, true);
+    seeded["prompts"][0]["jobs"] = json!([
+        {"index": 1, "name": "one", "summary": "\"one\" (daily)"},
+        {"index": 2, "name": "two", "summary": "\"two\" (daily)"},
+    ]);
+    gateway.add_session_snapshot(seeded);
+    let (mut peek, _) = service(home.path());
+    peek.open(key("fixture", "local-3f2a")).await.expect("peek");
+    let prompt = PromptKey {
+        session_id: SessionId::new("local-3f2a"),
+        prompt_id: "a1b2".to_owned(),
+        execution_generation: 3,
+    };
+    let ticked = peek
+        .answer(CardAnswer::KeepJobs {
+            key: prompt.clone(),
+            jobs: vec![2],
+        })
+        .await;
+    assert!(ticked.is_empty(), "{ticked:?}");
+    assert!(gateway.requests("approval.respond").is_empty());
+    let notices = peek
+        .answer(CardAnswer::Approve {
+            key: prompt,
+            choice: "once".to_owned(),
+            note: None,
+        })
+        .await;
+    assert!(notices.is_empty(), "{notices:?}");
+    let responds = gateway.requests("approval.respond");
+    assert_eq!(responds.len(), 1);
+    assert_eq!(responds[0].params["include"], json!([2]));
+}
+
 #[tokio::test]
 async fn peek_link_never_refuses_server_requests() {
     let (home, gateway) = home_and_gateway();

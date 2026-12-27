@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-27 — Git goes on in the background after a commit
+
+**Evidence.** `no_link_an_agent_commits_leads_a_join_outside` in
+`crates/talaria-cli/tests/integration/workflow_join_safety.rs` failed once on a Mac at GitHub: a file it had just found in
+the repository was gone when it looked at it. With a stand-in for Git that makes and removes `objects/maintenance.lock`
+in the background after each commit, that test and `a_plan_changes_no_ref_file_or_folder` fail at once, on Linux too.
+
+**Mechanism.** `git commit` starts `git maintenance run --auto`, and since Git 2.47 this goes on after the commit has
+returned. Its lock and its temporary files come and go in `.git`. The machines at GitHub have different versions of Git, so
+only some of them show it.
+
+**Generalizable rule.** Set `maintenance.auto` to false in a repository that a test reads or compares as a whole.
+
 ## 2026-12-27 — A long list for a program that answers line by line stops both
 
 **Evidence.** Talaria gave 3,200 names to `git check-attr --stdin` and read the answers afterwards. Both waited for good.
@@ -43,6 +56,18 @@ made up for.
 
 **Generalizable rule.** Store what a record promises before the record. Test it with a store that fails, which is the same on
 every machine, and not with a kill at the right moment.
+
+## 2026-12-27 — A published contract can leave out what the same program sends
+
+**Evidence.** Stock Hermes v1.1.1 sends `runs_on` and `boundary` with an approval, and again in the snapshot of a session
+that is opened later. Its contract declares them for the first only, so the generated type dropped them and a reopened
+session had a poorer card. Reading both frames side by side in the lab showed it.
+
+**Mechanism.** Hermes copies the waiting approval into the snapshot as it is, and nothing compares that with the
+declaration. The generator can only know what is declared.
+
+**Generalizable rule.** Compare the frames of a live gateway with the generated type before you call a field absent. Add a
+missing one in `SCHEMA_ADDITIONS`, as an open object where a newer Hermes may send more, so that the read never fails.
 
 ## 2026-12-26 — Copies of a Rust project that share a build folder test each other's code
 

@@ -144,7 +144,10 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
             display,
             submission_id,
             attachments,
-        } => submit(state, text, display, submission_id, attachments),
+        } => {
+            state.suggestion = None;
+            submit(state, text, display, submission_id, attachments)
+        }
         Event::SubmitFailed {
             submission_id,
             reason,
@@ -459,6 +462,7 @@ fn session(
                 state.turn_started_ms
             };
             state.begin_turn();
+            state.turn_id = nonblank(payload, "turn_id").map(str::to_owned);
             state.turn_started_ms = started;
             state.observed_from_start = observed;
             state.execution_generation = generation;
@@ -738,6 +742,20 @@ fn session(
                 state.notice(NoticeKind::System, text.to_owned(), None);
             }
         }
+        "prompt.suggestion" => {
+            // The turn has no name here when it began before the session was opened.
+            let last_turn = state
+                .turn_id
+                .as_deref()
+                .is_none_or(|last| nonblank(payload, "turn_id") == Some(last));
+            let current = last_turn && state.turn != TurnState::Running;
+            if current {
+                state.suggestion = nonblank(payload, "text")
+                    .map(str::trim)
+                    .filter(|text| is_plain_prompt(text))
+                    .map(str::to_owned);
+            }
+        }
         "plugin.card" => {
             crate::session::injected::draw_plugin_card(state, payload["text"].as_str());
         }
@@ -765,6 +783,18 @@ fn session(
             }
         }
     }
+}
+
+/// The most characters of a suggested prompt. Hermes keeps to 120.
+const SUGGESTION_CHARS: usize = 200;
+
+/// Whether a suggestion is one line that this client would send as it stands. A slash or an
+/// exclamation mark at its start would make it a command here.
+fn is_plain_prompt(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with(['/', '!'])
+        && crate::providers::text::clean(text)
+        && text.chars().count() <= SUGGESTION_CHARS
 }
 
 /// The most characters a status line keeps as the step. The row cuts it to its width.

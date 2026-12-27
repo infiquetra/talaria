@@ -29,6 +29,7 @@ pub fn apply_intent(
             }
             update(state, Event::AnswerApproval { key, choice })
         }
+        PromptIntent::KeepJobs { key, jobs } => update(state, Event::KeepJobs { key, jobs }),
         PromptIntent::Clarify { key, answer } => {
             update(state, Event::AnswerClarify { key, answer })
         }

@@ -58,6 +58,14 @@ pub enum Event {
     Interrupt,
     /// Hermes refused the interrupt. Clears the latch.
     InterruptFailed,
+    /// The jobs of an open schedule card that an allow is to save, by the number Hermes gave
+    /// them. Nothing is sent before the card is answered.
+    KeepJobs {
+        /// Prompt key, generation included.
+        key: PromptKey,
+        /// The jobs with a tick.
+        jobs: Vec<i64>,
+    },
     /// Answer an open approval. `choice` must be one of the offered choices.
     AnswerApproval {
         /// Prompt key, generation included.

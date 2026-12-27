@@ -1080,6 +1080,7 @@ fn card_answer(
         | PromptIntent::Failure { .. }
         | PromptIntent::UsageLimit { .. }
         | PromptIntent::CorrectApproval { .. } => return None,
+        PromptIntent::KeepJobs { key, jobs } => CardAnswer::KeepJobs { key, jobs },
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
         PromptIntent::Clarify { key, answer } => CardAnswer::Clarify { key, answer },
         PromptIntent::Masked { target, value } => CardAnswer::Masked {
@@ -2937,6 +2938,59 @@ impl<W: io::Write> TuiScreen<W> {
         }
     }
 
+    /// The prompt Hermes suggests, while the message box can show it and take it: the box is
+    /// empty and has the keyboard, and nothing runs in the session.
+    fn suggested_prompt<'v>(&self, view: &View<'v>) -> Option<&'v str> {
+        use talaria_core::voice::VoicePhase;
+        let free = self.composer.is_empty()
+            && !self.composer.is_literal_draft()
+            && self
+                .composer
+                .vim_mode()
+                .is_none_or(|mode| mode == VimMode::Insert)
+            && self.overlay == Overlay::Live
+            && view.rewind.is_none()
+            && !view.pager_open
+            && !view.hivecode
+            && self.composer_gets_keys(view)
+            // The key gives a recovery card the keyboard.
+            && !self.prompts.failure_visible()
+            && view.link == LinkView::Connected
+            && !view.turn_running()
+            && view.compacting_line.is_none()
+            && view.voice.as_ref().is_none_or(|voice| {
+                matches!(
+                    voice.phase,
+                    VoicePhase::Unknown | VoicePhase::Off | VoicePhase::Ready
+                )
+            });
+        view.state
+            .filter(|_| free)
+            .and_then(|state| state.suggested_prompt())
+    }
+
+    /// Put the suggested prompt into the message box when `key` accepts it. It is not sent: the
+    /// person can edit it, and Enter sends it.
+    fn accept_suggestion(
+        &mut self,
+        key: &Key,
+        view: &View<'_>,
+        now: Instant,
+    ) -> Option<UserAction> {
+        if key.kind != KeyKind::Press
+            || self.keymap.resolve(key, KeyContext::Composer) != Some(Action::SuggestionAccept)
+        {
+            return None;
+        }
+        let text = self.suggested_prompt(view)?.to_owned();
+        Some(recall_draft(
+            &mut self.composer,
+            &mut self.reported,
+            text,
+            now,
+        ))
+    }
+
     fn sync_confirmation_focus(&mut self, view: &View<'_>, now: Instant) {
         if self.confirmation_takes_keys(view) {
             self.confirmation_focused.get_or_insert(now);
@@ -3691,6 +3745,9 @@ impl<W: io::Write> TuiScreen<W> {
                     op_id,
                     choice,
                 });
+            }
+            Some(PromptIntent::KeepJobs { key, jobs }) => {
+                actions.push(UserAction::KeepJobs { key, jobs });
             }
             Some(PromptIntent::Approve { key, choice, note }) => {
                 actions.push(UserAction::Approve { key, choice, note });
@@ -5410,6 +5467,9 @@ impl<W: io::Write> TuiScreen<W> {
                 if let Some(action) =
                     agent_back_action(&self.keymap, &key, self.agent_back_gate(view))
                 {
+                    return vec![action];
+                }
+                if let Some(action) = self.accept_suggestion(&key, view, now) {
                     return vec![action];
                 }
                 let mut actions = Vec::new();
@@ -7947,13 +8007,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     "Message"
                 })
         };
+        let suggestion = self.suggested_prompt(view);
         let composer = ThemedComposer {
             section: self
                 .composer
                 .section(width, COMPOSER_ROWS)
                 .with_border_preset(self.composer_border)
                 .in_conversation(conversation, composer_focused)
-                .with_running_turn(turn_running.then_some(&queue_keys)),
+                .with_running_turn(turn_running.then_some(&queue_keys))
+                .with_suggestion(suggestion),
             views: &self.theme.views,
         };
         let partial = view
@@ -11634,6 +11696,89 @@ mod tests {
     }
 
     #[test]
+    fn the_suggested_prompt_waits_in_the_empty_box_until_tab_takes_it() {
+        use hermes_client::liveness::{LinkEvent, LinkState};
+        const SUGGESTION: &str = "Run the tests again";
+        let mut state = opened_fixture(|_| {});
+        let link = |state: &mut AppState, link: LinkState| {
+            let _ = update(state, AppMessage::Link(LinkEvent::State(link)));
+        };
+        link(&mut state, LinkState::Connected { generation: 1 });
+        let frame = |state: &mut AppState, seq: u64, kind: &str, payload: serde_json::Value| {
+            use talaria_core::session::{Event, SessionId, update as reduce_session};
+            let raw = json!({
+                "session_id": "local-session-1",
+                "replay_epoch": "epoch-1",
+                "seq": seq,
+                "execution_generation": 2,
+                "type": kind,
+                "payload": payload,
+            });
+            let event = Event::Session {
+                session_id: SessionId::new("local-session-1"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            };
+            reduce_session(&mut state.opened.as_mut().unwrap().state, event);
+        };
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let bottom =
+            |screen: &mut TuiScreen<Vec<u8>>, state: &AppState| draw_rows(screen, state).join("\n");
+        assert!(!bottom(&mut screen, &state).contains(SUGGESTION));
+
+        frame(
+            &mut state,
+            7,
+            "message.complete",
+            json!({"status": "complete", "text": "Done."}),
+        );
+        frame(
+            &mut state,
+            8,
+            "prompt.suggestion",
+            json!({"text": SUGGESTION, "turn_id": "turn-1"}),
+        );
+        let shown = bottom(&mut screen, &state);
+        assert!(shown.contains(SUGGESTION), "{shown}");
+        assert!(shown.contains("Tab accept"), "{shown}");
+
+        // Typing puts the suggestion away, and an emptied box shows it again.
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('x')), now);
+        screen.composer.flush_pending();
+        assert!(!bottom(&mut screen, &state).contains(SUGGESTION));
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Backspace), now);
+        assert!(bottom(&mut screen, &state).contains(SUGGESTION));
+
+        // Nothing is offered while the connection is down.
+        link(&mut state, LinkState::Closed);
+        assert!(!bottom(&mut screen, &state).contains(SUGGESTION));
+        link(&mut state, LinkState::Connected { generation: 2 });
+
+        // Tab fills the box and sends nothing. The text can be edited like any other.
+        let actions = key_sheet_press(&mut screen, &state, plain(KeyCode::Tab), now);
+        assert!(
+            matches!(actions.as_slice(), [UserAction::DraftEdited { text, .. }] if text == SUGGESTION),
+            "{:?}",
+            actions
+                .iter()
+                .map(Into::<&'static str>::into)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(screen.composer.text(), SUGGESTION);
+        assert_eq!(screen.composer.caret(), SUGGESTION.len());
+        assert!(!bottom(&mut screen, &state).contains("Tab accept"));
+        let sent = key_sheet_press(&mut screen, &state, plain(KeyCode::Enter), now);
+        assert!(
+            sent.iter()
+                .any(|action| matches!(action, UserAction::Submit(text) if text == SUGGESTION)),
+            "Enter sends the accepted text"
+        );
+    }
+
+    #[test]
     fn composer_escape_reaches_handoff_only_after_vim_finishes_with_it() {
         use talaria_app::app::UserAction;
 
@@ -11931,6 +12076,7 @@ mod tests {
             command: Some("echo first".into()),
             description: Some("First approval".into()),
             question: None,
+            context: talaria_core::session::ApprovalContext::default(),
             choices: vec!["once".into()],
             multi_select: false,
             state: PromptState::Open,
@@ -11950,6 +12096,7 @@ mod tests {
             command: Some("echo second".into()),
             description: Some("Second approval".into()),
             question: None,
+            context: talaria_core::session::ApprovalContext::default(),
             choices: vec!["once".into(), "deny".into()],
             multi_select: false,
             state: PromptState::Open,
@@ -12011,6 +12158,7 @@ mod tests {
             command: Some("echo guarded".into()),
             description: Some("Guarded approval".into()),
             question: None,
+            context: talaria_core::session::ApprovalContext::default(),
             choices: vec!["once".into(), "deny".into()],
             multi_select: false,
             state: PromptState::Open,
@@ -14970,6 +15118,7 @@ mod tests {
             command: None,
             description: None,
             question: Some("Answer?".into()),
+            context: talaria_core::session::ApprovalContext::default(),
             choices: vec![],
             multi_select: false,
             edit: None,

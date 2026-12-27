@@ -56,6 +56,7 @@ fn prompt(kind: PromptKind, id: &str, choices: &[&str]) -> PromptCell {
         command: Some("list fixture entries".into()),
         description: Some("Inspect the fixture".into()),
         question: Some("Which folder?".into()),
+        context: talaria_core::session::ApprovalContext::default(),
         choices: choices.iter().map(|s| (*s).into()).collect(),
         multi_select: false,
         edit: None,

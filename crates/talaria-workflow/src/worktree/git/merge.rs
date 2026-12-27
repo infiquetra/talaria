@@ -4,6 +4,7 @@
 //! that goes on after Talaria was killed keeps the lock, so nobody else starts in the same folder.
 
 use super::{
+    both::Both,
     join::{look, told},
     manage::{APPLY_ENV, complaint, os_path, repository_merge_programs},
     save::identity,
@@ -35,7 +36,7 @@ pub(crate) enum Merge {
     /// The commit the folder is at now. It is the one from before when that held the work already.
     At {
         commit: String,
-        /// The documents where both sides added text at the same place, and which have both now.
+        /// The files where both sides added text at the same place, and which have both now.
         both: Vec<Conflict>,
     },
     /// The files Git could not merge. The folder is back where it was.
@@ -184,8 +185,14 @@ impl JoinFolder {
     }
 
     /// Merge `tip` into the folder, which is at `from`, with a merge commit. Where both only added
-    /// text at the same place of a document, it has both.
-    pub fn merge(&self, from: &str, tip: &str, message: &str) -> Result<Merge, Unchanged> {
+    /// text at the same place of a file, it has both if they `may_stay` there.
+    pub fn merge(
+        &self,
+        from: &str,
+        tip: &str,
+        message: &str,
+        may_stay: Both,
+    ) -> Result<Merge, Unchanged> {
         let at = self.folder.as_path();
         // Looked at before each merge: agents can still be at work in the repository.
         let programs = repository_merge_programs(at)?;
@@ -260,7 +267,7 @@ impl JoinFolder {
         }
         let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
         let conflicts = |files| self.conflicts(&base, [from, tip], files);
-        match self.with_both(from, tip, message)? {
+        match self.with_both(from, tip, message, may_stay)? {
             Ok(commit) => {
                 let both = conflicts(files)?;
                 Ok(Merge::At { commit, both })
@@ -775,7 +782,9 @@ mod tests {
             join.strategy = strategy;
             tips.reverse();
             join.make(&tips[0]).unwrap();
-            let merged = join.merge(&tips[0], &tips[1], "Join").unwrap();
+            let merged = join
+                .merge(&tips[0], &tips[1], "Join", Both::Everywhere)
+                .unwrap();
             assert!(matches!(merged, Merge::Conflict(_)));
             let left = told(join.folder.as_path(), &["status", "--porcelain"]).unwrap();
             assert_eq!(left, "", "{strategy}");

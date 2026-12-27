@@ -97,6 +97,7 @@ async fn work(request: &JoinRequest, records: &Path) -> Result<(Joined, Option<u
     let checking = |check: Checking<'_>| {
         let which = match check.search {
             Some((number, most)) => format!("Check {number}, up to {most}"),
+            None if check.again => "The check failed. It runs again without the text of several agents at the same place of a program".into(),
             None => "The check runs".into(),
         };
         let log = safe(&check.log.display().to_string());
@@ -418,7 +419,7 @@ fn report(
         }
     }
 
-    let both = both_kept_of(plan, &request.pieces, &joined.kept_both);
+    let both = both_kept_of(plan, &request.pieces, joined);
     let mut notes: Vec<String> = both.iter().map(|told| safe(told)).collect();
     let failing = joined.pieces.iter().filter_map(|place| match place {
         Place::SetAside(SetAside::FailsCheck(why)) => Some(why.conflicts.is_empty()),

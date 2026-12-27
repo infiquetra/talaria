@@ -90,6 +90,7 @@ fn approval_in(
         command: Some(command.to_owned()),
         description: description.map(str::to_owned),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: choices.iter().map(|c| (*c).to_owned()).collect(),
         multi_select: false,
         edit: None,
@@ -119,6 +120,7 @@ fn clarify(question: &str, choices: &[&str], multi_select: bool) -> PromptCell {
         command: None,
         description: None,
         question: Some(question.to_owned()),
+        context: talaria_core::session::ApprovalContext::default(),
         choices: choices.iter().map(|c| (*c).to_owned()).collect(),
         multi_select,
         edit: None,
@@ -190,6 +192,7 @@ fn intent_kind(intent: &Option<PromptIntent>) -> &'static str {
         Some(PromptIntent::Connect { .. }) => "a connect intent",
         Some(PromptIntent::UsageLimit { .. }) => "a usage-limit intent",
         Some(PromptIntent::Failure { .. }) => "a failure intent",
+        Some(PromptIntent::KeepJobs { .. }) => "a change of ticks",
     }
 }
 
@@ -520,46 +523,217 @@ fn approval_card_snapshot_80_and_160_cols() {
     );
 }
 
+const WHY: &str = "Asked because approvals are set to Manual and no saved approval for this chat or \
+                   profile covers this. A session approval covers only the chat it was given in.";
+
+fn approval_on(runs_on: &str, availability: &str) -> PromptCell {
+    let device = runs_on == "device";
+    PromptCell {
+        context: talaria_core::session::ApprovalContext::read(
+            Some(&serde_json::json!(WHY)),
+            Some(&serde_json::json!(runs_on)),
+            Some(&serde_json::json!({
+                "host": if device { "device" } else { "tool_host" },
+                "availability": availability,
+                "mounts": {"scope": if device { "device" } else { "host" }, "source": "configured"},
+                "network": {"policy": "unknown", "source": "unknown"},
+            })),
+        ),
+        timeout_s: Some(300.0),
+        ..standard_approval()
+    }
+}
+
+#[test]
+fn an_approval_card_says_where_the_command_runs_and_why_hermes_asks() {
+    let mut rig = Rig::approval(&approval_on("ssh", "configured"));
+    rig.stack.set_gateway("work", None);
+    assert_snapshot(
+        &rig.stack,
+        80,
+        24,
+        "\
+Approval needed · profile work
+$ rm -rf .pytest_cache
+recursive delete
+Runs on the agent's SSH host.
+Hermes: Asked because approvals are set to Manual and no saved approval for
+this chat or profile covers this. A session approval covers only the chat it
+was given in.
+Hermes denies this after 300 s without an answer.
+› 1. Allow once
+  2. Allow 'recursive delete' for this session
+  3. Always allow 'recursive delete' in profile work (saved to Hermes config)
+  4. Deny
+1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+        "approval with its place and reason",
+    );
+}
+
+/// The computer Hermes runs on is the ordinary case and goes without saying, but not for a person
+/// who sits somewhere else.
+#[test]
+fn an_approval_card_names_hermes_own_computer_only_for_a_remote_gateway() {
+    let mut rig = Rig::approval(&approval_on("local", "verified"));
+    assert!(!has_row_containing(&rig.rows(), "Runs on"));
+    rig.stack
+        .set_gateway("work", Some("https://hermes.example"));
+    assert!(has_row(
+        &rig.rows(),
+        "Runs on the computer Hermes runs on, without a sandbox."
+    ));
+}
+
+/// Hermes 1.1 can run a command on the person's own computer. The reason goes first when room is
+/// short, then the rest, and that line last.
+#[test]
+fn a_short_card_drops_the_reason_first_and_keeps_your_own_computer_longest() {
+    let rig = Rig::approval(&approval_on("device", "verified"));
+    let own = "Runs on your own computer";
+    let full = draw(&rig.stack, 80, 24).len() as u16;
+    let without_reason = draw(&rig.stack, 80, full - 1);
+    assert!(
+        has_row_containing(&without_reason, own),
+        "{without_reason:#?}"
+    );
+    assert!(
+        has_row(&without_reason, "recursive delete"),
+        "{without_reason:#?}"
+    );
+    assert!(
+        has_row_containing(&without_reason, "Always allow 'recursive delete'"),
+        "the card keeps its full form: {without_reason:#?}"
+    );
+    assert!(!has_row_containing(&without_reason, "Asked because"));
+    for rows in 7..full {
+        let drawn = draw(&rig.stack, 80, rows);
+        assert!(has_row_containing(&drawn, own), "{rows} rows: {drawn:#?}");
+    }
+}
+
+/// The reason is text from outside. At no size may it stand on the card without the name of the
+/// one who gives it, or it reads like a sentence of this client.
+#[test]
+fn a_reason_never_stands_on_a_card_without_the_name_of_who_gives_it() {
+    for (runs_on, width) in [
+        ("ssh", 28),
+        ("device", 36),
+        ("ssh", 44),
+        ("device", 60),
+        ("ssh", 80),
+    ] {
+        let rig = Rig::approval(&approval_on(runs_on, "configured"));
+        let mut shown = 0;
+        for rows in 3..=40 {
+            let drawn = draw(&rig.stack, width, rows);
+            let text = drawn.join(" ");
+            if text.contains("Asked because") {
+                shown += 1;
+                assert!(
+                    text.contains("Hermes: Asked because") && text.contains("was given in."),
+                    "{runs_on}, {width}x{rows}: {drawn:#?}"
+                );
+            }
+        }
+        assert!(shown > 0, "{runs_on}, {width}");
+    }
+}
+
+#[test]
+fn a_command_that_cannot_run_says_so_on_its_card() {
+    let rig = Rig::approval(&approval_on("device", "unavailable"));
+    let drawn = rig.rows().join(" ");
+    assert!(
+        drawn.contains("It cannot be reached now, so the command will not run."),
+        "{drawn}"
+    );
+}
+
 fn schedule_card(jobs: i64, choices: &[&str]) -> PromptCell {
-    let list: Vec<serde_json::Value> = (1..=jobs)
-        .map(|index| serde_json::json!({"index": index, "name": format!("nightly report {index}")}))
-        .collect();
+    let summary = |index: i64| {
+        format!(
+            "\"nightly report {index}\" (0 {index} * * *, first run Sat Dec 26 0{index}:00 UTC, runs until \
+             you stop it): Say hello.; only looks things up, never acts; results go to this chat"
+        )
+    };
     let mut hermes = format!("Schedule these {jobs} jobs:");
     for index in 1..=jobs {
-        hermes.push_str(&format!(
-            "\n{index}. \"nightly report {index}\" (0 {index} * * *, first run Sat Dec 26 0{index}:00 \
-             UTC, runs until you stop it): Say hello.; only looks things up, never acts"
-        ));
+        hermes.push_str(&format!("\n{index}. {}", summary(index)));
     }
-    let (description, jobs) =
-        talaria_core::session::prompts::with_jobs(Some(hermes), &serde_json::json!(list));
+    hermes.push_str("\nWhy: you said \"Send me reports\"");
+    let list: Vec<serde_json::Value> = (1..=jobs)
+        .map(|index| {
+            serde_json::json!({
+                "index": index, "name": format!("nightly report {index}"), "summary": summary(index),
+            })
+        })
+        .collect();
     PromptCell {
-        jobs,
+        jobs: talaria_core::session::prompts::listed_jobs(&serde_json::json!(list)),
         ..approval_in(
             MAIN,
             "p-1",
             "<cronjob_manage> (schedule \"nightly report 1\")",
-            description.as_deref(),
+            Some(&hermes),
             choices,
         )
     }
 }
 
-/// Allowing keeps every job, so the number is on the card wherever it can be allowed.
+/// A card for several jobs together with the session that keeps its ticks.
+struct JobRig {
+    rig: Rig,
+    cell: PromptCell,
+}
+
+impl JobRig {
+    fn new(cell: PromptCell) -> Self {
+        Self {
+            rig: Rig::approval(&cell),
+            cell,
+        }
+    }
+
+    /// Press a key. A changed tick goes to the session and comes back with its next state.
+    fn press(&mut self, code: KeyCode) -> Outcome {
+        let outcome = self.rig.press(named(code));
+        if let Some(PromptIntent::KeepJobs { jobs, .. }) = &outcome.intent {
+            for job in &mut self.cell.jobs {
+                job.kept = jobs.contains(&job.index);
+            }
+            let at = self.rig.at;
+            self.rig
+                .stack
+                .sync(Some(MAIN), &[&self.cell], &[], true, at);
+        }
+        outcome
+    }
+
+    fn ticks(&self) -> Vec<bool> {
+        self.cell.jobs.iter().map(|job| job.kept).collect()
+    }
+}
+
+/// An allow saves the jobs with a tick, so their number is on the card wherever it can be allowed.
 #[test]
 fn a_card_with_several_jobs_says_how_many_wherever_it_can_be_allowed() {
-    for jobs in [2, 8] {
-        let count = format!("ll {jobs} jobs");
+    for (jobs, untick) in [(2, false), (2, true), (8, false), (8, true)] {
+        let count = if untick {
+            format!("{} of {jobs} jobs", jobs - 1)
+        } else {
+            format!("all {jobs} jobs")
+        };
         for choices in [
             &["once", "deny"][..],
             &["once", "deny", "session", "always"][..],
         ] {
-            let cell = schedule_card(jobs, choices);
+            let mut cell = schedule_card(jobs, choices);
+            cell.jobs[0].kept = !untick;
             for (width, height) in [(80, 24), (40, 11)] {
                 for rows in 1..=height {
                     let mut rig = Rig::approval(&cell);
                     let drawn = draw(&rig.stack, width, rows);
-                    let case = format!("{jobs} jobs, {width}x{rows}, {choices:?}: {drawn:#?}");
+                    let case = format!("{count}, {width}x{rows}, {choices:?}: {drawn:#?}");
                     let said = has_row_containing(&drawn, &count);
                     let sent = rig.press(named(KeyCode::Enter)).intent.is_some();
                     assert_eq!(sent, said, "{case}");
@@ -576,6 +750,82 @@ fn a_card_with_several_jobs_says_how_many_wherever_it_can_be_allowed() {
                     "{drawn}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_job_of_a_schedule_card_can_lose_its_tick() {
+    let mut card = JobRig::new(schedule_card(2, &["once", "deny", "session", "always"]));
+    assert_snapshot(
+        &card.rig.stack,
+        80,
+        24,
+        "\
+Approval needed
+Hermes proposes 2 jobs. An allow saves those with a tick (↑, then Space).
+  [x] \"nightly report 1\" (0 1 * * *, first run Sat Dec 26 01:00 UTC, runs until
+      you stop it): Say hello.; only looks things up, never acts; results go to
+      this chat
+  [x] \"nightly report 2\" (0 2 * * *, first run Sat Dec 26 02:00 UTC, runs until
+      you stop it): Say hello.; only looks things up, never acts; results go to
+      this chat
+Why: you said \"Send me reports\"
+› 1. Allow once, all 2 jobs
+  2. Allow 'new jobs' for this session
+  3. Always allow 'new jobs' in this profile (saved to Hermes config)
+  4. Deny
+1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+        "two jobs, all with a tick",
+    );
+    // The card opens on the choices, and the jobs stand above them.
+    card.press(KeyCode::Up).nothing();
+    card.press(KeyCode::Char(' '));
+    assert_eq!(card.ticks(), [true, false]);
+    assert!(has_row_containing(
+        &card.rig.rows(),
+        "Allow once, 1 of 2 jobs"
+    ));
+    card.press(KeyCode::Up).nothing();
+    card.press(KeyCode::Up).nothing();
+    card.press(KeyCode::Enter);
+    assert_eq!(card.ticks(), [false, false], "Enter on a job never answers");
+    // An allow without a job is not an answer. A denial is.
+    let refused = card.press(KeyCode::Char('1'));
+    assert!(refused.intent.is_none());
+    assert!(
+        refused
+            .notice
+            .is_some_and(|text| text.contains("No job has a tick"))
+    );
+    card.press(KeyCode::Char(' '));
+    assert_eq!(card.ticks(), [true, false]);
+    card.press(KeyCode::Down).nothing();
+    card.press(KeyCode::Down).nothing();
+    assert!(has_row_containing(
+        &card.rig.rows(),
+        "› 1. Allow once, 1 of 2 jobs"
+    ));
+    let (_, choice, _) = card.press(KeyCode::Enter).approve();
+    assert_eq!(choice, "once");
+}
+
+/// With little room the list moves with the highlighted job, and says how many are not shown.
+#[test]
+fn a_small_schedule_card_keeps_the_highlighted_job_in_view() {
+    let mut card = JobRig::new(schedule_card(8, &["once", "deny", "session", "always"]));
+    for rows in [8, 11] {
+        for at in (1..=8).rev() {
+            card.press(KeyCode::Up).nothing();
+            let drawn = draw(&card.rig.stack, 40, rows);
+            assert!(
+                has_row_containing(&drawn, &format!("› [x] \"nightly report {at}\"")),
+                "job {at} in {rows} rows: {drawn:#?}"
+            );
+            assert!(has_row_containing(&drawn, "more jobs"), "{drawn:#?}");
+        }
+        for _ in 0..8 {
+            card.press(KeyCode::Down).nothing();
         }
     }
 }
@@ -1857,6 +2107,7 @@ fn server_request(id: &str, method: &str) -> PromptCell {
         command: Some(method.to_owned()),
         description: None,
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: Vec::new(),
         multi_select: false,
         edit: None,

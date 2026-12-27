@@ -1240,6 +1240,8 @@ pub enum Action {
     WorkflowAgentBack,
     /// Open the session's startup health card.
     SessionHealth,
+    /// Put the prompt Hermes suggests into the empty message box.
+    SuggestionAccept,
     /// Turn vim editing on or off. No default chord.
     ToggleVim,
 }
@@ -1273,7 +1275,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 238] = [
+    pub const ALL: [Self; 239] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1511,6 +1513,7 @@ impl Action {
         Self::VoiceRecord,
         Self::WorkflowAgentBack,
         Self::SessionHealth,
+        Self::SuggestionAccept,
         Self::ToggleVim,
     ];
 
@@ -1754,6 +1757,7 @@ impl Action {
             Self::McpCopy => "mcp_copy",
             Self::McpPasteRedirect => "mcp_paste_redirect",
             Self::SessionHealth => "session_health",
+            Self::SuggestionAccept => "suggestion_accept",
             Self::ToggleVim => "toggle_vim",
             Self::VoiceRecord => "voice_record",
             Self::WorkflowAgentBack => "workflow_agent_back",
@@ -2042,6 +2046,9 @@ impl Action {
                 "Go back to the session you came from and open the run view again with that agent selected."
             }
             Self::SessionHealth => "Open the session's startup health card.",
+            Self::SuggestionAccept => {
+                "Put the grey suggested prompt into the empty message box, to edit or send."
+            }
             Self::ToggleVim => "Turn Vim editing on or off in the composer.",
         }
     }
@@ -2132,6 +2139,7 @@ impl Action {
             | Self::AgentsPanel
             | Self::WorkflowView
             | Self::SessionHealth
+            | Self::SuggestionAccept
             | Self::ToggleVim
             | Self::VoiceRecord => KeyContext::Composer,
             Self::AttentionNext => KeyContext::Composer,
@@ -2544,6 +2552,7 @@ impl Action {
             Self::McpCopy => &["c"],
             Self::McpPasteRedirect => &["p"],
             Self::SessionHealth => &["f4"],
+            Self::SuggestionAccept => &["tab"],
             Self::ToggleVim => &[],
             Self::VoiceRecord => &["alt+r"],
             Self::WorkflowAgentBack => &["left"],
@@ -3866,7 +3875,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 238);
+        assert_eq!(Action::ALL.len(), 239);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4443,7 +4452,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (387, 387));
+        assert_eq!((listed.len(), distinct.len()), (388, 388));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4624,7 +4633,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 238);
+        assert_eq!(Action::ALL.len(), 239);
     }
 
     #[test]

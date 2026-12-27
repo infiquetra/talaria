@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use hermes_client::liveness::{Link, LinkEvent, LinkState};
 use hermes_client::record::{RecordError, Recorder, RecorderOptions};
 use hermes_client::replay::{Cursor, ReplayGap};
-use hermes_client::{Inbound, ServerRequest};
-use hermes_contract::events::EventFrame;
+use hermes_client::{Inbound, InboundEvent, ServerRequest};
+use hermes_contract::events::{EventFrame, Notification};
 use serde_json::{Value, json};
 use talaria_core::SeatState;
 use talaria_core::attachments::{Chip, CollapseRule, Expanded, reference_notice};
@@ -365,6 +365,11 @@ pub enum UserAction {
         session_id: String,
         op_id: String,
         choice: ConnectionChoice,
+    },
+    /// The jobs with a tick on an open schedule card. Nothing is sent before the card is answered.
+    KeepJobs {
+        key: PromptKey,
+        jobs: Vec<i64>,
     },
     /// An approval card was answered.
     Approve {
@@ -1175,6 +1180,9 @@ pub struct AppState {
     /// Profiles whose harmful Hermes settings were already looked up in this run, so each profile
     /// is announced once.
     config_checked: BTreeSet<String>,
+    /// The connection and the profile that were last asked about their sign-ins.
+    sign_ins_asked: Option<(u64, String)>,
+    sign_ins: talaria_core::providers::sign_in_watch::SignIns,
     /// The doctor overlay, while it is open.
     pub doctor: Option<DoctorView>,
     /// A restart continues after its overlay closes.
@@ -1624,6 +1632,8 @@ impl AppState {
             settings_service: None,
             settings_generation: 0,
             config_checked: BTreeSet::new(),
+            sign_ins_asked: None,
+            sign_ins: Default::default(),
             doctor: None,
             doctor_restart: RestartState::Idle,
             profiles: Box::new(ProfilesState::new("default")),
@@ -2640,6 +2650,12 @@ pub enum AppMessage {
     HivecodeNotice {
         text: String,
     },
+    /// The sign-ins to model providers as Hermes knows them when it is asked. Empty from a gateway
+    /// that does not watch them.
+    SignInsRead {
+        profile: String,
+        reports: Vec<hermes_contract::schemas::ProviderAuthChangedPayload>,
+    },
     /// The harmful Hermes settings found on a profile, possibly none.
     ConfigFindings {
         profile: String,
@@ -3177,6 +3193,10 @@ pub enum AppEffect {
         list: talaria_core::settings::RuntimeList,
         client: Option<hermes_client::Client>,
         session: Option<String>,
+    },
+    /// Ask how the profile's sign-ins to model providers are, and to be told of later changes.
+    ReadSignIns {
+        profile: String,
     },
     /// Read the profile's effective Hermes settings once and say which harmful ones are set.
     ConfigCheck {
@@ -6343,6 +6363,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
             let owner = plan_owner(state);
             state.charters.finish(owner.as_ref(), finished)
+        }
+        AppMessage::SignInsRead { profile, reports } => {
+            if profile != state.profile {
+                return Vec::new();
+            }
+            sign_in_notices(state, &reports, true)
         }
         AppMessage::ConfigFindings { profile, findings } => {
             if profile != state.profile {
@@ -10391,6 +10417,12 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             }
             correct_approval(state, key, text)
         }
+        UserAction::KeepJobs { key, jobs } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
+            reduce(state, Event::KeepJobs { key, jobs })
+        }
         UserAction::Approve { key, choice, note } => {
             if reclaimed_foreground(state).is_some() {
                 return Vec::new();
@@ -11000,6 +11032,54 @@ fn config_check_effect(state: &mut AppState) -> Option<AppEffect> {
         profile: state.profile.clone(),
         home: state.hermes_home.clone(),
     })
+}
+
+/// Ask Hermes about the sign-ins to model providers, once for each connection and profile. The
+/// question also makes Hermes report every later change, and a restarted gateway forgets that.
+fn sign_ins_effect(state: &mut AppState) -> Option<AppEffect> {
+    let asked = (state.connection_generation, state.profile.clone());
+    if state.opened.is_none() || state.sign_ins_asked.as_ref() == Some(&asked) {
+        return None;
+    }
+    state.sign_ins_asked = Some(asked);
+    Some(AppEffect::ReadSignIns {
+        profile: state.profile.clone(),
+    })
+}
+
+/// Tell the person when a sign-in has stopped working, and when it works again.
+fn sign_in_notices(
+    state: &mut AppState,
+    reports: &[hermes_contract::schemas::ProviderAuthChangedPayload],
+    first_look: bool,
+) -> Vec<AppEffect> {
+    use talaria_core::providers::sign_in_watch::SignInNotice;
+    use talaria_core::session::NoticeKind;
+    let in_use = first_look.then(|| {
+        state
+            .opened
+            .as_ref()
+            .and_then(|opened| opened.info.provider.clone())
+            .unwrap_or_default()
+    });
+    let notices: Vec<SignInNotice> = reports
+        .iter()
+        .filter_map(|report| {
+            state
+                .sign_ins
+                .report(report, &state.profile, in_use.as_deref())
+        })
+        .collect();
+    notices
+        .into_iter()
+        .flat_map(|notice| {
+            let (kind, text) = match notice {
+                SignInNotice::Stopped(text) => (NoticeKind::Warning, text),
+                SignInNotice::Works(text) => (NoticeKind::System, text),
+            };
+            reduce(state, Event::Notice { kind, text })
+        })
+        .collect()
 }
 
 /// Apply workflow routing through the existing session events and effects.
@@ -12123,6 +12203,8 @@ fn forget_host_sessions(state: &mut AppState) {
     state.commands = CommandsState::default();
     state.command_collisions.clear();
     state.config_checked.clear();
+    state.sign_ins_asked = None;
+    state.sign_ins = Default::default();
     state.cron.profile.clear();
     state.kanban = None;
     state.kanban_service = None;
@@ -15532,6 +15614,7 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                 let produced = note_connection(&mut opened.state, generation);
                 effects.extend(route(state, produced, None));
             }
+            effects.extend(sign_ins_effect(state));
             effects.extend(commands_follow(state, CommandsInput::Connected));
             if advance_permission_connection(state, state.connection_generation) {
                 effects.extend(permissions(state, PermissionsInput::ConnectionOpened));
@@ -15633,6 +15716,15 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                 effects.extend(capabilities_input(state, CapInput::SkillsChanged));
                 effects
             }
+            // It names no session, and it is about the profile's sign-ins.
+            Inbound::Event(InboundEvent {
+                frame:
+                    EventFrame {
+                        notification: Notification::ProviderAuthChanged(report),
+                        ..
+                    },
+                ..
+            }) => sign_in_notices(state, &[report], false),
             Inbound::Event(mut inbound) => {
                 bind_approval_cancelled_session(&mut inbound.raw);
                 bind_reclaimed_session(&mut inbound.raw);
@@ -16959,6 +17051,7 @@ fn opened_session(
         CommandsInput::ForegroundSession(Some(session_id.clone())),
     ));
     effects.extend(config_check_effect(state));
+    effects.extend(sign_ins_effect(state));
     state.source_epoch += 1;
     state.flight_why.reset_source();
     if state.pager_open {
@@ -21116,6 +21209,26 @@ fn apply<S: Screen>(
                     input,
                 }
             }),
+            AppEffect::ReadSignIns { profile } => {
+                let Some(client) = state
+                    .service
+                    .as_ref()
+                    .and_then(SessionService::client)
+                    .cloned()
+                else {
+                    continue;
+                };
+                executor.send_later(async move {
+                    use hermes_contract::methods::legacy::provider_auth_status as method;
+                    // A gateway before Hermes 1.1 does not know the question. That is no news.
+                    let reports = client
+                        .call::<method::Marker>(method::Params::default())
+                        .await
+                        .map(|reply| reply.providers)
+                        .unwrap_or_default();
+                    AppMessage::SignInsRead { profile, reports }
+                });
+            }
             AppEffect::ConfigCheck { profile, home } => {
                 executor.send_later(async move {
                     use talaria_core::config_check::ConfigFacts;
@@ -24097,7 +24210,9 @@ fn accepts_fleet_answer(
         return false;
     }
     match answer {
-        CardAnswer::Approve { key, .. } | CardAnswer::Clarify { key, .. } => {
+        CardAnswer::KeepJobs { key, .. }
+        | CardAnswer::Approve { key, .. }
+        | CardAnswer::Clarify { key, .. } => {
             view.matches_triage_prompt(key)
                 && frame.state.open_prompts().any(|prompt| prompt.key == *key)
         }

@@ -778,6 +778,7 @@ fn approval_digit_matches_sidecar_first_option() {
             command: Some("echo test".into()),
             description: Some("Approve command".into()),
             question: None,
+            context: talaria_core::session::ApprovalContext::default(),
             choices,
             multi_select: false,
             edit: None,

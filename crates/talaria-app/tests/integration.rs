@@ -406,6 +406,9 @@ mod skill_target_wire;
 #[path = "integration/secondary_ignore.rs"]
 mod secondary_ignore;
 
+#[path = "integration/sign_in_notice.rs"]
+mod sign_in_notice;
+
 #[path = "integration/status_effort.rs"]
 mod status_effort;
 

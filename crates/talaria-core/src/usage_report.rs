@@ -489,7 +489,7 @@ fn spend(fields: [Loose; 8]) -> Spend {
 
 /// Text from outside, made safe to print: on one line, with control and direction-changing
 /// characters shown as visible stand-ins, and no longer than `limit` characters.
-fn clean(text: &str, limit: usize) -> String {
+pub(crate) fn clean(text: &str, limit: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let safe = sanitize(&flat);
     if safe.chars().count() <= limit {

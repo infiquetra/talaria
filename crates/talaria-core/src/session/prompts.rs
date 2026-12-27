@@ -1,8 +1,8 @@
 //! Prompt registry transitions. [`super::update`] is the only caller.
 
 use super::{
-    AnswerRefusal, Effect, Event, NoticeKind, PromptCell, PromptKey, PromptKind, PromptState,
-    SessionState, Settlement, TurnState,
+    AnswerRefusal, Effect, Event, ListedJob, NoticeKind, PromptCell, PromptKey, PromptKind,
+    PromptState, SessionState, Settlement, TurnState,
 };
 use hermes_contract::schemas::ApprovalJob;
 use serde_json::Value;
@@ -34,6 +34,16 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
             };
             if let Some(key) = settled {
                 note_left_open(state, &key);
+            }
+            return Vec::new();
+        }
+        Event::KeepJobs { key, jobs } => {
+            if let Some(prompt) = prompt_mut(state, key)
+                && prompt.state == PromptState::Open
+            {
+                for job in &mut prompt.jobs {
+                    job.kept = jobs.contains(&job.index);
+                }
             }
             return Vec::new();
         }
@@ -97,6 +107,10 @@ pub(crate) fn apply(state: &mut SessionState, event: &Event) -> Vec<Effect> {
         Some(prompt) if prompt.kind != kind => Some(AnswerRefusal::WrongKind),
         Some(prompt) if prompt.state != PromptState::Open => Some(AnswerRefusal::AlreadyAnswered),
         Some(prompt) if kind == PromptKind::Approval && !prompt.choices.contains(value) => {
+            Some(AnswerRefusal::ChoiceNotOffered)
+        }
+        // Hermes refuses an allow that keeps no job. That is what a denial is for.
+        Some(prompt) if named_jobs(&prompt.jobs, value).is_some_and(|jobs| jobs.is_empty()) => {
             Some(AnswerRefusal::ChoiceNotOffered)
         }
         Some(prompt) => {
@@ -246,7 +260,6 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
             note_left_open(state, &key);
         }
     } else if !state.prompts.contains_key(&key) {
-        let (description, jobs) = with_jobs(string(payload, "description"), &payload["jobs"]);
         insert(
             state,
             PromptCell {
@@ -258,8 +271,13 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                     PromptKind::Clarify
                 },
                 command: string(payload, "command"),
-                description,
+                description: string(payload, "description"),
                 question: string(payload, "question"),
+                context: super::ApprovalContext::read(
+                    payload.get("why"),
+                    payload.get("runs_on"),
+                    payload.get("boundary"),
+                ),
                 choices: bounded_choices(payload.get("choices")),
                 multi_select: payload["multi_select"].as_bool().unwrap_or(false),
                 edit: payload["edit"]
@@ -267,51 +285,84 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                     .then(|| Value::Object(serde_json::Map::new())),
                 timeout_s: payload["timeout_s"].as_f64(),
                 state: PromptState::Open,
-                jobs,
+                jobs: listed_jobs(&payload["jobs"]),
                 sealed: false,
             },
         );
     }
 }
 
-/// The text and the job numbers of a schedule card that asks about several jobs at once. `jobs`
-/// is the list Hermes sent with the request; without one the description is unchanged.
-///
-/// Talaria offers no boxes to tick, so an allow keeps every job. The text says that first, with
-/// the number and the names, because a card that is short of room cuts from the end.
+/// The jobs of a schedule card that asks about several at once, from the list Hermes sent with the
+/// request. Each one starts with a tick, as in Hermes's own clients.
 #[must_use]
-pub fn with_jobs(description: Option<String>, jobs: &Value) -> (Option<String>, Vec<i64>) {
-    let jobs = serde_json::from_value::<Option<Vec<ApprovalJob>>>(jobs.clone())
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    with_listed_jobs(description, &jobs)
+pub fn listed_jobs(jobs: &Value) -> Vec<ListedJob> {
+    list_jobs(
+        serde_json::from_value::<Option<Vec<ApprovalJob>>>(jobs.clone())
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    )
 }
 
-pub(crate) fn with_listed_jobs(
-    description: Option<String>,
-    jobs: &[ApprovalJob],
-) -> (Option<String>, Vec<i64>) {
+pub(crate) fn list_jobs(jobs: Vec<ApprovalJob>) -> Vec<ListedJob> {
+    jobs.into_iter()
+        .map(|job| ListedJob {
+            index: job.index,
+            name: bounded_text(&job.name),
+            summary: bounded_text(&job.summary),
+            kept: true,
+        })
+        .collect()
+}
+
+/// The text of such a card where jobs cannot be ticked, as in an editor. An allow keeps every job
+/// there. The text says that first, with the number and the names, because a card that is short
+/// of room cuts from the end.
+#[must_use]
+pub fn all_or_none(description: Option<String>, jobs: &[ListedJob]) -> Option<String> {
     if jobs.is_empty() {
-        return (description, Vec::new());
+        return description;
     }
     let names: Vec<String> = jobs
         .iter()
         .map(|job| format!("\"{}\"", short_name(&job.name)))
         .collect();
-    let text = format!(
+    Some(format!(
         "All {} jobs or none: {}. To keep only some, deny and tell Hermes which.\n{}",
         jobs.len(),
         names.join(", "),
         description.unwrap_or_default()
-    );
-    (Some(text), jobs.iter().map(|job| job.index).collect())
+    ))
 }
 
-/// The jobs an answer to a schedule card has to name: all of them, and none for a denial.
+/// The jobs an answer to a schedule card has to name: those with a tick, and none for a denial.
 #[must_use]
-pub fn named_jobs(jobs: &[i64], choice: &str) -> Option<Vec<i64>> {
-    (choice != "deny" && !jobs.is_empty()).then(|| jobs.to_vec())
+pub fn named_jobs(jobs: &[ListedJob], choice: &str) -> Option<Vec<i64>> {
+    (choice != "deny" && !jobs.is_empty()).then(|| {
+        jobs.iter()
+            .filter(|job| job.kept)
+            .map(|job| job.index)
+            .collect()
+    })
+}
+
+/// Give the jobs of a card that is still open the ticks a person left on it, when the session is
+/// read again after a lost connection. Otherwise an allow would save what they had taken out.
+pub(crate) fn carry_ticks(from: &SessionState, to: &mut SessionState) {
+    let ticks: Vec<(PromptKey, Vec<ListedJob>)> = from
+        .open_prompts()
+        .filter(|prompt| prompt.jobs.iter().any(|job| !job.kept))
+        .map(|prompt| (prompt.key.clone(), prompt.jobs.clone()))
+        .collect();
+    for (key, jobs) in ticks {
+        if let Some(prompt) = prompt_mut(to, &key) {
+            for job in &mut prompt.jobs {
+                if let Some(before) = jobs.iter().find(|before| before.index == job.index) {
+                    job.kept = before.kept;
+                }
+            }
+        }
+    }
 }
 
 /// A job's name on one line, at most 32 characters of it.

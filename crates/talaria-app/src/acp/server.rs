@@ -19,8 +19,8 @@ use hermes_client::{Client, Inbound, InboundEvent, Responder};
 use hermes_contract::schemas::ClarifyRequestParams;
 use hermes_contract::server_requests::ServerRequest as ContractRequest;
 use serde_json::{Map, Value, json};
-use talaria_core::session::prompts::{named_jobs, with_jobs};
-use talaria_core::session::{PromptCell, PromptKind};
+use talaria_core::session::prompts::{all_or_none, listed_jobs, named_jobs};
+use talaria_core::session::{ApprovalContext, ListedJob, PromptCell, PromptKind};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -480,7 +480,7 @@ struct PendingPermission {
     execution_generation: i64,
     valid_choices: Vec<String>,
     /// The jobs of a schedule card that asks about several. An allow has to name them.
-    jobs: Vec<i64>,
+    jobs: Vec<ListedJob>,
     deadline: Instant,
     settled: Arc<AtomicBool>,
     cancel_timer: Option<oneshot::Sender<()>>,
@@ -2121,8 +2121,20 @@ impl Bridge {
             });
             for (name, value) in [
                 ("command", prompt.command.map(Value::from)),
-                ("description", prompt.description.map(Value::from)),
+                (
+                    "description",
+                    all_or_none(prompt.description, &prompt.jobs).map(Value::from),
+                ),
                 ("question", prompt.question.map(Value::from)),
+                ("why", prompt.context.why.map(Value::from)),
+                ("runs_on", prompt.context.runs_on.map(Value::from)),
+                (
+                    "boundary",
+                    prompt
+                        .context
+                        .boundary
+                        .and_then(|boundary| serde_json::to_value(boundary).ok()),
+                ),
             ] {
                 if let Some(value) = value {
                     payload[name] = value;
@@ -3329,7 +3341,8 @@ impl Bridge {
         payload: &Value,
     ) -> std::io::Result<()> {
         let description = payload["description"].as_str().map(str::to_owned);
-        let (description, jobs) = with_jobs(description, &payload["jobs"]);
+        let jobs = listed_jobs(&payload["jobs"]);
+        let description = all_or_none(description, &jobs);
         if jobs.is_empty() {
             return self
                 .ask_permission(session_id, raw, payload, jobs, false)
@@ -3347,7 +3360,7 @@ impl Bridge {
         session_id: &str,
         raw: &Value,
         payload: &Value,
-        jobs: Vec<i64>,
+        jobs: Vec<ListedJob>,
         waiting_before: bool,
     ) -> std::io::Result<()> {
         let Some(prompt_id) = payload
@@ -3401,6 +3414,12 @@ impl Bridge {
         });
         if let Some(command) = payload.get("command").and_then(Value::as_str) {
             tool_call["rawInput"] = json!({"command": command});
+        }
+        if let Some(text) = permission_context(payload) {
+            tool_call["content"] = json!([{
+                "type": "content",
+                "content": {"type": "text", "text": text},
+            }]);
         }
         let timeout = payload
             .get("timeout_s")
@@ -4087,6 +4106,18 @@ fn bridge_meta(hermes_session_id: &str, flight_id: Option<&str>) -> Value {
         "hermes_session_id": hermes_session_id,
         "flight_id": flight,
     })
+}
+
+/// Where the command would run and why Hermes asks, for the body of the editor's question.
+fn permission_context(payload: &Value) -> Option<String> {
+    let context = ApprovalContext::read(
+        payload.get("why"),
+        payload.get("runs_on"),
+        payload.get("boundary"),
+    );
+    let place = context.place(false).map(|place| place.text);
+    let lines: Vec<String> = place.into_iter().chain(context.reason()).collect();
+    (!lines.is_empty()).then(|| lines.join("\n\n"))
 }
 
 fn build_permission_options(raw_choices: &[String]) -> (Vec<String>, Vec<Value>) {

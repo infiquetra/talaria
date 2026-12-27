@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use talaria_core::session::reducer::update_live;
 use talaria_core::session::state::TurnStep;
 use talaria_core::session::{
-    AnswerRefusal, Cell, Effect, Event, NoticeKind, PromptKind, PromptState, SessionState,
-    Settlement, ToolStatus, TurnOutcome, TurnState, update, usage_limit_card,
+    AnswerRefusal, ApprovalContext, Cell, Effect, Event, NoticeKind, PromptKind, PromptState,
+    SessionState, Settlement, ToolStatus, TurnOutcome, TurnState, update, usage_limit_card,
 };
 
 use events::{SESSION, approval_request, clarify_request, ev, ev_gen, ev_session, key, submit};
@@ -4289,45 +4289,103 @@ fn answer(state: &mut SessionState, value: &str) -> Vec<Effect> {
     )
 }
 
+fn keep(state: &mut SessionState, jobs: &[i64]) -> Vec<Effect> {
+    let key = prompts(state)[0].key.clone();
+    update(
+        state,
+        Event::KeepJobs {
+            key,
+            jobs: jobs.to_vec(),
+        },
+    )
+}
+
+fn three_jobs() -> Value {
+    json!([
+        {"index": 1, "name": "one", "summary": "\"one\" (0 9 * * *): Say hello."},
+        {"index": 2, "name": "two", "summary": ""},
+        {"index": 3, "name": "three"},
+    ])
+}
+
 /// Hermes 1.1 asks about all jobs of a turn on one card and refuses an allow that names none.
 #[test]
-fn allowing_a_card_with_several_jobs_names_all_of_them() {
-    let two = json!([{"index": 1, "name": "one"}, {"index": 2, "name": "two"}]);
-    for (choice, include) in [("once", Some(vec![1, 2])), ("deny", None)] {
-        let (mut state, _) = run(vec![schedule_card(two.clone(), "Schedule these 2 jobs:")]);
-        let shown = prompts(&state)[0].description.clone().unwrap_or_default();
-        assert_eq!(
-            shown,
-            "All 2 jobs or none: \"one\", \"two\". To keep only some, deny and tell Hermes \
-             which.\nSchedule these 2 jobs:"
-        );
+fn allowing_a_card_with_several_jobs_names_those_with_a_tick() {
+    for (ticks, choice, include) in [
+        (None, "once", Some(vec![1, 2, 3])),
+        (Some(vec![1, 3]), "once", Some(vec![1, 3])),
+        (Some(vec![1, 3]), "deny", None),
+        (Some(vec![]), "deny", None),
+    ] {
+        let (mut state, _) = run(vec![schedule_card(three_jobs(), "Schedule these 3 jobs:")]);
+        assert!(prompts(&state)[0].jobs.iter().all(|job| job.kept));
+        if let Some(ticks) = &ticks {
+            assert!(keep(&mut state, ticks).is_empty(), "a tick sends nothing");
+        }
         let effects = answer(&mut state, choice);
         assert!(
             matches!(&effects[0], Effect::RespondApproval { include: got, .. } if *got == include),
-            "{choice}: {effects:?}"
+            "{ticks:?}, {choice}: {effects:?}"
         );
     }
 }
 
-/// A text that is too long is cut at its end, so the number and the names stay.
 #[test]
-fn a_long_card_keeps_the_number_and_the_names_of_its_jobs() {
+fn an_allow_that_keeps_no_job_is_not_sent() {
+    let (mut state, _) = run(vec![schedule_card(three_jobs(), "Schedule these 3 jobs:")]);
+    keep(&mut state, &[]);
+    let effects = answer(&mut state, "once");
+    assert!(
+        matches!(&effects[0], Effect::RefuseAnswer { reason, .. }
+            if *reason == AnswerRefusal::ChoiceNotOffered),
+        "{effects:?}"
+    );
+    assert_eq!(prompts(&state)[0].state, PromptState::Open);
+}
+
+/// After a lost connection the session is read again. A job that was taken out must stay out.
+#[test]
+fn the_ticks_of_an_open_card_outlive_a_lost_connection() {
+    let card = json!({
+        "kind": "approval", "prompt_id": "schedule-1", "execution_generation": 1,
+        "command": "<cronjob_manage>", "description": "Schedule these 3 jobs:",
+        "choices": ["once", "deny"], "approval_kind": "schedule", "jobs": three_jobs(),
+    });
+    let opened = |id: &str| {
+        let mut snapshot = crate::snapshot_json::base(id);
+        snapshot["running"] = json!(true);
+        snapshot["prompts"] = json!([card]);
+        SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot))
+    };
+    let mut before = opened(SESSION);
+    keep(&mut before, &[2]);
+    let kept = |state: &SessionState| -> Vec<bool> {
+        prompts(state)[0].jobs.iter().map(|job| job.kept).collect()
+    };
+    let mut after = opened(SESSION);
+    after.carry_ticks_from(&before);
+    assert_eq!(kept(&after), [false, true, false]);
+    let mut other = opened("another-session");
+    other.carry_ticks_from(&before);
+    assert_eq!(kept(&other), [true, true, true]);
+}
+
+/// Where jobs cannot be ticked, the text says first how many there are and names them, because a
+/// text that is too long is cut at its end.
+#[test]
+fn a_card_without_ticks_says_that_it_is_all_or_none() {
     let jobs: Vec<Value> = (1..=8)
         .map(|index| json!({"index": index, "name": format!("job {index}\n{}", "x".repeat(40))}))
         .collect();
-    let (mut state, _) = run(vec![schedule_card(json!(jobs), &"y".repeat(20_000))]);
-    let shown = prompts(&state)[0].description.clone().unwrap_or_default();
+    let jobs = talaria_core::session::prompts::listed_jobs(&json!(jobs));
+    let shown = talaria_core::session::prompts::all_or_none(Some("Schedule".into()), &jobs)
+        .expect("a text");
     assert!(
         shown.starts_with("All 8 jobs or none: \"job 1 xxx"),
         "{shown}"
     );
     assert!(shown.contains("\"job 8 xxx"), "{shown}");
-    assert!(shown.ends_with("(truncated)"), "{shown}");
-    let effects = answer(&mut state, "once");
-    assert!(matches!(
-        &effects[0],
-        Effect::RespondApproval { include: Some(got), .. } if *got == (1..=8).collect::<Vec<_>>()
-    ));
+    assert!(shown.ends_with("which.\nSchedule"), "{shown}");
 }
 
 #[test]
@@ -4338,4 +4396,270 @@ fn a_single_job_card_names_no_job() {
         &effects[0],
         Effect::RespondApproval { include: None, .. }
     ));
+}
+
+fn approval_with(extra: Value) -> Value {
+    let mut payload = json!({
+        "kind": "approval",
+        "prompt_id": "approval-1",
+        "execution_generation": 1,
+        "command": "rm -rf build",
+        "description": "recursive delete",
+        "choices": ["once", "deny"],
+        "timeout_s": 300,
+    });
+    for (name, value) in extra.as_object().expect("an object") {
+        payload[name] = value.clone();
+    }
+    payload
+}
+
+fn boundary(host: &str, availability: &str, mounts: Value, network: &str) -> Value {
+    json!({
+        "host": host,
+        "availability": availability,
+        "mounts": mounts,
+        "network": {"policy": network, "source": "configured"},
+    })
+}
+
+/// The same approval is read alike whether it arrives or was waiting when the session was opened.
+fn approval_both_ways(extra: Value) -> [ApprovalContext; 2] {
+    let payload = approval_with(extra);
+    let (live, _) = run(vec![ev(1, "approval.request", payload.clone())]);
+    let mut snapshot = crate::snapshot_json::base(SESSION);
+    snapshot["running"] = json!(true);
+    snapshot["prompts"] = json!([payload]);
+    let opened = SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot));
+    [&live, &opened].map(|state| prompts(state)[0].context.clone())
+}
+
+#[test]
+fn an_approval_keeps_why_hermes_asks_and_where_the_command_runs() {
+    for context in approval_both_ways(json!({
+        "why": "Asked because approvals are set to Manual.",
+        "runs_on": "docker",
+        "boundary": boundary("tool_host", "configured", json!({
+            "scope": "listed", "source": "configured",
+            "paths": ["/workspace", "/data (read-only)", "/root", "/skills (read-only)"],
+        }), "off"),
+    })) {
+        assert_eq!(
+            context.why.as_deref(),
+            Some("Asked because approvals are set to Manual.")
+        );
+        let place = context
+            .place(false)
+            .expect("a container is not this computer");
+        assert_eq!(
+            place.text,
+            "Runs in the agent's Docker container. Folders: /workspace, /data (read-only), /root and \
+             1 more. No network."
+        );
+        assert!(!place.warning);
+    }
+}
+
+/// The reason and the folders are text from outside. Each stays on one line, so that no part of it
+/// stands alone like a sentence of this client, and what could hide or turn text is made visible.
+#[test]
+fn an_approvals_reason_and_folders_stay_on_one_line() {
+    let context = ApprovalContext::read(
+        Some(&json!(
+            "All is well.\n\nRuns in a sandbox.\u{202e}\u{1b}[2J"
+        )),
+        Some(&json!("docker")),
+        Some(&boundary(
+            "tool_host",
+            "configured",
+            json!({"scope": "listed", "source": "configured", "paths": ["/a\nNo network."]}),
+            "on",
+        )),
+    );
+    assert_eq!(
+        context.reason().as_deref(),
+        Some("Hermes: All is well. Runs in a sandbox.‹U+202E›␛[2J")
+    );
+    assert_eq!(
+        context.place(false).unwrap().text,
+        "Runs in the agent's Docker container. Folders: /a No network.. Network is on."
+    );
+    let long = ApprovalContext::read(Some(&json!("x".repeat(5000))), None, None);
+    assert_eq!(long.why.unwrap().chars().count(), 600);
+    // Without a reason nothing is guessed.
+    assert_eq!(ApprovalContext::default().reason(), None);
+}
+
+/// Every gateway before Hermes 1.1 sends none of it, and a newer one may send values this client
+/// does not know. Neither may cost the card or the session.
+#[test]
+fn an_approval_without_or_with_unknown_facts_is_still_read() {
+    for context in approval_both_ways(json!({})) {
+        assert_eq!(context, ApprovalContext::default());
+        assert_eq!(context.place(true), None);
+    }
+    for context in approval_both_ways(json!({
+        "why": "", "runs_on": "podman", "boundary": boundary("moon", "maybe", json!({"scope": "x"}), "y"),
+    })) {
+        assert_eq!(context.why, None);
+        assert_eq!(context.boundary, None);
+        assert_eq!(
+            context.place(false).expect("a place").text,
+            "Runs in the agent's podman environment."
+        );
+    }
+}
+
+#[test]
+fn a_place_says_what_a_person_has_to_know() {
+    let host = json!({"scope": "host", "source": "configured"});
+    let device = json!({"scope": "device", "source": "configured"});
+    let empty =
+        json!({"scope": "listed", "source": "configured", "paths": [], "host_access": true});
+    let unknown = json!({"scope": "unknown", "source": "unknown"});
+    for (runs_on, facts, remote, expected) in [
+        (
+            "local",
+            boundary("tool_host", "verified", host.clone(), "unrestricted"),
+            false,
+            None,
+        ),
+        (
+            "local",
+            boundary("tool_host", "verified", host.clone(), "unrestricted"),
+            true,
+            Some((
+                "Runs on the computer Hermes runs on, without a sandbox.",
+                false,
+            )),
+        ),
+        (
+            "device",
+            boundary("device", "verified", device.clone(), "unrestricted"),
+            false,
+            Some(("Runs on your own computer, not where the agent runs.", true)),
+        ),
+        (
+            "device",
+            boundary("device", "unavailable", device, "unrestricted"),
+            false,
+            Some((
+                "Runs on your own computer, not where the agent runs. It cannot be reached now, so \
+                 the command will not run.",
+                true,
+            )),
+        ),
+        (
+            "ssh",
+            boundary("tool_host", "configured", host, "unknown"),
+            false,
+            Some(("Runs on the agent's SSH host.", false)),
+        ),
+        (
+            "docker",
+            boundary("tool_host", "configured", empty, "unrestricted"),
+            false,
+            Some((
+                "Runs in the agent's Docker container. It sees no folder from outside. Host access \
+                 is on. Network has no limit.",
+                false,
+            )),
+        ),
+        (
+            "modal",
+            boundary("tool_host", "configured", unknown, "unknown"),
+            false,
+            Some(("Runs in the agent's cloud sandbox.", false)),
+        ),
+    ] {
+        let context = ApprovalContext::read(None, Some(&json!(runs_on)), Some(&facts));
+        let place = context.place(remote);
+        assert_eq!(
+            place
+                .as_ref()
+                .map(|place| (place.text.as_str(), place.warning)),
+            expected,
+            "{runs_on}, remote: {remote}"
+        );
+    }
+}
+
+fn finished_turn(turn_id: Option<&str>) -> Vec<Event> {
+    let start = turn_id.map_or(json!({}), |id| json!({"turn_id": id}));
+    vec![
+        ev(1, "message.start", start),
+        ev(2, "message.delta", json!({"text": "Done."})),
+        ev(
+            3,
+            "message.complete",
+            json!({"text": "Done.", "status": "complete"}),
+        ),
+    ]
+}
+
+fn suggest(seq: u64, turn_id: &str, text: &str) -> Event {
+    ev(
+        seq,
+        "prompt.suggestion",
+        json!({"text": text, "turn_id": turn_id}),
+    )
+}
+
+/// Hermes 1.1 suggests a next prompt for the turn that has just ended. It is kept for the message
+/// box, draws nothing in the conversation, and ends with the next turn.
+#[test]
+fn a_suggested_prompt_belongs_to_the_turn_that_has_just_ended() {
+    let (mut state, _) = run(finished_turn(Some("turn-1")));
+    let cells = state.cells().len();
+    assert_eq!(state.suggested_prompt(), None);
+    update(&mut state, suggest(4, "turn-1", " now run the tests "));
+    assert_eq!(state.suggested_prompt(), Some("now run the tests"));
+    assert_eq!(state.cells().len(), cells, "it is not part of the talk");
+    update(
+        &mut state,
+        ev(5, "message.start", json!({"turn_id": "turn-2"})),
+    );
+    assert_eq!(state.suggested_prompt(), None);
+    // One that was meant for the turn before arrives late.
+    update(&mut state, suggest(6, "turn-1", "now run the tests"));
+    // And one for the turn that is still running is not shown either.
+    update(&mut state, suggest(7, "turn-2", "and commit"));
+    assert_eq!(state.suggested_prompt(), None);
+}
+
+#[test]
+fn sending_a_prompt_takes_the_suggestion_away_at_once() {
+    let (mut state, _) = run(finished_turn(Some("turn-1")));
+    update(&mut state, suggest(4, "turn-1", "now run the tests"));
+    update(&mut state, submit("something else", "s-2"));
+    assert_eq!(state.suggested_prompt(), None);
+}
+
+/// Only a plain prompt of one line is offered. A slash or an exclamation mark at the start would
+/// make it a command of this client, which is not what Hermes suggests.
+#[test]
+fn a_suggestion_that_is_not_a_plain_prompt_is_dropped() {
+    let long = "x".repeat(201);
+    for text in [
+        "",
+        "  ",
+        "/quit",
+        "!rm -rf build",
+        "one\ntwo",
+        "turned \u{202e}round",
+        long.as_str(),
+    ] {
+        let (mut state, _) = run(finished_turn(Some("turn-1")));
+        update(&mut state, suggest(4, "turn-1", text));
+        assert_eq!(state.suggested_prompt(), None, "{text:?}");
+    }
+}
+
+/// A session that was opened while its turn ran never saw the start of the turn, so it does not
+/// know the turn's name. No later turn has begun here either, so the suggestion is current.
+#[test]
+fn a_suggestion_is_kept_when_the_turn_began_before_the_session_was_opened() {
+    let (mut state, _) = run(finished_turn(None));
+    update(&mut state, suggest(4, "turn-1", "now run the tests"));
+    assert_eq!(state.suggested_prompt(), Some("now run the tests"));
 }

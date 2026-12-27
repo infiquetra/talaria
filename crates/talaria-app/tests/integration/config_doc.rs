@@ -335,6 +335,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("completion_next", &["down", "ctrl+n"][..]),
         ("completion_prev", &["up", "ctrl+p"][..]),
         ("completion_accept", &["tab"][..]),
+        ("suggestion_accept", &["tab"][..]),
         ("completion_close", &["esc"][..]),
         ("attach_clipboard_image", &["ctrl+v", "alt+v"][..]),
         // Issue 222 adds the transcript keys to the documented file.

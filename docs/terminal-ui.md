@@ -73,6 +73,14 @@ the running turn more instructions. Ctrl+Enter stops that turn and sends the dra
 Editing a queued message, scrolling within a long draft and confirming exit take
 priority over those hints.
 
+With Hermes 1.1 the empty input box can show in grey what you may want to ask next. Press
+**Tab** (`suggestion_accept`) to put it into the box. It is not sent: change it if you like,
+then press Enter. Typing anything else puts it away, and it is gone once you send something.
+Hermes asks your model for the suggestion after a reply, which is one more small request. It
+does so only in a conversation with more than one reply, with a provider that caches prompts,
+and not for a model on a local server. To turn it off, set `display.prompt_suggestions` to
+false in Hermes's settings with `/config`.
+
 Up moves the caret up a row. On the first row it recalls an older prompt, even
 when messages are queued. The bottom edge shows your position, for example
 `history 3 of 41`, counting from the oldest prompt. Down takes you back to your
@@ -114,6 +122,19 @@ includes a timeout, live-arrived cards show the timeout and update remaining sec
 on event-driven redraws (with zero idle timer frames), while cards restored from a snapshot,
 replay, or background peek display the static notice `Hermes denies this if it is not
 answered in time.` instead of a potentially stale second count.
+
+With Hermes 1.1 the card also says where the command would run, unless that is the computer
+Hermes runs on: your own computer, an SSH host, a container with its folders and its network,
+or a cloud sandbox. Over a [remote gateway](remote-gateways.md) it names the computer Hermes runs on too.
+Your own computer and a place that cannot be reached are drawn in the warning style. Below that,
+in the muted style after `Hermes:`, stands why Hermes asks. A card that is short of room leaves the reason out first.
+
+When Hermes 1.1 proposes several scheduled jobs at once, the card lists them, each with a tick.
+Press ↑ from the first choice to reach them and Space to take a tick away or put it back. An allow
+saves only the jobs with a tick, and the first choice says how many: `Allow once, 2 of 3 jobs`.
+`Allow 'new jobs' for this session` and `Always allow 'new jobs'` also let later jobs through
+without a card. With little room each job has one row, and the highlighted one shows all of it. In
+an editor there is nothing to tick: an allow saves all of them.
 
 Use `/layout mouse` to toggle pointer navigation for this session. To enable it at
 startup, set `mouse = true` under `[ui]` in Talaria's configuration. The wheel
@@ -860,6 +881,10 @@ Press `o` to open its https link, `c` to copy its code, or Esc to cancel. Extern
 can be copied and run in a separate terminal. Ctrl+D signs out after confirmation when Hermes
 supports it; otherwise the card gives the provider's removal instructions. Clipboard copying
 depends on the terminal allowing access.
+
+With Hermes 1.1 the conversation says when a sign-in to OpenAI Codex, Anthropic or Nous has stopped
+working, and when it works again. When you open a session, only the sign-in of the provider it runs
+on is looked at, so an old one that you no longer use stays quiet. API keys are not watched.
 
 **Endpoints.** Choose `+ Add an endpoint`, or Enter on an existing row to edit it. Fill in Name,
 Base URL, API key, API mode, Model and optional Context length. Tab and Shift+Tab move between

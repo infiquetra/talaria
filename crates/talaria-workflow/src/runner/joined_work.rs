@@ -469,8 +469,13 @@ impl End<'_> {
             let log = check.log.display().to_string();
             let note = check.note.map(|note| format!("; {}", sanitize(note)));
             let text = format!(
-                "{}{}; what it prints is in {}",
+                "{}{}{}; what it prints is in {}",
                 step.describe(),
+                if check.again {
+                    " again, without the text of several agents at the same place of a program"
+                } else {
+                    ""
+                },
                 note.unwrap_or_default(),
                 sanitize(&log)
             );
@@ -567,9 +572,9 @@ impl End<'_> {
             command: self.find_failing(plan, &selection.start),
             takes,
         });
-        result.folder = joined.folder.map(|folder| folder.display().to_string());
-        let both = join::both_kept_of(plan, &selection.pieces, &joined.kept_both);
+        let both = join::both_kept_of(plan, &selection.pieces, &joined);
         result.notes.extend(both);
+        result.folder = joined.folder.map(|folder| folder.display().to_string());
         let alone = joined.left_alone.into_iter();
         result
             .notes

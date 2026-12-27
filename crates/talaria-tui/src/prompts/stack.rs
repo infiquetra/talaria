@@ -16,8 +16,8 @@ use ratatui::{
 use talaria_app::prompts::{CorrectionPhase, CorrectionView};
 use talaria_core::seat_status::{CardKeyInputs, SeatFocus, card_owns_keys};
 use talaria_core::session::{
-    CellId, ConnectionCard, ConnectionChoice, FailureCard, FailureKey, PromptCell, PromptKey,
-    PromptKind, PromptState, UsageLimitCard, is_answerable, recovered_limit_seconds,
+    CellId, ConnectionCard, ConnectionChoice, FailureCard, FailureKey, Place, PromptCell,
+    PromptKey, PromptKind, PromptState, UsageLimitCard, is_answerable, recovered_limit_seconds,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -25,7 +25,7 @@ use super::{
     KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, approval, multi_select_answer,
 };
 use crate::chrome;
-use crate::history::{sanitize, wrap_lines};
+use crate::history::{sanitize, word_wrapped, wrap_lines};
 use crate::keys::{Key, KeyCode, KeyKind};
 use crate::live::LiveSection;
 use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
@@ -65,6 +65,9 @@ struct Card {
     /// True when an approval card opened with no preselected row (for example, when the
     /// permanent `always` choice is the sole offer) so plain Enter cannot confirm by accident.
     approval_unselected: bool,
+    /// The highlighted job of a schedule card that asks about several. `None` while one of the
+    /// choices is highlighted, as when the card opens.
+    job: Option<usize>,
     field: bool,
     text: String,
     ticks: Vec<usize>,
@@ -86,6 +89,12 @@ struct Card {
 }
 
 impl Card {
+    /// The highlighted choice of an approval. None while a job is highlighted instead, or before a
+    /// person moved to one.
+    fn highlighted_choice(&self) -> Option<usize> {
+        (!self.approval_unselected && self.job.is_none()).then_some(self.selected)
+    }
+
     fn masked(&self) -> bool {
         match &self.content {
             Content::Connection(_) | Content::UsageLimit(_) => false,
@@ -114,6 +123,7 @@ impl Card {
             content,
             selected,
             approval_unselected,
+            job: None,
             field,
             text: String::new(),
             ticks: Vec::new(),
@@ -542,6 +552,33 @@ impl PromptStack {
             .find(|view| view.key == *key)
             .map(|view| view.phase)
             .or(card.correction_locked.then_some(CorrectionPhase::Sending))
+    }
+
+    /// Where the command of an approval would run, as a person at this gateway has to read it.
+    fn place(&self, cell: &PromptCell) -> Option<Place> {
+        cell.context.place(self.remote_host.is_some())
+    }
+
+    /// What the top card can leave out when it is short of room, one step after the other. The
+    /// reason goes first: nobody needs it to decide.
+    fn top_can_leave_out(&self) -> Vec<Extras> {
+        let Some(Content::Prompt(cell)) = self.cards.first().map(|card| &card.content) else {
+            return Vec::new();
+        };
+        let mut steps = Vec::new();
+        if cell.context.why.is_some() {
+            steps.push(Extras {
+                why: false,
+                ..Extras::ALL
+            });
+        }
+        if !cell.jobs.is_empty() {
+            steps.push(Extras {
+                why: false,
+                whole_jobs: false,
+            });
+        }
+        steps
     }
 
     /// Whether the top card offers the correction row.
@@ -1116,7 +1153,18 @@ impl PromptStack {
                 }
                 _ => None,
             },
+            Content::Prompt(cell)
+                if matches!(key.code, KeyCode::Char(' ') | KeyCode::Enter)
+                    && !card.correcting
+                    && !card.field
+                    && card.job.is_some() =>
+            {
+                card.job.and_then(|at| toggled_job(cell, at))
+            }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
+                let last_job = cell.jobs.len().checked_sub(1);
+                // An allow has to keep a job. The number keys and Enter say so instead.
+                let keeps_none = last_job.is_some() && !cell.jobs.iter().any(|job| job.kept);
                 let choices: Vec<String> = shown_approval_choices(&cell.choices)
                     .into_iter()
                     .map(str::to_owned)
@@ -1169,6 +1217,14 @@ impl PromptStack {
                             result = blocked_approval_outcome();
                             None
                         }
+                        KeyCode::Enter
+                            if keeps_none
+                                && !card.approval_unselected
+                                && allows(choices.get(card.selected)) =>
+                        {
+                            result = no_job_outcome();
+                            None
+                        }
                         KeyCode::Enter if !card.approval_unselected => choices
                             .get(card.selected)
                             .cloned()
@@ -1185,6 +1241,19 @@ impl PromptStack {
                     }
                 } else {
                     match key.code {
+                        // The jobs stand above the choices.
+                        KeyCode::Up if card.job.is_some() => {
+                            card.job = card.job.map(|at| at.saturating_sub(1));
+                            None
+                        }
+                        KeyCode::Up if card.selected == 0 && last_job.is_some() => {
+                            card.job = last_job;
+                            None
+                        }
+                        KeyCode::Down if card.job.is_some() => {
+                            card.job = card.job.map(|at| at + 1).filter(|at| Some(*at) <= last_job);
+                            None
+                        }
                         KeyCode::Up => {
                             if card.approval_unselected {
                                 card.approval_unselected = false;
@@ -1222,16 +1291,34 @@ impl PromptStack {
                                 && ch as usize - '1' as usize == correction_row =>
                         {
                             card.approval_unselected = false;
+                            card.job = None;
                             card.selected = correction_row;
                             card.correcting = true;
                             None
                         }
                         KeyCode::Tab if !key.mods.shift => {
+                            card.job = None;
                             card.field = true;
                             None
                         }
                         KeyCode::Enter if confirm_blocked => {
                             result = blocked_approval_outcome();
+                            None
+                        }
+                        KeyCode::Enter
+                            if keeps_none
+                                && !card.approval_unselected
+                                && allows(choices.get(card.selected)) =>
+                        {
+                            result = no_job_outcome();
+                            None
+                        }
+                        KeyCode::Char(ch @ '1'..='9')
+                            if keeps_none
+                                && !confirm_blocked
+                                && allows(choices.get(ch as usize - '1' as usize)) =>
+                        {
+                            result = no_job_outcome();
                             None
                         }
                         KeyCode::Enter if !card.approval_unselected => choices
@@ -1753,6 +1840,11 @@ impl PromptSection<'_> {
     }
 
     fn lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.lines_with(width, Extras::ALL)
+    }
+
+    /// The card with what an approval can leave out when it is short of room.
+    fn lines_with(&self, width: u16, extras: Extras) -> Vec<Line<'static>> {
         let stack = self.stack;
         let mut rows = CardLines {
             rows: Vec::new(),
@@ -1895,13 +1987,31 @@ impl PromptSection<'_> {
                 "Enter send · Esc decline · Ctrl+C decline and stop".to_owned()
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
-                if let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty()) {
-                    rows.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
-                        append_approval_command(rows, command, width);
-                    });
+                if cell.jobs.is_empty() {
+                    if let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty()) {
+                        rows.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
+                            append_approval_command(rows, command, width);
+                        });
+                    }
+                    if let Some(description) = &cell.description {
+                        rows.capped(t::DIALOG_TEXT, description);
+                    }
+                } else {
+                    // The command names only the first job, and the description repeats them all.
+                    rows.sentences(t::DIALOG_TEXT, &jobs_heading(cell));
+                    for at in 0..cell.jobs.len() {
+                        rows.job(card, cell, at, extras.whole_jobs);
+                    }
+                    let rest = after_the_jobs(cell);
+                    if !rest.is_empty() {
+                        rows.capped(t::DIALOG_TEXT, rest);
+                    }
                 }
-                if let Some(description) = &cell.description {
-                    rows.capped(t::DIALOG_TEXT, description);
+                if let Some(place) = stack.place(cell) {
+                    rows.sentences(place_token(&place), &place.text);
+                }
+                if let Some(reason) = cell.context.reason().filter(|_| extras.why) {
+                    rows.sentences(t::DIALOG_MUTED, &reason);
                 }
                 if cell.edit.is_some() {
                     rows.add(t::DIALOG_WARNING, "This approval carries a proposed edit.");
@@ -1912,19 +2022,22 @@ impl PromptSection<'_> {
                     stack.clock,
                     card.replayed,
                 ) {
-                    rows.add(t::DIALOG_WARNING, &notice);
+                    rows.sentences(t::DIALOG_WARNING, &notice);
                 }
                 let choices = shown_approval_choices(&cell.choices);
-                let selected_choice = (!card.approval_unselected).then_some(card.selected);
+                let selected_choice = card.highlighted_choice();
                 for (index, wire) in choices.iter().enumerate() {
                     let prefix_cols = choice_prefix(selected_choice, index).chars().count();
-                    let label = approval::format_choice_label(
+                    let mut label = approval::format_choice_label(
                         wire,
-                        cell.description.as_deref(),
+                        choice_subject(cell),
                         &stack.profile,
                         width,
                         prefix_cols,
                     );
+                    if *wire == "once" && !cell.jobs.is_empty() {
+                        label = format!("{label}, {}", kept_count(cell)).into();
+                    }
                     let selected = selected_choice == Some(index);
                     if approval::is_permanent_choice(wire) {
                         let style = self.views.inline_warning_choice(selected);
@@ -1981,7 +2094,12 @@ impl PromptSection<'_> {
                 } else {
                     "Ctrl+C stop"
                 };
-                if !correction_row {
+                if card.job.is_some() {
+                    format!(
+                        "↑/↓ select · Space tick or untick · 1-{} choose · {esc_hint} · {ctrl_c_hint}",
+                        choices.len() + usize::from(correction_row)
+                    )
+                } else if !correction_row {
                     if card.approval_unselected {
                         if choices.len() == 1 {
                             format!("↑/↓ select · 1 choose · Tab note · {esc_hint} · {ctrl_c_hint}")
@@ -2104,7 +2222,7 @@ impl PromptSection<'_> {
             return Some(Vec::new());
         }
         let choices = shown_approval_choices(&cell.choices);
-        let selected_choice = (!card.approval_unselected).then_some(card.selected);
+        let selected_choice = card.highlighted_choice();
         let permanent_idx = choices
             .iter()
             .position(|wire| approval::is_permanent_choice(wire));
@@ -2114,7 +2232,10 @@ impl PromptSection<'_> {
         let needs_note_input = !needs_correction_input && (card.field || !card.text.is_empty());
         let needs_input = needs_correction_input || needs_note_input;
         let needs_separate_selected = selected_choice.is_some_and(|sel| Some(sel) != permanent_idx);
-        let other_critical = usize::from(needs_separate_selected) + usize::from(needs_input);
+        // A highlighted job needs its row as much as a highlighted choice does.
+        let needs_job = usize::from(card.job.is_some());
+        let other_critical =
+            usize::from(needs_separate_selected) + usize::from(needs_input) + needs_job;
         let permanent_max_rows = budget.saturating_sub(other_critical).clamp(1, 2);
 
         // Build compact choice blocks (1 row for standard choices, <= 2 rows for `always`).
@@ -2125,7 +2246,7 @@ impl PromptSection<'_> {
             if approval::is_permanent_choice(wire) {
                 let style = self.views.inline_warning_choice(selected);
                 let text_rows = approval::format_compact_permanent_lines(
-                    cell.description.as_deref(),
+                    choice_subject(cell),
                     &stack.profile,
                     width,
                     &prefix,
@@ -2153,17 +2274,14 @@ impl PromptSection<'_> {
                 match *wire {
                     // The smallest card has no room for the text, so the choices name the number.
                     "once" if !cell.jobs.is_empty() => block.push(
-                        Line::from(format!("{prefix}Allow once, all {} jobs", cell.jobs.len()))
+                        Line::from(format!("{prefix}Allow once, {}", kept_count(cell)))
                             .style(style),
                     ),
                     "once" => block.push(Line::from(format!("{prefix}Allow once")).style(style)),
                     "deny" => block.push(Line::from(format!("{prefix}Deny")).style(style)),
                     "session" if !cell.jobs.is_empty() => block.push(
-                        Line::from(format!(
-                            "{prefix}Allow this session, all {} jobs",
-                            cell.jobs.len()
-                        ))
-                        .style(style),
+                        Line::from(format!("{prefix}Allow this session, {}", kept_count(cell)))
+                            .style(style),
                     ),
                     "session" => block.push(
                         Line::from(approval::format_compact_session_line(
@@ -2237,7 +2355,7 @@ impl PromptSection<'_> {
             }
         }
 
-        let mut remaining = budget.saturating_sub(input_rows.len());
+        let mut remaining = budget.saturating_sub(input_rows.len() + needs_job);
         let mut kept_choice_indices: Vec<usize> = Vec::new();
         let try_keep = |idx: usize, remaining: &mut usize, kept: &mut Vec<usize>| {
             if idx < choice_blocks.len()
@@ -2290,6 +2408,7 @@ impl PromptSection<'_> {
         let mut title_rows = Vec::new();
         let mut command_rows = Vec::new();
         let mut desc_rows = Vec::new();
+        let mut place_rows = Vec::new();
         let mut edit_rows = Vec::new();
         let mut timeout_rows = Vec::new();
 
@@ -2322,7 +2441,7 @@ impl PromptSection<'_> {
                 width,
                 views: &self.views,
             };
-            single.add(t::DIALOG_WARNING, &notice);
+            single.sentences(t::DIALOG_WARNING, &notice);
             if single.rows.len() <= remaining {
                 remaining -= single.rows.len();
                 timeout_rows = single.rows;
@@ -2340,14 +2459,37 @@ impl PromptSection<'_> {
                 edit_rows = single.rows;
             }
         }
-        // The command of a card with several jobs names only the first of them, so its text, which
-        // starts with the number, gets the room first.
+        // A card with several jobs lists them in place of the command, which names only the first,
+        // and of the description. A command that runs on the person's own computer, or that cannot
+        // run, says so before anything else.
         let several = !cell.jobs.is_empty();
-        for describe in [several, !several] {
-            let (text, rows) = if describe {
-                (cell.description.as_deref(), &mut desc_rows)
-            } else {
-                (cell.command.as_deref(), &mut command_rows)
+        let mut job_rows = Vec::new();
+        if several {
+            let mut list = CardLines {
+                rows: Vec::new(),
+                width,
+                views: &self.views,
+            };
+            list.job_window(card, cell, remaining + needs_job);
+            remaining = (remaining + needs_job).saturating_sub(list.rows.len());
+            job_rows = list.rows;
+        }
+        let place = stack.place(cell);
+        let mut parts = if several {
+            Vec::new()
+        } else {
+            vec![Part::Command, Part::Description]
+        };
+        let urgent = place.as_ref().is_some_and(|place| place.warning);
+        parts.insert(if urgent { 0 } else { parts.len() }, Part::Place);
+        for part in parts {
+            let (text, rows) = match part {
+                Part::Command => (cell.command.as_deref(), &mut command_rows),
+                Part::Description => (cell.description.as_deref(), &mut desc_rows),
+                Part::Place => (
+                    place.as_ref().map(|place| place.text.as_str()),
+                    &mut place_rows,
+                ),
             };
             let Some(text) = text.filter(|text| remaining > 0 && !text.is_empty()) else {
                 continue;
@@ -2357,12 +2499,15 @@ impl PromptSection<'_> {
                 width,
                 views: &self.views,
             };
-            if describe {
-                single.capped(t::DIALOG_TEXT, text);
-            } else {
-                single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
+            match part {
+                Part::Command => single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
                     append_approval_command(rows, text, width);
-                });
+                }),
+                Part::Description => single.capped(t::DIALOG_TEXT, text),
+                Part::Place => {
+                    let token = place.as_ref().map_or(t::DIALOG_TEXT, place_token);
+                    single.sentences(token, text);
+                }
             }
             single.rows.truncate(remaining);
             remaining -= single.rows.len();
@@ -2371,8 +2516,10 @@ impl PromptSection<'_> {
 
         let mut out = Vec::with_capacity(budget);
         out.extend(title_rows);
+        out.extend(job_rows);
         out.extend(command_rows);
         out.extend(desc_rows);
+        out.extend(place_rows);
         out.extend(edit_rows);
         out.extend(timeout_rows);
         for idx in kept_choice_indices {
@@ -2381,7 +2528,7 @@ impl PromptSection<'_> {
         out.extend(input_rows);
         out.truncate(budget);
         // Nobody may allow several jobs without seeing how many they are.
-        let count = format!("ll {} jobs", cell.jobs.len());
+        let count = kept_count(cell);
         if several && !out.iter().any(|line| line.to_string().contains(&count)) {
             stack.approval_confirm_blocked.set(true);
         }
@@ -2421,6 +2568,94 @@ impl CardLines<'_> {
     fn capped(&mut self, token: Token, text: &str) {
         let width = self.width;
         self.append(token, |rows| add_capped(rows, text, width));
+    }
+
+    /// One job of a schedule card: its tick, and what it does. `whole` gives it more than a row.
+    fn job(&mut self, card: &Card, cell: &PromptCell, at: usize, whole: bool) {
+        let job = &cell.jobs[at];
+        let highlighted = card.job == Some(at);
+        let prefix = format!(
+            "{} [{}] ",
+            if highlighted { "›" } else { " " },
+            if job.kept { "x" } else { " " }
+        );
+        let indent = prefix.chars().count();
+        let room = self.width.saturating_sub(indent as u16).max(1);
+        let text = if job.summary.is_empty() {
+            &job.name
+        } else {
+            &job.summary
+        };
+        let (text, _) = bounded_source(text, room);
+        let mut wrapped = word_wrapped(&text.replace('\n', " "), room);
+        let most = if whole || highlighted { JOB_ROWS } else { 1 };
+        if wrapped.len() > most {
+            wrapped.truncate(most);
+            if let Some(last) = wrapped.last_mut() {
+                *last = approval::truncate_columns(last, usize::from(room));
+            }
+        }
+        let token = if highlighted {
+            t::DIALOG_SELECTION
+        } else {
+            t::DIALOG_TEXT
+        };
+        self.append(token, |rows| {
+            rows.extend(wrapped.into_iter().enumerate().map(|(row, text)| {
+                if row == 0 {
+                    Line::from(format!("{prefix}{text}"))
+                } else {
+                    Line::from(format!("{}{text}", " ".repeat(indent)))
+                }
+            }));
+        });
+    }
+
+    /// As much of the list of jobs as fits in `room` rows, around the highlighted one.
+    fn job_window(&mut self, card: &Card, cell: &PromptCell, room: usize) {
+        let all = cell.jobs.len();
+        if room == 0 {
+            return;
+        }
+        let heading = room > all.min(2);
+        let rows = room - usize::from(heading);
+        // One row says how many jobs are not shown.
+        let shown = if rows >= all { all } else { (rows - 1).max(1) };
+        let first = card
+            .job
+            .map_or(0, |at| (at + 1).saturating_sub(shown))
+            .min(all - shown);
+        if heading {
+            let heading = format!("{all} jobs. An allow saves those with a tick (↑, Space).");
+            self.sentences(t::DIALOG_TEXT, &heading);
+            self.rows.truncate(1);
+        }
+        for at in first..first + shown {
+            let before = self.rows.len();
+            self.job(card, cell, at, false);
+            self.rows.truncate(before + 1);
+        }
+        if shown < all && rows > shown {
+            self.add(t::DIALOG_MUTED, &format!("… ({} more jobs)", all - shown));
+            self.rows.truncate(room);
+        }
+    }
+
+    /// Text written for people, wrapped between words and with the same cap as the rest.
+    fn sentences(&mut self, token: Token, text: &str) {
+        let (text, cut) = bounded_source(text, self.width);
+        let wrapped = word_wrapped(text, self.width);
+        let hidden = wrapped
+            .len()
+            .saturating_sub(DRAWN_LINE_CAP)
+            .max(usize::from(cut));
+        let width = self.width;
+        self.append(token, |rows| {
+            rows.extend(wrapped.into_iter().take(DRAWN_LINE_CAP).map(Line::from));
+            if hidden > 0 {
+                add(rows, &format!("… ({hidden} more lines)"), width);
+            }
+        });
     }
 
     fn masked_input(&mut self, card: &Card) {
@@ -2481,6 +2716,79 @@ fn session_label(card: &Card, stack: &PromptStack) -> Option<String> {
             ))
         }
         _ => None,
+    }
+}
+
+/// What an approval card shows only when there is room for it.
+#[derive(Clone, Copy)]
+struct Extras {
+    /// Why Hermes asks.
+    why: bool,
+    /// All of what each job does. Without it a job has one row, unless it is highlighted.
+    whole_jobs: bool,
+}
+
+impl Extras {
+    const ALL: Self = Self {
+        why: true,
+        whole_jobs: true,
+    };
+}
+
+/// The most rows one job of a schedule card takes.
+const JOB_ROWS: usize = 4;
+
+fn jobs_heading(cell: &PromptCell) -> String {
+    format!(
+        "Hermes proposes {} jobs. An allow saves those with a tick (↑, then Space).",
+        cell.jobs.len()
+    )
+}
+
+/// How many jobs an allow would save, as every choice that allows has to say.
+fn kept_count(cell: &PromptCell) -> String {
+    let all = cell.jobs.len();
+    match cell.jobs.iter().filter(|job| job.kept).count() {
+        kept if kept == all => format!("all {all} jobs"),
+        kept => format!("{kept} of {all} jobs"),
+    }
+}
+
+/// What a saved approval covers, for the labels of the choices. On a card for several jobs that is
+/// any new job, not the ones on the card.
+fn choice_subject(cell: &PromptCell) -> Option<&str> {
+    if cell.jobs.is_empty() {
+        cell.description.as_deref()
+    } else {
+        Some("new jobs")
+    }
+}
+
+/// The rest of Hermes's text once its own list of the jobs is taken out: what the person had asked
+/// for, and until when an answer is of use.
+fn after_the_jobs(cell: &PromptCell) -> &str {
+    let text = cell.description.as_deref().unwrap_or_default();
+    let last = format!("\n{}. ", cell.jobs.len());
+    match text.rfind(&last) {
+        Some(at) => text[at + 1..].split_once('\n').map_or("", |(_, rest)| rest),
+        None => text,
+    }
+}
+
+/// What a small approval card says above its choices, besides its title and warnings. It has no
+/// room for the reason.
+#[derive(Clone, Copy)]
+enum Part {
+    Command,
+    Description,
+    Place,
+}
+
+fn place_token(place: &Place) -> Token {
+    if place.warning {
+        t::DIALOG_WARNING
+    } else {
+        t::DIALOG_TEXT
     }
 }
 
@@ -2936,6 +3244,34 @@ fn add_compact_field(
     sanitized.is_empty() || room > 0
 }
 
+/// Whether this choice saves jobs: every one but the denial.
+fn allows(choice: Option<&String>) -> bool {
+    choice.is_some_and(|choice| choice != "deny")
+}
+
+/// The jobs with a tick once the one at `at` has changed sides.
+fn toggled_job(cell: &PromptCell, at: usize) -> Option<PromptIntent> {
+    let changed = cell.jobs.get(at)?.index;
+    Some(PromptIntent::KeepJobs {
+        key: cell.key.clone(),
+        jobs: cell
+            .jobs
+            .iter()
+            .filter(|job| job.kept != (job.index == changed))
+            .map(|job| job.index)
+            .collect(),
+    })
+}
+
+fn no_job_outcome() -> KeyOutcome {
+    KeyOutcome::Consumed {
+        intent: None,
+        interrupt_requested: false,
+        interrupt_session: None,
+        notice: Some("No job has a tick. Tick one with Space, or deny.".into()),
+    }
+}
+
 fn blocked_approval_outcome() -> KeyOutcome {
     KeyOutcome::Consumed {
         intent: None,
@@ -2992,7 +3328,13 @@ impl LiveSection for PromptSection<'_> {
             return;
         }
         let budget = usize::from(area.height);
-        let lines = self.lines(area.width);
+        let mut lines = self.lines(area.width);
+        for extras in self.stack.top_can_leave_out() {
+            if lines.len() <= budget {
+                break;
+            }
+            lines = self.lines_with(area.width, extras);
+        }
         let visible = if lines.len() > budget {
             self.compact_approval_lines(area.width, budget)
         } else {

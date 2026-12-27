@@ -158,6 +158,8 @@ If the connection drops before Hermes acknowledges `prompt.submit`, the bridge p
 
 Each Hermes `approval.request` becomes an ACP `session/request_permission` request with options mapped from Hermes choices (`once`, `session`, `always`, `deny`). The `always` option is explicitly labelled as permanent in its option name so editors can warn before persisting a profile-level rule.
 
+With Hermes 1.1 the request's `toolCall.content` says where the command would run, unless that is the computer Hermes runs on, and why Hermes asks.
+
 If the editor disconnects, cancels, returns an error, replies after the approval deadline, or stops draining stdout past the timeout, an independent deadline watcher answers `deny` to Hermes. If a concurrent viewer attached via `talaria attach` settles the approval first (`approval.settled`), the bridge clears its pending permission state without sending a conflicting response.
 
 ### Masked requests

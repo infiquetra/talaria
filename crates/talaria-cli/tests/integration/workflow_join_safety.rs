@@ -504,6 +504,7 @@ fn a_commit_a_join_claims_and_does_not_have_is_missing() {
         search: None,
         came_back: vec![],
         kept_both: vec![],
+        not_both: vec![],
         branch: Some(branch(1)),
         folder: None,
         left_alone: None,
