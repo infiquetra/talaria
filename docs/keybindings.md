@@ -180,6 +180,7 @@ The key acts only in a workflow agent's session opened from the run view, with a
 | Attention next | Alt+A | Start with the oldest waiting background request. | `attention_next` |
 | Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
 | Session health | F4 | Open the session's startup health card. | `session_health` |
+| Suggestion accept | Tab | Put the grey suggested prompt into the empty message box, to edit or send. | `suggestion_accept` |
 | Toggle Vim editing | none | Turn Vim editing on or off in the composer. | `toggle_vim` |
 | Move left | Left | Move the caret left. | `move_left` |
 | Move right | Right | Move the caret right. | `move_right` |
