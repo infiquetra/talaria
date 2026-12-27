@@ -63,6 +63,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - When `talaria workflow worktrees prune` is interrupted while it deletes a folder, the next `prune` or `remove` first restores what is missing in it. Before, the missing files looked like files that the agent had deleted, and `talaria workflow join` could take them over. A folder that cannot be put back is named with the reason, also by `remove`, which used to say that it had removed it.
 - The command in the run view that lets a stopped run go on also works for a run that is not in the usual runs folder: it then has `--runs-dir`. Before, it did not find the run.
 - When an agent has switched its folder to another branch, or to none, a resumed workflow run says so, and gives the command that goes back. Before, it said only that the folder was not the run's. A run that waits for your answer is now described that way by `talaria workflow join` and `talaria workflow worktrees remove`, with what to do.
+- A workflow run that is killed at the moment it ends keeps its result. Before, in rare cases, the run counted as finished and `talaria workflow result` had nothing to show. Now `talaria workflow resume` finishes it, and no agent is asked again.
 
 ### Changed
 

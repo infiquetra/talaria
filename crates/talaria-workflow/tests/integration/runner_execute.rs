@@ -743,7 +743,12 @@ impl Worker {
         // The engine has a thread of its own, which ends a little later. A killed process has none.
         if let Some(event) = events.iter().find(|e| e["event"] == "run_started") {
             let lock = PathBuf::from(event["run_dir"].as_str().unwrap()).join("run.lock");
-            wait_for(|| fs::File::open(&lock).is_ok_and(|lock| lock.try_lock().is_ok()));
+            // Unlocked, not only closed: Git may be starting for a scripted agent at this moment,
+            // and then it has the file open for a while longer.
+            wait_for(|| {
+                let free = |lock: fs::File| lock.try_lock().is_ok() && lock.unlock().is_ok();
+                fs::File::open(&lock).is_ok_and(free)
+            });
         }
         events
     }
@@ -2965,6 +2970,38 @@ fn resume_without_a_budget_flag_keeps_the_run_budget() {
             .count(),
         1
     );
+}
+
+/// A run that says that it finished has nothing to give when its result was never stored, and a
+/// resume does not go through it again. So the result is stored before the run says that.
+#[test]
+fn a_run_whose_result_is_not_stored_has_not_finished() {
+    let h = Harness::new("return await agent('hold it', {label:'only'});");
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let outcome = folder.join("outcome.json");
+    // No file can take the place of a folder that has something in it.
+    fs::create_dir_all(outcome.join("in the way")).unwrap();
+    h.wire.release("hold it");
+    let (exit, _) = worker.finish();
+    assert_eq!(exit.code, 1, "{:?}", exit.problems);
+    let finished = || {
+        let finished = |record: &&Value| record["t"] == "run_finished";
+        records(&folder).iter().filter(finished).count()
+    };
+    assert_eq!(finished(), 0);
+
+    fs::remove_dir_all(&outcome).unwrap();
+    let begun = sessions(&h);
+    let target = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let (exit, _) =
+        Worker::start(Start::Resume(h.resume(&target)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    let outcome = outcome_file(&folder);
+    assert_eq!(outcome["result"], "READY", "{outcome}");
+    assert_eq!(outcome["summary"]["completed"], 1, "{outcome}");
+    assert_eq!(finished(), 1);
+    assert_eq!(sessions(&h), begun, "the agent is not asked again");
 }
 
 #[test]

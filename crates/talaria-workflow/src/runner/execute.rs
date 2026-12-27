@@ -2343,12 +2343,12 @@ async fn execute_inner(
         "failed" => RunOutcomeKind::Failed,
         _ => RunOutcomeKind::Aborted,
     };
-    journal.finish(kind).await.map_err(|e| e.to_string())?;
-    let _final_summary = journal.summary();
-    file.summary =
-        control::latest_summary(&control::read_records(dir.path()).map_err(|e| e.to_string())?);
-    file.finished_at_ms = files::now_ms();
-    files::write_json(&dir.path().join("outcome.json"), &file).map_err(|e| e.to_string())?;
+    let stored = journal.finish_after(kind, |summary| {
+        file.summary = serde_json::to_value(summary)?;
+        file.finished_at_ms = files::now_ms();
+        files::write_json(&dir.path().join("outcome.json"), &file)
+    });
+    stored.await.map_err(|e| e.to_string())?;
     files::clear_transient_controls(dir.path()).map_err(|e| e.to_string())?;
     files::remove_owned_runner(dir.path()).map_err(|e| e.to_string())?;
     let spend = SpendView::from_spend(scheduler.status().spend);
