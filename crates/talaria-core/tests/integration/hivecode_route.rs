@@ -200,6 +200,8 @@ fn bypass_flags_prompt_commands_only_when_on() {
         ("/goal", None),
         ("/goal status", None),
         ("/goal pause", None),
+        ("/goal resume", None),
+        ("/goal continue 5", None),
         ("/goal clear", None),
         ("/goal show", None),
         ("/queue", None),

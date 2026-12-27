@@ -81,6 +81,11 @@ does so only in a conversation with more than one reply, with a provider that ca
 and not for a model on a local server. To turn it off, set `display.prompt_suggestions` to
 false in Hermes's settings with `/config`.
 
+When a goal is paused, its row near the box says why, and the empty box shows
+`/goal resume` in grey. Tab and Enter continue the goal. If you paused it yourself, a prompt that
+Hermes suggests is shown instead.
+A goal that waits for you to do something goes on when you reply that it is done.
+
 Up moves the caret up a row. On the first row it recalls an older prompt, even
 when messages are queued. The bottom edge shows your position, for example
 `history 3 of 41`, counting from the oldest prompt. Down takes you back to your
