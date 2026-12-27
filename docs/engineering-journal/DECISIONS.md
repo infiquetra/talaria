@@ -23,25 +23,33 @@ starts for a note at once: most notes can wait for the turn that comes anyway, a
 **Revisit when.** People steer a running turn to say what a note could have said, because the next turn is too far
 away.
 
-### A join keeps both texts where two agents only added some to a document
+### A join keeps both texts where two agents only added some
 
-**Decision.** When Git stops at a place of a document where both sides only added text, a join takes both blocks, whole and in
-the order it merges ([`both.rs`](../../crates/talaria-workflow/src/worktree/git/both.rs)). The report names the document.
-Everything else that Git cannot merge stays a conflict and sets the work aside, as before.
+**Decision.** When Git stops at a place of a file where both sides only added text, a join takes both blocks, whole and in
+the order it merges ([`both.rs`](../../crates/talaria-workflow/src/worktree/git/both.rs)). In a document it always does. In
+every other file it does only when the person's check runs on the result. When the first check fails with an answer, such
+places count as conflicts again, the work is joined without them and the check runs once more. The report names every such
+file and says which of the two happened. Everything else that Git cannot merge stays a conflict and sets the work aside, as
+before.
 
-**Rationale.** Measured on 31 groups of this repository's own past pull requests, each joined 32 wide from one commit: Git
-alone took 57% of the branches that fit there and this takes 95%. Nearly all that was refused before were two entries at the
-top of the same journal or changelog. No line of a joined branch was missing in the results.
+**Rationale.** Measured on 31 groups of this repository's own past pull requests, each joined 32 wide from one commit:
+Git alone took 57% of the branches that fit there, documents bring that to 95% and programs to 98%. With documents alone
+48% of the groups had a conflict in a program, and now 13% have. Of 12 more groups that nobody looked at before the end,
+4 had one with documents alone and none has now. Nearly all that was refused before were two entries at the top of the
+same journal or changelog, and in programs tests and functions added at the same place. No line of a joined branch was
+missing in the results. Six of the groups were also built, with 11 pull requests that fit only because a program kept
+both texts. None of these texts broke the build or a test.
 
 **Consequence.** Entries can stand in another order than a person would choose, and a heading that two agents added is there
-twice. A test that counts entries can fail with both, which the check of the join finds.
+twice. A test that counts entries can fail with both, which the check finds. What the check does not look at, only the person
+can see. When a program had such text and the first check fails for another reason, the join costs one check more.
 
 **Rejected.** `merge=union` of Git: it takes the two blocks apart, drops lines they have in common, and in the same groups
 left one line of an entry that somebody had reworded. An option to turn it on: the report says what happened, and the person
-merges the branch.
+merges the branch. Looking for the one place that breaks the check: every look is a check, and what is set aside is not lost.
+Programs in the work an agent starts from: no check runs there.
 
-**Revisit when.** A check runs on the joined work, which could then show whether both texts can stay in a program too. With
-that, 98% of the branches would have fitted, and the groups with a conflict in a program would go from 48% to 13%.
+**Revisit when.** A check passes often on work that turns out to be wrong at such a place.
 
 ### A run stores its result before it says that it finished
 

@@ -202,7 +202,9 @@ Not in it: Update docs: conflicts in README.md (also changed by Rename flags), o
   check the text says that nothing tested the work.
 - **Some work conflicts:** it is set aside whole, on its own branch, and the rest is joined and
   checked. The run has completed with failures.
-- **The check fails:** there is no branch. The text names the log, the folder with the joined files, and
+- **The check fails:** there is no branch. When several assignments had added text at the same place of a
+  program, the work is [joined and checked once more](joining.md#text-that-several-agents-added-at-one-place)
+  without that first. The text names the log, the folder with the joined files, and
   the command that [looks for the work that makes it fail](#when-the-check-fails). The run has completed
   with failures.
 - **The check comes to no answer:** it could not find or run a command (exit code 127 or 126), was ended

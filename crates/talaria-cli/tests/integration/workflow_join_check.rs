@@ -25,7 +25,12 @@ pub(crate) fn short(id: &str) -> &str {
 }
 /// A run whose agents finished, each with one commit that writes its text to its file.
 pub(crate) fn finished(agents: &[(&str, &str, &str)]) -> (Run, Vec<String>) {
+    finished_from(|_| {}, agents)
+}
+/// The same, with something done in the repository first.
+fn finished_from(first: impl Fn(&Run), agents: &[(&str, &str, &str)]) -> (Run, Vec<String>) {
     let mut run = Run::new();
+    first(&run);
     let made: Vec<_> = agents.iter().map(|(name, ..)| run.agent(name)).collect();
     let mut ids = Vec::new();
     for (agent, (name, file, text)) in made.iter().zip(agents) {
@@ -171,6 +176,42 @@ fn a_conflict_is_named_with_its_rival_and_exits_five() {
     );
     let held = holds(&run, &branch(1));
     assert!(held.contains(&ids[0]) && !held.contains(&ids[1]) && held.contains(&ids[2]));
+}
+
+/// Two agents add a line at the same place of a program. The check says whether both can stay.
+#[test]
+fn text_of_two_agents_at_one_place_of_a_program_needs_a_check_that_passes() {
+    let agents = [("one", "code.py", "one\n"), ("two", "code.py", "two\n")];
+    let start = |run: &Run| {
+        fs::write(run.repo.join("code.py"), "").unwrap();
+        git(&run.repo, &["add", "code.py"]);
+        git(&run.repo, &["commit", "-q", "-m", "a program"]);
+    };
+    let program = |run: &Run| git(&run.repo, &["show", &format!("{}:code.py", branch(1))]);
+    let (run, _) = finished_from(start, &agents);
+    let text = join(&run, &["--check", "test -s code.py"], 0);
+    let there = "In code.py, two added text where other work had added some too. All of it is there, in the order it was joined, and the check passed with it.\n";
+    assert!(text.contains(there), "{text}");
+    assert_eq!(program(&run), "one\ntwo");
+
+    let (run, _) = finished_from(start, &agents);
+    let output = run.join_run(RUN, &["--check", "! grep two code.py", "--yes"]);
+    let (text, said) = (out(&output), err(&output));
+    assert_eq!(output.status.code(), Some(5), "{text}{said}");
+    let first = said.find("The check runs. What it prints").unwrap();
+    let again = "The check failed. It runs again without the text of several agents at the same place of a program. What it prints";
+    assert!(first < said.find(again).unwrap(), "{said}");
+    assert!(
+        text.contains("\n  two: conflicts in code.py (also changed by one)\n"),
+        "{text}"
+    );
+    let gone = "The check failed while code.py had the text of several agents at the same place. So that counts as a conflict, and the check ran again without it.\n";
+    assert!(text.contains(gone), "{text}");
+    assert_eq!(program(&run), "one");
+
+    let (run, _) = finished_from(start, &agents);
+    join(&run, &["--no-check"], 5);
+    assert_eq!(program(&run), "one");
 }
 
 #[test]

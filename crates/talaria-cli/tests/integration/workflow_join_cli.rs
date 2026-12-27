@@ -89,6 +89,9 @@ impl Run {
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir(root.join("home")).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
+        // Git tidies up behind a commit in the background, and its lock would come and go while a
+        // test reads the folder.
+        git(&repo, &["config", "maintenance.auto", "false"]);
         fs::write(repo.join("README.md"), "start\n").unwrap();
         fs::write(repo.join(".gitignore"), "*.env\ntarget/\n").unwrap();
         git(&repo, &["add", "."]);
