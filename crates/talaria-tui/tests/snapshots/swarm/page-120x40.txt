@@ -36,5 +36,5 @@
 │└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│
 │● @dunlin needs you on “Check the retry timer” · a goes there                                                         │
 │←→ Piece · [ Back a round · o Session                                                                                 │
-│p Pause · X Stop · n Note · Tab Team · Esc Back                                                                       │
+│p Pause · X Stop · n Note · b Limits · Tab Team · Esc Back                                                            │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

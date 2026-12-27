@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use super::limits::{self, Limits};
 use crate::engine::{BudgetSnapshot, NO_MONEY, NO_TOKENS, exhausted};
 
 #[derive(Clone, Debug)]
@@ -27,6 +28,23 @@ impl Funds {
 
     pub fn read(&mut self, now: BudgetSnapshot) {
         self.now = now;
+    }
+
+    pub fn limits(&self, turns: Option<u32>) -> Limits {
+        limits::of_budget(&self.now, turns)
+    }
+
+    /// What is known of the budget, with these limits.
+    pub fn raised(&self, to: &Limits) -> BudgetSnapshot {
+        BudgetSnapshot {
+            tokens_total: to.tokens.or(self.now.tokens_total),
+            money_total: to.usd.or(self.now.money_total),
+            ..self.now
+        }
+    }
+
+    pub fn spent(&self) -> (u64, f64) {
+        (self.now.tokens_spent, self.now.money_spent)
     }
 
     /// Whether somebody gave the run another budget since.

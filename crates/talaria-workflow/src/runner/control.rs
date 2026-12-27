@@ -201,6 +201,9 @@ impl AdmissionGate for PausingGate {
     fn budget(&self) -> BudgetSnapshot {
         self.inner.budget()
     }
+    fn raise(&self, tokens: Option<u64>, usd: Option<f64>) {
+        self.inner.raise(tokens, usd);
+    }
     fn limited_until_ms(&self, launch: &ResolvedLaunch) -> Option<i64> {
         self.inner.limited_until_ms(launch)
     }

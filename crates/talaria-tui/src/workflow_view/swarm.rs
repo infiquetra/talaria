@@ -927,7 +927,7 @@ fn said(keys: Keys<'_>, width: u16) -> Option<String> {
 }
 
 /// What else is wrong with the run, and whether that is urgent.
-fn trouble(facts: &Facts<'_>, width: u16) -> Option<(String, bool)> {
+fn trouble(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<(String, bool)> {
     let state = facts.state;
     if let Some(problem) = &state.swarm.problem {
         let way = "the list of agents still follows the run";
@@ -953,6 +953,16 @@ fn trouble(facts: &Facts<'_>, width: u16) -> Option<(String, bool)> {
     if let Some(ended) = stuck {
         return Some((format!("✗ {}", ended.reason), true));
     }
+    if let Some(low) = state.runs_low()
+        && let Some(key) = keys.of(&[Action::ProgressRaise])
+    {
+        let lines = [
+            format!("{low} · {key} raises the limits"),
+            format!("{low} · {key}"),
+        ];
+        let line = lines.into_iter().find(|line| line.width() <= width.into());
+        return line.map(|line| (line, true));
+    }
     (!state.connected).then(|| ("Journal only · gateway disconnected".into(), false))
 }
 
@@ -963,7 +973,8 @@ type Hint = (String, &'static str, u8);
 fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<Hint>; 2] {
     use Action::{
         CloseView, CycleFilter, OpenAgent, PauseRun, ProgressDetails, ProgressDown, ProgressLeft,
-        ProgressNote, ProgressRight, ProgressUp, ProgressViewResult, Steer, StopAgent, StopRun,
+        ProgressNote, ProgressRaise, ProgressRight, ProgressUp, ProgressViewResult, Steer,
+        StopAgent, StopRun,
     };
     let state = facts.state;
     let view = &state.swarm;
@@ -1025,6 +1036,7 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
         second.push(bound(&[StopRun], "Stop", rank));
         if facts.can_note() {
             second.push(bound(&[ProgressNote], "Note", rank));
+            second.push(bound(&[ProgressRaise], "Limits", rank + 1));
         }
     } else {
         second.push(bound(&[ProgressViewResult], "Result", rank));
@@ -1106,7 +1118,7 @@ fn draw_footer(
     let muted = paint.theme.muted;
     let mut rows = Vec::new();
     if !has_notice(facts.state) {
-        match trouble(facts, area.width) {
+        match trouble(facts, keys, area.width) {
             Some((text, is_urgent)) => {
                 let style = if is_urgent {
                     paint.theme.warning

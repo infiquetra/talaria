@@ -10,9 +10,10 @@ use crate::swarm::{
     board::{Line, Post},
     charter::{Charter, Route},
     land::{End, Failure, Landed},
+    limits::Raise,
     notes::Note,
     route::Move,
-    state::{PieceOutcome, Question},
+    state::{OUT_OF_TURNS, PieceOutcome, Question},
     verdict::Verdict,
     wishes::Stop,
 };
@@ -45,6 +46,8 @@ pub struct Board {
     pub notes: Vec<Noted>,
     /// The pieces that the person stopped, and why that changed nothing.
     pub stops: Vec<(Stop, Option<String>)>,
+    /// What the person raised, and why that was not taken.
+    pub raises: Vec<(Raise, Option<String>)>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -189,6 +192,29 @@ pub struct Ended {
     pub answer: String,
 }
 
+impl Ended {
+    /// It ended because it had used all of its turns.
+    pub fn is_out_of_turns(&self) -> bool {
+        is_out_of_turns(&self.reason)
+    }
+}
+
+/// How the work goes on after a swarm that has used all of its turns, with its joined work on
+/// `branch`.
+pub fn after_the_last_turn(branch: Option<&str>) -> String {
+    match branch {
+        Some(branch) => format!(
+            "Its turns were used up. To go on, check out its branch {branch} and start a new run there, with more turns."
+        ),
+        None => "Its turns were used up. To go on, start a new run with more turns.".into(),
+    }
+}
+
+/// Whether a swarm that ended for this reason had used all of its turns.
+pub fn is_out_of_turns(reason: &str) -> bool {
+    reason.starts_with(OUT_OF_TURNS)
+}
+
 /// Where a piece or the coordinator is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
@@ -316,6 +342,12 @@ pub fn at_round(lines: &[Line], number: u32, round: usize) -> &[Line] {
 }
 
 impl Board {
+    /// How the work goes on after a swarm that has used all of its turns.
+    pub fn after_the_last_turn(&self) -> String {
+        let landed = self.landed.as_ref();
+        after_the_last_turn(landed.and_then(|landed| landed.branch.as_deref()))
+    }
+
     fn new(number: u32) -> Self {
         Self {
             number,
@@ -328,6 +360,7 @@ impl Board {
             judged: Vec::new(),
             notes: Vec::new(),
             stops: Vec::new(),
+            raises: Vec::new(),
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -498,6 +531,12 @@ impl Board {
                     }
                 }
                 self.stops.push((stop.clone(), refused.clone()));
+            }
+            Post::Raise { raise, refused, .. } => {
+                if let (Some(charter), None) = (&mut self.charter, refused) {
+                    charter.turns = raise.to.turns.or(charter.turns);
+                }
+                self.raises.push((raise.clone(), refused.clone()));
             }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } | Post::Withdrawn { .. } => self.asked = None,

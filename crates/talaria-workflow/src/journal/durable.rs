@@ -294,7 +294,17 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     }
     fn wish(&self, swarm: u32) -> BoxFuture<'static, Wish> {
         let journal = self.inner.journal.clone();
-        Box::pin(async move { journal.next_wish(swarm).await })
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let is_stopping = || inner.gate.budget_stop().is_some();
+            journal.next_wish(swarm, is_stopping).await
+        })
+    }
+    fn waiting_raise(&self, swarm: u32) -> Option<Wish> {
+        self.inner.journal.waiting_raise(swarm)
+    }
+    fn raise_budget(&self, tokens: Option<u64>, usd: Option<f64>) {
+        self.inner.gate.raise(tokens, usd);
     }
     fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
         Box::pin(async move {

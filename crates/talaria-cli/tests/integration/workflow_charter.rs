@@ -358,7 +358,7 @@ fn a_charter_that_runs_out_of_turns_shows_its_answer_so_far() {
     let ended = draft.run(&["--charter-revision", &revision]);
     assert_eq!(ended.status.code(), Some(5), "{}", transcript(&ended));
     let shown = String::from_utf8(ended.stdout).unwrap();
-    let told = "the swarm used all of its 2 turns before the work was done; the answer says how far it got.\nThe answer so far:\nNot the layout.\nResult:\n";
+    let told = "the swarm used all of its 2 turns before the work was done; the answer says how far it got.\nThe answer so far:\nNot the layout.\nIts turns were used up. To go on, start a new run with more turns.\nResult:\n";
     assert!(shown.contains(told), "{shown}");
 }
 

@@ -20,5 +20,5 @@
 │└────────────────────────────────────────────────────────────────────────────┘│
 │                                                                              │
 │↑↓ Move · Enter Open · [ Back a round · o Session                             │
-│p Pause · X Stop · n Note · Tab Board · Esc Close                             │
+│p Pause · X Stop · n Note · b Limits · Tab Board · Esc Close                  │
 └──────────────────────────────────────────────────────────────────────────────┘

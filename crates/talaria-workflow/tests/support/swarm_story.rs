@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use talaria_workflow::{
-    engine::{AgentOutcome, AgentRequest, CutShort},
+    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CutShort},
     journal::{Manifest, RecordLine, ResolutionSource},
     swarm::{
         Decision,
@@ -14,6 +14,7 @@ use talaria_workflow::{
         charter::Charter,
         files::Changed,
         land::{Answer, Checked, End, Failure, Landed, Says},
+        limits::{Limits, Raise, revision},
         notes::{Note, Reader},
         route::{TurnEnd, Used},
         state::{Action, Swarm},
@@ -115,7 +116,12 @@ pub struct Teller {
 impl Teller {
     pub fn open(name: &str, charter: Charter) -> Self {
         let tip = charter.files.is_some().then(|| "5ta47".repeat(8));
-        let (swarm, actions) = Swarm::open_at(1, vec![], charter.clone(), None, tip);
+        let left = Some(BudgetSnapshot {
+            tokens_total: Some(2_000_000),
+            money_total: Some(5.0),
+            ..BudgetSnapshot::default()
+        });
+        let (swarm, actions) = Swarm::open_at(1, vec![], charter.clone(), left, tip);
         let mut teller = Self {
             number: 1,
             swarm,
@@ -516,6 +522,24 @@ impl Teller {
         let last = self.last.clone();
         self.follow(minute, last.as_deref(), actions);
         self.moment(minute, "note");
+    }
+
+    /// The person gives the swarm more turns.
+    pub fn raises_turns(&mut self, minute: f64, turns: u32) {
+        let to = Limits {
+            turns: Some(turns),
+            ..Limits::default()
+        };
+        let now = self.swarm.limits().unwrap();
+        let raise = Raise {
+            id: format!("raise-{}", self.lines),
+            to,
+            revision: revision(self.swarm.charter(), &now, &to),
+        };
+        let actions = self.swarm.raised(raise);
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, "raise");
     }
 
     /// The person stops a piece.
@@ -1056,6 +1080,22 @@ impl Teller {
 }
 
 /// A swarm with a verifier. Its work is joined, and the coordinator said that it is done.
+/// A swarm with this many turns, of which the first has given out a piece.
+pub fn few_turns(turns: u32) -> Teller {
+    let mut charter = charter("Name the cause.", &["It is named."], 3);
+    charter.turns = Some(turns);
+    let mut told = Teller::open("few-turns", charter);
+    let pieces = json!([{"piece": "p", "worker": "@wren", "title": "Look into it", "why": "It may be it.",
+        "from": "goal", "needs": [], "brief": "Look.", "done_when": "You know it."}]);
+    told.end(
+        3.0,
+        "coordinator #1",
+        9_000,
+        plans("Look at once.", json!([]), pieces),
+    );
+    told
+}
+
 pub fn judged() -> Teller {
     judged_on(&["strong"])
 }

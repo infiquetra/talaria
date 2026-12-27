@@ -356,6 +356,7 @@ impl RunJournal {
                 | EngineEvent::SwarmAnswered { .. }
                 | EngineEvent::SwarmNote { .. }
                 | EngineEvent::SwarmStop { .. }
+                | EngineEvent::SwarmRaise { .. }
                 | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::SwarmTime { .. }
                 | EngineEvent::SwarmLanded { .. }

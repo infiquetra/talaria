@@ -6,6 +6,7 @@ pub mod live;
 mod nodes;
 pub mod note_field;
 pub mod notes;
+pub mod raise_field;
 pub mod swarm;
 pub mod swarm_view;
 pub mod tail;
@@ -57,6 +58,10 @@ pub struct RunProgress {
     question: OpenQuestion,
     next_order: u64,
     phase_indices: HashMap<(Vec<String>, String), usize>,
+    /// The tokens and dollars that the run may use, as far as its swarm was told.
+    pub(crate) budget: (Option<u64>, Option<f64>),
+    /// What the models cost when the run started.
+    pub(crate) prices: crate::staffing::PriceBook,
 }
 impl RunProgress {
     pub fn blank(manifest: &Manifest) -> Self {
@@ -99,6 +104,8 @@ impl RunProgress {
             question: OpenQuestion::default(),
             next_order: 0,
             phase_indices: HashMap::new(),
+            budget: (None, None),
+            prices: crate::staffing::PriceBook::from_snapshot(&Value::Null),
         }
     }
     pub fn from_records(manifest: &Manifest, lines: &[RecordLine]) -> Self {
@@ -108,6 +115,8 @@ impl RunProgress {
         let budget = &manifest.roster["budget"];
         result.run.token_budget = budget["tokens"].as_u64();
         result.run.money_budget = budget["money_usd"].as_f64();
+        result.budget = (result.run.token_budget, result.run.money_budget);
+        result.prices = crate::staffing::PriceBook::from_snapshot(&manifest.roster);
         if manifest.approval_policy["hivecode_plan"] == true
             && let Some(value) = manifest.args.as_ref().and_then(|a| a.get("hivecode_plan"))
             && let Ok(plan) =
@@ -482,7 +491,27 @@ impl RunProgress {
         }
         a.derive();
     }
+    /// What a swarm was told of the budget of the run, which a resume can have changed.
+    fn read_budget(&mut self, event: &Value) {
+        let left = match string(event, "event").as_str() {
+            "swarm_opened" | "swarm_budget" => &event["left"],
+            "agent_finished" => &event["budget"],
+            "swarm_raise" if event.get("is_refused").is_none() => {
+                let (tokens, usd) = self.budget;
+                let to = &event["to"];
+                self.budget = (to["tokens"].as_u64().or(tokens), to["usd"].as_f64().or(usd));
+                (self.run.token_budget, self.run.money_budget) = self.budget;
+                return;
+            }
+            _ => return,
+        };
+        if left.is_object() {
+            self.budget = (left["tokens_total"].as_u64(), left["money_total"].as_f64());
+            (self.run.token_budget, self.run.money_budget) = self.budget;
+        }
+    }
     fn engine(&mut self, event: &Value, at_ms: i64) {
+        self.read_budget(event);
         let path = strings(&event["workflow_path"]);
         match string(event, "event").as_str() {
             "started" | "child_started" => {

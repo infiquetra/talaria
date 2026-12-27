@@ -35,6 +35,7 @@ use crate::{
 
 mod judging;
 mod noting;
+mod raising;
 mod stopping;
 
 pub(crate) const COORDINATOR: &str = "coordinator";
@@ -319,6 +320,9 @@ pub(super) enum Final {
     Budget,
 }
 
+/// How the reason begins when a swarm ends because of its turns.
+pub(crate) const OUT_OF_TURNS: &str = "the swarm used all of";
+
 #[derive(Clone, Copy, Debug)]
 enum Seat {
     Coordinator,
@@ -411,6 +415,8 @@ pub struct Swarm {
     notes: Vec<noting::Taken>,
     /// The ids of the wishes to stop a piece.
     stops: Vec<String>,
+    /// The raises that it knows, by their ids.
+    raises: Vec<String>,
     /// The ids of the notes that it could not take.
     refused: Vec<String>,
     /// The notes that the coordinator's current turn got.
@@ -492,6 +498,7 @@ impl Swarm {
             reading: Vec::new(),
             notes: Vec::new(),
             stops: Vec::new(),
+            raises: Vec::new(),
             refused: Vec::new(),
             reading_notes: Vec::new(),
             answer: String::new(),
@@ -559,6 +566,11 @@ impl Swarm {
     /// How many turns the swarm has had, those that run included.
     pub(super) fn used(&self) -> u32 {
         self.sessions - self.unpaid
+    }
+
+    /// Whether it may still work, after what was its final turn.
+    fn has_turns(&self) -> bool {
+        self.used() < self.charter.turns_to_work()
     }
 
     /// How many turns have ended.
@@ -726,7 +738,7 @@ impl Swarm {
                 let why = format!("the check `{command}` at the end {why}");
                 self.ask(AttentionCause::NoAnswer, why, None, actions);
             }
-            Says::Failed(_) if last == Some(Final::Turns) => {
+            Says::Failed(_) if last == Some(Final::Turns) && !self.has_turns() => {
                 let why = format!(
                     "{}: the check `{command}` failed at the end",
                     self.out_of_turns()
@@ -1272,6 +1284,10 @@ impl Swarm {
         match last {
             // The last check or the verdict decides.
             _ if self.finishing.is_some() || self.judging.is_open() => {}
+            Some(Final::Turns) if self.has_turns() => {
+                // The person gave it more while this turn worked.
+                self.wake = true;
+            }
             Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
             Some(Final::Budget) if self.ending.is_none() => {
                 // Paused, unless the budget was raised while this turn worked.
@@ -1770,10 +1786,10 @@ impl Swarm {
         if self.used() < most && self.charter.roles.verifier.is_some() {
             let used = self.used();
             return format!(
-                "the swarm used all of the {turns} that it had for the work, {used} of its {most}, {but}"
+                "{OUT_OF_TURNS} the {turns} that it had for the work, {used} of its {most}, {but}"
             );
         }
-        format!("the swarm used all of its {most} {turns} {but}")
+        format!("{OUT_OF_TURNS} its {most} {turns} {but}")
     }
 
     /// Start whatever can start now, or close. Afterwards something runs or lands, or the swarm is

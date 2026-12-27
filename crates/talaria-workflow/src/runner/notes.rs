@@ -69,6 +69,22 @@ pub fn leave_note(runs: &Path, target: &str, to: &str, text: &str) -> Result<Lef
 
 /// The run in this folder with its latest swarm, while something can still be wanted of it.
 pub(super) fn open_board(run_dir: &Path) -> Result<(RunDir, Board, RunProgress), NoteError> {
+    let opened = open_latest(run_dir)?;
+    if is_over(&opened.2) {
+        return Err(NoteError::Refused("The run is over.".into()));
+    }
+    Ok(opened)
+}
+
+pub(super) fn is_over(progress: &RunProgress) -> bool {
+    matches!(
+        progress.run.state,
+        RunState::Completed | RunState::CompletedWithFailures
+    )
+}
+
+/// The run in this folder with its latest swarm.
+pub(super) fn open_latest(run_dir: &Path) -> Result<(RunDir, Board, RunProgress), NoteError> {
     let dir = RunDir::open(run_dir)?;
     let (records, _) = JournalReader::read_from(&dir.path().join("journal.jsonl"), 0)?;
     let progress = RunProgress::from_records(dir.manifest(), &records);
@@ -76,13 +92,6 @@ pub(super) fn open_board(run_dir: &Path) -> Result<(RunDir, Board, RunProgress),
     let refused = |why: &str| NoteError::Refused(why.into());
     let board = Boards::read(&lines).swarms.pop();
     let board = board.ok_or_else(|| refused("The run has no swarm."))?;
-    let is_over = matches!(
-        progress.run.state,
-        RunState::Completed | RunState::CompletedWithFailures
-    );
-    if is_over {
-        return Err(refused("The run is over."));
-    }
     Ok((dir, board, progress))
 }
 
@@ -126,7 +135,11 @@ impl Wanted {
         let notes = notes.map(|noted| (&noted.note.id, &noted.refused, "Nobody reads it, because"));
         let stops = board.stops.iter();
         let stops = stops.map(|(stop, refused)| (&stop.id, refused, "Nothing is stopped, because"));
-        if let Some((_, refused, lead)) = notes.chain(stops).find(|(id, ..)| **id == self.id) {
+        let raises = board.raises.iter();
+        let raises =
+            raises.map(|(raise, refused)| (&raise.id, refused, "Nothing is raised, because"));
+        let mut wishes = notes.chain(stops).chain(raises);
+        if let Some((_, refused, lead)) = wishes.find(|(id, ..)| **id == self.id) {
             return Ok(Some(match refused {
                 Some(why) => Taken::No(format!("{lead} {why}.")),
                 None => Taken::Yes,

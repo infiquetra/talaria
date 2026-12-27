@@ -135,7 +135,7 @@ pub struct RunNode {
     #[serde(skip)]
     pub budget_reason: Option<String>,
     /// The tokens and dollars the run may use. Unknown once it was resumed, because the journal
-    /// does not say whether the resume was given others.
+    /// does not say whether the resume was given others, until a swarm is told of them.
     #[serde(skip)]
     pub token_budget: Option<u64>,
     #[serde(skip)]

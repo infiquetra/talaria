@@ -15,12 +15,13 @@ use ratatui::{
     widgets::{Block, Widget},
 };
 use talaria_workflow::{
-    progress::swarm::Noted,
     progress::swarm_view::{Kind, Listed, Only, SwarmKey, piece_of},
+    progress::{format_tokens, swarm::Noted},
     swarm::{
         Decision, SwarmOutcome,
         board::{self, Post},
         land::{Answer, Checked, End, Says},
+        limits::Limits,
         route::{Move, because},
         state::PieceOutcome,
     },
@@ -174,6 +175,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Answer => "your answers",
             Kind::Note => "your notes",
             Kind::Stop => "what you stopped",
+            Kind::Raise => "limits you raised",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -407,6 +409,17 @@ impl Told {
                 };
                 ("You".into(), "stop", Some(tone), about)
             }
+            Post::Raise {
+                raise,
+                was,
+                refused,
+            } => {
+                let (tone, about) = match refused {
+                    None => (Tone::Normal, raised(was, &raise.to)),
+                    Some(why) => (Tone::Warning, format!("nothing is raised, because {why}")),
+                };
+                ("You".into(), "limits", Some(tone), about)
+            }
             Post::Read { notes } => {
                 let who = match line.by.as_str() {
                     "coordinator" => coordinator(),
@@ -572,6 +585,14 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
         Post::Stop { refused, .. } => text.plain(refused.as_deref().unwrap_or(
             "You stopped this piece. Its work is kept, and the coordinator decides how the swarm goes on without it.",
         )),
+        Post::Raise {
+            raise,
+            was,
+            refused,
+        } => match refused {
+            None => text.plain(&format!("{}.", raised(was, &raise.to))),
+            Some(why) => text.plain(&format!("Nothing is raised, because {why}.")),
+        },
         Post::Read { notes } => {
             noted(facts, notes).for_each(|noted| sections::note(facts, noted, text));
         }
@@ -583,4 +604,17 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             text.quiet(&format!("It is line {} of board.jsonl.", line.n));
         }
     }
+}
+
+/// Which limits went up, from what to what.
+fn raised(was: &Limits, to: &Limits) -> String {
+    let parts = [
+        was.tokens.zip(to.tokens).map(|(was, to)| {
+            let (was, to) = (format_tokens(was), format_tokens(to));
+            format!("tokens from {was} to {to}")
+        }),
+        (was.usd.zip(to.usd)).map(|(was, to)| format!("money from ${was:.2} to ${to:.2}")),
+        (was.turns.zip(to.turns)).map(|(was, to)| format!("turns from {was} to {to}")),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }

@@ -725,6 +725,7 @@ fn effect_fields(effect: &ProgressEffect) -> (String, i64, String) {
             ControlRequest::AgentStop { key, .. } => (key.clone(), 0, "agent stop".to_string()),
             ControlRequest::Note { text, .. } => (String::new(), 0, text.clone()),
             ControlRequest::StopPiece { piece } => (piece.clone(), 0, "stop piece".to_string()),
+            ControlRequest::Raise { revision, .. } => (revision.clone(), 0, "raise".to_string()),
         },
     }
 }

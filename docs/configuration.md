@@ -1105,17 +1105,17 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 388 action names. The default block holds 356 of them: 355 set to their default
+`[keys]` accepts 389 action names. The default block holds 356 of them: 355 set to their default
 keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 140 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
-The block leaves out the other 32:
+The block leaves out the other 33:
 
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
-- 23 names that only [keybindings](keybindings.md) lists.
+- 24 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 239 names, with what each one does. It leaves out the model
-picker names and the single-screen names, so the two pages together cover all 388.
+[Keybindings](keybindings.md) lists 240 names, with what each one does. It leaves out the model
+picker names and the single-screen names, so the two pages together cover all 389.
 
 ### `editor`
 

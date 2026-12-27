@@ -17,6 +17,7 @@ use crate::{
         Asked, Decision, SwarmOutcome, SwarmTurn,
         charter::Charter,
         land::{Landed, Landing, Running},
+        limits::Raise,
         notes::Note,
         route::TurnEnd,
         wishes::{Stop, Wish},
@@ -172,6 +173,12 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn wish(&self, _swarm: u32) -> BoxFuture<'static, Wish> {
         Box::pin(std::future::pending())
     }
+    /// The next raise of the limits that the person left before this execution of the run began.
+    fn waiting_raise(&self, _swarm: u32) -> Option<Wish> {
+        None
+    }
+    /// The person gave the run more. Turns that start from now on may use it.
+    fn raise_budget(&self, _tokens: Option<u64>, _usd: Option<f64>) {}
     /// The commit that a swarm changes files from.
     fn swarm_start(&self) -> Result<String, String> {
         Err("this run cannot give an agent a folder of its own".into())
@@ -595,6 +602,15 @@ pub enum EngineEvent {
         /// The question that nobody has to answer any more because of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         withdraws: Option<String>,
+    },
+    /// The person raised the limits of the open swarm, or wanted to.
+    SwarmRaise {
+        swarm: u32,
+        #[serde(flatten)]
+        raise: Raise,
+        /// The rules did not take it, so it counts nowhere.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_refused: bool,
     },
     /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
     SwarmPaused {

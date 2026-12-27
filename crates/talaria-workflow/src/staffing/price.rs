@@ -124,6 +124,10 @@ impl PriceBook {
             prices,
         }
     }
+    /// What a model costs with the profile that the prices are of.
+    pub fn of(&self, provider: &str, model: &str) -> Option<&Price> {
+        self.price(&self.profile, provider, model)
+    }
     pub fn price(&self, profile: &str, provider: &str, model: &str) -> Option<&Price> {
         if profile != self.profile {
             return None;

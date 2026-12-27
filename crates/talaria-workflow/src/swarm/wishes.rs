@@ -3,13 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::notes::Note;
+use super::{limits::Raise, notes::Note};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Wish {
     Note(Note),
     Stop(Stop),
+    Raise(Raise),
 }
 
 /// End this piece, with what it has done so far.
@@ -26,6 +27,7 @@ impl Wish {
         match self {
             Self::Note(note) => &note.id,
             Self::Stop(stop) => &stop.id,
+            Self::Raise(raise) => &raise.id,
         }
     }
 }

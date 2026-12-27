@@ -20,5 +20,5 @@
 │└──────────────────────────────────────────────────────────────── 1–13 of 33 ┘│
 │● @dunlin needs you on “Check the retry timer” · o opens its session          │
 │↑↓ Scroll · ←→ Piece · [ Back a round · o Session · x Stop piece              │
-│p Pause · X Stop · n Note · Tab Team · Esc Back                               │
+│p Pause · X Stop · n Note · b Limits · Tab Team · Esc Back                    │
 └──────────────────────────────────────────────────────────────────────────────┘

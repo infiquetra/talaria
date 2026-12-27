@@ -4,6 +4,20 @@
 
 ## 2026-12-27
 
+### New limits are approved as a whole, from the numbers that were seen
+
+**Decision.** A raise takes the way of a note and a stop. It carries a SHA-256 over the charter, the limits before and
+those after ([`limits.rs`](../../crates/talaria-workflow/src/swarm/limits.rs)), and the rules take it only while that is
+still right. The scheduler gets the new budget after the rules have taken it, and never from a replay.
+
+**Rationale.** Two people who each add a third would otherwise approve two thirds together. A replay hands out every
+raise again, and the number that a person typed for this resume has to stay.
+
+**Rejected.** Opening a swarm again that ended for its turns: the script has had its result. A key that raises by a
+fixed step: it spends money without a question.
+
+**Revisit when.** See the entry on a swarm that is over in [QUEUED.md](QUEUED.md).
+
 ### A stopped piece has ended, and it has not failed
 
 **Decision.** A stop takes the way of a note: a file in the folder of the run, then `swarm_stop` in the journal, then

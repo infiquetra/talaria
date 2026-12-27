@@ -14,6 +14,7 @@ use talaria_app::swarm_charter::{Launch, Launched};
 use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
+    progress::swarm::{after_the_last_turn, is_out_of_turns},
     runner::{
         self, Refusal, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
         control::{GateChange, GateError, request_pause, request_unpause},
@@ -22,6 +23,7 @@ use talaria_workflow::{
         runs_dir_flag,
     },
     schedule::BudgetKind,
+    swarm::limits::Limits,
     tokens::tokens_text,
 };
 
@@ -190,6 +192,9 @@ pub enum WorkflowCommand {
     /// Leave a note for a running swarm. It is read at the start of the next turn of whom it is for,
     /// and interrupts nobody.
     Note(NoteArgs),
+    /// Give a swarm more tokens, money or turns, while it runs or before you resume it. This says
+    /// what it can cost and asks first.
+    Raise(RaiseArgs),
     /// Stop one piece of a running swarm. Its work is kept, and the coordinator is told that you
     /// stopped it.
     StopPiece(StopPieceArgs),
@@ -492,6 +497,32 @@ pub struct NoteArgs {
     /// worker.
     #[arg(long, value_name = "NAME", default_value = "coordinator", value_parser = required_text)]
     pub to: String,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
+    #[arg(long, value_parser = required_path)]
+    pub runs_dir: Option<PathBuf>,
+    /// Print one JSON object instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+#[derive(Clone, Debug, Args)]
+pub struct RaiseArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
+    #[arg(value_name = "RUN", value_parser = required_text)]
+    pub target: String,
+    /// The new limit on the tokens of the whole run.
+    #[arg(long, value_name = "N")]
+    pub tokens: Option<u64>,
+    /// The new limit on the money of the whole run.
+    #[arg(long, value_name = "N", value_parser = positive_money)]
+    pub usd: Option<f64>,
+    /// The new limit on the turns of the swarm.
+    #[arg(long, value_name = "N")]
+    pub turns: Option<u32>,
+    /// Raise without a question what this revision names. A run of the command without it says the
+    /// revision.
+    #[arg(long, value_name = "SHA256", value_parser = required_text)]
+    pub charter_revision: Option<String>,
     /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
     /// configuration folder.
     #[arg(long, value_parser = required_path)]
@@ -1490,6 +1521,10 @@ fn answer_so_far(result: &Value) -> Option<String> {
         "Pieces without a result:",
         never.filter_map(|p| p["title"].as_str()).collect(),
     );
+    if status == "stuck" && result["reason"].as_str().is_some_and(is_out_of_turns) {
+        let how = after_the_last_turn(result["branch"].as_str());
+        text.push_str(&format!("{}\n", safe(&how)));
+    }
     Some(text)
 }
 /// The script's own `status` word, made safe and short for one line.
@@ -1713,6 +1748,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             }
         }
         WorkflowCommand::Note(args) => note_command(&args),
+        WorkflowCommand::Raise(args) => raise_command(&args),
         WorkflowCommand::StopPiece(args) => stop_piece_command(&args),
         WorkflowCommand::Restart(args) => restart_command(args),
         WorkflowCommand::Result(args) => result_command(args),
@@ -1887,6 +1923,115 @@ fn note_command(args: &NoteArgs) -> u8 {
             "says": says,
         });
         let printed = print(&format!("{line}\n"));
+        return if state == "refused" { 1 } else { printed };
+    }
+    if state == "refused" {
+        return fail(says, 1);
+    }
+    print(&format!("{}\n", safe(&says)))
+}
+/// What the person approves, in plain words.
+fn offer_text(offer: &runner::Offer) -> String {
+    let after = offer.now.with(&offer.to);
+    let mut text = format!("Now: {}\nNew: {}\n", offer.now.words(), after.words());
+    let price = offer.extra.words(after.usd);
+    if !price.is_empty() {
+        text.push_str(&format!("{price}\n"));
+    }
+    text.push_str(&format!("Revision: {}\n", offer.revision));
+    text
+}
+fn raise_command(args: &RaiseArgs) -> u8 {
+    use runner::{NoteError, Taken};
+    use std::io::{BufRead as _, IsTerminal as _};
+    let runs = runner::runs_dir(args.runs_dir.as_deref());
+    let to = Limits {
+        tokens: args.tokens,
+        usd: args.usd,
+        turns: args.turns,
+    };
+    if to.is_empty() {
+        return fail("give at least one of --tokens, --usd and --turns", 2);
+    }
+    let dir = match runner::find_run(&runs, &args.target) {
+        Ok(dir) => dir,
+        Err(e) => return fail(e, 2),
+    };
+    let offer = match runner::offer_raise(&dir, to) {
+        Ok(offer) => offer,
+        Err(e @ NoteError::Target(_)) => return fail(e, 2),
+        Err(e) => return fail(e, 1),
+    };
+    let said = |state: &str, says: &str| {
+        let line = json!({
+            "event": "raise",
+            "state": state,
+            "now": offer.now,
+            "to": offer.now.with(&offer.to),
+            "most_usd": offer.extra.most_usd,
+            "unpriced": offer.extra.unpriced,
+            "charter_revision": offer.revision,
+            "says": says,
+        });
+        print(&format!("{line}\n"))
+    };
+    let is_approved = match &args.charter_revision {
+        Some(revision) if *revision == offer.revision => true,
+        Some(_) => {
+            let text = offer_text(&offer);
+            let why =
+                "the limits or the charter are not what this revision names. Nothing was raised";
+            return fail(
+                format!("{why}. This is how it stands:\n{}", text.trim_end()),
+                1,
+            );
+        }
+        None if args.json || !std::io::stdin().is_terminal() => false,
+        None => {
+            if print(&format!("{}Raise the limits? [y/N] ", offer_text(&offer))) != 0 {
+                return 1;
+            }
+            let mut answer = String::new();
+            let read = std::io::stdin().lock().read_line(&mut answer);
+            if read.is_err() || !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+            {
+                return fail("Nothing was raised.", 2);
+            }
+            true
+        }
+    };
+    if !is_approved {
+        let way = "Nothing is raised yet. To raise the limits, run the command again with --charter-revision and this revision.";
+        if args.json {
+            said("not_approved", way);
+        } else {
+            print(&format!("{}{way}\n", offer_text(&offer)));
+        }
+        return 2;
+    }
+    let taken = match offer.accept() {
+        Ok(left) => left.wait(NOTE_WAIT),
+        Err(e) => return fail(e, 1),
+    };
+    let after = offer.now.with(&offer.to).words();
+    let resume = "The new limits count from the next resume: talaria workflow resume";
+    let resume = format!(
+        "{resume}{} {}",
+        runs_dir_flag(dir.parent()),
+        safe(&args.target)
+    );
+    let (state, says) = match taken {
+        Ok(Taken::Yes) => ("raised", format!("The limits are {after} now.")),
+        Ok(Taken::NotYet) => (
+            "waiting",
+            format!("The run has not taken it yet. If it is stopping for its budget: {resume}"),
+        ),
+        Ok(Taken::NoRunner) => ("waiting", format!("Nobody works on this run now. {resume}")),
+        Ok(Taken::No(why)) => ("refused", why),
+        Err(e) => return fail(e, 1),
+    };
+    if args.json {
+        let printed = said(state, &says);
         return if state == "refused" { 1 } else { printed };
     }
     if state == "refused" {

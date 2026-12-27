@@ -558,6 +558,15 @@ fn stored_script(
     Ok(result)
 }
 
+/// What a resume says of a limit that was raised, and of the one that was typed for it.
+fn raise_told(to: String, typed: Option<String>) -> String {
+    match typed {
+        None => format!("the limit was raised to {to}, and this resume uses that"),
+        Some(typed) => format!(
+            "the limit was raised to {to}; this resume uses the {typed} that you gave it instead"
+        ),
+    }
+}
 /// The token budget that was approved with a charter, if the run was started from one.
 fn approved_tokens(dir: &RunDir) -> Option<u64> {
     dir.manifest().approval_policy["charter"]["tokens"].as_u64()
@@ -1252,10 +1261,18 @@ async fn resume(
             })?;
         // A run its budget ended replays like a completed one unless a new budget is given:
         // with its own budget kept, a new execution could only be refused again.
+        let stored = stored_budget(&dir.manifest().roster);
+        let given = crate::journal::raised_budget(dir.path(), &records, stored)
+            .map_err(|e| {
+                output.diagnostic(e.to_string());
+                2
+            })?;
         let replay = match fold.terminal.as_deref() {
             Some("completed") => Some(("completed", 0)),
             Some("completed_with_failures") => Some(("completed_with_failures", 5)),
-            Some("budget_exhausted") if req.budget_tokens.is_none() && req.budget_usd.is_none() => {
+            Some("budget_exhausted")
+                if req.budget_tokens.is_none() && req.budget_usd.is_none() && !given.has_room =>
+            {
                 Some(("budget_exhausted", 4))
             }
             _ => None,
@@ -1356,12 +1373,11 @@ async fn resume(
                 }
             },
         };
-        let (stored_tokens, stored_usd) = stored_budget(&dir.manifest().roster);
         let preflight = preflight(
             table,
             (
-                req.budget_tokens.or(stored_tokens),
-                req.budget_usd.or(stored_usd),
+                req.budget_tokens.or(given.tokens),
+                req.budget_usd.or(given.usd),
             ),
             &dir.manifest().profile,
             Roster::session_model_in(&dir.manifest().roster).as_ref(),
@@ -1370,6 +1386,17 @@ async fn resume(
             &mut output,
         )
         .await?;
+        let raised = [
+            (given.tokens != stored.0).then(|| {
+                let (to, typed) = (given.tokens.unwrap_or_default(), req.budget_tokens);
+                raise_told(format!("{to} tokens"), typed.map(|n| format!("{n} tokens")))
+            }),
+            (given.usd != stored.1).then(|| {
+                let (to, typed) = (given.usd.unwrap_or_default(), req.budget_usd);
+                raise_told(format!("${to:.2}"), typed.map(|n| format!("${n:.2}")))
+            }),
+        ];
+        raised.into_iter().flatten().for_each(|line| output.diagnostic(line));
         // The number that a person types here is an approval of its own.
         let other_budget = req.budget_tokens.filter(|now| approved != Some(*now));
         let other_budget = approved.and(other_budget);
