@@ -3,7 +3,7 @@
 //! The lines alone say what comes next, so a join that was killed goes on behind the last one.
 
 use super::{
-    pieces::{CameBack, JoinRequest, Place, SetAside},
+    pieces::{CameBack, Clash, JoinRequest, KeptBoth, Place, SetAside},
     search::{self, Answers, Step, checks_to_find_one, comes_back},
 };
 use crate::{
@@ -35,6 +35,9 @@ pub(super) enum Line {
         piece: String,
         merges: Vec<String>,
         tree: String,
+        /// The documents that have what this added and what others added at the same place.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept_both: Vec<Clash>,
     },
     /// The piece that is next, or one that landed and that the check does not pass with. The
     /// pieces behind that are merged again.
@@ -101,6 +104,7 @@ pub(super) struct Done {
     /// The commit the join had come to with it, and the files of that.
     pub commit: String,
     pub tree: String,
+    pub kept_both: Vec<Clash>,
 }
 
 impl Done {
@@ -285,6 +289,16 @@ impl State {
         back.collect()
     }
 
+    /// The pieces that landed with text beside that of others in a document.
+    pub fn kept_both(&self) -> Vec<KeptBoth> {
+        let kept = self.pieces.iter().filter(|done| !done.kept_both.is_empty());
+        let kept = kept.map(|done| KeptBoth {
+            piece: done.piece,
+            files: done.kept_both.clone(),
+        });
+        kept.collect()
+    }
+
     pub fn landed(&self) -> bool {
         let mut pieces = self.pieces.iter();
         pieces.any(|piece| piece.place == Place::Landed)
@@ -352,6 +366,7 @@ impl State {
                     piece,
                     merges,
                     tree,
+                    kept_both,
                 },
             ) if named(number, &piece) => self.pieces.push(Done {
                 piece: number,
@@ -360,6 +375,7 @@ impl State {
                     .last()
                     .map_or_else(|| self.commit().to_owned(), Clone::clone),
                 tree,
+                kept_both,
             }),
             (Next::Merge(_) | Next::SetAside(_), Line::SetAside { piece, why })
                 if named(number, &piece) =>
@@ -370,6 +386,7 @@ impl State {
                     place: Place::SetAside(why),
                     commit: self.commit().to_owned(),
                     tree: self.tree_with(at).to_owned(),
+                    kept_both: Vec::new(),
                 });
             }
             (Next::Check(_), Line::CheckStarted { process }) => self.check_process = Some(process),
@@ -633,6 +650,7 @@ mod tests {
                                 why: SetAside::NoSharedHistory,
                             },
                             Some(new) => Line::Landed {
+                                kept_both: Vec::new(),
                                 piece,
                                 tree: self.tree(&new),
                                 merges: (new != old)

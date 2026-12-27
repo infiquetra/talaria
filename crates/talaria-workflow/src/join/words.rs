@@ -2,8 +2,8 @@
 //! labels in it are as the agents wrote them, so whoever prints it makes it safe to show.
 
 use super::{
-    Answers, Clash, Failing, JoinAgent, Joined, Place, SavedBecause, SetAside, checks_to_find_one,
-    incomplete_ending,
+    Answers, Clash, Failing, JoinAgent, JoinPlan, Joined, KeptBoth, Piece, Place, SavedBecause,
+    SetAside, checks_to_find_one, incomplete_ending,
 };
 use std::{fmt::Write as _, time::Duration};
 
@@ -26,6 +26,52 @@ pub fn why_back(needed: Option<&str>) -> String {
             "the check failed with it at first, and passes with it now that the others are there"
                 .into()
         }
+    }
+}
+
+/// For each document in which some of `pieces` added text at the same place as other work, that all
+/// of it is there.
+pub fn both_kept(pieces: &[Piece], kept: &[KeptBoth]) -> Vec<String> {
+    let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
+    for one in kept {
+        let name = pieces[one.piece].name.as_str();
+        for Clash { file, .. } in &one.files {
+            match files.iter_mut().find(|(there, _)| there == file) {
+                Some((_, names)) if names.contains(&name) => {}
+                Some((_, names)) => names.push(name),
+                None => files.push((file, vec![name])),
+            }
+        }
+    }
+    let told = files.iter().map(|(file, names)| {
+        format!(
+            "In {file}, {} added text where other work had added some too. All of it is there, in the order it was joined.",
+            listed(names)
+        )
+    });
+    told.collect()
+}
+
+/// [`both_kept`] with what is known of the starts of the agents in `plan`, each sentence once.
+pub fn both_kept_of(plan: &JoinPlan, pieces: &[Piece], kept: &[KeptBoth]) -> Vec<String> {
+    let starts = plan.agents.iter().flat_map(|agent| &agent.start);
+    let mut all: Vec<String> = Vec::new();
+    for told in starts
+        .flat_map(|start| start.both_kept.clone())
+        .chain(both_kept(pieces, kept))
+    {
+        if !all.contains(&told) {
+            all.push(told);
+        }
+    }
+    all
+}
+
+/// `names` as a sentence has them.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        one => one.concat(),
     }
 }
 
@@ -217,6 +263,7 @@ mod tests {
                 check: Some(check),
                 search: None,
                 came_back: vec![],
+                kept_both: vec![],
                 branch: None,
                 folder: None,
                 left_alone: None,

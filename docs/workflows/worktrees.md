@@ -42,7 +42,9 @@ those it depends on.
 - When one agent's commit holds the work of all of them, the worktree starts there. Otherwise
   Talaria joins their work, and that of the agents they started from, as
   [`talaria workflow join`](joining.md#join-the-work) does, in `starts/<call>/<n>/` in the run's folder.
-  This join has no check and makes no branch of its own. Work that conflicts stays out whole.
+  This join has no check and makes no branch of its own. Work that conflicts stays out whole. When several
+  only [added text to the same document](joining.md#documents-that-several-agents-added-to), it has all of
+  that, and the agent is told.
 - The join starts where the named agents' work began, not at a newer `HEAD`.
 - Only commits of agents that completed go in. When the others left something, or a completed one left
   changes it did not commit, the start names it with its branch or folder.
@@ -57,7 +59,8 @@ those it depends on.
   again. The same goes when `git gc --prune=now` removes the joined commit before the worktree holds it.
 
 The `start` in the sidecar has the commit that work began at, the agents it depends on with those they
-stand on themselves, the agents whose commits are in it, the merges Talaria made, and what is missing.
+stand on themselves, the agents whose commits are in it, the merges Talaria made, what is missing, and
+the documents that several of them added to.
 Talaria asks Git which commits are there and does not go by what an earlier start said. The agent reads the
 same in its first message. Talaria writes it before Git makes the folder, so a resumed run goes on with
 the same start. When there is no folder yet and Git has removed the commit since, Talaria joins again.

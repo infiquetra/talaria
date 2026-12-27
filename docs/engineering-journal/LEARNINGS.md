@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-27 — A long list for a program that answers line by line stops both
+
+**Evidence.** Talaria gave 3,200 names to `git check-attr --stdin` and read the answers afterwards. Both waited for good.
+`a_conflict_over_very_many_files_is_set_aside_like_any_other` in `crates/talaria-workflow/tests/integration/join_pieces.rs`
+found it; every new test, with two names or thirty, had passed.
+
+**Mechanism.** Git answers each name as it reads it. When the pipe with the answers is full it stops reading, and then the
+pipe with the names fills up too. `run_on` in `crates/talaria-workflow/src/worktree/git.rs` says that it is only for programs
+that read everything before they answer.
+
+**Generalizable rule.** Hand names over on the command line, some at a time, or read while you write. Try a list that is
+longer than a pipe holds.
+
 ## 2026-12-27 — A wait has to look at the thing it waits for
 
 **Evidence.** Four times in two days a test failed on GitHub that had passed there before, because it waited for something
