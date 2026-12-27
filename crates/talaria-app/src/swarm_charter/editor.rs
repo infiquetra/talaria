@@ -440,6 +440,9 @@ impl Editor {
                 Setting::Workers => {
                     "Each works on one piece at a time, in its own copy of the project."
                 }
+                Setting::Verifier => {
+                    "Did none of the work. The swarm is done only when it has seen every criterion as met, or when you take the work as it is."
+                }
                 Setting::AtOnce => "The coordinator counts as one.",
                 Setting::Tokens => "The swarm stops when they are used up.",
                 Setting::Turns => {
@@ -572,6 +575,13 @@ impl Editor {
             (files.is_some(), row(Setting::OffLimits, "none")),
             (has_checks, row(Setting::EveryCheck, always)),
             (has_checks, row(Setting::LastCheck, last)),
+            (
+                true,
+                row(
+                    Setting::Verifier,
+                    "none: the coordinator alone says when it is done",
+                ),
+            ),
         ] {
             let at = rows.partition_point(|other| other.setting < row.setting);
             if is_there
@@ -591,7 +601,7 @@ impl Editor {
             lines: vec![line(self.about())],
             ..Item::default()
         }];
-        if let Spot::Row(Setting::Coordinator | Setting::Workers) = self.at {
+        if let Spot::Row(Setting::Coordinator | Setting::Workers | Setting::Verifier) = self.at {
             items.extend(self.about_role());
         }
         items.extend(self.warning().map(|text| Item {
@@ -663,7 +673,7 @@ impl Editor {
 
     fn role_name(&self) -> Setting {
         match self.at {
-            Spot::Row(Setting::Coordinator) => Setting::Coordinator,
+            Spot::Row(setting @ (Setting::Coordinator | Setting::Verifier)) => setting,
             _ => Setting::Workers,
         }
     }
@@ -671,6 +681,7 @@ impl Editor {
     fn role(&self) -> &DraftRole {
         match self.role_name() {
             Setting::Coordinator => &self.draft.roles.coordinator,
+            Setting::Verifier => self.draft.roles.verifier.as_ref().unwrap_or(&NOBODY),
             _ => &self.draft.roles.worker,
         }
     }
@@ -678,8 +689,22 @@ impl Editor {
     fn role_mut(&mut self) -> &mut DraftRole {
         match self.role_name() {
             Setting::Coordinator => &mut self.draft.roles.coordinator,
+            // The first model makes the role. One that is left without a model goes away again.
+            Setting::Verifier => {
+                let role = || DraftRole {
+                    tools: ["file", "terminal"].map(str::to_owned).into(),
+                    ladder: Vec::new(),
+                };
+                self.draft.roles.verifier.get_or_insert_with(role)
+            }
             _ => &mut self.draft.roles.worker,
         }
+    }
+
+    /// A verifier without a model is none.
+    fn drop_an_empty_verifier(&mut self) {
+        let is_empty = |role: &mut DraftRole| role.ladder.iter().all(Vec::is_empty);
+        self.draft.roles.verifier.take_if(is_empty);
     }
 
     fn route(&self, at: usize) -> Option<&DraftRoute> {
@@ -718,7 +743,8 @@ impl Editor {
             });
         }
         items.extend(self.models());
-        items.push(Item {
+        let is_nobody = name == Setting::Verifier && self.draft.roles.verifier.is_none();
+        items.extend((!is_nobody).then(|| Item {
             spot: Some(Spot::Tools),
             label: "Tools",
             lines: vec![line(match role.tools.is_empty() {
@@ -727,7 +753,7 @@ impl Editor {
             })],
             is_apart: role.ladder.len() > 1,
             ..Item::default()
-        });
+        }));
         // Each problem goes to the first entry that can have it.
         let is_gap = |part: Part, spot: Option<Spot>| match (part, spot) {
             (Part::Model, Some(Spot::Model(at))) => self
@@ -790,6 +816,9 @@ impl Editor {
             lines: vec![line(match self.role_name() {
                 Setting::Coordinator => {
                     "Every turn gets the goal, all results and its last plan, not this chat."
+                }
+                Setting::Verifier => {
+                    "Gets the work, the criteria and what the last check said, not what the others say of it."
                 }
                 _ => {
                     "Gets its piece, the results it needs and its own earlier reports, not this chat."
@@ -1017,7 +1046,11 @@ impl Editor {
     pub fn can_remove(&self) -> bool {
         match self.selected() {
             Spot::Criterion(_) => true,
-            Spot::Model(at) => self.route(1).is_some() && self.route(at).is_some(),
+            Spot::Model(at) => {
+                // The swarm can do without a verifier.
+                let can_go = self.role_name() == Setting::Verifier || self.route(1).is_some();
+                can_go && self.route(at).is_some()
+            }
             _ => false,
         }
     }
@@ -1029,7 +1062,7 @@ impl Editor {
             spot => spot,
         };
         self.control = match spot {
-            Spot::Row(Setting::Coordinator | Setting::Workers) => {
+            Spot::Row(Setting::Coordinator | Setting::Workers | Setting::Verifier) => {
                 self.page = Some(Spot::Model(0));
                 // What the role lacks comes first.
                 let items = self.page().map(|page| page.items).unwrap_or_default();
@@ -1060,6 +1093,7 @@ impl Editor {
     fn step(&mut self, is_up: bool) {
         if let Some(Spot::Model(at)) = self.page {
             self.move_model(at, is_up);
+            self.drop_an_empty_verifier();
         }
         if let Some(Spot::Effort(at)) = self.page {
             let route = self.route(at).cloned().unwrap_or_default();
@@ -1075,6 +1109,7 @@ impl Editor {
             if let (Some(route), Some(next)) = (route, next) {
                 route.effort = read_effort(next.as_wire());
             }
+            self.drop_an_empty_verifier();
         }
         let Some((setting, (least, most))) = self.number().and_then(|at| Some((at, at.limits()?)))
         else {
@@ -1284,6 +1319,11 @@ fn scrolled(away: usize, key: InputKey) -> usize {
     }
 }
 
+/// What a role has that is not there.
+static NOBODY: DraftRole = DraftRole {
+    tools: Vec::new(),
+    ladder: Vec::new(),
+};
 const DONE_MEANS: Spot = Spot::Row(Setting::DoneMeans);
 /// So many that every number of them fits a `u64`.
 const MOST_DIGITS: usize = 15;

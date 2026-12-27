@@ -12,10 +12,19 @@ pub struct ParkedCall {
     pub label: String,
     pub detail: String,
     pub stopped: bool,
-    /// The last check of a swarm came to no answer, and the swarm can end without it.
-    pub unchecked: bool,
+    /// The swarm can end as done all the same, and what the person takes over then.
+    pub accept: Option<Accept>,
     /// A whole swarm asks, not one agent.
     pub swarm: bool,
+}
+
+/// What is not shown of the work when the person accepts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Accept {
+    /// The last check came to no answer.
+    Unchecked,
+    /// The verifier did not see every criterion as met.
+    NotMet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +54,7 @@ impl ParkedCall {
         if self.stopped {
             choices.push("use-reply".into());
         }
-        if self.unchecked {
+        if self.accept.is_some() {
             choices.push("accept".into());
         }
         NeedItem {

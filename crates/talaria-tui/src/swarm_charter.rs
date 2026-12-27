@@ -666,7 +666,7 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
         None => (
             match editor.selected() {
                 Spot::Row(Setting::DoneMeans) => &["↑↓ Move · Enter Add a criterion", "Enter Add"],
-                Spot::Row(Setting::Coordinator | Setting::Workers) => {
+                Spot::Row(Setting::Coordinator | Setting::Workers | Setting::Verifier) => {
                     &["↑↓ Move · Enter Model, effort, tools", "Enter Open"]
                 }
                 Spot::Row(setting) if setting.limits().is_some() => &[

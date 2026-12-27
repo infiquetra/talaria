@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use talaria_core::fleet::{ParkedAnswer, ParkedCall, RunRow};
+use talaria_core::fleet::{Accept, ParkedAnswer, ParkedCall, RunRow};
 use talaria_workflow::{
     journal::{JournalError, JournalReader, RunDir},
     progress::{
@@ -622,7 +622,11 @@ fn parked_calls(path: &Path, id: &str) -> Result<Vec<(i64, ParkedCall)>, Journal
                     label: call.label,
                     detail: call.detail,
                     stopped: call.cause == AttentionCause::Stopped,
-                    unchecked: call.cause == AttentionCause::NoAnswer,
+                    accept: match call.cause {
+                        AttentionCause::NoAnswer => Some(Accept::Unchecked),
+                        AttentionCause::NotMet => Some(Accept::NotMet),
+                        _ => None,
+                    },
                     swarm: call.cause.is_of_a_swarm(),
                 },
             )

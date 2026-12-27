@@ -704,6 +704,47 @@ async fn a_limit_moves_the_piece_and_then_the_coordinator() {
     assert!(posts(&harness).iter().all(|l| l["type"] != "outside"));
 }
 
+/// Only the verifier has a second route, and its first one is at its limit.
+#[tokio::test(start_paused = true)]
+async fn a_limit_moves_the_verdict_when_only_the_verifier_has_another_route() {
+    let one = "[[{model: 'one', provider: 'a', effort: 'high'}]]";
+    let script = script().replace(LADDER, one).replace(
+        "worker:",
+        &format!("verifier: {{tools: ['file'], ladder: {LADDER}}}, worker:"),
+    );
+    let on = |model: &str, mut rule: ScriptRule| {
+        rule.model = Some(model.into());
+        rule
+    };
+    let mut limited = on("one", rule("verifier #1", "the limit is reached", 0, None));
+    limited.outcome = FakeOutcome::Failed;
+    limited.meta = json!({"failure_reason": "rate_limit", "failure_resets_at": 4_000_000_000.5});
+    let found = json!({"plan": "x", "done": true, "answer": "It is there."});
+    let met = json!({"criteria": [
+        {"criterion": 1, "says": "met", "looked_at": "it", "missing": ""}
+    ]});
+    let harness = swarm_run(
+        &script,
+        vec![
+            on("one", rule("coordinator #1", &found.to_string(), 0, None)),
+            limited,
+            on(
+                "two",
+                rule("verifier #1 (try 2)", &met.to_string(), 0, None),
+            ),
+        ],
+    );
+    let ran = harness.run_with(&script, Purse).await;
+    let result = result(ran.outcome);
+    assert_eq!(result["status"], "done", "{result}");
+    let posts = posts(&harness);
+    let moves: Vec<_> = posts.iter().filter(|l| l["type"] == "route").collect();
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert_eq!(moves[0]["role"], "verifier");
+    let verdicts = posts.iter().filter(|l| l["type"] == "verdict");
+    assert_eq!(verdicts.count(), 1);
+}
+
 /// Kill the run after every single line of its journal. Whatever it had chosen, it goes on with.
 #[tokio::test(start_paused = true)]
 async fn a_resume_uses_the_recorded_route_without_reading_the_catalogue() {

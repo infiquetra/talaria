@@ -1196,7 +1196,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                                 _,
                                 AttentionCause::Stalled
                                 | AttentionCause::NoRoute
-                                | AttentionCause::NoAnswer,
+                                | AttentionCause::NoAnswer
+                                | AttentionCause::NotMet,
                             ) => "on_unknown is fail".into(),
                             (_, AttentionCause::Unknown) => {
                                 "operator marked an unknown turn as failed".into()

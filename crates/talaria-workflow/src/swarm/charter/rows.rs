@@ -37,6 +37,7 @@ pub enum Setting {
     LastCheck,
     Coordinator,
     Workers,
+    Verifier,
     AtOnce,
     Tokens,
     Turns,
@@ -57,6 +58,7 @@ impl Setting {
             Self::LastCheck => "Check, at end",
             Self::Coordinator => "Coordinator",
             Self::Workers => "Workers",
+            Self::Verifier => "Verifier",
             Self::AtOnce => "At once",
             Self::Tokens => "Tokens",
             Self::Turns => "Turns",
@@ -78,6 +80,7 @@ impl Setting {
             Self::LastCheck => "verifier.checks.all",
             Self::Coordinator => "roles.coordinator",
             Self::Workers => "roles.worker",
+            Self::Verifier => "roles.verifier",
             Self::AtOnce => "budget.at_once",
             Self::Tokens => "budget.tokens",
             Self::Turns => "budget.turns",
@@ -138,10 +141,12 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
         criteria,
         files,
         verifier,
-        roles: DraftRoles {
-            coordinator,
-            worker,
-        },
+        roles:
+            DraftRoles {
+                coordinator,
+                worker,
+                verifier: judge,
+            },
         budget:
             DraftBudget {
                 tokens,
@@ -196,6 +201,11 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
     rows.extend([
         role(Setting::Coordinator, coordinator, None),
         role(Setting::Workers, worker, moves_up(charter)),
+    ]);
+    if let Some(judge) = judge {
+        rows.push(role(Setting::Verifier, judge, judges(charter)));
+    }
+    rows.extend([
         written(Setting::AtOnce, &agents),
         written(Setting::Tokens, &budget.unwrap_or_default()),
         written(Setting::Turns, &format!("{turns} turns")),
@@ -297,6 +307,27 @@ pub fn moves_up(
             2 * steps
         ),
         false => format!("A piece moves up {NOT_CONTENT}"),
+    })
+}
+
+/// What a verifier does, and whether one of its models also does the work, if there is a verifier.
+pub fn judges(Draft { roles, .. }: &Draft) -> Option<String> {
+    let judge = roles.verifier.as_ref()?;
+    let of = |role: &DraftRole| -> Vec<(String, String)> {
+        let routes = role.ladder.iter().flatten();
+        let named = routes.filter(|route| !route.model.is_empty());
+        named
+            .map(|route| (route.model.clone(), route.provider.clone()))
+            .collect()
+    };
+    let works = of(&roles.worker);
+    let same = of(judge).into_iter().find(|route| works.contains(route));
+    let what = "When the coordinator says that the work is done, it judges each criterion: at most twice before the swarm asks you.";
+    Some(match same {
+        None => what.into(),
+        Some((model, _)) => {
+            format!("{what} {model} also does the work, and can miss the same thing twice.")
+        }
     })
 }
 

@@ -508,7 +508,9 @@ workflow result --json <run-id>`, with `--runs-dir` for a custom runs folder. `f
 uncommitted work was saved, which for a finished agent is in `leftover_edits` only (see
 [Worktrees](worktrees.md#saving-work-an-agent-left-uncommitted)); a `leftover_edits` entry with
 `in_place: true` names a folder agents ran in without isolation: anything they changed is already
-there, and nothing was saved.
+there, and nothing was saved. One with `tried_out: true` is the folder of an agent of a
+[swarm](swarms.md) that changed something only to try it out. That is no part of the work, so the
+`Attention:` sentence does not count it.
 
 Foreground output names the run folder, shows phases, logs, agents, and scheduler events,
 then prints the result. A run that ended for its budget says last how to go on: the `resume` command, what its number

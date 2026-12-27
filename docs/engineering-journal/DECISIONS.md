@@ -23,6 +23,23 @@ a run that somebody only wants to read.
 
 ## 2026-12-26
 
+### A swarm is done when somebody who did none of the work sees every criterion as met
+
+**Decision.** With `roles.verifier` a new session judges each criterion after the coordinator said done and the last check
+passed ([`judging.rs`](../../crates/talaria-workflow/src/swarm/state/judging.rs)). It gets neither the plan nor the reports.
+Talaria adds up. The person is asked after two verdicts against the work, or when nothing has changed since the last one, and
+`accept` is the only way past it.
+
+**Rationale.** The coordinator planned the work and has read only reports of it, so its word that a criterion is met is the
+word of one side. A check shows what it tests and no more.
+
+**Consequence.** One turn more for each time that the coordinator says done, and one turn of the charter is kept for it.
+
+**Rejected.** A verifier that follows the work as it goes: it would become one of those who did it. Proof that it ran a
+command: Talaria runs the checks itself. A stronger model after `cannot_tell`: the person can see what the code cannot show.
+
+**Revisit when.** People accept most of what the verifier did not see as met.
+
 ### A worker of a swarm may take a file that it was not given
 
 **Decision.** When a piece ends with changes in files that it does not own, Talaria gives it those files, if there are at most

@@ -476,7 +476,7 @@ async fn use_reply_is_refused_for_a_call_that_was_not_stopped() {
             assert!(
                 matches!(
                     refused,
-                    Err(talaria_workflow::runner::AnswerError::NotOfACheck { .. })
+                    Err(talaria_workflow::runner::AnswerError::NothingToAccept { .. })
                 ),
                 "{refused:?}"
             );

@@ -181,3 +181,31 @@ fn a_red_check_without_anybody_to_blame_says_since_when() {
     );
     assert!(text.contains("✓ joined"), "{text}");
 }
+
+/// What a verifier says stands at each criterion, and what is not met directly above the command.
+#[test]
+fn the_page_of_the_goal_says_what_the_verifier_saw() {
+    let goal = |told: &Story, what: &str| page(told, what, Focus::Goal, (120, 60));
+    let working = goal(&story::judged().goes_on(4.5), "now");
+    for part in ["The verifier is looking at the work.", "· A test shows it."] {
+        assert!(working.contains(part), "{part}: {working}");
+    }
+    let mut told = story::judged();
+    told.misses_a_test();
+    let asked = goal(&told.goes_on(6.5), "now");
+    for part in [
+        "✓ met",
+        "✗ not met",
+        "A test that fails with two calls.",
+        "accept takes the work as it is",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+    let mut told = story::judged();
+    told.misses_a_test();
+    let over = goal(&told.finish(7.0, "aborted"), "finished");
+    let rows: Vec<&str> = over.lines().collect();
+    let command = rows.iter().position(|row| row.contains("git merge "));
+    let above = rows[command.expect("there is a command") - 1];
+    assert!(above.contains("did not see criterion 2 as met."), "{over}");
+}

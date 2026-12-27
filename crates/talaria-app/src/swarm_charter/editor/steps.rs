@@ -3,7 +3,7 @@
 use talaria_workflow::swarm::charter::{
     MOST_ROUTES, MOST_STEPS,
     draft::{DraftRole, DraftRoute},
-    rows::{Setting, moves_up},
+    rows::{Setting, judges, moves_up},
 };
 
 use super::{Editor, Item, Scope, Spot, line};
@@ -61,6 +61,13 @@ impl Editor {
                 items.push(add(Spot::Stronger, "+ Add a stronger step"));
             }
             items.extend(moves_up(&self.draft).map(|text| Item {
+                lines: vec![line(text)],
+                is_apart: true,
+                ..Item::default()
+            }));
+        }
+        if self.role_name() == Setting::Verifier {
+            items.extend(judges(&self.draft).map(|text| Item {
                 lines: vec![line(text)],
                 is_apart: true,
                 ..Item::default()
@@ -133,6 +140,7 @@ impl Editor {
             ladder[step].remove(place);
             ladder.retain(|routes| !routes.is_empty());
         }
+        self.drop_an_empty_verifier();
         self.page = Some(Spot::Model(at.saturating_sub(1)));
     }
 
@@ -140,6 +148,9 @@ impl Editor {
     pub(super) fn scopes(&self) -> Vec<Scope> {
         let scope = |label, reach: String| Scope { label, reach };
         let (step, _) = self.place();
+        if self.role_name() == Setting::Verifier {
+            return vec![scope("This role", "1 role".into())];
+        }
         let below = step.checked_sub(1);
         let Some(below) = below.and_then(|below| self.role().ladder.get(below)?.first()) else {
             return vec![

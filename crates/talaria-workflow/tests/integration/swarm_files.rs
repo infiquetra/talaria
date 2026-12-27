@@ -49,7 +49,7 @@ fn hands_out(play: &mut Play, label: &str, pieces: &[Value]) {
     play.says(label, json!({"plan": "Change it.", "pieces": pieces}), 1);
 }
 /// A worker is done, its folder differs in these files, and what can land has landed.
-fn changes(play: &mut Play, label: &str, files: &[&str]) {
+pub(super) fn changes(play: &mut Play, label: &str, files: &[&str]) {
     ends(play, label, files);
     lands(play);
 }

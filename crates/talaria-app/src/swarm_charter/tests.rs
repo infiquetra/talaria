@@ -1515,7 +1515,7 @@ async fn a_refusal_stands_at_the_row_that_it_is_about() {
     assert_eq!(desk.editor().selected(), Spot::Row(Setting::Workers));
     // It keeps nobody from another try, and goes with the next change.
     assert!(desk.editor().is_ready());
-    desk.keys("down right").await;
+    desk.keys("down down right").await;
     assert!(!desk.rows().iter().any(|row| row.contains("not offered")));
 
     desk.refusals = vec![refused(None, "gateway not found: nobody serves it")];

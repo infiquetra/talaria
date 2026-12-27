@@ -402,6 +402,44 @@ fn a_person_reads_where_a_check_runs_also_when_there_is_only_one() {
     }
 }
 
+/// Nobody can approve a role that they were not shown, and the run has what was approved.
+#[test]
+fn a_verifier_has_a_row_and_is_in_the_charter() {
+    let mut draft = draft_with(STAFFING);
+    draft.budget.turns = 20;
+    let mut judge = draft.roles.coordinator.clone();
+    judge.tools = vec!["file".into(), "terminal".into()];
+    draft.roles.verifier = Some(judge);
+    let rows = draft.rows();
+    assert_eq!(
+        shown(std::slice::from_ref(row(&rows, Setting::Verifier))),
+        [
+            "Verifier|strong-model on one, effort high",
+            "|tools file, terminal",
+            "|When the coordinator says that the work is done, it judges each criterion: at most twice before the swarm asks you.",
+        ]
+    );
+    let file = draft.check().unwrap();
+    assert!(file.charter.roles.verifier.is_some());
+    assert!(
+        file.script().contains(r#""verifier":{"#),
+        "{}",
+        file.script()
+    );
+    assert_eq!(Draft::from(&file).roles.verifier, draft.roles.verifier);
+    // One turn is kept for it.
+    draft.budget.turns = 2;
+    let problems = draft.problems(&Gateway::default());
+    let turns = "Choose 3 or more, because one turn is kept for the verdict.";
+    assert_eq!(problems, [(Setting::Turns, turns.to_owned())]);
+    // One that is written by hand can lack what it needs.
+    draft.budget.turns = 20;
+    draft.roles.verifier.as_mut().unwrap().ladder.clear();
+    assert_eq!(missing(&draft), [Setting::Verifier]);
+    let problems = draft.problems(&Gateway::default());
+    assert_eq!(problems[0].0, Setting::Verifier, "{problems:?}");
+}
+
 #[test]
 fn a_problem_is_said_at_its_row_in_plain_words() {
     assert_eq!(told(&draft_with(STAFFING)), (vec![], 0));

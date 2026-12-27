@@ -39,6 +39,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
 | `charter.files` | [What the swarm may change](#when-a-swarm-changes-files): `allowed`, and `off_limits` for exceptions. Without it nothing is changed |
 | `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds steps of 1 to 8 models each, [the best one of a step first](#when-a-model-cannot-go-on). The workers can have up to 4 steps, [the weakest first](#stronger-models-for-harder-work), and the coordinator has one. Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
+| `roles.verifier` | Optional. `tools`, and a `ladder` with one step. It [judges the finished work](#somebody-else-judges-the-work) |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
 | `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
@@ -89,6 +90,9 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
 - **Workers** can have up to four [steps](#stronger-models-for-harder-work), each with its own models. "+ Add a stronger
   step" makes one, and shows what the step before it costs. Left and Right move a model, also into the next or the last
   step. A step without a model goes away. The page says what moves work up.
+- **Verifier** is empty at first. With a model there, somebody who did none of the work [judges each
+  criterion](#somebody-else-judges-the-work) before the swarm is done. Take the model out, and the coordinator decides alone
+  again.
 - **May change** and **Off limits** are [files and folders](#when-a-swarm-changes-files), one on each line. Tab applies
   them. When nothing may change, the swarm only investigates. Then there is no row for "Off limits", and one for a check
   only while it is still set, because it has nothing to check.
@@ -105,7 +109,7 @@ why, and the next key tries again. When you quit, Talaria tries once more. If th
 your temporary folder or your home folder and names the file. Move it into the drafts folder to go on with it.
 
 When no row needs you any more, press Ctrl+A. The next screen shows what you approve: the goal, the criteria, the folder
-and its commit, the profile, the models of both roles in the order in which they are used, the limits and the revision
+and its commit, the profile, the models of all roles in the order in which they are used, the limits and the revision
 of the file. Where there is no room for all of it, a long goal is cut and the criteria are only counted; Esc goes back
 to where they stand in full.
 **Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first; Enter
@@ -523,6 +527,46 @@ stop the run, the check ends with everything that it started, and a resume runs 
 
 A script can put any text into these commands, also one that an agent wrote. Write them out instead.
 
+### Somebody else judges the work
+
+```js
+roles: {
+  coordinator: { … }, worker: { … },
+  verifier: { tools: ['file', 'terminal'], ladder: [[{ model: '<model>', provider: '<provider>', effort: 'high' }]] },
+},
+```
+
+Without a verifier the coordinator decides alone when the criteria are met. With one, the swarm is `done` only when the
+verifier has seen every criterion as met, or when you take the work as it is. A charter file has it in the same place, and the set-up
+screen has a row for it.
+
+- **When it works.** The coordinator says done, the last check passes, and then the verifier gets a turn. If the check fails,
+  it is not asked. It judges the same work only once: again when other work has landed or, in a swarm that changes no files,
+  when the answer is another one.
+- **What it reads.** The goal, the criteria, the commit at the start and the one with the joined work, and the last check.
+  Not the plan, the reports or the answer, because those would lead its look. In a swarm that changes no files the answer is
+  the work, so there it gets the answer to check.
+- **What it may do.** Read, run commands and change files in a folder of its own. Nothing of that becomes part of the
+  work. If it leaves changes, the folder stays and they are [saved to a branch](worktrees.md#saving-work-an-agent-left-uncommitted),
+  like those of every agent, and the end of the run says that they are not part of the work.
+- **What it says.** For each criterion `met`, `not_met` or `cannot_tell`, with what it looked at and what is missing. A
+  criterion that it leaves out is one that it cannot tell.
+
+After the first no the coordinator gets what is missing and goes on. After the second, or when the coordinator says done again
+and nothing has changed, the swarm asks you with cause `not_met`. It also asks if two turns of the verifier in a row came to no
+verdict, or if no turn is left to go on with. The question says so, and then only `accept` and `fail` lead anywhere.
+
+| Answer | Effect |
+| --- | --- |
+| `accept` | The swarm is `done`. The result says that you accepted it, and which criteria were not seen as met |
+| `rerun` | The coordinator goes on, with two more verdicts before the next question. Without a verdict the verifier tries again |
+| `fail` | The swarm is stuck, exit 5, with its branch and what is missing |
+| `abort` | The run ends, exit 3. A resume asks again |
+
+A verdict is one turn. One of the `turns` is kept for it, and it may use the part of the budget that is kept back. The page of
+the goal shows what it said at each criterion. A verifier with a model that also did the work can miss the same things twice,
+so give it another one.
+
 ## When it goes in circles
 
 A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
@@ -578,6 +622,7 @@ and the held-back share come together, the turns count, because no larger budget
 | `answer` | The coordinator's answer. When it got stuck, how far it got, or nothing |
 | `plan`, `questions` | The last plan, and each question with `open` true or false |
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
+| `verdict` | Only with a verifier. `criteria` has for each `criterion` what it `says`, `looked_at` and `missing`; `not_judged` if nobody has judged this very work. `accepted_by_you` is true after `accept` |
 
 A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`: `passed`,
 `passed, not in a new folder`, `failed` or `not checked`, by the latest check on that commit. The second one means that an old
@@ -744,9 +789,10 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `started` | `piece`, `worker`, `try`, `call`, and `step` if there are several: the one it is on, from 1, and how many there are |
 | `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `taken` with those that it was not given and needed, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
 | `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit`, `not_landed` with `why`, or `broke` with the joined `commit` that failed the check, the one before it as `base`, `exit`, `log` and `tail`. `check` has `kind`, `runs`, `took_ms`, `is_new` if its answer is that of a new folder, `note` if that was not the usual one or an old build could not be used, and `says`: `passed`, `failed` or `nothing` with `why` |
+| `verdict` | `turn`, and `criteria` with `criterion` (its number), `says`, `looked_at` and `missing`, or `why` there is no verdict |
 | `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`, or `up` to a stronger model), `reason` (Hermes' code, `not_usable` or `open_again`; for `up` it is `check_failed`, or the words of the coordinator, and then `by` is `coordinator`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
-| `asked` | `key`, `cause` (`stalled`, `no_route` or `no_answer`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
+| `asked` | `key`, `cause` (`stalled`, `no_route`, `no_answer` or `not_met`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
 | `closed` | `outcome`, `reason`, `answer` |
 

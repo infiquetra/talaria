@@ -687,9 +687,11 @@ impl<'a> State<'a> {
     /// What else decides how the open swarm goes on, when there is something to decide or to tell.
     fn turn_end(&self, request: &AgentRequest) -> Option<Box<TurnEnd>> {
         let rules = &self.swarm.as_ref()?.rules;
-        let role = match &request.swarm.as_ref()?.piece {
+        let turn = request.swarm.as_ref()?;
+        let role = match &turn.piece {
             Some(_) => "worker",
-            None => "coordinator",
+            // The coordinator and the verifier have the name of their role.
+            None => turn.member.as_str(),
         };
         let calls = rules.routes();
         let (_, calls) = by_role(&calls).find(|(name, _)| *name == role)?;

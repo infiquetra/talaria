@@ -100,8 +100,8 @@ async fn prelude_validates_swarm_charter_roles_budget_and_verifier_options() {
         (format!("{{{}}}", role("{tools: ['file'], ladder: [[{model: 'm', provider: 'p', effort: 'low', tier: 't'}]]}")), "unknown option `roles.coordinator.ladder.tier`"),
         (format!("{{{}}}", role("{tools: ['file'], ladder: [['a']], model: 'm'}")), "unknown option `roles.coordinator.model`"),
         (
-            "{charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: {tools: ['file'], ladder: [['a']]}, worker: {tools: ['file'], ladder: [['a']]}, verifier: {tools: ['file'], ladder: [['a']]}}}".into(),
-            "`roles.verifier` is not supported yet",
+            "{charter: {goal: 'g', criteria: ['c']}, roles: {coordinator: {tools: ['file'], ladder: [['a']]}, worker: {tools: ['file'], ladder: [['a']]}, verifier: {tools: ['file'], ladder: [['a'], ['b']]}}}".into(),
+            "`roles.verifier.ladder` has more than one step",
         ),
         (format!("{{{good}, verifier: {{checks: {{all: 'cargo test'}}}}}}"), "`verifier.checks` needs `charter.files`"),
         (format!("{{{good}, budget: {{tokens: 5}}}}"), "`budget.tokens` is the run's budget: start the run with --budget-tokens"),

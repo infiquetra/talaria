@@ -20,6 +20,7 @@
 ││                tools file                                          │ │                                             ││
 ││  Workers       small-model-1.1 on provider-two, effort medium      │ │                                             ││
 ││                tools file, terminal                                │ │                                             ││
+││  Verifier      none: the coordinator alone says when it is done    │ │                                             ││
 ││                                                                    │ │                                             ││
 ││  At once       40 agents: 40 workers, or the coordinator and 39    │ │                                             ││
 ││                ● Choose 1 to 16.                                   │ │                                             ││
@@ -31,7 +32,6 @@
 ││                                                                    │ │                                             ││
 ││  Name          approvals-twice                                     │ │                                             ││
 ││  Description   the beginning of the goal                           │ │                                             ││
-││                                                                    │ │                                             ││
 ││                                                                    │ │                                             ││
 │└─ criteria ─────────────────────────────────────────────────────────┘ └─────────────────────────────────────────────┘│
 │                                                                                                                      │

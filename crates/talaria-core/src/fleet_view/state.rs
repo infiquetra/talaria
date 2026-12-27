@@ -1693,7 +1693,7 @@ fn parked_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetVie
             pass.confirmation = Some(ParkedAnswer::Fail);
             return Vec::new();
         }
-        (None, FleetViewInput::Text('c')) if call.unchecked => {
+        (None, FleetViewInput::Text('c')) if call.accept.is_some() => {
             pass.confirmation = Some(ParkedAnswer::Accept);
             return Vec::new();
         }

@@ -33,6 +33,10 @@ pub struct LeftoverFolder {
     /// what they changed there: anything they changed is already there, and nothing was saved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_place: bool,
+    /// True for the folder of a swarm's turn that may change files only to try something out. What
+    /// it left there is no part of the work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tried_out: bool,
 }
 
 /// How long one `git status` may run before it is killed.
@@ -141,11 +145,12 @@ pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
 /// configuration, so no other folder is trusted with a git command. A folder agents ran in
 /// without isolation is listed once, with those that ended badly, and no git command runs in it.
 /// Nothing is deleted. `stays` says why a folder without uncommitted changes is still there, when
-/// that is worth a note. For one that is gone it may put the folder back first.
+/// that is worth a note, and `tries_out` which calls only tried something out. For one that is gone it may put the folder back first.
 pub(crate) fn leftover_folders(
     records: &[RecordLine],
     run_dir: &Path,
     run_id: &str,
+    tries_out: &dyn Fn(&CallId) -> bool,
     stays: &mut dyn FnMut(&CallId) -> Option<String>,
 ) -> (Vec<LeftoverFolder>, Vec<String>) {
     let mut found = Vec::new();
@@ -250,6 +255,7 @@ pub(crate) fn leftover_folders(
             saved_branch,
             agents: Vec::new(),
             in_place: false,
+            tried_out: tries_out(call.call_id),
         });
     }
     if !staying.is_empty() {
@@ -276,6 +282,7 @@ pub(crate) fn leftover_folders(
         saved_branch: None,
         agents,
         in_place: true,
+        tried_out: false,
     }));
     found.sort_by(|a, b| a.path.cmp(&b.path));
     (found, problems)
@@ -337,8 +344,13 @@ pub(crate) fn describe(folder: &LeftoverFolder) -> String {
         1 => ("left", "1 changed file".to_owned()),
         n => ("left", format!("{n} changed files")),
     };
+    let what = if folder.tried_out {
+        "an agent of the swarm tried something out, and that is no part of the work: ".to_owned()
+    } else {
+        format!("uncommitted changes {left} in an agent working folder: ")
+    };
     format!(
-        "uncommitted changes {left} in an agent working folder: {} ({count}){}",
+        "{what}{} ({count}){}",
         folder.path,
         folder
             .saved_branch
@@ -375,7 +387,7 @@ mod tests {
         run_dir: &Path,
         run_id: &str,
     ) -> (Vec<LeftoverFolder>, Vec<String>) {
-        super::leftover_folders(records, run_dir, run_id, &mut |_| None)
+        super::leftover_folders(records, run_dir, run_id, &|_| false, &mut |_| None)
     }
     fn intent(cwd: &Path) -> RecordLine {
         call(cwd, 'k', "a", None)
@@ -551,6 +563,7 @@ mod tests {
                 saved_branch: Some(format!("talaria/wf/run1/{}-0-saved", "e".repeat(64))),
                 agents: Vec::new(),
                 in_place: false,
+                tried_out: false,
             }]
         );
         assert!(
@@ -875,14 +888,18 @@ mod tests {
             "d" => Some("a stash".to_owned()),
             _ => Some("a commit".to_owned()),
         };
-        let (found, problems) = super::leftover_folders(&records, &run, "run1", &mut why);
+        let (found, problems) =
+            super::leftover_folders(&records, &run, "run1", &|_| true, &mut why);
         let line = "runner: working folders that stay: one, two (a commit); three (a stash)";
         assert_eq!(problems, [line]);
         // What is uncommitted is saved and listed as for every agent, and not said twice.
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].saved_branch.is_some());
+        let says = describe(&found[0]);
+        assert!(says.contains("that is no part of the work"), "{says}");
         // Without one that stays there is no line.
-        let (_, problems) = super::leftover_folders(&records, &run, "run1", &mut |_| None);
+        let (_, problems) =
+            super::leftover_folders(&records, &run, "run1", &|_| false, &mut |_| None);
         assert!(problems.is_empty(), "{problems:?}");
     }
 
@@ -900,7 +917,8 @@ mod tests {
         let aside = temp.path().join("aside");
         std::fs::rename(&tree, &aside).unwrap();
         let mut cannot = |_: &CallId| Some("it is still aside".to_owned());
-        let (found, problems) = super::leftover_folders(&records, &run, "run1", &mut cannot);
+        let (found, problems) =
+            super::leftover_folders(&records, &run, "run1", &|_| false, &mut cannot);
         assert!(found.is_empty() && problems.len() == 1, "{problems:?}");
         assert!(problems[0].contains("of agent builder is gone"));
         assert!(
@@ -911,7 +929,8 @@ mod tests {
             std::fs::rename(&aside, &tree).unwrap();
             Some("changed".to_owned())
         };
-        let (found, problems) = super::leftover_folders(&records, &run, "run1", &mut put_back);
+        let (found, problems) =
+            super::leftover_folders(&records, &run, "run1", &|_| false, &mut put_back);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(found[0].changed_files, 1);
         assert!(found[0].saved_branch.is_some());

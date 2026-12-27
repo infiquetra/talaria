@@ -14,7 +14,7 @@ use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     board::Post,
     brief::{self, Order, Reply},
-    charter::{Charter, Place, Role, Route, Step},
+    charter::{Charter, Place, Role, Route, Step, Who},
     clip,
     files::{self, Changed, Home},
     funds::Funds,
@@ -25,6 +25,7 @@ use super::{
     progress::Progress,
     route::{CHECK_FAILED, Closures, Move, Next, OPEN_AGAIN, TurnEnd, is_the_routes_fault, utc},
     shorten,
+    verdict::Verdict,
 };
 use crate::{
     engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CallId, Isolation, ask_key, turn_id},
@@ -32,7 +33,10 @@ use crate::{
     worktree::{own_saved_branch_in, saved_branch_in},
 };
 
+mod judging;
+
 pub(crate) const COORDINATOR: &str = "coordinator";
+pub(crate) const VERIFIER: &str = "verifier";
 pub(crate) const RUNNER: &str = "runner";
 const YOU: &str = "you";
 /// Names a worker cannot have, because its words would be taken for someone else's.
@@ -282,6 +286,8 @@ pub(super) enum Remark {
     NotDoneYet,
     /// It said done, and the last check failed.
     CheckFailed { command: String, failure: Failure },
+    /// It said done, and the verifier did not see every criterion as met.
+    NotMet(Verdict),
 }
 
 /// Why a check ran.
@@ -308,6 +314,7 @@ pub(super) enum Final {
 enum Seat {
     Coordinator,
     Worker(usize),
+    Verifier,
 }
 
 #[derive(Clone, Debug)]
@@ -345,6 +352,10 @@ pub struct Swarm {
     usual_ms: BTreeMap<Kind, u64>,
     /// The coordinator gave its answer, and the last check decides. If that turn was a final one, why.
     finishing: Option<Option<Final>>,
+    /// After that the verifier decides.
+    judging: judging::Judging,
+    /// The commit that the swarm began at.
+    pub(super) began: Option<String>,
     /// What landed since a check passed that said the work was done.
     pub(super) since: Vec<String>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
@@ -420,6 +431,7 @@ impl Swarm {
         let mut swarm = Self {
             number,
             workflow_path,
+            began: tip.clone(),
             running: BTreeMap::new(),
             sessions: 0,
             rounds: 0,
@@ -436,6 +448,7 @@ impl Swarm {
             checked_for: Reason::Start,
             usual_ms: BTreeMap::new(),
             finishing: None,
+            judging: judging::Judging::default(),
             since: Vec::new(),
             heard: false,
             offered: false,
@@ -491,7 +504,9 @@ impl Swarm {
     pub fn has_fallbacks(&self) -> bool {
         let roles = &self.charter.roles;
         let has_more = |role: &Role| role.places().nth(1).is_some();
-        has_more(&roles.coordinator) || has_more(&roles.worker)
+        has_more(&roles.coordinator)
+            || has_more(&roles.worker)
+            || roles.verifier.as_ref().is_some_and(has_more)
     }
 
     /// A call for each route of each role, to ask about. None is ever started.
@@ -677,9 +692,9 @@ impl Swarm {
         match says {
             Says::Passed => {
                 self.since.clear();
-                self.end(
-                    SwarmOutcome::Done,
-                    "the coordinator gave its answer, and the check passed".into(),
+                self.is_done(
+                    last,
+                    "the coordinator gave its answer, and the check passed",
                 );
             }
             Says::Nothing { why } => {
@@ -738,7 +753,7 @@ impl Swarm {
         let is_checked = last == Kind::Quick && self.has_passed(last);
         match self.command(last) {
             Some(_) if !is_checked => self.finishing = Some(self.last),
-            _ => self.end(SwarmOutcome::Done, "the coordinator gave its answer".into()),
+            _ => self.is_done(self.last, "the coordinator gave its answer"),
         }
     }
 
@@ -818,10 +833,18 @@ impl Swarm {
                 let tries = waiting.flat_map(|piece| &mut piece.tries);
                 tries
                     .chain(&mut self.tries)
+                    .chain(&mut self.judging.tries)
                     .for_each(|earlier| earlier.over = true);
             }
             // The check runs again, or the answer counts without it.
             Decision::Rerun if ask.cause == AttentionCause::NoAnswer => {}
+            Decision::Rerun if ask.cause == AttentionCause::NotMet => {
+                self.progress.again();
+                self.judge_again();
+            }
+            Decision::Accept if ask.cause == AttentionCause::NotMet => {
+                self.accept_the_work(judging::without_hint(&ask.reason));
+            }
             Decision::Accept => {
                 let why = format!(
                     "the coordinator gave its answer. It was not checked: {}, and you finished without the check",
@@ -833,11 +856,13 @@ impl Swarm {
             Decision::Rerun => self.progress.again(),
             Decision::Fail => {
                 self.finishing = None;
+                self.judging.is_over();
                 let who = match source {
                     ResolutionSource::Operator => "you ended it",
                     _ => "the run was started with --on-unknown fail",
                 };
-                self.end(SwarmOutcome::Stuck, format!("{}, and {who}", ask.reason));
+                let reason = judging::without_hint(&ask.reason);
+                self.end(SwarmOutcome::Stuck, format!("{reason}, and {who}"));
             }
         }
         self.go_on(&mut actions);
@@ -855,7 +880,12 @@ impl Swarm {
         }
         let waits = |seat| matches!(self.next(seat), Next::Soon | Next::Shut);
         let lead = self.wake && !lead_asks && !self.coordinates() && waits(Seat::Coordinator);
-        let can_work = self.used() + 1 < self.charter.most_turns()
+        if self.judging.is_open() {
+            let is_waiting = self.running.is_empty() && waits(Seat::Verifier);
+            let routes = self.routes_for(Seat::Verifier);
+            return is_waiting.then(|| self.closures.opens_at(routes)).flatten();
+        }
+        let can_work = self.used() + 1 < self.charter.turns_to_work()
             && self.funds.as_ref().and_then(Funds::low).is_none();
         let ready = (0..self.pieces.len()).filter(|at| can_work && self.ready(*at));
         let work = ready.map(Seat::Worker).filter(|seat| waits(*seat));
@@ -877,7 +907,7 @@ impl Swarm {
     fn asks_for_the_lead(&self) -> bool {
         let ask = self.asking.as_ref();
         ask.is_some_and(|ask| ask.cause == AttentionCause::NoRoute)
-            && self.shut.iter().any(|step| step.is_lead)
+            && self.shut.iter().any(|step| step.who == Who::Coordinator)
     }
 
     fn coordinates(&self) -> bool {
@@ -908,6 +938,7 @@ impl Swarm {
             match seat {
                 Seat::Coordinator => self.coordinator_ended(outcome, &mut actions),
                 Seat::Worker(index) => self.worker_ended(index, outcome, end, &mut actions),
+                Seat::Verifier => self.verifier_ended(outcome, &mut actions),
             }
         }
         self.go_on(&mut actions);
@@ -916,17 +947,18 @@ impl Swarm {
 
     /// The step that this work is on.
     fn step(&self, seat: Seat) -> Step {
-        let (is_lead, step) = match seat {
-            Seat::Coordinator => (true, 0),
-            Seat::Worker(index) => (false, self.pieces[index].step),
+        let (who, step) = match seat {
+            Seat::Coordinator => (Who::Coordinator, 0),
+            Seat::Worker(index) => (Who::Worker, self.pieces[index].step),
+            Seat::Verifier => (Who::Verifier, 0),
         };
-        Step { is_lead, step }
+        Step { who, step }
     }
 
     /// The step that this work is on, from 1, and how many there are, if there is more than one.
     fn steps(&self, seat: Seat) -> Option<[usize; 2]> {
         let steps = match seat {
-            Seat::Coordinator => return None,
+            Seat::Coordinator | Seat::Verifier => return None,
             Seat::Worker(_) => self.charter.roles.worker.ladder.len(),
         };
         (steps > 1).then(|| [self.step(seat).step + 1, steps])
@@ -941,6 +973,7 @@ impl Swarm {
         match seat {
             Seat::Coordinator => &self.tries,
             Seat::Worker(index) => &self.pieces[index].tries,
+            Seat::Verifier => &self.judging.tries,
         }
     }
 
@@ -949,6 +982,7 @@ impl Swarm {
         match seat {
             Seat::Coordinator => (None, Some(COORDINATOR.into())),
             Seat::Worker(index) => (Some(self.pieces[index].id.clone()), None),
+            Seat::Verifier => (None, Some(VERIFIER.into())),
         }
     }
 
@@ -987,13 +1021,17 @@ impl Swarm {
         let code = end.failure.as_deref().unwrap_or_default();
         tried.extend((failed && self.closures.outlasts(on, code)).then_some(route.at));
         let next = self.closures.next(&routes, &tried);
-        // The last turn is the coordinator's.
-        let most = self.charter.most_turns() - u32::from(matches!(seat, Seat::Worker(_)));
+        // The last turn is the coordinator's, and one after it the verifier's.
+        let most = match seat {
+            Seat::Verifier => self.charter.most_turns(),
+            Seat::Coordinator => self.charter.turns_to_work(),
+            Seat::Worker(_) => self.charter.turns_to_work() - 1,
+        };
         if next == Next::Nowhere || self.used() >= most {
             return false;
         }
         let call = match seat {
-            Seat::Coordinator => None,
+            Seat::Coordinator | Seat::Verifier => None,
             Seat::Worker(index) => {
                 let folder = self.pieces[index].folder();
                 self.pieces[index].call = None;
@@ -1011,6 +1049,7 @@ impl Swarm {
         };
         match seat {
             Seat::Worker(index) => self.pieces[index].tries.push(try_),
+            Seat::Verifier => self.judging.is_put_back(try_),
             Seat::Coordinator => {
                 self.tries.push(try_);
                 self.rounds -= 1;
@@ -1027,6 +1066,7 @@ impl Swarm {
         let tries = match seat {
             Seat::Coordinator => &mut self.tries,
             Seat::Worker(index) => &mut self.pieces[index].tries,
+            Seat::Verifier => &mut self.judging.tries,
         };
         tries.iter_mut().for_each(|earlier| earlier.over = true);
     }
@@ -1072,6 +1112,7 @@ impl Swarm {
     fn ask_for_a_model(&mut self, role: &str, actions: &mut Vec<Action>) {
         self.shut = match role {
             COORDINATOR => vec![self.step(Seat::Coordinator)],
+            VERIFIER => vec![self.step(Seat::Verifier)],
             _ => self.shut_steps(),
         };
         let (why, until_ms) = self.closures.shut(self.charter.roles.on(&self.shut));
@@ -1106,7 +1147,7 @@ impl Swarm {
         let current = self.current.entry(step).or_default();
         let from = last.as_ref().map_or(*current, |last| last.route.at);
         // The next piece starts on the first route again, if that one is still open.
-        if last.is_none() || matches!(seat, Seat::Coordinator) {
+        if last.is_none() || !matches!(seat, Seat::Worker(_)) {
             *current = route;
         }
         let place = Place {
@@ -1118,7 +1159,7 @@ impl Swarm {
                 self.pieces[index].on = routes.get(route).cloned();
                 self.pieces[index].raised.take()
             }
-            Seat::Coordinator => None,
+            Seat::Coordinator | Seat::Verifier => None,
         };
         if let Some(raised) = raised {
             let up = Post::Route {
@@ -1199,8 +1240,8 @@ impl Swarm {
         let last = self.last.take();
         let replan = self.warned.take().is_some();
         match last {
-            // The last check decides.
-            _ if self.finishing.is_some() => {}
+            // The last check or the verdict decides.
+            _ if self.finishing.is_some() || self.judging.is_open() => {}
             Some(Final::Turns) => self.end(SwarmOutcome::Stuck, self.out_of_turns()),
             Some(Final::Budget) if self.ending.is_none() => {
                 // Paused, unless the budget was raised while this turn worked.
@@ -1209,8 +1250,9 @@ impl Swarm {
             }
             _ => {}
         }
-        let is_over =
-            self.finishing.is_some() || matches!(self.ending, Some((SwarmOutcome::Done, _)));
+        let is_over = self.finishing.is_some()
+            || self.judging.is_open()
+            || matches!(self.ending, Some((SwarmOutcome::Done, _)));
         let is_final = last.is_some() && !is_over && refused.is_none();
         let answer = (is_final && !self.answer.is_empty()).then(|| self.answer.clone());
         actions.push(post(
@@ -1246,7 +1288,7 @@ impl Swarm {
             )
         }));
         // Before a final turn there is nothing to decide: no more work can start anyway.
-        let can_work = self.used() + 1 < self.charter.most_turns()
+        let can_work = self.used() + 1 < self.charter.turns_to_work()
             && self.funds.as_ref().and_then(Funds::low).is_none();
         // Without a model the other question comes first. This one is put off.
         let can_work = can_work && self.no_model().is_none();
@@ -1306,7 +1348,7 @@ impl Swarm {
         };
         let waits = |piece: &&Piece| piece.is_waiting() && !given_up(piece);
         let waiting = self.pieces.iter().filter(waits).count();
-        let most = self.charter.most_turns();
+        let most = self.charter.turns_to_work();
         let left = (most - 1).saturating_sub(self.used()) as usize;
         if !pieces.is_empty() && waiting + pieces.len() > left {
             return Err(format!(
@@ -1679,7 +1721,15 @@ impl Swarm {
         } else {
             "before the work was done; the answer says how far it got"
         };
-        format!("the swarm used all of its {most} {} {but}", self.turns())
+        let turns = self.turns();
+        // The rest is kept for a verdict.
+        if self.used() < most && self.charter.roles.verifier.is_some() {
+            let used = self.used();
+            return format!(
+                "the swarm used all of the {turns} that it had for the work, {used} of its {most}, {but}"
+            );
+        }
+        format!("the swarm used all of its {most} {turns} {but}")
     }
 
     /// Start whatever can start now, or close. Afterwards something runs or lands, or the swarm is
@@ -1729,13 +1779,16 @@ impl Swarm {
 
     fn fill_seats(&mut self, actions: &mut Vec<Action>) {
         let seats = self.charter.at_once as usize;
-        let most = self.charter.most_turns();
+        let most = self.charter.turns_to_work();
         // A final turn was told that nothing starts beside it, also if the budget was raised since.
         let asks = self.asking.is_some();
         // Nobody starts before the first check and after the answer.
         let is_checked = |landing: &Landing| landing.pieces.is_empty();
         if self.finishing.is_some() || self.landing.as_ref().is_some_and(is_checked) {
             return;
+        }
+        if self.judging.is_open() {
+            return self.judge(actions);
         }
         if self.paused.is_some() || self.last.is_some() || (asks && !self.asks_for_the_lead()) {
             return;
@@ -1777,14 +1830,14 @@ impl Swarm {
             self.sessions += 1;
             // A swarm that was recorded without this limit had no final turn of this kind.
             // After the last of the turns no budget helps, so that is the reason to name.
-            self.last = (self.charter.turns == Some(self.used()))
+            self.last = (self.charter.turns.is_some() && self.used() == most)
                 .then_some(Final::Turns)
                 .or(low.as_ref().map(|_| Final::Budget));
             self.told = self.refilled;
             let is_there = self.pieces.iter().map(|piece| piece.result.is_some());
             self.warned = (self.progress.warning(is_there)).filter(|_| self.last.is_none());
             let route = self.choose(Seat::Coordinator, actions);
-            let label = label(format!("coordinator #{}", self.rounds), self.tries.len());
+            let label = label_of(format!("coordinator #{}", self.rounds), self.tries.len());
             let role = &self.charter.roles.coordinator;
             let mut request = role.request(route, label, brief::coordinator(self));
             request.schema = Some(brief::reply_schema(
@@ -1816,7 +1869,7 @@ impl Swarm {
             let route = self.choose(Seat::Worker(index), actions);
             let piece = &self.pieces[index];
             let label = clip(&format!("{} {}", piece.worker, piece.id), 120);
-            let label = self::label(label, piece.tries.len() + piece.broke.len());
+            let label = label_of(label, piece.tries.len() + piece.broke.len());
             let role = &self.charter.roles.worker;
             let mut request = role.request(route, label, brief::worker(self, piece));
             request.schema = Some(brief::report_schema());
@@ -1863,6 +1916,14 @@ impl Swarm {
                 .iter()
                 .all(|other| other.result.is_some() || !piece.needs.contains(&other.id))
             && files::are_free(&self.pieces, index)
+    }
+
+    pub(super) fn tip(&self) -> Option<&String> {
+        self.tip.as_ref()
+    }
+
+    pub(super) fn judge_tries(&self) -> &[Try] {
+        &self.judging.tries
     }
 
     /// The pieces that this one needs and whose work is not in the joined project.
@@ -1921,6 +1982,7 @@ impl Swarm {
         let member = match seat {
             Seat::Coordinator => COORDINATOR.to_owned(),
             Seat::Worker(index) => self.pieces[index].worker.clone(),
+            Seat::Verifier => VERIFIER.to_owned(),
         };
         request.isolation = Some(Isolation::Worktree);
         request.workflow_path = self.workflow_path.clone();
@@ -2049,6 +2111,9 @@ impl Swarm {
             result["commit"] = json!(self.tip);
             result["checks"] = json!(self.said_by_checks());
         }
+        if let Some(verdict) = self.criteria() {
+            result["verdict"] = verdict;
+        }
         result
     }
 }
@@ -2061,7 +2126,7 @@ fn post(by: &str, post: Post) -> Action {
 }
 
 /// What a turn is called. One that goes on after others says so.
-fn label(first: String, tries: usize) -> String {
+fn label_of(first: String, tries: usize) -> String {
     match tries {
         0 => first,
         tries => format!("{first} (try {})", tries + 1),
