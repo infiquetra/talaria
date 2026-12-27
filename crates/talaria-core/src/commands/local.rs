@@ -62,7 +62,8 @@ pub enum LocalAction {
     Theme,
     /// Show or change the approval tiers. Issue #237.
     Permissions,
-    /// Show or move the session's working folder. Issue #237.
+    /// Show or move the session's working folder, or with `/cd -` go back to the folder
+    /// before the last move. Issue #237.
     Cd,
     /// Select, or queue a prompt with, the gateway's queue. Issue #232.
     Queue,
@@ -275,7 +276,7 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
         aliases: &[],
         summary: "Show or move the session's working folder",
-        args_hint: "[<path>]",
+        args_hint: "[<path>|-]",
         takes_argument: true,
         action: LocalAction::Cd,
     },
