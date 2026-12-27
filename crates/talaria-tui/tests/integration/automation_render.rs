@@ -339,7 +339,7 @@ fn narrow_and_hostile_titles() {
     );
     let theme = explicit_theme();
 
-    for width in [30u16, 10u16] {
+    for width in [60u16, 30, 10] {
         let section = AutomationSection {
             state: &state,
             now_ms: NOW,
@@ -366,9 +366,10 @@ fn narrow_and_hostile_titles() {
             );
             saw_stand_in |= text.contains('␛') || text.contains("‹U+202E›");
         }
-        // At width 10 every row is cut inside its label, so no Hermes text is on screen.
+        // A narrower row is cut before the text from Hermes: at 30 after the command that
+        // continues the goal, at 10 inside the label.
         assert!(
-            width != 30 || saw_stand_in,
+            width != 60 || saw_stand_in,
             "stand-ins are visible at width {width}"
         );
     }

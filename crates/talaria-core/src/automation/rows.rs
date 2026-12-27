@@ -4,7 +4,8 @@
 //! `loopStatus.ts`); cadences use Hermes's `format_interval` wording.
 
 use super::state::{
-    AutomationState, ControlView, FastMode, GoalView, HeartbeatView, LoopView, ModeValue, WaitView,
+    AutomationState, CONTINUE_GOAL, ControlView, FastMode, GoalView, HeartbeatView, LoopView,
+    ModeValue, WaitView,
 };
 
 /// How a row is drawn.
@@ -101,6 +102,25 @@ fn reason_part(reason: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Why a goal is paused and how it goes on. A long reason is cut at the end of the row, so the
+/// command stands before it.
+fn paused_goal(goal: &GoalView) -> Vec<String> {
+    let reason = goal.paused_reason.as_deref().map(|reason| {
+        let reason = reason.trim();
+        reason
+            .strip_suffix("Use /goal resume to continue.")
+            .unwrap_or(reason)
+            .trim_end()
+    });
+    let reason = reason_part(reason);
+    if goal.waits_for_reply() {
+        let how = format!("reply when it is done, or {CONTINUE_GOAL}");
+        return reason.into_iter().chain([how]).collect();
+    }
+    let how = format!("{CONTINUE_GOAL} continues it");
+    [how].into_iter().chain(reason).collect()
+}
+
 fn goal_row(goal: &GoalView, now_ms: u64) -> Option<AutomationRow> {
     let turns = if goal.status == "active" && goal.wait.is_none() {
         format!(
@@ -133,13 +153,7 @@ fn goal_row(goal: &GoalView, now_ms: u64) -> Option<AutomationRow> {
             detail.extend(reason_part(Some(why)));
             (Tone::Warning, "⏳ goal parked", detail)
         }
-        ("paused", _) => (
-            Tone::Warning,
-            "⏸ goal paused",
-            reason_part(goal.paused_reason.as_deref())
-                .into_iter()
-                .collect(),
-        ),
+        ("paused", _) => (Tone::Warning, "⏸ goal paused", paused_goal(goal)),
         _ => return None,
     };
     detail.extend(parts);
