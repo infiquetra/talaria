@@ -54,6 +54,8 @@ Read the architecture decision records before writing code. Their recorded statu
    durable decisions. No planning codes in source comments.
 8. Use the unit's suggested model tier or the nearest provider equivalent; state it in the PR.
    After a failed review, retry one tier higher; at the top tier, a second failure goes to the operator.
+9. Push a release tag only after the operator has said yes to that version from that commit. Each release needs its own
+   yes. Use an annotated tag on a green commit of `main`, let `release.yml` publish, and never move or delete a tag.
 
 The [roadmap rules](docs/handoff/2026-10-22-next-steps/07-roadmap-and-work-units.md#rules-for-every-unit)
 define the tier ladder. Every phase ends with an operator check before the next phase starts.
