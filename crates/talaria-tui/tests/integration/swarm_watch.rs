@@ -209,3 +209,162 @@ fn the_page_of_the_goal_says_what_the_verifier_saw() {
     let above = rows[command.expect("there is a command") - 1];
     assert!(above.contains("did not see criterion 2 as met."), "{over}");
 }
+
+/// The verifier can be opened like every other member: what it ran on, what each of its turns used
+/// and came to, and what it said.
+#[test]
+fn the_verifier_has_a_seat_of_its_own() {
+    let mut told = story::judged();
+    told.misses_a_test();
+    let told = told.goes_on(6.5);
+    let seat = |tab: Tab, (width, height): (u16, u16)| {
+        let mut seat = Seat::first(&told, "now", width, height);
+        show(&mut seat, tab);
+        seat.go(Focus::Verifier);
+        seat
+    };
+    let picture = include_str!("../snapshots/swarm/verifier-120x40.txt");
+    pretty_eq(&seat(Tab::Swarm, (120, 40)).text(), picture);
+    let picture = include_str!("../snapshots/swarm/verifier-team-120x40.txt");
+    pretty_eq(&seat(Tab::Team, (120, 40)).text(), picture);
+    let picture = include_str!("../snapshots/swarm/verifier-page-120x40.txt");
+    pretty_eq(&page(&told, "now", Focus::Verifier, (120, 40)), picture);
+    // One mark has to say it all here.
+    let small = seat(Tab::Swarm, (40, 12)).text();
+    assert!(small.contains('✗'), "{small}");
+}
+
+/// Before its first turn nothing on the honeycomb stands for it, and the team says that it waits.
+#[test]
+fn a_verifier_that_has_not_worked_has_a_row_and_no_cell() {
+    let told = story::judged().goes_on(4.5);
+    let mut seat = Seat::first(&told, "@heron draw", 120, 40);
+    assert!(!seat.text().contains("Verifier"), "{}", seat.text());
+    show(&mut seat, Tab::Team);
+    let text = seat.text();
+    assert!(text.contains("Verifier"), "{text}");
+    assert!(text.contains("Waits for finished work"), "{text}");
+    // The cell comes with the turn, and the model that looks is named with the goal.
+    let mut seat = Seat::first(&told, "now", 120, 40);
+    let text = seat.text();
+    assert!(
+        text.contains("Verifier") && text.contains("◐ judging"),
+        "{text}"
+    );
+    seat.go(Focus::Goal);
+    seat.press(Enter);
+    assert!(
+        seat.text().contains("With gpt-6-sol on "),
+        "{}",
+        seat.text()
+    );
+}
+
+#[test]
+fn the_page_of_the_goal_names_the_model_that_judged() {
+    let mut told = story::judged();
+    told.misses_a_test();
+    let text = page(&told.goes_on(6.5), "now", Focus::Goal, (120, 60));
+    assert!(text.contains("Judged by "), "{text}");
+}
+
+/// Who joins later sits down behind it.
+#[test]
+fn the_cell_of_the_verifier_stays_where_it_is() {
+    let mut told = story::judged();
+    told.says_no();
+    let piece = serde_json::json!({"piece": "test", "worker": "@wren", "title": "Test the footer", "why": "Nothing tests it.",
+        "from": "goal", "needs": [], "brief": "Write a test.", "done_when": "It fails with two calls.", "files": ["src/footer_test.rs"]});
+    let none = || serde_json::json!([]);
+    let plan = story::plans("One test.", none(), serde_json::json!([piece]));
+    told.end(6.0, "coordinator #3", 9_000, plan);
+    let told = told.goes_on(8.5);
+    let place = |what: &str| {
+        let mut seat = Seat::first(&told, what, 160, 50);
+        seat.go(Focus::Coordinator);
+        let text = seat.text();
+        let rows = text.lines().enumerate();
+        let mut found = rows.filter_map(|(y, row)| Some((y, row.find("Verifier")?)));
+        (found.next().expect("it has a cell").0, text)
+    };
+    let (before, text) = place("verifier #1");
+    assert!(!text.contains("@wren"), "{text}");
+    let (after, text) = place("now");
+    assert!(text.contains("@wren"), "{text}");
+    assert_eq!(before, after, "{text}");
+}
+
+/// A turn that another route went on with is on the page twice, with why the first one ended.
+#[test]
+fn the_page_of_the_verifier_has_every_turn() {
+    let mut told = story::judged_on(&["strong", "cheap"]);
+    told.cut_off(4.4, "verifier #1", "rate_limit", None);
+    let text = page(&told.goes_on(4.6), "now", Focus::Verifier, (120, 40));
+    for part in [
+        "1 gpt-6-sol",
+        "  → ",
+        "2 gpt-6-sol",
+        "◐ judging",
+        "is looking at the work.",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+/// Whoever has the next step is named in the head, and the row of the coordinator fits to it.
+#[test]
+fn the_head_and_the_team_say_who_has_the_next_step() {
+    let at = |told: story::Teller, minute: f64| {
+        let told = told.goes_on(minute);
+        let mut seat = Seat::first(&told, "now", 120, 40);
+        show(&mut seat, Tab::Team);
+        let text = seat.text();
+        let row = text
+            .lines()
+            .find(|row| row.contains("  Coordinator  ") || row.contains("> Coordinator  "));
+        (text.clone(), row.expect("it has a row").to_owned())
+    };
+    let looks = story::judged();
+    let mut plans = story::judged();
+    plans.says_no();
+    let mut asks = story::judged();
+    asks.misses_a_test();
+    // Every question of the swarm counts, and not only the one about a verdict.
+    let mut has_no_model = story::judged_on(&["strong", "cheap"]);
+    has_no_model.cut_off(4.4, "verifier #1", "auth", None);
+    has_no_model.cut_off(4.5, "verifier #1 (try 2)", "auth", None);
+    for (told, minute, next, state, about) in [
+        (
+            looks,
+            4.5,
+            "the verifier judges the work",
+            "○ waiting",
+            "Waits for the verdict",
+        ),
+        (
+            plans,
+            5.5,
+            "the coordinator plans what comes next",
+            "◐ planning",
+            "Plans round 3",
+        ),
+        (
+            asks,
+            6.5,
+            "it waits for your answer",
+            "● needs you",
+            "Waits for your answer",
+        ),
+        (
+            has_no_model,
+            4.6,
+            "it waits for your answer",
+            "● needs you",
+            "Waits for your answer",
+        ),
+    ] {
+        let (text, row) = at(told, minute);
+        assert!(text.contains(next), "{next}: {text}");
+        assert!(row.contains(state) && row.contains(about), "{about}: {row}");
+    }
+}

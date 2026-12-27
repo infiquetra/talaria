@@ -6,7 +6,7 @@
 
 use super::{AgentNode, AgentState, RunProgress, RunState};
 use crate::swarm::{
-    Asked, SwarmOutcome,
+    Asked, SwarmOutcome, SwarmTurn,
     board::{Line, Post},
     charter::{Charter, Route},
     land::{End, Failure, Landed},
@@ -37,6 +37,8 @@ pub struct Board {
     pub landed: Option<Landed>,
     /// What the verifier said last, while no other work has come since.
     pub verdict: Option<Verdict>,
+    /// What each turn of the verifier came to, oldest first.
+    pub judged: Vec<Judged>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -138,6 +140,20 @@ pub struct Report {
     pub work: Option<String>,
     /// The latest round when it came.
     pub round: usize,
+}
+
+/// What a turn of the verifier came to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Judged {
+    /// The call that was its turn.
+    pub call: Option<String>,
+    pub verdict: Option<Verdict>,
+    /// Why there is no verdict.
+    pub why: Option<String>,
+    /// The latest round when it came.
+    pub round: usize,
+    /// How many members had work by then.
+    pub members: usize,
 }
 
 /// One worker and the work it was given.
@@ -288,6 +304,7 @@ impl Board {
             ended: None,
             landed: None,
             verdict: None,
+            judged: Vec::new(),
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -425,7 +442,16 @@ impl Board {
                     }
                 }
             }
-            Post::Verdict { criteria, .. } => self.verdict.clone_from(criteria),
+            Post::Verdict { criteria, why, .. } => {
+                self.verdict.clone_from(criteria);
+                self.judged.push(Judged {
+                    call: line.after.clone(),
+                    verdict: criteria.clone(),
+                    why: why.clone(),
+                    round: self.rounds.len(),
+                    members: self.members().len(),
+                });
+            }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,
             Post::Closed {
@@ -563,22 +589,53 @@ impl Board {
 
     /// The agent of the coordinator's latest turn.
     pub fn coordinator_turn<'a>(&self, agents: &'a RunProgress) -> Option<&'a AgentNode> {
+        self.latest_turn(agents, SwarmTurn::coordinates)
+    }
+
+    /// The agent of the verifier's latest turn.
+    pub fn verifier_turn<'a>(&self, agents: &'a RunProgress) -> Option<&'a AgentNode> {
+        self.latest_turn(agents, SwarmTurn::judges)
+    }
+
+    fn latest_turn<'a>(
+        &self,
+        agents: &'a RunProgress,
+        is_its: impl Fn(&SwarmTurn) -> bool,
+    ) -> Option<&'a AgentNode> {
         agents
             .agents
             .iter()
             .filter_map(|agent| Some((agent.swarm.as_deref()?, agent)))
-            .filter(|(turn, _)| turn.swarm == self.number && turn.coordinates())
+            .filter(|(turn, _)| turn.swarm == self.number && is_its(turn))
             .max_by_key(|(turn, _)| turn.session)
             .map(|(_, agent)| agent)
     }
 
+    pub fn has_verifier(&self) -> bool {
+        let charter = self.charter.as_ref();
+        charter.is_some_and(|charter| charter.roles.verifier.is_some())
+    }
+
+    /// Where the verifier is. [`Standing::Done`] says that it came to its latest word, which is the
+    /// last of [`Board::judged`].
+    pub fn verifier(&self, agents: Option<&RunProgress>) -> Standing {
+        let latest = agents.and_then(|agents| {
+            let agent = self.verifier_turn(agents)?;
+            Some(agent_standing(agent, agents.run.state))
+        });
+        match latest {
+            Some(standing) if standing.weight() > 0 || standing == Standing::Stopped => standing,
+            _ if !self.judged.is_empty() => Standing::Done,
+            Some(standing) => standing,
+            None if self.over(agents) => Standing::NeverStarted,
+            None => Standing::Waiting,
+        }
+    }
+
     /// The agent of the verifier, while it is at work.
     pub fn verifier_at_work<'a>(&self, agents: &'a RunProgress) -> Option<&'a AgentNode> {
-        agents.agents.iter().find(|agent| {
-            let turn = agent.swarm.as_deref();
-            let is_its = turn.is_some_and(|turn| turn.swarm == self.number && turn.judges());
-            is_its && !agent.state.terminal()
-        })
+        let agent = self.verifier_turn(agents);
+        agent.filter(|agent| !agent.state.terminal())
     }
 
     pub fn tally(&self, agents: Option<&RunProgress>) -> Tally {

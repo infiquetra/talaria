@@ -4,7 +4,8 @@ use super::{
     Paint, board,
     facts::{Facts, spend_line},
     sections::{
-        Text, gave, goal, holds, inside, job, outcome, place_in_the_work, runs_on, said_last,
+        Text, gave, goal, holds, inside, job, judged_last, outcome, place_in_the_work, runs_on,
+        said_last,
     },
     team,
 };
@@ -98,7 +99,13 @@ fn card(facts: &Facts<'_>, text: &mut Text<'_>) {
             fields(facts, None, text);
             holds(facts, text);
             said_last(facts, text);
-            job(text);
+            job(focus, text);
+        }
+        (Focus::Verifier, _) => {
+            fields(facts, None, text);
+            holds(facts, text);
+            judged_last(facts, text);
+            job(focus, text);
         }
         (_, Some(piece)) => {
             fields(facts, Some(piece), text);

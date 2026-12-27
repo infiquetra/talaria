@@ -53,6 +53,7 @@ fn team(state: &ProgressState) -> (Vec<String>, usize) {
     let pieces = &state.swarm.board().unwrap().pieces;
     let rows = team.rows.iter().map(|row| match row {
         Row::Coordinator => "coordinator".to_owned(),
+        Row::Verifier => "verifier".to_owned(),
         Row::Member { member, piece, .. } => format!("{} {}", member.name, pieces[*piece].id),
         Row::Piece(piece) => format!("- {}", pieces[*piece].id),
     });

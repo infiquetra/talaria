@@ -545,10 +545,14 @@ fn taken(parts: &[Span<'_>]) -> usize {
     parts.iter().map(|part| part.content.width()).sum()
 }
 
-/// What comes next when no piece is out, in the words of someone who looks at it now.
+/// What comes next when no piece is out or a person has to decide, in the words of someone who
+/// looks at it now.
 fn next_step(facts: &Facts<'_>) -> Option<&'static str> {
     use RunState::{Completed, CompletedWithFailures};
     let tally = facts.tally;
+    if facts.waits_for_you() {
+        return Some("it waits for your answer");
+    }
     if tally.is_out() || tally.stopped + tally.never_started > 0 {
         return None;
     }
@@ -566,6 +570,7 @@ fn next_step(facts: &Facts<'_>) -> Option<&'static str> {
             None if facts.is_idle() && tally.total == 0 => "none, the first round never ended",
             None if facts.is_idle() => "it stopped before the next round",
             None if tally.total == 0 => "none yet, the first round adds them",
+            None if facts.is_judged_now() => "the verifier judges the work",
             None => "the coordinator plans what comes next",
         },
     )
@@ -819,6 +824,7 @@ fn asks(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<String> {
     };
     let who = match (&ask.spot, piece) {
         (_, Some(piece)) => &piece.worker,
+        (Spot::Card(Focus::Verifier), _) => "The verifier",
         (Spot::Card(_), _) => "The coordinator",
         (Spot::Agent(_), _) => &ask.agent.label,
     };
@@ -873,6 +879,7 @@ fn writes(state: &ProgressState, width: u16) -> Option<String> {
     let piece = turn.and_then(|turn| state.swarm.piece_now(turn.piece.as_deref()?));
     let who = match (turn, piece) {
         (_, Some(piece)) => &piece.worker,
+        (Some(turn), None) if turn.judges() => "the verifier",
         (Some(_), None) => "the coordinator",
         (None, _) => &agent.label,
     };
