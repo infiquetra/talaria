@@ -12,7 +12,6 @@ use std::{
 };
 
 use futures::{future::BoxFuture, poll};
-use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::{
@@ -756,6 +755,7 @@ pub(crate) fn remove_stale_runner(dir: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::journal::{CallOutcome, Record};
+    use serde_json::Value;
 
     #[test]
     fn a_restarted_stopped_call_needs_another_execution() {
