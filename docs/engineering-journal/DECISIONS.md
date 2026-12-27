@@ -137,6 +137,24 @@ a run that somebody only wants to read.
 
 **Revisit when.** The journal itself holds the result.
 
+### An agent may push a release tag after the operator's yes
+
+**Decision.** An agent may push the tag of a release when the operator has said yes to publishing that version from that
+commit. Every release needs a yes of its own. A yes to preparing one, to an earlier candidate or to merging is not one.
+The tag is annotated, on a commit of `main` whose own checks are green, and `release.yml` does the rest: nobody creates
+the release by hand. A tag that exists is never moved or deleted.
+
+**Rationale.** The operator asked for it. Until now an agent prepared everything and the operator pasted three commands,
+which added nothing: the decision is the yes. What the rule protected stays. A published version cannot be taken back,
+and only the operator decides when there is one.
+
+**Consequence.** Nothing changes on GitHub. The rule that version tags cannot be moved or deleted, the required checks
+and the checks in `release.yml` hold for an agent as for everybody.
+
+**Rejected.** A standing yes for release candidates: each one goes to people who chose to follow them.
+
+**Revisit when.** The operator wants releases on a schedule.
+
 ## 2026-12-26
 
 ### A swarm is done when somebody who did none of the work sees every criterion as met
@@ -3194,6 +3212,8 @@ is removed, which the operator has decided for a later release.
 **Context.** On 2026-11-11 the operator said: "Default, but something about this seems inflexible as well. Can we not signal that there is a new version of hermes? Maybe somehow automatically update talaria based on hermes updates. I don't know, we are missing something in the talaria ecosystem that keeps talaria in sync with hermes. They are, at least currently, coupled and we should try to keep talaria working with the latest and maybe considering some sort of release making table. Such that anyone using it knows what release of each match." The same day the operator also said: "Agree, we don't want to request any updates to hermes if we can avoid it... we want talaria working with stock hermes, not a patched version." Those words are why a watcher may signal a new Hermes release. The watcher opens an issue titled "Hermes <tag> is ready to sync" when the pin move passes. The watcher opens an issue titled "Hermes <tag> needs a manual sync" when that preparation fails. A person opens the pull request titled "Sync with Hermes <tag>" from the link in the ready issue. This entry states no cadence for Hermes releases.
 
 **Decision.** A sync pull request is reviewed and merged like any other pull request. The watcher opens an issue titled "Hermes <tag> is ready to sync" when the pin move passes. The watcher opens an issue titled "Hermes <tag> needs a manual sync" when that preparation fails. A person opens the pull request titled "Sync with Hermes <tag>" from the link in the ready issue. A merged sync ships in the next release. A patch release for it is cut when the operator asks, with a release card. The release tag is always the operator's. No agent pushes that tag.
+
+**Changed on 2026-12-27 (the last two sentences).** An agent may push a release tag once the operator has said yes to that release. See [the entry of that day](#an-agent-may-push-a-release-tag-after-the-operators-yes).
 
 **Rejected.** Treating the merge itself as a patch release with no release card. An agent pushing the release tag. Naming a Hermes release cadence the operator did not state.
 
