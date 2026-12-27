@@ -5,7 +5,7 @@ use crate::{
     progress::swarm::Board,
     swarm::{
         board::{Line, Post},
-        state::{COORDINATOR, RUNNER},
+        state::{COORDINATOR, RUNNER, VERIFIER},
     },
 };
 
@@ -91,7 +91,8 @@ pub fn piece_of(post: &Post) -> Option<&str> {
 /// The member that a line is about: the worker of its piece, or who wrote it.
 pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
     match &line.post {
-        Post::Opened { .. } | Post::Landed(_) | Post::Verdict { .. } => None,
+        Post::Opened { .. } | Post::Landed(_) => None,
+        Post::Verdict { .. } => Some(VERIFIER),
         Post::Planned { .. } | Post::Asked(_) | Post::Answered { .. } | Post::Closed { .. } => {
             Some(COORDINATOR)
         }
@@ -100,7 +101,9 @@ pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
         }
         | Post::Outside {
             piece: None, role, ..
-        } => role.as_deref().filter(|role| *role == COORDINATOR),
+        } => role
+            .as_deref()
+            .filter(|role| [COORDINATOR, VERIFIER].contains(role)),
         Post::Unknown => Some(line.by.as_str()).filter(|by| *by != RUNNER),
         post => {
             let piece = piece_of(post).and_then(|id| board.piece(id));

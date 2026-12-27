@@ -6,7 +6,7 @@ use talaria_workflow::{
     progress::{
         AgentNode, AgentState, RunProgress, RunState, format_money, format_tokens,
         live::ProgressState,
-        swarm::{Board, Member, Piece, Standing, Tally},
+        swarm::{Board, Judged, Member, Piece, Standing, Tally},
         swarm_view::{Focus, Spend, Tab},
     },
     schedule::BudgetKind,
@@ -75,6 +75,19 @@ impl Row {
             Standing::NeverStarted => ('—', "never started", Tone::Muted),
         };
         Self::new(glyph, text, tone)
+    }
+
+    /// What a turn of the verifier came to.
+    pub(super) fn of_judged(judged: &Judged) -> Self {
+        let Some(verdict) = &judged.verdict else {
+            return Self::new('!', "no verdict", Tone::Warning);
+        };
+        if verdict.is_met() {
+            return Self::new('✓', "all met", Tone::Success);
+        }
+        let all = verdict.0.len();
+        let met = all - verdict.open().count();
+        Self::new('✗', format!("{met} of {all} met"), Tone::Warning)
     }
 
     /// The state of a piece. While somebody is at it, what it has been through stays in view.
@@ -234,6 +247,15 @@ impl<'a> Facts<'a> {
                     _ => row,
                 };
             }
+            Focus::Verifier => {
+                let standing = self.board.verifier(self.agents);
+                let row = Row::of(standing);
+                return match (standing, self.board.judged.last()) {
+                    (Standing::Working, _) => Row::new(row.glyph, "judging", row.tone),
+                    (Standing::Done, Some(judged)) => Row::of_judged(judged),
+                    _ => row,
+                };
+            }
             Focus::Piece(id) => self.board.piece(id),
         };
         piece.map_or_else(
@@ -290,6 +312,7 @@ impl<'a> Facts<'a> {
         match focus {
             Focus::Goal => "Goal",
             Focus::Coordinator => "Coordinator",
+            Focus::Verifier => super::sections::VERIFIER,
             Focus::Piece(id) => self.board.piece(id).map_or("", |piece| &piece.title),
         }
     }
@@ -332,6 +355,12 @@ impl<'a> Facts<'a> {
     pub(super) fn most_turns(&self) -> usize {
         let charter = self.board.charter.as_ref();
         charter.map_or(TURNS, Charter::most_turns) as usize
+    }
+
+    /// The verifier has worked by the moment looked at, or does.
+    pub(super) fn has_judge_turns(&self) -> bool {
+        let mut turns = self.state.swarm.verifier_turns(&self.state.progress);
+        !self.board.judged.is_empty() || turns.next().is_some()
     }
 
     /// The verifier is at work.

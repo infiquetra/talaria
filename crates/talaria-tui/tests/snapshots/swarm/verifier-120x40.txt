@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ footer                          │ Pieces  1/1 done                        │ Tokens  59.0k of 2.0M                    │
+│ ◐ Round 3                       │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━            │ ━─────────────────────────────────────   │
+│ Elapsed 6m30s                   │ the coordinator plans what comes next   │ $0.18 of $5.00 · 1 unpriced              │
+│[Swarm] Map  Team  Board                                                                       Round ◂ Start 1 2 [3] ▸│
+│Coordinator  Nothing is left.                                                                                         │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                                                                            │ │ Verifier                            ││
+││                            ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                            │ │ ✗ 1 of 2 met                        ││
+││                           ╱                    ╲                           │ │                                     ││
+││                          ╱                      ╲                          │ │ Model     gpt-6-sol                 ││
+││                         ╱                        ╲                         │ │ Provider  openai-codex              ││
+││    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    │ │ Effort    high                      ││
+││   ╱       @heron       ╲                          ╱     > Verifier     ╲   │ │ Spend     12.0k tokens · $0.05      ││
+││  ╱        medium        ╲                        ╱   gpt-6-sol · high   ╲  │ │                                     ││
+││ ╱ Draw the footer in one ╲                      ╱    Judges the work     ╲ │ │ What it said last                   ││
+││╱          place           ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │ · No footer is drawn twice.         ││
+││╲         ✓ joined         ╱    Coordinator     ╲       ✗ 1 of 2 met       ╱│ │   ✓ met                             ││
+││ ╲                        ╱ The footer is drawn  ╲                        ╱ │ │     src/footer.rs has one call.     ││
+││  ╲                      ╱         once.          ╲                      ╱  │ │ · A test shows it.                  ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │   ✗ not met                         ││
+││   ╱                    ╲                          ╱                    ╲   │ │     A test that fails with two      ││
+││  ╱                      ╲    ━━━━━━━━━━━━━━━━    ╱                      ╲  │ │     calls.                          ││
+││ ╱                        ╲     ● needs you      ╱                        ╲ │ │     No test names the footer.       ││
+││╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │                                     ││
+││╲                          ╱                    ╲                          ╱│ │ Needs you                           ││
+││ ╲                        ╱                      ╲                        ╱ │ │ The coordinator says that the work  ││
+││  ╲                      ╱                        ╲                      ╱  │ │ is done, and the verifier did not   ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ see all of it as met: 2 (A test     ││
+││                        ╲                          ╱                        │ │ shows it.): not met                 ││
+││                         ╲                        ╱                         │ │ rerun lets it go on, accept takes   ││
+││                          ╲                      ╱                          │ │ the work as it is, fail ends it as  ││
+││                           ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                           │ │ not done, abort stops the run.      ││
+││                                                                            │ │ Answer it in the fleet view, or     ││
+││@heron  One call is gone.                                                   │ │ … Enter shows all                   ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│● The coordinator needs you · a goes there                                                                            │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

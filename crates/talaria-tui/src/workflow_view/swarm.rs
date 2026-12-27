@@ -819,6 +819,7 @@ fn asks(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<String> {
     };
     let who = match (&ask.spot, piece) {
         (_, Some(piece)) => &piece.worker,
+        (Spot::Card(Focus::Verifier), _) => "The verifier",
         (Spot::Card(_), _) => "The coordinator",
         (Spot::Agent(_), _) => &ask.agent.label,
     };
@@ -873,6 +874,7 @@ fn writes(state: &ProgressState, width: u16) -> Option<String> {
     let piece = turn.and_then(|turn| state.swarm.piece_now(turn.piece.as_deref()?));
     let who = match (turn, piece) {
         (_, Some(piece)) => &piece.worker,
+        (Some(turn), None) if turn.judges() => "the verifier",
         (Some(_), None) => "the coordinator",
         (None, _) => &agent.label,
     };

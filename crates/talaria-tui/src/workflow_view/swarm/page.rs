@@ -4,9 +4,9 @@
 use super::{
     super::{Keys, workflow_block},
     Paint,
-    facts::{Facts, money, partial_cache, spend_line},
+    facts::{Facts, Row, money, partial_cache, spend_line},
     put,
-    sections::{self, Text, holds, inside, job, outcome, said, said_last},
+    sections::{self, Text, holds, inside, job, judged_last, model_line, outcome, said, said_last},
 };
 use ratatui::{
     buffer::Buffer,
@@ -17,7 +17,7 @@ use ratatui::{
 use talaria_workflow::{
     progress::{
         format_tokens,
-        swarm::{Moved, Piece},
+        swarm::{Judged, Moved, Piece},
         swarm_view::{Focus, SwarmKey, pages},
     },
     swarm::{
@@ -69,6 +69,7 @@ fn columns<'a>(body: Rect, facts: &Facts<'_>, paint: Paint<'a>) -> Vec<Text<'a>>
     match (focus, piece) {
         (Focus::Goal, _) => outcome(facts, &mut first),
         (Focus::Coordinator, _) => said_last(facts, &mut first),
+        (Focus::Verifier, _) => judged_last(facts, &mut first),
         (_, Some(piece)) if piece.report.is_some() => result(facts, piece, &mut first),
         _ => {}
     }
@@ -79,8 +80,12 @@ fn columns<'a>(body: Rect, facts: &Facts<'_>, paint: Paint<'a>) -> Vec<Text<'a>>
     match (focus, piece) {
         (Focus::Goal, _) => limits(facts, &mut side),
         (Focus::Coordinator, _) => {
-            job(&mut side);
+            job(focus, &mut side);
             route(facts, &mut side);
+        }
+        (Focus::Verifier, _) => {
+            job(focus, &mut side);
+            verdicts(facts, &mut side);
         }
         (_, Some(_)) => work(facts, &mut side),
         _ => {}
@@ -198,7 +203,10 @@ pub(super) fn draw(
         Focus::Piece(id) => facts.board.piece(id).map(|piece| piece.worker.as_str()),
         _ => None,
     };
-    let owner = owner.unwrap_or("the coordinator");
+    let owner = owner.unwrap_or(match focus {
+        Focus::Verifier => "the verifier",
+        _ => "the coordinator",
+    });
     let end = inner.x + head.first().map_or(0, |row| row.width() as u16);
     if facts.has_session(focus)
         && let Some(key) = keys.fixed(&SwarmKey::Session)
@@ -302,6 +310,39 @@ fn route(facts: &Facts<'_>, text: &mut Text<'_>) {
     text.section("Spend");
     let spend = facts.spend_of(focus);
     text.plain(&spend_line(&spend));
+}
+
+/// Every turn of the verifier: what it ran on, what it used and what it came to.
+fn verdicts(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let (view, progress) = (&facts.state.swarm, &facts.state.progress);
+    let turns: Vec<_> = view.verifier_turns(progress).collect();
+    if turns.is_empty() {
+        return route(facts, text);
+    }
+    text.section("Turns");
+    let has_more = turns.len() > 1;
+    for (number, agent) in (1..).zip(turns) {
+        let used = spend_line(&view.spend_of_turn(agent, progress));
+        let about = format!("{} · {used}", model_line(agent));
+        text.parts(&format!("{number} "), &about, text.paint.theme.normal);
+        let is_its = |judged: &&Judged| {
+            let call = judged.call.as_deref();
+            let its = call.and_then(|call| progress.for_call(call, 0));
+            its.is_some_and(|its| its.key == agent.key)
+        };
+        if let Some(judged) = facts.board.judged.iter().find(is_its) {
+            let row = Row::of_judged(judged);
+            let why = judged.why.as_deref();
+            let why = why.map_or(String::new(), |why| format!(": {why}"));
+            text.say(&format!("  {}{why}", row.line()), text.paint.tone(row.tone));
+        } else if let Some(failure) = &agent.failure {
+            text.hang("  → ", failure, text.paint.theme.warning);
+        }
+    }
+    if has_more {
+        text.section("Spend");
+        text.plain(&spend_line(&facts.spend_of(&Focus::Verifier)));
+    }
 }
 
 /// What a piece gave, or that it gave nothing.

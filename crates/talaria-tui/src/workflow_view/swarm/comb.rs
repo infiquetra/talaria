@@ -1,9 +1,10 @@
 //! The swarm as a honeycomb: the coordinator and the goal in the middle, and around it a cell for
-//! each member with the piece it works on or did last.
+//! each member with the piece it works on or did last, and one for the verifier once it has worked.
 use super::{
     super::map::{Tone, run_mark},
     Paint, clean, draw_parts,
     facts::{Facts, Row, route},
+    sections,
 };
 use crate::theme::surfaces::workflow_focus_title;
 use ratatui::{
@@ -38,6 +39,8 @@ struct Hive<'a> {
     /// The line under it, when that does not make the cells smaller.
     said: Option<Rect>,
     members: Vec<Seated<'a>>,
+    /// How the verifier stands.
+    verifier: Standing,
     /// Where every piece of the board is.
     standings: Vec<Standing>,
     /// The cell in focus.
@@ -47,19 +50,15 @@ struct Hive<'a> {
 /// A member in its cell.
 struct Seated<'a> {
     name: &'a str,
-    /// Places on the board.
+    /// Places on the board. Only the verifier has none.
     pieces: Vec<usize>,
     /// Which of them the cell shows.
     shown: usize,
 }
 
 impl Seated<'_> {
-    fn piece(&self) -> usize {
-        self.pieces[self.shown]
-    }
-
-    fn has(&self, standing: Standing, standings: &[Standing]) -> bool {
-        self.pieces.iter().any(|&at| standings[at] == standing)
+    fn piece(&self) -> Option<usize> {
+        self.pieces.get(self.shown).copied()
     }
 }
 
@@ -92,6 +91,23 @@ impl<'a> Hive<'a> {
             });
         }
 
+        // It has a cell from its first turn on, behind those who were there before it.
+        let judged = facts.board.judged.first();
+        if facts.has_judge_turns() {
+            let seat = judged.map_or(members.len(), |judged| judged.members.min(members.len()));
+            if *facts.focus() == Focus::Verifier {
+                chosen = seat + 1;
+            } else if chosen > seat {
+                chosen += 1;
+            }
+            let verifier = Seated {
+                name: sections::VERIFIER,
+                pieces: Vec::new(),
+                shown: 0,
+            };
+            members.insert(seat, verifier);
+        }
+
         // Every agent that starts takes one of the swarm's turns, a new member's first one too.
         let is_open = facts.board.ended.is_none() && !facts.is_idle();
         let left = facts.most_turns().saturating_sub(facts.turns());
@@ -109,6 +125,7 @@ impl<'a> Hive<'a> {
             area,
             said: has_room.then(|| Rect::new(inner.x, area.bottom(), inner.width, 1)),
             members,
+            verifier: facts.board.verifier(facts.agents),
             standings,
             chosen,
         })
@@ -119,7 +136,23 @@ impl<'a> Hive<'a> {
     }
 
     fn standing(&self, member: &Seated<'_>) -> Standing {
-        self.standings[member.piece()]
+        member
+            .piece()
+            .map_or(self.verifier, |at| self.standings[at])
+    }
+
+    fn has(&self, member: &Seated<'_>, standing: Standing) -> bool {
+        let mut pieces = member.pieces.iter();
+        pieces.any(|&at| self.standings[at] == standing)
+            || (member.pieces.is_empty() && self.verifier == standing)
+    }
+
+    /// The colour of its state.
+    fn tone(&self, member: &Seated<'_>, facts: &Facts<'_>) -> Tone {
+        match member.piece() {
+            Some(at) => Row::of(self.standings[at]).tone,
+            None => facts.row(&Focus::Verifier).tone,
+        }
     }
 
     /// What a cell stands for. In the middle that is the answer once there is one.
@@ -128,7 +161,9 @@ impl<'a> Hive<'a> {
             return facts.focus().clone();
         }
         match self.member(cell) {
-            Some(member) => Focus::Piece(facts.board.pieces[member.piece()].id.clone()),
+            Some(member) => member.piece().map_or(Focus::Verifier, |at| {
+                Focus::Piece(facts.board.pieces[at].id.clone())
+            }),
             None if facts.board.ended.is_some() => Focus::Goal,
             None => Focus::Coordinator,
         }
@@ -138,6 +173,10 @@ impl<'a> Hive<'a> {
     fn news(&self, member: &Seated<'_>, facts: &Facts<'_>) -> Option<Tag> {
         let (round, _) = facts.state.swarm.round();
         let mut reported = None;
+        let judged = facts.board.judged.last();
+        if member.pieces.is_empty() && judged.is_some_and(|judged| judged.round == round) {
+            return Some(Tag::JustReported);
+        }
         for &at in &member.pieces {
             let piece = &facts.board.pieces[at];
             match &piece.report {
@@ -166,7 +205,7 @@ impl<'a> Hive<'a> {
         }
         let standing = match self.member(cell) {
             Some(member) if self.news(member, facts).is_some() => {
-                return if member.has(Standing::NeedsYou, &self.standings) {
+                return if self.has(member, Standing::NeedsYou) {
                     Claim::NeedsYou
                 } else {
                     Claim::News
@@ -274,7 +313,7 @@ fn out_of_view(hive: &Hive<'_>, room: u16, paint: Paint<'_>) -> Option<(String, 
         .collect();
     let asks = hidden
         .iter()
-        .filter(|member| member.has(Standing::NeedsYou, &hive.standings))
+        .filter(|member| hive.has(member, Standing::NeedsYou))
         .count();
     let texts = match (hidden.len(), asks) {
         (0, _) => return None,
@@ -340,7 +379,7 @@ impl Picture<'_, '_> {
             Some(member) => {
                 let standing = self.hive.standing(member);
                 let strength = if is_busy(standing) { 0.14 } else { 0.045 };
-                (Row::of(standing).tone, strength)
+                (self.hive.tone(member, self.facts), strength)
             }
             None if cell == 0 => (Tone::Normal, 0.07),
             None => return,
@@ -396,7 +435,7 @@ impl Picture<'_, '_> {
             Claim::Working => paint.tone(Tone::Running),
             Claim::Done => match member {
                 Some(member) => {
-                    let tone = Row::of(self.hive.standing(member)).tone;
+                    let tone = self.hive.tone(member, self.facts);
                     paint.faint(tone, 0.5).unwrap_or_else(dim)
                 }
                 None => paint.theme.muted,
@@ -416,7 +455,7 @@ impl Picture<'_, '_> {
     /// The cell shows an older piece of a member that needs a person for another.
     fn hides_need(&self, member: &Seated<'_>) -> bool {
         self.hive.standing(member) != Standing::NeedsYou
-            && member.has(Standing::NeedsYou, &self.hive.standings)
+            && self.hive.has(member, Standing::NeedsYou)
     }
 
     fn middle(&self, buf: &mut Buffer) {
@@ -444,9 +483,47 @@ impl Picture<'_, '_> {
         );
     }
 
-    fn member(&self, cell: usize, member: &Seated<'_>, buf: &mut Buffer) {
+    fn verifier(&self, cell: usize, member: &Seated<'_>, buf: &mut Buffer) {
         let (facts, hive, size) = (self.facts, self.hive, self.hive.comb.size());
-        let piece = &facts.board.pieces[member.piece()];
+        let row = facts.row(&Focus::Verifier);
+        let agent = facts.agent(&Focus::Verifier).filter(|_| size.half >= 4);
+        let route = agent.map(route).unwrap_or_default();
+        let runs_on = |at: usize| clean(route.get(at).copied().unwrap_or(""), u16::MAX);
+        let is_chosen = cell == hive.chosen;
+        let tag = hive.news(member, facts);
+        let shown = Member {
+            name: member.name,
+            title: "Judges the work",
+            state: state(&row),
+            model: &runs_on(0),
+            effort: &runs_on(1),
+            marks: &[],
+            shown: 0,
+            tag,
+            chosen: is_chosen,
+        };
+        let is_loud = is_chosen || is_busy(hive.verifier);
+        let theme = self.paint.theme;
+        self.write(
+            cell,
+            size.member(&shown, str::width),
+            |part| match part {
+                Part::Name => self.name(cell, is_loud),
+                Part::State => self.paint.tone(row.tone),
+                Part::Title if is_loud => theme.normal,
+                Part::Tag => tag.map_or(theme.muted, |tag| self.tag(tag)),
+                _ => theme.muted,
+            },
+            buf,
+        );
+    }
+
+    fn member(&self, cell: usize, member: &Seated<'_>, buf: &mut Buffer) {
+        let Some(at) = member.piece() else {
+            return self.verifier(cell, member, buf);
+        };
+        let (facts, hive, size) = (self.facts, self.hive, self.hive.comb.size());
+        let piece = &facts.board.pieces[at];
         let standing = hive.standing(member);
         let mut row = Row::of_piece(piece, standing);
         if row.line().width() > size.line(size.half) {

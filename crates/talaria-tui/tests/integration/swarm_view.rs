@@ -113,6 +113,7 @@ impl Seat {
         match &self.state.swarm.focus {
             Focus::Goal => "goal",
             Focus::Coordinator => "coordinator",
+            Focus::Verifier => "verifier",
             Focus::Piece(id) => id,
         }
     }
