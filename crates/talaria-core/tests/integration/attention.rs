@@ -591,3 +591,57 @@ fn connection_card_is_a_need_and_blocks_the_pane() {
     tracker.observe(Activity::NeedClosed { key });
     assert_ne!(tracker.pane().state, PaneState::Blocked);
 }
+
+/// The limits are what the settings say: a turn of just that length counts as long, and the
+/// pause between two alerts is over after two seconds.
+#[test]
+fn a_limit_that_is_just_reached_counts() {
+    let base = Instant::now();
+    let mut tracker = AttentionTracker::new(all_channels());
+    let mut turn = |start: u64, seconds: u64| {
+        let start = base + Duration::from_secs(start);
+        tracker.observe(Activity::TurnStarted { at: start });
+        let at = start + Duration::from_secs(seconds);
+        let alert = tracker
+            .observe(Activity::TurnEnded {
+                outcome: TurnOutcome::Complete,
+                at,
+            })
+            .alert;
+        if let Some(alert) = &alert {
+            tracker.record_admitted(at, alert.kind);
+        }
+        alert.is_some()
+    };
+    assert!(!turn(0, 19));
+    assert!(turn(100, 20));
+
+    let mut tracker = AttentionTracker::new(all_channels());
+    tracker.record_admitted(base, AlertKind::NeedsYou);
+    let mut need = |id: &str, after: Duration| {
+        tracker
+            .observe(opened(prompt_key("s", id), NeedSummary::Sudo, base + after))
+            .alert
+            .is_some()
+    };
+    assert!(!need("early", Duration::from_millis(1_999)));
+    assert!(need("late", Duration::from_secs(2)));
+}
+
+/// A request that is shown again, for instance after a reconnect, does not alert again, also
+/// when many others came in between. What is remembered for that stays bounded.
+#[test]
+fn a_request_is_remembered_among_many_others() {
+    let base = Instant::now();
+    let mut tracker = AttentionTracker::new(all_channels());
+    let mut alerts = |id: usize| {
+        let key = prompt_key("s", &format!("p-{id}"));
+        let out = tracker.observe(opened(key.clone(), NeedSummary::Sudo, base));
+        tracker.observe(Activity::NeedClosed { key });
+        out.alert.is_some()
+    };
+    assert!((0..256).all(&mut alerts), "each is new");
+    assert!(!alerts(0), "the first of 256 is remembered");
+    assert!((256..600).all(&mut alerts), "each is new");
+    assert!(alerts(0), "the oldest is forgotten");
+}
