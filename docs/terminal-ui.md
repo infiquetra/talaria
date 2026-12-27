@@ -874,6 +874,10 @@ can be copied and run in a separate terminal. Ctrl+D signs out after confirmatio
 supports it; otherwise the card gives the provider's removal instructions. Clipboard copying
 depends on the terminal allowing access.
 
+With Hermes 1.1 the conversation says when a sign-in to OpenAI Codex, Anthropic or Nous has stopped
+working, and when it works again. When you open a session, only the sign-in of the provider it runs
+on is looked at, so an old one that you no longer use stays quiet. API keys are not watched.
+
 **Endpoints.** Choose `+ Add an endpoint`, or Enter on an existing row to edit it. Fill in Name,
 Base URL, API key, API mode, Model and optional Context length. Tab and Shift+Tab move between
 fields. Ctrl+T tests the endpoint and fills discovered model choices. Ctrl+S saves; a failed
