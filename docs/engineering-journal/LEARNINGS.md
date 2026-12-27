@@ -833,8 +833,8 @@ for a slow program first:
   tightest of all);
 - drawing: `prompt_bounds` (1 s), `attachments_budget` (4 and 8 ms), `context_usage` (100 ms, best of
   several);
-- others: a wake in `attention_fleet` (1 s), the panic report in `flight_capture` (250 ms), the end of the
-  wait in `prompts_respond` (3.5 s after a wait of 2 s).
+- others: a wake in `attention_fleet` (1 s), the panic report in `flight_capture` (250 ms, best of ten), the
+  end of the wait in `prompts_respond` (3.5 s after a wait of 2 s).
 
 Two fail beside 80 busy loops, where the program really takes longer, and run by themselves in CI:
 `bg_cmd::launch_time_budget` and `review_timing::open_to_first_list_frame_200_files`.

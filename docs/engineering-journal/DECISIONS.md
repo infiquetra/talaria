@@ -17,6 +17,33 @@ starts. So the runner makes the question, from the rules.
 
 **Revisit when.** People stop a piece only to have it started again on another step.
 
+### At most three agents start at the same time
+
+**Decision.** The scheduler lets a new agent in only while fewer than three others are starting
+([`scheduler.rs`](../../crates/talaria-workflow/src/schedule/scheduler.rs)). A start ends with the first `agent.step`
+of the session, which Hermes sends just before it asks the model, or with anything that comes later in a turn, or after
+ten seconds. A session that goes on does not count. There is no setting for it.
+
+**Rationale.** Measured with a stock Hermes (ae5e62d0fa) and a local stand-in for the model, whose turn takes about a
+minute. Middle of 2 or 3 runs, before and after:
+
+| | 10 agents | 20 agents | 30 agents |
+| --- | --- | --- | --- |
+| First answer, middle agent | 3.3 s, 2.2 s | 4.6 s, 3.2 s | 5.3 s, 4.0 s |
+| First answer, last agent | 3.4 s, 2.8 s | 6.6 s, 6.1 s | 9.7 s, 13.2 s |
+| Longest wait for a receipt of a prompt | 1.0 s, 0.1 s | 3.3 s, 0.2 s | 5.9 s, 1.0 s |
+| A small question of another window during the starts, 95th percentile | 52 ms, 13 ms | 81 ms, 39 ms | 194 ms, 91 ms |
+| The whole run | 63 s, 62 s | 70 s, 69 s | 78 s, 82 s |
+
+A prompt whose receipt takes more than ten seconds counts as lost, so its wait matters most. With 30 agents the last ones
+begin later than before: by then the agents that work fill the one core that Hermes can use, and no order of the starts
+changes that.
+
+**Rejected.** Waiting for the first answer: with a model that thinks for 8 s before it writes, a run of 30 agents takes
+146 s instead of 81 s, and with `agent.step` 80 s. Another number: 3, 5 and 8 could not be told apart.
+
+**Revisit when.** Hermes runs its agents in more than one process, or takes on many sessions at once by itself.
+
 ### New limits are approved as a whole, from the numbers that were seen
 
 **Decision.** A raise takes the way of a note and a stop. It carries a SHA-256 over the charter, the limits before and

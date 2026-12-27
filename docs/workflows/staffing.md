@@ -36,6 +36,12 @@ values override the corresponding file values. `StaffingTable::TEMPLATE` has
 only the version and default global limit active, with the tier, provider and
 budget examples commented out.
 
+However many agents may run at once, at most three of them start at the same time. The next one starts as soon as one
+of the three has sent its first request to its model, which usually takes a second or two, and after ten seconds in
+any case. Hermes is one process: when thirty agents start in the same instant, it answers slowly in every window, and
+even the first of them begins late. There is no setting for this. An agent that goes on in a session it already has
+does not wait.
+
 ## Second opinion
 
 The [`/second-opinion` preview](builtins.md#second-opinion-in-a-session)

@@ -126,14 +126,25 @@ impl Context {
             snapshot,
         }
     }
+    /// With no limit on starts, which has tests of its own.
     async fn start(&self) -> (Scheduler, SchedulerEvents) {
+        self.start_with(Starts {
+            at_once: 64,
+            ..Starts::default()
+        })
+        .await
+    }
+    async fn start_with(&self, starts: Starts) -> (Scheduler, SchedulerEvents) {
         Scheduler::start(
-            SchedulerConfig::from_table(
-                &self.table,
-                self.table.budget.clone(),
-                "fixture",
-                PriceBook::from_snapshot(&self.snapshot),
-            ),
+            SchedulerConfig {
+                starts,
+                ..SchedulerConfig::from_table(
+                    &self.table,
+                    self.table.budget.clone(),
+                    "fixture",
+                    PriceBook::from_snapshot(&self.snapshot),
+                )
+            },
             self.cache.clone(),
             self.journal.dir().path().join("journal.jsonl"),
             self.clock.clone(),
@@ -291,6 +302,67 @@ async fn global_lane_widths_fifo_and_reattach() {
     let second = permit(later.await);
     drop((first, second, beta));
     assert_eq!(s.status().in_flight, 0);
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn only_a_few_agents_start_at_the_same_time() {
+    let c = Context::new(data(), 10).await;
+    let (s, mut events) = c.start_with(Starts::default()).await;
+    let (l, other) = (launch("fixture", "alpha"), launch("fixture", "beta"));
+    let mut held = vec![];
+    for n in 0..3 {
+        held.push(permit(s.acquire(&request(n), &l, GateReason::Fresh).await));
+        bind(&c, &request(n), &l, &format!("s-{n}")).await;
+    }
+    let mut fourth = s.acquire(&request(3), &l, GateReason::Fresh);
+    assert!(poll!(&mut fourth).is_pending());
+    // Another provider does not help: it is Hermes that has to start them.
+    let mut fifth = s.acquire(&request(4), &other, GateReason::Fresh);
+    assert!(poll!(&mut fifth).is_pending());
+    let why = std::iter::from_fn(|| events.0.try_recv().ok()).filter_map(|e| match e.event {
+        SchedulerEvent::Queued { reason, .. } => Some(reason),
+        _ => None,
+    });
+    assert_eq!(
+        why.collect::<Vec<_>>(),
+        [WaitReason::Starts, WaitReason::Starts]
+    );
+    // A session that goes on starts nothing.
+    held.push(permit(
+        s.acquire(&request(9), &l, GateReason::Reattach).await,
+    ));
+
+    s.has_begun("somebody else's");
+    assert!(poll!(&mut fourth).is_pending());
+    s.has_begun("s-1");
+    held.push(permit(fourth.await));
+    // The same agent begins its next step, which lets nobody else in.
+    s.has_begun("s-1");
+    assert!(poll!(&mut fifth).is_pending());
+    // An agent that ends before it has begun makes room as well.
+    held.remove(0);
+    held.push(permit(fifth.await));
+    assert_eq!(s.status().in_flight, 5);
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_agent_that_never_says_it_has_begun_holds_the_others_up_for_ten_seconds() {
+    let c = Context::new(data(), 10).await;
+    let (s, _events) = c.start_with(Starts::default()).await;
+    let l = launch("fixture", "alpha");
+    let mut held = vec![];
+    for n in 0..3 {
+        held.push(permit(s.acquire(&request(n), &l, GateReason::Fresh).await));
+    }
+    let mut fourth = s.acquire(&request(3), &l, GateReason::Fresh);
+    assert!(poll!(&mut fourth).is_pending());
+    settle_tasks().await;
+    c.step(9).await;
+    assert!(poll!(&mut fourth).is_pending());
+    c.step(1).await;
+    // Nothing but the time wakes it.
+    let std::task::Poll::Ready(decision) = poll!(&mut fourth) else {
+        panic!("still waiting after ten seconds");
+    };
+    held.push(permit(decision));
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn twenty_five_calls_respect_global_and_lane_order() {
