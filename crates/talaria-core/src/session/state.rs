@@ -452,6 +452,13 @@ impl SessionState {
         self.safety_log.set_session_approval_mode(session_off);
     }
 
+    /// Keep the ticks of an open schedule card when the same session is read again.
+    pub fn carry_ticks_from(&mut self, previous: &Self) {
+        if self.session_id == previous.session_id {
+            super::prompts::carry_ticks(previous, self);
+        }
+    }
+
     /// Preserve bounded client-observed approval provenance and mode history when rebuilding
     /// the same session from a snapshot (for example after a replay gap or rewind).
     pub fn carry_safety_log_from(&mut self, previous: &Self) {

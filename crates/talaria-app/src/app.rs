@@ -366,6 +366,11 @@ pub enum UserAction {
         op_id: String,
         choice: ConnectionChoice,
     },
+    /// The jobs with a tick on an open schedule card. Nothing is sent before the card is answered.
+    KeepJobs {
+        key: PromptKey,
+        jobs: Vec<i64>,
+    },
     /// An approval card was answered.
     Approve {
         key: PromptKey,
@@ -10390,6 +10395,12 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 return Vec::new();
             }
             correct_approval(state, key, text)
+        }
+        UserAction::KeepJobs { key, jobs } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
+            reduce(state, Event::KeepJobs { key, jobs })
         }
         UserAction::Approve { key, choice, note } => {
             if reclaimed_foreground(state).is_some() {
@@ -24097,7 +24108,9 @@ fn accepts_fleet_answer(
         return false;
     }
     match answer {
-        CardAnswer::Approve { key, .. } | CardAnswer::Clarify { key, .. } => {
+        CardAnswer::KeepJobs { key, .. }
+        | CardAnswer::Approve { key, .. }
+        | CardAnswer::Clarify { key, .. } => {
             view.matches_triage_prompt(key)
                 && frame.state.open_prompts().any(|prompt| prompt.key == *key)
         }

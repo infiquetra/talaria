@@ -192,6 +192,7 @@ fn intent_kind(intent: &Option<PromptIntent>) -> &'static str {
         Some(PromptIntent::Connect { .. }) => "a connect intent",
         Some(PromptIntent::UsageLimit { .. }) => "a usage-limit intent",
         Some(PromptIntent::Failure { .. }) => "a failure intent",
+        Some(PromptIntent::KeepJobs { .. }) => "a change of ticks",
     }
 }
 
@@ -649,45 +650,90 @@ fn a_command_that_cannot_run_says_so_on_its_card() {
 }
 
 fn schedule_card(jobs: i64, choices: &[&str]) -> PromptCell {
-    let list: Vec<serde_json::Value> = (1..=jobs)
-        .map(|index| serde_json::json!({"index": index, "name": format!("nightly report {index}")}))
-        .collect();
+    let summary = |index: i64| {
+        format!(
+            "\"nightly report {index}\" (0 {index} * * *, first run Sat Dec 26 0{index}:00 UTC, runs until \
+             you stop it): Say hello.; only looks things up, never acts; results go to this chat"
+        )
+    };
     let mut hermes = format!("Schedule these {jobs} jobs:");
     for index in 1..=jobs {
-        hermes.push_str(&format!(
-            "\n{index}. \"nightly report {index}\" (0 {index} * * *, first run Sat Dec 26 0{index}:00 \
-             UTC, runs until you stop it): Say hello.; only looks things up, never acts"
-        ));
+        hermes.push_str(&format!("\n{index}. {}", summary(index)));
     }
-    let (description, jobs) =
-        talaria_core::session::prompts::with_jobs(Some(hermes), &serde_json::json!(list));
+    hermes.push_str("\nWhy: you said \"Send me reports\"");
+    let list: Vec<serde_json::Value> = (1..=jobs)
+        .map(|index| {
+            serde_json::json!({
+                "index": index, "name": format!("nightly report {index}"), "summary": summary(index),
+            })
+        })
+        .collect();
     PromptCell {
-        jobs,
+        jobs: talaria_core::session::prompts::listed_jobs(&serde_json::json!(list)),
         ..approval_in(
             MAIN,
             "p-1",
             "<cronjob_manage> (schedule \"nightly report 1\")",
-            description.as_deref(),
+            Some(&hermes),
             choices,
         )
     }
 }
 
-/// Allowing keeps every job, so the number is on the card wherever it can be allowed.
+/// A card for several jobs together with the session that keeps its ticks.
+struct JobRig {
+    rig: Rig,
+    cell: PromptCell,
+}
+
+impl JobRig {
+    fn new(cell: PromptCell) -> Self {
+        Self {
+            rig: Rig::approval(&cell),
+            cell,
+        }
+    }
+
+    /// Press a key. A changed tick goes to the session and comes back with its next state.
+    fn press(&mut self, code: KeyCode) -> Outcome {
+        let outcome = self.rig.press(named(code));
+        if let Some(PromptIntent::KeepJobs { jobs, .. }) = &outcome.intent {
+            for job in &mut self.cell.jobs {
+                job.kept = jobs.contains(&job.index);
+            }
+            let at = self.rig.at;
+            self.rig
+                .stack
+                .sync(Some(MAIN), &[&self.cell], &[], true, at);
+        }
+        outcome
+    }
+
+    fn ticks(&self) -> Vec<bool> {
+        self.cell.jobs.iter().map(|job| job.kept).collect()
+    }
+}
+
+/// An allow saves the jobs with a tick, so their number is on the card wherever it can be allowed.
 #[test]
 fn a_card_with_several_jobs_says_how_many_wherever_it_can_be_allowed() {
-    for jobs in [2, 8] {
-        let count = format!("ll {jobs} jobs");
+    for (jobs, untick) in [(2, false), (2, true), (8, false), (8, true)] {
+        let count = if untick {
+            format!("{} of {jobs} jobs", jobs - 1)
+        } else {
+            format!("all {jobs} jobs")
+        };
         for choices in [
             &["once", "deny"][..],
             &["once", "deny", "session", "always"][..],
         ] {
-            let cell = schedule_card(jobs, choices);
+            let mut cell = schedule_card(jobs, choices);
+            cell.jobs[0].kept = !untick;
             for (width, height) in [(80, 24), (40, 11)] {
                 for rows in 1..=height {
                     let mut rig = Rig::approval(&cell);
                     let drawn = draw(&rig.stack, width, rows);
-                    let case = format!("{jobs} jobs, {width}x{rows}, {choices:?}: {drawn:#?}");
+                    let case = format!("{count}, {width}x{rows}, {choices:?}: {drawn:#?}");
                     let said = has_row_containing(&drawn, &count);
                     let sent = rig.press(named(KeyCode::Enter)).intent.is_some();
                     assert_eq!(sent, said, "{case}");
@@ -704,6 +750,82 @@ fn a_card_with_several_jobs_says_how_many_wherever_it_can_be_allowed() {
                     "{drawn}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_job_of_a_schedule_card_can_lose_its_tick() {
+    let mut card = JobRig::new(schedule_card(2, &["once", "deny", "session", "always"]));
+    assert_snapshot(
+        &card.rig.stack,
+        80,
+        24,
+        "\
+Approval needed
+Hermes proposes 2 jobs. An allow saves those with a tick (↑, then Space).
+  [x] \"nightly report 1\" (0 1 * * *, first run Sat Dec 26 01:00 UTC, runs until
+      you stop it): Say hello.; only looks things up, never acts; results go to
+      this chat
+  [x] \"nightly report 2\" (0 2 * * *, first run Sat Dec 26 02:00 UTC, runs until
+      you stop it): Say hello.; only looks things up, never acts; results go to
+      this chat
+Why: you said \"Send me reports\"
+› 1. Allow once, all 2 jobs
+  2. Allow 'new jobs' for this session
+  3. Always allow 'new jobs' in this profile (saved to Hermes config)
+  4. Deny
+1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+        "two jobs, all with a tick",
+    );
+    // The card opens on the choices, and the jobs stand above them.
+    card.press(KeyCode::Up).nothing();
+    card.press(KeyCode::Char(' '));
+    assert_eq!(card.ticks(), [true, false]);
+    assert!(has_row_containing(
+        &card.rig.rows(),
+        "Allow once, 1 of 2 jobs"
+    ));
+    card.press(KeyCode::Up).nothing();
+    card.press(KeyCode::Up).nothing();
+    card.press(KeyCode::Enter);
+    assert_eq!(card.ticks(), [false, false], "Enter on a job never answers");
+    // An allow without a job is not an answer. A denial is.
+    let refused = card.press(KeyCode::Char('1'));
+    assert!(refused.intent.is_none());
+    assert!(
+        refused
+            .notice
+            .is_some_and(|text| text.contains("No job has a tick"))
+    );
+    card.press(KeyCode::Char(' '));
+    assert_eq!(card.ticks(), [true, false]);
+    card.press(KeyCode::Down).nothing();
+    card.press(KeyCode::Down).nothing();
+    assert!(has_row_containing(
+        &card.rig.rows(),
+        "› 1. Allow once, 1 of 2 jobs"
+    ));
+    let (_, choice, _) = card.press(KeyCode::Enter).approve();
+    assert_eq!(choice, "once");
+}
+
+/// With little room the list moves with the highlighted job, and says how many are not shown.
+#[test]
+fn a_small_schedule_card_keeps_the_highlighted_job_in_view() {
+    let mut card = JobRig::new(schedule_card(8, &["once", "deny", "session", "always"]));
+    for rows in [8, 11] {
+        for at in (1..=8).rev() {
+            card.press(KeyCode::Up).nothing();
+            let drawn = draw(&card.rig.stack, 40, rows);
+            assert!(
+                has_row_containing(&drawn, &format!("› [x] \"nightly report {at}\"")),
+                "job {at} in {rows} rows: {drawn:#?}"
+            );
+            assert!(has_row_containing(&drawn, "more jobs"), "{drawn:#?}");
+        }
+        for _ in 0..8 {
+            card.press(KeyCode::Down).nothing();
         }
     }
 }

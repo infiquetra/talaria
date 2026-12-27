@@ -245,3 +245,64 @@ async fn peek_approval_cancelled_empty_envelope_withdraws_the_card() {
         "the peek kept the withdrawn approval"
     );
 }
+
+/// Ticking a job is not an answer. The answer then names the jobs that kept their tick.
+#[test]
+fn allowing_a_schedule_card_sends_the_jobs_with_a_tick() {
+    let mut state = AppState::new("schedule-card");
+    let mut snapshot: Value =
+        serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+    let prompt_id = snapshot["prompts"][0]["prompt_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let generation = snapshot["prompts"][0]["execution_generation"]
+        .as_i64()
+        .unwrap();
+    let session = snapshot["session_id"].as_str().unwrap().to_owned();
+    snapshot["prompts"][0]["jobs"] = json!([
+        {"index": 1, "name": "one", "summary": ""},
+        {"index": 2, "name": "two", "summary": ""},
+        {"index": 3, "name": "three", "summary": ""},
+    ]);
+    state.opened = Some(OpenedSession::from_snapshot(
+        serde_json::from_value(snapshot).unwrap(),
+    ));
+    let key = PromptKey {
+        session_id: SessionId::new(&session),
+        prompt_id,
+        execution_generation: generation,
+    };
+    let ticked = update(
+        &mut state,
+        AppMessage::User(UserAction::KeepJobs {
+            key: key.clone(),
+            jobs: vec![1, 3],
+        }),
+    );
+    assert!(
+        !ticked
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Respond { .. })),
+        "a tick was sent"
+    );
+    let answered = update(
+        &mut state,
+        AppMessage::User(UserAction::Approve {
+            key,
+            choice: "once".into(),
+            note: None,
+        }),
+    );
+    let sent: Vec<_> = answered
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Respond {
+                effect: Effect::RespondApproval { include, .. },
+                ..
+            } => Some(include.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [Some(vec![1, 3])]);
+}
