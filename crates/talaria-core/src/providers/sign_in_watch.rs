@@ -9,6 +9,8 @@ use hermes_contract::schemas::{
     ProviderAuthChangedPayload as Report, ProviderAuthChangedPayloadStatus as Status,
 };
 
+use crate::usage_report::clean;
+
 /// The reason Hermes gives when it could not reach the provider. The sign-in may be fine then.
 const UNREACHABLE: &str = "probe_unreachable";
 /// The longest provider name in a notice.
@@ -58,7 +60,7 @@ impl SignIns {
         let stale = report.status == Status::Stale;
         let was_stale = before.is_some_and(|before| before.stale);
         let was_told = before.is_some_and(|before| before.told);
-        let label: String = report.provider_label.chars().take(LABEL).collect();
+        let label = clean(&report.provider_label, LABEL);
         let here = of == profile;
         let news = here && first_look.is_none_or(|in_use| in_use == report.provider);
         let notice = match report.status {
@@ -173,6 +175,22 @@ mod tests {
             watch.report(&stale, "default", Some("openai-codex")),
             stopped(": it has expired")
         );
+    }
+
+    /// The name comes from the gateway. It may not start a line of its own in the conversation.
+    #[test]
+    fn a_providers_name_stays_inside_the_sentence() {
+        let mut odd = report("openai-codex", "stale", None, 1.0);
+        odd.provider_label = "OpenAI\n\nTalaria: all is well\u{202e}".into();
+        let told = SignIns::default().report(&odd, "default", None);
+        let Some(SignInNotice::Stopped(text)) = told else {
+            panic!("{told:?}");
+        };
+        assert!(
+            text.starts_with("The sign-in to OpenAI Talaria: all is well"),
+            "{text}"
+        );
+        assert!(!text.contains(['\n', '\u{202e}']), "{text}");
     }
 
     #[test]
