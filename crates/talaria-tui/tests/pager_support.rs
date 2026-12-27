@@ -108,6 +108,7 @@ pub fn prompt(id: u64, kind: PromptKind, state: PromptState) -> PromptCell {
         command: None,
         description: None,
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: Vec::new(),
         multi_select: false,
         edit: None,

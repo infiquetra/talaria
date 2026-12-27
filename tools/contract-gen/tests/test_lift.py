@@ -93,7 +93,8 @@ class LiftTests(unittest.TestCase):
         self.assertGreater(before["false"], 0)
         self.assertEqual(after["false"], 0)
         self.assertEqual(before["false"] - after["false"], before["false"])
-        self.assertEqual(after["true"], before["true"] - 1)
+        # One union is normalized, and the machine of a pending approval is added as an open object.
+        self.assertEqual(after["true"], before["true"] - 1 + 1)
         # The mutation receipt projection deliberately preserves undeclared fields.
         self.assertEqual(after["schema"], before["schema"] + 1)
         # The inline voice.interrupted marker lives outside components.schemas

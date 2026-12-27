@@ -927,6 +927,7 @@ fn approval_stack() -> PromptStack {
         command: Some("rm -rf ./talaria-peek-probe".to_owned()),
         description: None,
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec!["once".to_owned(), "deny".to_owned()],
         multi_select: false,
         edit: None,
@@ -1738,6 +1739,7 @@ fn narrow_fleet_peek_keeps_permanent_approval_warning_visible_at_40x10_and_40x11
         command: Some("chmod 777 ./notes.txt".to_owned()),
         description: Some(long_description.to_owned()),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec![
             "once".to_owned(),
             "session".to_owned(),
@@ -1910,6 +1912,7 @@ fn narrow_fleet_peek_distinguishes_every_selection_and_matches_enter_answer() {
                 .to_owned(),
         ),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec![
             "once".to_owned(),
             "session".to_owned(),
@@ -2107,6 +2110,7 @@ fn narrow_fleet_peek_with_parked_profiles_reserves_approval_choices_and_warning(
                 .to_owned(),
         ),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec![
             "once".to_owned(),
             "session".to_owned(),
@@ -2405,6 +2409,7 @@ fn narrow_fleet_note_editor_shows_typed_text_and_matches_enter_note() {
                 .to_owned(),
         ),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec![
             "once".to_owned(),
             "session".to_owned(),
@@ -2638,6 +2643,7 @@ fn fleet_too_small_or_unready_gates_approval_confirmation_until_redrawn() {
         command: Some("chmod 777 ./notes.txt".to_owned()),
         description: Some("world-writable".to_owned()),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec![
             "once".to_owned(),
             "session".to_owned(),
