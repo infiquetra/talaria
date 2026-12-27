@@ -36,6 +36,8 @@ pub enum Kind {
     Stop,
     /// The person raised the limits.
     Raise,
+    /// The person moved a piece to another step.
+    Shift,
     End,
     /// Something that a later version writes.
     Unknown,
@@ -58,6 +60,7 @@ impl Kind {
             Post::Note { .. } | Post::Read { .. } => Self::Note,
             Post::Stop { .. } => Self::Stop,
             Post::Raise { .. } => Self::Raise,
+            Post::Shift { .. } => Self::Shift,
             Post::Closed { .. } => Self::End,
             Post::Unknown => Self::Unknown,
         }
@@ -95,6 +98,7 @@ pub fn piece_of(post: &Post) -> Option<&str> {
         }
         Post::Route { piece, .. } | Post::Outside { piece, .. } => piece.as_deref(),
         Post::Stop { stop, .. } => Some(&stop.piece),
+        Post::Shift { shift, .. } => Some(&shift.piece),
         _ => None,
     }
 }

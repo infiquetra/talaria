@@ -3,6 +3,7 @@ mod map;
 mod note;
 mod overview;
 mod raise;
+mod step;
 mod swarm;
 
 use crate::{
@@ -438,6 +439,7 @@ impl WorkflowView {
         Self::render_run(area, buf, keys, theme, styles, moved);
         note::draw(area, keys, theme, styles, buf);
         raise::draw(area, keys, theme, styles, buf);
+        step::draw(area, keys, theme, styles, buf);
     }
     fn render_run(
         area: Rect,
@@ -1523,7 +1525,7 @@ pub fn key_input(
             _ => None,
         };
     }
-    if state.note().is_some() || state.raise().is_some() {
+    if state.note().is_some() || state.raise().is_some() || state.step_field().is_some() {
         let is_letter = !key.mods.ctrl && !key.mods.alt && !key.mods.super_key;
         return Some(K::Type(match key.code {
             KeyCode::Char(letter) if is_letter => TypeKey::Char(letter),
@@ -1571,6 +1573,7 @@ pub fn key_input(
             Action::Steer => K::Steer,
             Action::ProgressNote => K::Note,
             Action::ProgressRaise => K::Raise,
+            Action::ProgressStep => K::Step,
             Action::StopAgent => K::StopAgent,
             Action::RestartAgent => K::RestartAgent,
             Action::PauseRun => K::PauseRun,

@@ -53,6 +53,8 @@ mod swarm_halted;
 mod swarm_judged;
 #[path = "swarm_landing.rs"]
 mod swarm_landing;
+#[path = "swarm_moving.rs"]
+mod swarm_moving;
 #[path = "swarm_noted.rs"]
 mod swarm_noted;
 #[path = "swarm_raising.rs"]

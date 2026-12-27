@@ -270,7 +270,7 @@ pub fn write_control(
             Err(io::Error::other(reason))
         }
         // A note is no request of this kind.
-        ControlOutcome::Removed | ControlOutcome::Left { .. } => {
+        ControlOutcome::Removed | ControlOutcome::Left { .. } | ControlOutcome::Offered(_) => {
             Err(io::Error::other("control request was unexpectedly removed"))
         }
     }

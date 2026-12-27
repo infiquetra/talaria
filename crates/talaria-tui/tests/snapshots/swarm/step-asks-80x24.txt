@@ -1,0 +1,24 @@
+┌ Swarm run · no-lost-wakeups ─────────────────────────────────────────────────┐
+│◐ Round 1 · 20m12s  1/4 done · 3 working                           191.0k/2.0M│
+│[Swarm] Map  Team  Board                                       Round ◂ 0 [1] ▸│
+│Three places can lose a wake-up. Each gets a fix of its own.                  │
+│Check  ◐ running for 2m06s, usually 1m05s · cargo test -p queue               │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││                 ▁▁▁▁▁▁▁▁▁▁▁▁▁                 │ │ Flush the log writer     ││
+││                ╱             ╲                │ │ before it sleeps         ││
+││  ▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁  │ │ ◐ working ↑ step 2 · rou ││
+││ ╱   @heron    ╲               ╱   @dunlin   ╲ │ │ piece log                ││
+││╱Check and slee…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Stop the retry…╲│ │                          ││
+││╲   ✓ joined    ╱ Coordinator ╲ ◐ ↺ sent back ╱│ │ Agent     @plover        ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱The queue must…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Model     gpt-6-sol      ││
+││ ╱  > @plover  ╲  1 of 4 done  ╱    @wren    ╲ │ │ Provider  openai-codex   ││
+││╱Flush the log… ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Count the wake…╲│ │ Effort    high           ││
+│┌ Step of log ───────────────────────────────────────────────────────────────┐│
+││ Move piece log from step 2, gpt-6-sol on openai-codex, effort high ($1.50  ││
+││ in and $9.00 out for a million tokens), to step 1, minimax-m3.1-flash on   ││
+││ ollama-cloud, effort low (no price is listed)? It has a turn now, and      ││
+││ that goes on as it is. The step counts only if the piece gets another      ││
+││ turn. The limits of the swarm stay as they are.                            ││
+││ Revision 0123456789ab                                                      ││
+│└ y Move it · Esc Back ──────────────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────────┘

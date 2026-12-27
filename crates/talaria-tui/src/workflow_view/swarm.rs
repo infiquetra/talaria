@@ -973,8 +973,8 @@ type Hint = (String, &'static str, u8);
 fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<Hint>; 2] {
     use Action::{
         CloseView, CycleFilter, OpenAgent, PauseRun, ProgressDetails, ProgressDown, ProgressLeft,
-        ProgressNote, ProgressRaise, ProgressRight, ProgressUp, ProgressViewResult, Steer,
-        StopAgent, StopRun,
+        ProgressNote, ProgressRaise, ProgressRight, ProgressStep, ProgressUp, ProgressViewResult,
+        Steer, StopAgent, StopRun,
     };
     let state = facts.state;
     let view = &state.swarm;
@@ -1028,6 +1028,9 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
     }
     if let Some(what) = facts.can_stop() {
         first.push(bound(&[StopAgent], what, 2));
+    }
+    if facts.state.can_move() {
+        first.push(bound(&[ProgressStep], "Step", 3));
     }
     // On the board there has to be room for what the filter does.
     let rank = u8::from(is_board);

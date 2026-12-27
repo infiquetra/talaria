@@ -226,6 +226,8 @@ mod swarm_final_turn;
 mod swarm_journal;
 #[path = "integration/swarm_ladder.rs"]
 mod swarm_ladder;
+#[path = "integration/swarm_moved.rs"]
+mod swarm_moved;
 #[path = "integration/swarm_no_route.rs"]
 mod swarm_no_route;
 #[path = "integration/swarm_notes.rs"]

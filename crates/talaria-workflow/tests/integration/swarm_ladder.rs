@@ -20,7 +20,7 @@ use talaria_workflow::{
 };
 
 /// Workers have `one`, or `two`, then `three`, and then `four`. The check is `quick`, if any.
-fn charter(checks: Value) -> Charter {
+pub(super) fn charter(checks: Value) -> Charter {
     let route = |model: &str| json!({"model": model, "provider": model, "effort": "high"});
     let worker = json!([
         [route("one"), route("two")],
@@ -41,15 +41,15 @@ fn charter(checks: Value) -> Charter {
     }
     Charter::parse(&options).unwrap()
 }
-fn investigates() -> Play {
+pub(super) fn investigates() -> Play {
     Play::with(charter(Value::Null), None)
 }
-fn with_a_check() -> Play {
+pub(super) fn with_a_check() -> Play {
     let mut play = Play::with(charter(json!({"quick": "test"})), None);
     lands(&mut play);
     play
 }
-fn hands_out(play: &mut Play, pieces: &[Value]) {
+pub(super) fn hands_out(play: &mut Play, pieces: &[Value]) {
     let turn = coordinator(play);
     play.says(&turn, json!({"plan": "Go on.", "pieces": pieces}), 1);
 }
@@ -59,7 +59,7 @@ fn stronger(id: &str, from: &str, why: &str) -> Value {
     piece
 }
 /// The check fails with the work of this turn and passes without it.
-fn breaks(play: &mut Play, label: &str) {
+pub(super) fn breaks(play: &mut Play, label: &str) {
     ends(play, label, &["src/a"]);
     let landing = play.swarm.landing().unwrap().clone();
     let broke = |_: &str| End::Broke {
@@ -69,11 +69,11 @@ fn breaks(play: &mut Play, label: &str) {
     };
     tells(play, landed(&landing, broke));
 }
-fn model<'a>(play: &'a Play, label: &str) -> &'a str {
+pub(super) fn model<'a>(play: &'a Play, label: &str) -> &'a str {
     play.running(label).model.as_deref().unwrap()
 }
 /// The step that the turn which has just started is on.
-fn step(play: &Play) -> [usize; 2] {
+pub(super) fn step(play: &Play) -> [usize; 2] {
     let mut steps = play.actions.iter().rev().filter_map(|action| match action {
         Action::Post {
             post: Post::Started { step, .. },

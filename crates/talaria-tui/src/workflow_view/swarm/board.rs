@@ -33,7 +33,7 @@ const TIME: usize = 6;
 const NAME: usize = 16;
 const WHAT: usize = 9;
 const WITHDRAWN: &str =
-    "Nobody has to answer any more, because you stopped the work that waited for it.";
+    "Nobody has to answer any more, because you stopped or moved the work that waited for it.";
 const OUTSIDE: &str = "Hermes went on with this model by itself, by the `fallback_providers` in its own configuration. The charter does not list it for this work.";
 
 /// A row of the list.
@@ -176,6 +176,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Note => "your notes",
             Kind::Stop => "what you stopped",
             Kind::Raise => "limits you raised",
+            Kind::Shift => "steps you changed",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -330,7 +331,7 @@ impl Told {
                 (sections::VERIFIER.into(), "verdict", Some(tone), about)
             }
             Post::Route {
-                kind: Move::Up,
+                kind: kind @ (Move::Up | Move::Down),
                 piece,
                 role,
                 from,
@@ -343,9 +344,14 @@ impl Told {
                 let about = format!("{what}: {to} instead of {from}, because: {why}");
                 let who = match line.by.as_str() {
                     "coordinator" => coordinator(),
+                    "you" => "You".into(),
                     _ => "Talaria".into(),
                 };
-                (who, "moves up", Some(Tone::Warning), about)
+                let what = match kind {
+                    Move::Down => "moves down",
+                    _ => "moves up",
+                };
+                (who, what, Some(Tone::Warning), about)
             }
             Post::Route {
                 piece,
@@ -408,6 +414,20 @@ impl Told {
                     ),
                 };
                 ("You".into(), "stop", Some(tone), about)
+            }
+            Post::Shift { shift, refused } => {
+                let about = title(&shift.piece);
+                let (tone, about) = match refused {
+                    None => (
+                        Tone::Normal,
+                        format!("{about}: its next turn is on step {}", shift.step),
+                    ),
+                    Some(why) => (
+                        Tone::Warning,
+                        format!("nothing is moved, because {why}: {about}"),
+                    ),
+                };
+                ("You".into(), "step", Some(tone), about)
             }
             Post::Raise {
                 raise,
@@ -585,6 +605,13 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
         Post::Stop { refused, .. } => text.plain(refused.as_deref().unwrap_or(
             "You stopped this piece. Its work is kept, and the coordinator decides how the swarm goes on without it.",
         )),
+        Post::Shift { shift, refused } => match refused {
+            None => text.plain(&format!(
+                "You moved this piece. Its next turn is on step {} of the ladder.",
+                shift.step
+            )),
+            Some(why) => text.plain(&format!("Nothing is moved, because {why}.")),
+        },
         Post::Raise {
             raise,
             was,

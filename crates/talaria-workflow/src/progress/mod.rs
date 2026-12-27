@@ -7,6 +7,7 @@ mod nodes;
 pub mod note_field;
 pub mod notes;
 pub mod raise_field;
+pub mod step_field;
 pub mod swarm;
 pub mod swarm_view;
 pub mod tail;

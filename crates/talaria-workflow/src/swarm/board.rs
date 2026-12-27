@@ -14,6 +14,7 @@ use super::{
     limits::{Limits, Raise},
     notes::Note,
     route::{Move, TurnEnd, Used},
+    shift::Shift,
     state::{Action, PieceOutcome, Question, Swarm},
     verdict::Verdict,
     wishes::{Stop, Wish},
@@ -167,6 +168,14 @@ pub enum Post {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
+    /// The person moved a piece to another step, by `you`.
+    Shift {
+        #[serde(flatten)]
+        shift: Shift,
+        /// Why that changes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
     /// The person raised the limits, by `you`.
     Raise {
         #[serde(flatten)]
@@ -305,6 +314,7 @@ impl Ledger {
             Wish::Note(note) => swarm.noted(note),
             Wish::Stop(stop) => swarm.stopped(stop),
             Wish::Raise(raise) => swarm.raised(raise),
+            Wish::Shift(shift) => swarm.shifted(shift),
         };
         let number = *number;
         self.write(number, actions)

@@ -13,6 +13,7 @@ use crate::swarm::{
     limits::Raise,
     notes::Note,
     route::Move,
+    shift::Shift,
     state::{OUT_OF_TURNS, PieceOutcome, Question},
     verdict::Verdict,
     wishes::Stop,
@@ -46,6 +47,8 @@ pub struct Board {
     pub notes: Vec<Noted>,
     /// The pieces that the person stopped, and why that changed nothing.
     pub stops: Vec<(Stop, Option<String>)>,
+    /// The pieces that the person moved, and why that changed nothing.
+    pub shifts: Vec<(Shift, Option<String>)>,
     /// What the person raised, and why that was not taken.
     pub raises: Vec<(Raise, Option<String>)>,
     /// What the swarm waits for the person to decide.
@@ -93,6 +96,8 @@ pub struct Piece {
     pub tries: Vec<Try>,
     /// Who let it start above the first step of the ladder.
     pub raised: Option<Moved>,
+    /// The step that the person gave its next turn, until that begins.
+    pub next_step: Option<usize>,
     /// The person stopped it. Its turn may still have to end.
     pub is_stopped: bool,
     pub report: Option<Report>,
@@ -361,6 +366,7 @@ impl Board {
             notes: Vec::new(),
             stops: Vec::new(),
             raises: Vec::new(),
+            shifts: Vec::new(),
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -417,6 +423,7 @@ impl Board {
                     calls: Vec::new(),
                     tries: Vec::new(),
                     raised: None,
+                    next_step: None,
                     is_stopped: false,
                     report: None,
                 });
@@ -426,6 +433,7 @@ impl Board {
             } => {
                 if let Some(piece) = self.piece_mut(piece) {
                     piece.calls.push(call.clone());
+                    piece.next_step = None;
                     piece.tries.push(Try {
                         call: call.clone(),
                         step: *step,
@@ -531,6 +539,12 @@ impl Board {
                     }
                 }
                 self.stops.push((stop.clone(), refused.clone()));
+            }
+            Post::Shift { shift, refused } => {
+                if let (Some(piece), None) = (self.piece_mut(&shift.piece), refused) {
+                    piece.next_step = Some(shift.step);
+                }
+                self.shifts.push((shift.clone(), refused.clone()));
             }
             Post::Raise { raise, refused, .. } => {
                 if let (Some(charter), None) = (&mut self.charter, refused) {

@@ -17,6 +17,7 @@ use talaria_workflow::{
         limits::{Limits, Raise, revision},
         notes::{Note, Reader},
         route::{TurnEnd, Used},
+        shift::{self, Shift},
         state::{Action, Swarm},
         wishes::Stop,
     },
@@ -540,6 +541,21 @@ impl Teller {
         let last = self.last.clone();
         self.follow(minute, last.as_deref(), actions);
         self.moment(minute, "raise");
+    }
+
+    /// The person moves a piece to this step.
+    pub fn moves_piece(&mut self, minute: f64, piece: &str, step: usize) {
+        let now = self.swarm.on_step(piece).unwrap().step;
+        let shift = Shift {
+            id: format!("step-{}", self.lines),
+            piece: piece.into(),
+            step,
+            revision: shift::revision(self.swarm.charter(), piece, now, step),
+        };
+        let actions = self.swarm.shifted(shift);
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, "step");
     }
 
     /// The person stops a piece.

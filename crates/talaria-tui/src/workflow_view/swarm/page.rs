@@ -435,7 +435,11 @@ fn tries(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     let normal = text.paint.theme.normal;
     if let Some(raised) = &piece.raised {
         let before = format!("; {} was before it", short(&raised.from, raised));
-        text.hang("↑ ", &(moved(raised) + &before), text.paint.theme.warning);
+        text.hang(
+            mark(raised.kind),
+            &(moved(raised) + &before),
+            text.paint.theme.warning,
+        );
     }
     for (number, one) in (1..).zip(&piece.tries) {
         let agent = facts.state.progress.for_call(&one.call, 0);
@@ -459,16 +463,21 @@ fn tries(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
             text.hang("  ↺ ", why, text.paint.theme.warning);
         }
         if let Some(next) = &one.moved {
-            let mark = if next.kind == Move::Up {
-                "  ↑ "
-            } else {
-                "  → "
-            };
-            text.hang(mark, &moved(next), text.paint.theme.warning);
+            let mark = format!("  {}", mark(next.kind));
+            text.hang(&mark, &moved(next), text.paint.theme.warning);
         }
     }
     text.section("Spend");
     text.plain(&spend_line(&facts.spend_of(facts.focus())));
+}
+
+/// The sign of a move.
+fn mark(kind: Move) -> &'static str {
+    match kind {
+        Move::Up => "↑ ",
+        Move::Down => "↓ ",
+        Move::Sideways | Move::Unknown => "→ ",
+    }
 }
 
 /// With which model work goes on, and why. The row above names the one before.
@@ -476,6 +485,8 @@ fn moved(moved: &Moved) -> String {
     let (to, why) = (short(&moved.to, moved), because(&moved.reason));
     match (moved.kind, moved.by.as_str()) {
         (Move::Up, "coordinator") => format!("moved up to {to} by the coordinator: {why}"),
+        (Move::Up, "you") => format!("moved up to {to} by you"),
+        (Move::Down, _) => format!("moved down to {to} by you"),
         (Move::Up, _) => format!("moved up to {to}, because the check failed twice"),
         _ => format!("on with {to}, because {why}"),
     }
@@ -520,13 +531,14 @@ fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
             Post::Started { attempt: 1, .. } => "started".to_owned(),
             Post::Started { attempt, .. } => format!("started, try {attempt}"),
             Post::Route {
-                kind: Move::Up,
+                kind: kind @ (Move::Up | Move::Down),
                 from,
                 to,
                 reason,
                 ..
             } => format!(
-                "moved up from {} to {}: {}",
+                "moved {} from {} to {}: {}",
+                if *kind == Move::Up { "up" } else { "down" },
                 from.named(),
                 to.named(),
                 because(reason)

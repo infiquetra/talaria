@@ -799,20 +799,31 @@ impl<'a> State<'a> {
             return Vec::new();
         };
         let swarm = open.number;
+        let key = |rules: &Swarm| rules.asking().map(|ask| ask.key.clone());
+        let before = key(&open.rules);
+        // The question that was open before the wish, if it is not any more.
+        let withdrawn = |rules: &Swarm| before.clone().filter(|_| before != key(rules));
         let (actions, event) = match wish {
             Wish::Note(note) => {
                 let actions = open.rules.noted(note.clone());
                 (actions, EngineEvent::SwarmNote { swarm, note })
             }
             Wish::Stop(stop) => {
-                let key = |rules: &Swarm| rules.asking().map(|ask| ask.key.clone());
-                let before = key(&open.rules);
                 let actions = open.rules.stopped(stop.clone());
                 let event = EngineEvent::SwarmStop {
                     swarm,
                     call: open.rules.call_to_stop(&stop.piece).cloned(),
-                    withdraws: before.filter(|before| Some(before) != key(&open.rules).as_ref()),
+                    withdraws: withdrawn(&open.rules),
                     stop,
+                };
+                (actions, event)
+            }
+            Wish::Shift(shift) => {
+                let actions = open.rules.shifted(shift.clone());
+                let event = EngineEvent::SwarmShift {
+                    swarm,
+                    shift,
+                    withdraws: withdrawn(&open.rules),
                 };
                 (actions, event)
             }

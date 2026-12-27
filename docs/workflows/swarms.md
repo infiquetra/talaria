@@ -385,7 +385,8 @@ worker: {
 },
 ```
 
-A piece starts on the first step. Two things move work up, one step at a time and never down:
+A piece starts on the first step. [You](#move-a-piece-to-another-step) can move it to any step. Two things move work up by
+themselves, one step at a time and never down:
 
 - **The check.** When [`quick`](#checks-on-the-joined-work) has failed twice with a piece and passed without it, the piece
   goes on with the next step. That model gets the joined project with the work just as it failed, and what the check
@@ -667,6 +668,31 @@ Talaria cannot read a run in which you raised something.
 **An agent with a terminal can run this command like any other of yours.** The limits protect you from work that takes longer
 than you thought, not from an agent that wants to pass them.
 
+## Move a piece to another step
+
+```bash
+talaria workflow step <run> <piece> <step>
+```
+
+If the workers have [several steps of models](#stronger-models-for-harder-work), you can give a piece a stronger or a
+weaker one. On the screen, `m` opens the steps for the selected piece. The arrow keys choose one, Enter asks, and `y` moves
+the piece. The question names the models of both steps with what they cost. The limits of the swarm stay as they are.
+
+**It counts from the next turn of the piece.** One that waits starts on the new step. One that is at work goes on as it is,
+and the step counts only if it gets another turn: because the check sent it back, or a limit stopped its model. If it is
+done first, nothing changes. When a piece waits because no model of its step is open, a step with an open one is an
+answer, and the question to you goes away.
+
+From there on it is like any other piece on that step. If the check fails twice with it there, it moves up by itself. Only
+the steps of the charter can be chosen, because you approved those. For a stronger model than the last step has, start a
+new run with a charter that has another step. A step whose models are all limited or closed at the moment can be chosen,
+and the question says so.
+
+Without a terminal the command prints a **revision** and moves the piece when you give that with `--charter-revision`. If
+the piece has moved in the meantime, nothing happens and the command says why. `--json` prints `piece`, `now`, `to`,
+`state` (`moved`, `waiting`, `refused` or `not_approved`) and `says`. While nobody works on the run, the move waits for the
+next resume. An older Talaria cannot read a run in which you moved a piece.
+
 ## When it goes in circles
 
 A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
@@ -850,6 +876,7 @@ below the honeycomb says that the goal has the answer.
 | `f` | | On the board: only the lines about the same member, piece or kind, then all again | |
 | `s` | Steer the selected agent while it works | The same | The same |
 | `x` | [Stop the selected piece](#stop-one-piece), or the turn of the coordinator or the verifier | The same | The same |
+| `m` | [Move the selected piece to another step](#move-a-piece-to-another-step), if there are several | The same | The same |
 | `b` | [Raise the limits](#raise-its-limits) | The same | The same |
 | `n` | [Write a note](#tell-it-something-while-it-runs) to the selected member | The same | The same |
 | `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | | From the honeycomb: the same |
@@ -895,12 +922,13 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `result` | `piece`, `outcome`, `summary`, `not_done`, `saved_branch` if there is one, `outside` with the files that it changed and may not change, `taken` with those that it was not given and needed, `landed` with the commit that its work was joined as, or `not_landed` with the reason and `work` with the commit that has it |
 | `landed` | `nth`, `tip`, `branch`, and `pieces` with one entry for each: `piece`, `folder`, `all` (the commit with its work), and `end`, which is `landed` with the `commit`, `not_landed` with `why`, or `broke` with the joined `commit` that failed the check, the one before it as `base`, `exit`, `log` and `tail`. `check` has `kind`, `runs`, `took_ms`, `is_new` if its answer is that of a new folder, `note` if that was not the usual one or an old build could not be used, and `says`: `passed`, `failed` or `nothing` with `why` |
 | `verdict` | `turn`, and `criteria` with `criterion` (its number), `says`, `looked_at` and `missing`, or `why` there is no verdict |
-| `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`, or `up` to a stronger model), `reason` (Hermes' code, `not_usable` or `open_again`; for `up` it is `check_failed`, or the words of the coordinator, and then `by` is `coordinator`), and `until_ms` if it is known when the limit ends |
+| `route` | `piece` for its next try, or `role` for all new work of that role; `from`, `to`, `kind` (`sideways`, `up` to a stronger model, or `down` to a weaker one), `reason` (Hermes' code, `not_usable` or `open_again`; for `up` it is `check_failed`, or the words of the coordinator, and then `by` is `coordinator`; `moved` if you wanted it, and then `by` is `you`), and `until_ms` if it is known when the limit ends |
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`, `no_route`, `no_answer` or `not_met`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
+| `shift` | `id`, `piece`, the `step` that you gave it, the `revision` that you approved, and `refused` with the reason if nothing was moved |
 | `raise` | `id`, the new limits in `to` (`tokens`, `usd`, `turns`), the `revision` that you approved, the limits before in `was`, and `refused` with the reason if nothing was raised |
-| `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped the work that waited for it |
+| `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped or moved the work that waited for it |
 | `stop` | `id` and `piece` of what you stopped, and `refused` with the reason if there was nothing to stop |
 | `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |
 | `read` | `notes`: the ids of the notes that the member in `by` has in the turn that starts now |

@@ -606,11 +606,11 @@ fn configuration_guide_counts_the_key_actions_it_lists_and_leaves_out() {
     }
     assert_eq!(
         (total, inline.len(), active.len(), commented.len()),
-        (389, 356, 355, 1)
+        (390, 356, 355, 1)
     );
     assert_eq!(
         (model.len(), elsewhere.len(), single_screen, actions.len()),
-        (9, 24, 140, 240)
+        (9, 25, 140, 241)
     );
 }
 

@@ -531,7 +531,7 @@ fn own_folder(swarm: &Swarm, piece: &Piece) -> String {
     }
     out.push_str("Commit your work with git, with a message that says what it is. When you end, Talaria compares the files that are there then with how they were when the piece began, and joins all of the difference, or nothing if a file is in it that you may not change. Put back what your work does not need. If it needs a file that you may not change, leave that alone and name it in `not_done`.\n");
     if let (Some(failure), Some(command)) = (piece.broke.last(), swarm.quick()) {
-        let (who, that) = match piece.is_raised() {
+        let (who, that) = match piece.is_moved() {
             true => ("Another model", "its"),
             false => ("You", "your"),
         };

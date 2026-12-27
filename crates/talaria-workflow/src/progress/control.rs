@@ -30,6 +30,17 @@ pub enum ControlRequest {
         to: Limits,
         revision: String,
     },
+    /// Say what it would mean to move this piece to this step. It writes nothing.
+    OfferShift {
+        piece: String,
+        step: usize,
+    },
+    /// Move this piece to this step, as it was approved.
+    Shift {
+        piece: String,
+        step: usize,
+        revision: String,
+    },
     /// End this piece of the swarm of the run.
     StopPiece {
         piece: String,
@@ -45,6 +56,8 @@ pub enum ControlRequest {
 pub struct ControlId(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlOutcome {
+    /// What the person is asked before it is done.
+    Offered(Box<crate::runner::ShiftOffer>),
     Published,
     AlreadyRequested,
     Removed,
@@ -123,6 +136,26 @@ impl RunControl {
     /// manifest to open yet.
     pub fn request_pause_in(run_dir: &Path, at_ms: i64) -> Result<ControlOutcome, ControlError> {
         publish(run_dir, "pause", None, at_ms)
+    }
+    /// What it would mean to move a piece of the swarm of the run.
+    pub fn offer_shift(dir: &RunDir, piece: &str, step: usize) -> ControlOutcome {
+        match crate::runner::offer_shift(dir.path(), piece, step) {
+            Ok(offer) => ControlOutcome::Offered(Box::new(offer)),
+            Err(error) => ControlOutcome::Refused {
+                reason: error.to_string(),
+            },
+        }
+    }
+    /// Move a piece of the swarm of the run to another step.
+    pub fn shift(dir: &RunDir, piece: &str, step: usize, approved: &str) -> ControlOutcome {
+        match crate::runner::shift_piece(dir.path(), piece, step, approved) {
+            Ok(left) => ControlOutcome::Left {
+                id: left.id().to_owned(),
+            },
+            Err(error) => ControlOutcome::Refused {
+                reason: error.to_string(),
+            },
+        }
     }
     /// Raise the limits of the swarm of the run.
     pub fn raise(dir: &RunDir, to: Limits, approved: &str) -> ControlOutcome {

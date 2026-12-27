@@ -122,6 +122,9 @@ impl Row {
     }
 
     fn past(piece: &Piece) -> Option<String> {
+        if let Some(step) = piece.next_step {
+            return Some(format!("→ step {step} next"));
+        }
         let step = piece.higher_step().map(|step| format!("↑ step {step}"));
         step.or_else(|| piece.failure().map(|_| "↺ sent back".into()))
     }

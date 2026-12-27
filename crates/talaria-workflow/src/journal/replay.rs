@@ -204,10 +204,16 @@ impl OpenQuestion {
             }
             Record::Engine {
                 event:
-                    Some(EngineEvent::SwarmStop {
-                        withdraws: Some(key),
-                        ..
-                    }),
+                    Some(
+                        EngineEvent::SwarmStop {
+                            withdraws: Some(key),
+                            ..
+                        }
+                        | EngineEvent::SwarmShift {
+                            withdraws: Some(key),
+                            ..
+                        },
+                    ),
                 ..
             } => {
                 self.asked.take_if(|(asked, _)| asked == key);
@@ -661,6 +667,10 @@ impl Index {
         if let Some(event) = blobs::event(dir, &line.record, n)? {
             self.swarms.event(&event, n)?;
             if let EngineEvent::SwarmStop {
+                withdraws: Some(key),
+                ..
+            }
+            | EngineEvent::SwarmShift {
                 withdraws: Some(key),
                 ..
             } = &event

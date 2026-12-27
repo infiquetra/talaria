@@ -16,6 +16,9 @@ pub(crate) const OPEN_AGAIN: &str = "open_again";
 /// Why a piece goes on with a stronger model without a word of the coordinator.
 pub(crate) const CHECK_FAILED: &str = "check_failed";
 
+/// Why it goes on with other models because the person moved it.
+pub(crate) const BY_THE_PERSON: &str = "moved";
+
 /// What is known of a turn that ended, besides its outcome. It is recorded with that end, so a
 /// resume chooses the same routes again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -95,8 +98,10 @@ impl Used {
 pub enum Move {
     /// To another route of the same step.
     Sideways,
-    /// To the next step of the ladder.
+    /// To a higher step of the ladder.
     Up,
+    /// To a lower one, which only the person can want.
+    Down,
     /// A move that a later version writes.
     #[serde(other)]
     Unknown,
@@ -153,6 +158,7 @@ pub fn because(reason: &str) -> &str {
         "timeout" => "its provider did not answer in time",
         OPEN_AGAIN => "the first choice is open again",
         CHECK_FAILED => "the check failed twice with its work",
+        BY_THE_PERSON => "you moved it",
         other => other,
     }
 }
