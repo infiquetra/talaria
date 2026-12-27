@@ -333,10 +333,10 @@ impl RowEntry {
         }
     }
 
-    /// A working session the roster does not list has no visible row; it is still tracked so a
-    /// need or a finished turn shows at once.
+    /// A working session the roster does not list has no visible row, unless it is in front; it
+    /// is still tracked so a need or a finished turn shows at once.
     fn visible(&self) -> bool {
-        !(self.row.unlisted && self.row.state == RowState::Working)
+        self.row.foreground || !(self.row.unlisted && self.row.state == RowState::Working)
     }
 
     fn held(&self) -> bool {
@@ -1593,6 +1593,7 @@ fn on_liveness(
         .filter(|entry| {
             entry.row.key.profile == profile
                 && entry.row.unlisted
+                && !entry.row.foreground
                 && entry.view.is_none()
                 && entry.row.state == RowState::Idle
                 && entry.probe.is_none()
@@ -1846,7 +1847,10 @@ fn on_probed(
         effects.push(finish_attention(entry, outcome));
     });
     let idle_unlisted = reg.rows.get(key).is_some_and(|entry| {
-        entry.row.unlisted && entry.row.state == RowState::Idle && entry.probe.is_none()
+        entry.row.unlisted
+            && !entry.row.foreground
+            && entry.row.state == RowState::Idle
+            && entry.probe.is_none()
     });
     if idle_unlisted {
         reg.remove_row(key, dirty);
