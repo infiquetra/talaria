@@ -10,6 +10,25 @@ pub struct SchedulerConfig {
     pub prices: PriceBook,
     pub cooldown: Duration,
     pub roster_min_interval: Duration,
+    pub starts: Starts,
+}
+/// How many agents may be on their way to their first request to a model at the same time.
+///
+/// Hermes is one process. When many agents start in the same instant it answers nobody for a
+/// while, in no window, and even the first of them begins late.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Starts {
+    pub at_once: usize,
+    /// How long a start counts at most. Hermes may never say that the agent has begun.
+    pub at_most: Duration,
+}
+impl Default for Starts {
+    fn default() -> Self {
+        Self {
+            at_once: 3,
+            at_most: Duration::from_secs(10),
+        }
+    }
 }
 impl SchedulerConfig {
     pub fn from_table(
@@ -26,6 +45,7 @@ impl SchedulerConfig {
             prices,
             cooldown: Duration::from_secs(60),
             roster_min_interval: Duration::from_secs(30),
+            starts: Starts::default(),
         }
     }
 }
@@ -189,6 +209,8 @@ pub enum SchedulerEvent {
 pub enum WaitReason {
     GlobalCap,
     LaneCap,
+    /// Others are just starting. It is a matter of seconds.
+    Starts,
     ProviderLimited {
         until: Option<String>,
     },
@@ -246,6 +268,7 @@ impl Serialize for WaitReason {
         match self {
             Self::GlobalCap => s.serialize_str("global_cap"),
             Self::LaneCap => s.serialize_str("lane_cap"),
+            Self::Starts => s.serialize_str("starts"),
             Self::ProviderLimited { until } => {
                 serde_json::json!({"kind":"provider_limited","until":until}).serialize(s)
             }

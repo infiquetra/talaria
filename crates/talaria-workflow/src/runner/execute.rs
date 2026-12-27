@@ -2055,7 +2055,7 @@ async fn execute_inner(
     tasks.handles.push(signal_task(tx.clone()));
     tasks
         .handles
-        .push(tokio::spawn(count_live_usage(feed, scheduler.clone())));
+        .push(tokio::spawn(follow_sessions(feed, scheduler.clone())));
     drop(tx);
     let mut labels = BTreeMap::<CallId, String>::new();
     // Calls that run in their own worktree: only theirs can name a branch their work was saved to.
@@ -2419,18 +2419,31 @@ async fn execute_inner(
     })
 }
 
-/// Count each agent session's streamed usage toward the run's budget as it arrives.
-async fn count_live_usage(mut feed: AgentFeedReceiver, scheduler: Scheduler) {
+/// Count each agent session's streamed usage toward the run's budget as it arrives, and tell the
+/// scheduler which agents have begun.
+async fn follow_sessions(mut feed: AgentFeedReceiver, scheduler: Scheduler) {
     while let Some(item) = feed.recv().await {
-        if let AgentFeedItem::Event {
+        let AgentFeedItem::Event {
             session_id, frame, ..
         } = item
-            && let hermes_contract::events::Notification::SessionUsage(p) = frame.notification
+        else {
+            continue;
+        };
+        if frame.type_name().is_some_and(shows_work) {
+            scheduler.has_begun(&session_id);
+        }
+        if let hermes_contract::events::Notification::SessionUsage(p) = frame.notification
             && let Some(reading) = Reading::from_payload(&p)
         {
             scheduler.observe_usage(&session_id, reading);
         }
     }
+}
+/// Whether an event of this kind only comes from an agent that has asked its model. `agent.step` is
+/// the first one. The others are for a gateway that does not send it.
+fn shows_work(event: &str) -> bool {
+    use hermes_contract::events::AGENT_STEP;
+    event == AGENT_STEP || matches!(event, "message.delta" | "tool.start" | "message.complete")
 }
 /// The journal line for a budget event the scheduler reported, if it needs one.
 fn budget_note(event: &Value, stop: impl FnOnce() -> Option<String>) -> Option<String> {
