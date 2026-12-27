@@ -86,6 +86,16 @@ fn records(folder: &Path) -> Vec<Value> {
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
 }
+/// Whether the last execution has ended. Its result is stored before it says so.
+fn is_over(folder: &Path) -> bool {
+    let bounds = ["run_started", "run_resumed", "run_finished"];
+    let mut last = records(folder)
+        .into_iter()
+        .rev()
+        .map(|record| record["t"].clone());
+    let last = last.find(|kind| bounds.iter().any(|bound| kind == bound));
+    last.is_some_and(|kind| kind == "run_finished")
+}
 fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(60);
     while !condition() {
@@ -214,7 +224,7 @@ impl Place {
         wait_for(what, condition);
     }
     pub(crate) fn wait_for_outcome(&self, folder: &Path) {
-        wait_for("the outcome", || folder.join("outcome.json").exists());
+        wait_for("the outcome", || is_over(folder));
     }
     fn start(&self) -> PathBuf {
         self.start_script(
@@ -451,7 +461,7 @@ fn a_folder_that_stayed_after_its_turn_is_there_after_the_run() {
 fn ends_with_the_workers_folder(place: &Place, folder: &Path, worker: &Path) {
     let named = plan(&[], true, "A resize draws it again.");
     place.gateway.end_turn("Coordinator turn", Ok(&named));
-    wait_for("the outcome", || folder.join("outcome.json").exists());
+    wait_for("the outcome", || is_over(folder));
     assert!(worker.join(".git").exists());
     let why = "unchanged, but not removed when its turn ended";
     let line = format!("runner: working folders that stay: @layout layout ({why})");
@@ -556,7 +566,7 @@ fn what_a_swarm_keeps_is_said_at_the_end_with_the_reason() {
     place.gateway.set_behavior("session.create", refuse);
     let found = answer("@layout layout").unwrap();
     place.gateway.end_turn("You are @layout", Ok(&found));
-    wait_for("the outcome", || folder.join("outcome.json").exists());
+    wait_for("the outcome", || is_over(&folder));
     let kept = "@layout layout (1 commit not contained in the source checkout's HEAD)";
     let line = format!("runner: working folders that stay: {kept}");
     let unread = format!("{line}; coordinator #2 (its turn did not finish)");

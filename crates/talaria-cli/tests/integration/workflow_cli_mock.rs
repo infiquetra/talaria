@@ -1360,16 +1360,15 @@ fn progress_detach_keeps_runner_alive() {
         .wait_request("session.interrupt", 0, Duration::from_secs(10))
         .expect("the reopened viewer did not stop the active session");
     gateway.set_silent("prompt.receipt", false);
-    wait_for(|| folder.join("outcome.json").exists());
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .any(|r| r["t"] == "run_finished" && r["outcome"] == "aborted")
+    });
     let outcome: Value =
         serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
     assert_eq!(outcome["outcome"], "aborted");
     assert_eq!(outcome["reason"], "stopped");
-    assert!(
-        records(&folder)
-            .iter()
-            .any(|r| r["t"] == "run_finished" && r["outcome"] == "aborted")
-    );
     let discovered = discover_runs(&runs);
     assert_eq!(discovered[0].run_id, id);
     assert_eq!(discovered[0].status, RunStatus::Aborted);

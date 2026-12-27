@@ -405,9 +405,19 @@ impl RunJournal {
         }
     }
     pub async fn finish(&self, outcome: RunOutcomeKind) -> Result<(), JournalError> {
+        self.finish_after(outcome, |_| Ok(())).await
+    }
+    /// Finish the run once `store` has stored what it came to. A run that says that it finished is
+    /// never gone through again, so what is missing then is missing for good.
+    pub(crate) async fn finish_after(
+        &self,
+        outcome: RunOutcomeKind,
+        store: impl FnOnce(&FinishSummary) -> std::io::Result<()>,
+    ) -> Result<(), JournalError> {
         let _exclusive = self.appends.write().await;
         self.check()?;
         let summary = self.index.lock().map_err(io_error)?.finish_summary();
+        store(&summary)?;
         self.append_inner(Record::RunFinished { outcome, summary })
             .await?;
         {

@@ -748,15 +748,6 @@ pub(crate) fn uncertain_calls(records: &[RecordLine]) -> Result<Vec<String>, ser
         .collect())
 }
 
-pub(crate) fn latest_summary(records: &[RecordLine]) -> Value {
-    Fold::records(records)
-        .ok()
-        .and_then(|f| f.summary)
-        .unwrap_or_else(
-            || serde_json::json!({"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0}),
-        )
-}
-
 pub(crate) fn remove_stale_runner(dir: &Path) -> io::Result<()> {
     files::remove(&dir.join("runner.json"))
 }

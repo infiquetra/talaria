@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use hermes_client::Client;
 use hermes_contract::events::{EventFrame, Notification};
-use mock_gateway::{Behavior, MockGateway, SESSION_ID};
+use mock_gateway::{Behavior, MockGateway, SESSION_ID, round_trip};
 use serde_json::{Value, json};
 use talaria_app::app::{AppMessage, UserAction};
 use talaria_app::subagents::{
@@ -36,16 +36,21 @@ fn clock_ms(ms: u64) -> Clock {
     }
 }
 
-async fn rig() -> (
-    MockGateway,
-    Client,
-    SubagentHub,
-    mpsc::UnboundedReceiver<AppMessage>,
-) {
+/// What the hub sends to the app, and the client that its answers come through.
+struct Wire {
+    rx: mpsc::UnboundedReceiver<AppMessage>,
+    client: Client,
+}
+
+async fn rig() -> (MockGateway, Client, SubagentHub, Wire) {
     let (gateway, client, _inbound) = MockGateway::start().await;
     let (tx, rx) = mpsc::unbounded_channel();
     let hub = SubagentHub::new(SubagentsConfig::default(), tx);
-    (gateway, client, hub, rx)
+    let wire = Wire {
+        rx,
+        client: client.clone(),
+    };
+    (gateway, client, hub, wire)
 }
 
 /// What one drain saw: hub messages (fed back through `on_message`) and
@@ -56,13 +61,9 @@ struct Drained {
     notices: Vec<String>,
 }
 
-fn drain(
-    hub: &mut SubagentHub,
-    rx: &mut mpsc::UnboundedReceiver<AppMessage>,
-    now: Clock,
-) -> Drained {
+fn drain(hub: &mut SubagentHub, rx: &mut Wire, now: Clock) -> Drained {
     let mut out = Drained::default();
-    while let Ok(msg) = rx.try_recv() {
+    while let Ok(msg) = rx.rx.try_recv() {
         match msg {
             AppMessage::Subagents(inner) => {
                 hub.on_message(inner.clone(), now);
@@ -76,34 +77,27 @@ fn drain(
 }
 
 /// Wait until the mock records a call, then drain whatever the hub emitted.
-/// The clock moves only while waiting.
+/// The clock stands still.
 async fn wait_call(
     hub: &mut SubagentHub,
-    rx: &mut mpsc::UnboundedReceiver<AppMessage>,
+    rx: &mut Wire,
     gateway: &MockGateway,
     method: &str,
     now_ms: &mut u64,
 ) -> Drained {
     let expected = gateway.next_expected_request(method);
     let mut out = Drained::default();
-    for _ in 0..200 {
-        append(&mut out, drain(hub, rx, clock_ms(*now_ms)));
+    for _ in 0..10 {
         if gateway.requests(method).len() >= expected {
             break;
         }
-        tokio::time::advance(Duration::ZERO).await;
-        tokio::task::yield_now().await;
+        append(&mut out, settle(hub, rx, now_ms).await);
     }
     assert!(
         gateway.requests(method).len() >= expected,
         "the hub sent request {expected} for {method}"
     );
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::ZERO).await;
-        append(&mut out, drain(hub, rx, clock_ms(*now_ms)));
-    }
-    append(&mut out, drain(hub, rx, clock_ms(*now_ms)));
+    append(&mut out, settle(hub, rx, now_ms).await);
     out
 }
 
@@ -112,19 +106,23 @@ fn append(out: &mut Drained, mut more: Drained) {
     out.notices.append(&mut more.notices);
 }
 
-async fn settle(
-    hub: &mut SubagentHub,
-    rx: &mut mpsc::UnboundedReceiver<AppMessage>,
-    now_ms: &mut u64,
-) -> Drained {
+/// Feed the hub until every answer has arrived and it says nothing more.
+async fn settle(hub: &mut SubagentHub, rx: &mut Wire, now_ms: &mut u64) -> Drained {
     let mut out = Drained::default();
-    for _ in 0..50 {
+    loop {
+        let before = out.hub_msgs.len() + out.notices.len();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::ZERO).await;
+            append(&mut out, drain(hub, rx, clock_ms(*now_ms)));
+        }
+        round_trip(&rx.client).await;
         tokio::task::yield_now().await;
-        tokio::time::advance(Duration::ZERO).await;
         append(&mut out, drain(hub, rx, clock_ms(*now_ms)));
+        if out.hub_msgs.len() + out.notices.len() == before {
+            return out;
+        }
     }
-    append(&mut out, drain(hub, rx, clock_ms(*now_ms)));
-    out
 }
 
 fn notification(kind: &str, payload: Value) -> Notification {
@@ -688,7 +686,7 @@ fn control_outcomes(drained: &Drained) -> Vec<ControlOutcome> {
 
 async fn steer_once(
     hub: &mut SubagentHub,
-    rx: &mut mpsc::UnboundedReceiver<AppMessage>,
+    rx: &mut Wire,
     gateway: &MockGateway,
     key: &RowKey,
     id: &str,
@@ -2345,7 +2343,8 @@ async fn typed_resume_prints_its_result_with_the_panel_closed() {
     let mut lines = Vec::new();
     for _ in 0..200 {
         tokio::task::yield_now().await;
-        while let Ok(message) = rx.try_recv() {
+        round_trip(&rx.client).await;
+        while let Ok(message) = rx.rx.try_recv() {
             for effect in update(&mut state, message) {
                 if let AppEffect::CommitLines(printed) = effect {
                     lines.extend(printed);

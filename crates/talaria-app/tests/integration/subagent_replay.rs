@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use hermes_client::ReplaySource;
 use hermes_contract::events::{EventFrame, Notification};
-use mock_gateway::{MockGateway, SESSION_ID};
+use mock_gateway::{MockGateway, SESSION_ID, round_trip};
 use serde_json::{Value, json};
 use talaria_app::app::AppMessage;
 use talaria_app::subagents::{SubagentHub, SubagentMsg, SubagentsConfig};
@@ -81,12 +81,14 @@ async fn recorded_batch_replays() {
     let key = key();
     let mut now_ms = 0;
     gateway.push_result(json!({"subagents": [], "delegations": []}));
-    hub.attach(key.clone(), client);
+    hub.attach(key.clone(), client.clone());
     for _ in 0..50 {
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(10)).await;
         now_ms += 10;
     }
+    round_trip(&client).await;
+    tokio::task::yield_now().await;
     while let Ok(msg) = rx.try_recv() {
         if let AppMessage::Subagents(inner) = msg {
             hub.on_message(inner, clock_ms(now_ms));
@@ -112,6 +114,8 @@ async fn recorded_batch_replays() {
             tokio::time::advance(Duration::from_millis(10)).await;
             now_ms += 10;
         }
+        round_trip(&client).await;
+        tokio::task::yield_now().await;
         while let Ok(msg) = rx.try_recv() {
             if let AppMessage::Subagents(inner) = msg {
                 hub.on_message(inner, clock_ms(now_ms));
