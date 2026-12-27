@@ -3113,6 +3113,9 @@ impl ::std::convert::TryFrom<::std::string::String> for CanonicalPendingAdmissio
 pub struct CanonicalPendingPrompt {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub approval_kind: ::std::option::Option<CanonicalPendingPromptApprovalKind>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub boundary:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub choices: ::std::vec::Vec<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub command: ::std::option::Option<::std::string::String>,
@@ -3140,6 +3143,8 @@ pub struct CanonicalPendingPrompt {
     pub remaining_s: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub restored: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub runs_on: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub timeout_s: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]

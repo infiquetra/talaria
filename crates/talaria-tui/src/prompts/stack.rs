@@ -16,8 +16,8 @@ use ratatui::{
 use talaria_app::prompts::{CorrectionPhase, CorrectionView};
 use talaria_core::seat_status::{CardKeyInputs, SeatFocus, card_owns_keys};
 use talaria_core::session::{
-    CellId, ConnectionCard, ConnectionChoice, FailureCard, FailureKey, PromptCell, PromptKey,
-    PromptKind, PromptState, UsageLimitCard, is_answerable, recovered_limit_seconds,
+    CellId, ConnectionCard, ConnectionChoice, FailureCard, FailureKey, Place, PromptCell,
+    PromptKey, PromptKind, PromptState, UsageLimitCard, is_answerable, recovered_limit_seconds,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -25,7 +25,7 @@ use super::{
     KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, approval, multi_select_answer,
 };
 use crate::chrome;
-use crate::history::{sanitize, wrap_lines};
+use crate::history::{sanitize, word_wrapped, wrap_lines};
 use crate::keys::{Key, KeyCode, KeyKind};
 use crate::live::LiveSection;
 use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
@@ -542,6 +542,18 @@ impl PromptStack {
             .find(|view| view.key == *key)
             .map(|view| view.phase)
             .or(card.correction_locked.then_some(CorrectionPhase::Sending))
+    }
+
+    /// Where the command of an approval would run, as a person at this gateway has to read it.
+    fn place(&self, cell: &PromptCell) -> Option<Place> {
+        cell.context.place(self.remote_host.is_some())
+    }
+
+    /// Whether the top card has a reason that a smaller card can leave out.
+    fn top_says_why(&self) -> bool {
+        self.cards.first().is_some_and(
+            |card| matches!(&card.content, Content::Prompt(cell) if cell.context.why.is_some()),
+        )
     }
 
     /// Whether the top card offers the correction row.
@@ -1753,6 +1765,12 @@ impl PromptSection<'_> {
     }
 
     fn lines(&self, width: u16) -> Vec<Line<'static>> {
+        self.lines_with(width, true)
+    }
+
+    /// `why` is whether an approval also says why Hermes asks. It is the first to go when the card
+    /// is short of room: nobody needs it to decide.
+    fn lines_with(&self, width: u16, why: bool) -> Vec<Line<'static>> {
         let stack = self.stack;
         let mut rows = CardLines {
             rows: Vec::new(),
@@ -1902,6 +1920,12 @@ impl PromptSection<'_> {
                 }
                 if let Some(description) = &cell.description {
                     rows.capped(t::DIALOG_TEXT, description);
+                }
+                if let Some(place) = stack.place(cell) {
+                    rows.sentences(place_token(&place), &place.text);
+                }
+                if let Some(reason) = cell.context.reason().filter(|_| why) {
+                    rows.sentences(t::DIALOG_MUTED, &reason);
                 }
                 if cell.edit.is_some() {
                     rows.add(t::DIALOG_WARNING, "This approval carries a proposed edit.");
@@ -2290,6 +2314,7 @@ impl PromptSection<'_> {
         let mut title_rows = Vec::new();
         let mut command_rows = Vec::new();
         let mut desc_rows = Vec::new();
+        let mut place_rows = Vec::new();
         let mut edit_rows = Vec::new();
         let mut timeout_rows = Vec::new();
 
@@ -2341,13 +2366,25 @@ impl PromptSection<'_> {
             }
         }
         // The command of a card with several jobs names only the first of them, so its text, which
-        // starts with the number, gets the room first.
+        // starts with the number, gets the room first. A command that runs on the person's own
+        // computer, or that cannot run, says so before anything else.
         let several = !cell.jobs.is_empty();
-        for describe in [several, !several] {
-            let (text, rows) = if describe {
-                (cell.description.as_deref(), &mut desc_rows)
-            } else {
-                (cell.command.as_deref(), &mut command_rows)
+        let place = stack.place(cell);
+        let mut parts = if several {
+            vec![Part::Description, Part::Command]
+        } else {
+            vec![Part::Command, Part::Description]
+        };
+        let urgent = place.as_ref().is_some_and(|place| place.warning);
+        parts.insert(if urgent { 0 } else { parts.len() }, Part::Place);
+        for part in parts {
+            let (text, rows) = match part {
+                Part::Command => (cell.command.as_deref(), &mut command_rows),
+                Part::Description => (cell.description.as_deref(), &mut desc_rows),
+                Part::Place => (
+                    place.as_ref().map(|place| place.text.as_str()),
+                    &mut place_rows,
+                ),
             };
             let Some(text) = text.filter(|text| remaining > 0 && !text.is_empty()) else {
                 continue;
@@ -2357,12 +2394,15 @@ impl PromptSection<'_> {
                 width,
                 views: &self.views,
             };
-            if describe {
-                single.capped(t::DIALOG_TEXT, text);
-            } else {
-                single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
+            match part {
+                Part::Command => single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
                     append_approval_command(rows, text, width);
-                });
+                }),
+                Part::Description => single.capped(t::DIALOG_TEXT, text),
+                Part::Place => {
+                    let token = place.as_ref().map_or(t::DIALOG_TEXT, place_token);
+                    single.sentences(token, text);
+                }
             }
             single.rows.truncate(remaining);
             remaining -= single.rows.len();
@@ -2373,6 +2413,7 @@ impl PromptSection<'_> {
         out.extend(title_rows);
         out.extend(command_rows);
         out.extend(desc_rows);
+        out.extend(place_rows);
         out.extend(edit_rows);
         out.extend(timeout_rows);
         for idx in kept_choice_indices {
@@ -2421,6 +2462,23 @@ impl CardLines<'_> {
     fn capped(&mut self, token: Token, text: &str) {
         let width = self.width;
         self.append(token, |rows| add_capped(rows, text, width));
+    }
+
+    /// Text written for people, wrapped between words and with the same cap as the rest.
+    fn sentences(&mut self, token: Token, text: &str) {
+        let (text, cut) = bounded_source(text, self.width);
+        let wrapped = word_wrapped(text, self.width);
+        let hidden = wrapped
+            .len()
+            .saturating_sub(DRAWN_LINE_CAP)
+            .max(usize::from(cut));
+        let width = self.width;
+        self.append(token, |rows| {
+            rows.extend(wrapped.into_iter().take(DRAWN_LINE_CAP).map(Line::from));
+            if hidden > 0 {
+                add(rows, &format!("… ({hidden} more lines)"), width);
+            }
+        });
     }
 
     fn masked_input(&mut self, card: &Card) {
@@ -2481,6 +2539,23 @@ fn session_label(card: &Card, stack: &PromptStack) -> Option<String> {
             ))
         }
         _ => None,
+    }
+}
+
+/// What a small approval card says above its choices, besides its title and warnings. It has no
+/// room for the reason.
+#[derive(Clone, Copy)]
+enum Part {
+    Command,
+    Description,
+    Place,
+}
+
+fn place_token(place: &Place) -> Token {
+    if place.warning {
+        t::DIALOG_WARNING
+    } else {
+        t::DIALOG_TEXT
     }
 }
 
@@ -2992,7 +3067,10 @@ impl LiveSection for PromptSection<'_> {
             return;
         }
         let budget = usize::from(area.height);
-        let lines = self.lines(area.width);
+        let mut lines = self.lines(area.width);
+        if lines.len() > budget && self.stack.top_says_why() {
+            lines = self.lines_with(area.width, false);
+        }
         let visible = if lines.len() > budget {
             self.compact_approval_lines(area.width, budget)
         } else {

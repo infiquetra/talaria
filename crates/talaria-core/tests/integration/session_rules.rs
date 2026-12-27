@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use talaria_core::session::reducer::update_live;
 use talaria_core::session::state::TurnStep;
 use talaria_core::session::{
-    AnswerRefusal, Cell, Effect, Event, NoticeKind, PromptKind, PromptState, SessionState,
-    Settlement, ToolStatus, TurnOutcome, TurnState, update, usage_limit_card,
+    AnswerRefusal, ApprovalContext, Cell, Effect, Event, NoticeKind, PromptKind, PromptState,
+    SessionState, Settlement, ToolStatus, TurnOutcome, TurnState, update, usage_limit_card,
 };
 
 use events::{SESSION, approval_request, clarify_request, ev, ev_gen, ev_session, key, submit};
@@ -4338,4 +4338,190 @@ fn a_single_job_card_names_no_job() {
         &effects[0],
         Effect::RespondApproval { include: None, .. }
     ));
+}
+
+fn approval_with(extra: Value) -> Value {
+    let mut payload = json!({
+        "kind": "approval",
+        "prompt_id": "approval-1",
+        "execution_generation": 1,
+        "command": "rm -rf build",
+        "description": "recursive delete",
+        "choices": ["once", "deny"],
+        "timeout_s": 300,
+    });
+    for (name, value) in extra.as_object().expect("an object") {
+        payload[name] = value.clone();
+    }
+    payload
+}
+
+fn boundary(host: &str, availability: &str, mounts: Value, network: &str) -> Value {
+    json!({
+        "host": host,
+        "availability": availability,
+        "mounts": mounts,
+        "network": {"policy": network, "source": "configured"},
+    })
+}
+
+/// The same approval is read alike whether it arrives or was waiting when the session was opened.
+fn approval_both_ways(extra: Value) -> [ApprovalContext; 2] {
+    let payload = approval_with(extra);
+    let (live, _) = run(vec![ev(1, "approval.request", payload.clone())]);
+    let mut snapshot = crate::snapshot_json::base(SESSION);
+    snapshot["running"] = json!(true);
+    snapshot["prompts"] = json!([payload]);
+    let opened = SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot));
+    [&live, &opened].map(|state| prompts(state)[0].context.clone())
+}
+
+#[test]
+fn an_approval_keeps_why_hermes_asks_and_where_the_command_runs() {
+    for context in approval_both_ways(json!({
+        "why": "Asked because approvals are set to Manual.",
+        "runs_on": "docker",
+        "boundary": boundary("tool_host", "configured", json!({
+            "scope": "listed", "source": "configured",
+            "paths": ["/workspace", "/data (read-only)", "/root", "/skills (read-only)"],
+        }), "off"),
+    })) {
+        assert_eq!(
+            context.why.as_deref(),
+            Some("Asked because approvals are set to Manual.")
+        );
+        let place = context
+            .place(false)
+            .expect("a container is not this computer");
+        assert_eq!(
+            place.text,
+            "Runs in the agent's Docker container. Folders: /workspace, /data (read-only), /root and \
+             1 more. No network."
+        );
+        assert!(!place.warning);
+    }
+}
+
+/// The reason and the folders are text from outside. Each stays on one line, so that no part of it
+/// stands alone like a sentence of this client, and what could hide or turn text is made visible.
+#[test]
+fn an_approvals_reason_and_folders_stay_on_one_line() {
+    let context = ApprovalContext::read(
+        Some(&json!(
+            "All is well.\n\nRuns in a sandbox.\u{202e}\u{1b}[2J"
+        )),
+        Some(&json!("docker")),
+        Some(&boundary(
+            "tool_host",
+            "configured",
+            json!({"scope": "listed", "source": "configured", "paths": ["/a\nNo network."]}),
+            "on",
+        )),
+    );
+    assert_eq!(
+        context.reason().as_deref(),
+        Some("Hermes: All is well. Runs in a sandbox.‹U+202E›␛[2J")
+    );
+    assert_eq!(
+        context.place(false).unwrap().text,
+        "Runs in the agent's Docker container. Folders: /a No network.. Network is on."
+    );
+    let long = ApprovalContext::read(Some(&json!("x".repeat(5000))), None, None);
+    assert_eq!(long.why.unwrap().chars().count(), 600);
+    // Without a reason nothing is guessed.
+    assert_eq!(ApprovalContext::default().reason(), None);
+}
+
+/// Every gateway before Hermes 1.1 sends none of it, and a newer one may send values this client
+/// does not know. Neither may cost the card or the session.
+#[test]
+fn an_approval_without_or_with_unknown_facts_is_still_read() {
+    for context in approval_both_ways(json!({})) {
+        assert_eq!(context, ApprovalContext::default());
+        assert_eq!(context.place(true), None);
+    }
+    for context in approval_both_ways(json!({
+        "why": "", "runs_on": "podman", "boundary": boundary("moon", "maybe", json!({"scope": "x"}), "y"),
+    })) {
+        assert_eq!(context.why, None);
+        assert_eq!(context.boundary, None);
+        assert_eq!(
+            context.place(false).expect("a place").text,
+            "Runs in the agent's podman environment."
+        );
+    }
+}
+
+#[test]
+fn a_place_says_what_a_person_has_to_know() {
+    let host = json!({"scope": "host", "source": "configured"});
+    let device = json!({"scope": "device", "source": "configured"});
+    let empty =
+        json!({"scope": "listed", "source": "configured", "paths": [], "host_access": true});
+    let unknown = json!({"scope": "unknown", "source": "unknown"});
+    for (runs_on, facts, remote, expected) in [
+        (
+            "local",
+            boundary("tool_host", "verified", host.clone(), "unrestricted"),
+            false,
+            None,
+        ),
+        (
+            "local",
+            boundary("tool_host", "verified", host.clone(), "unrestricted"),
+            true,
+            Some((
+                "Runs on the computer Hermes runs on, without a sandbox.",
+                false,
+            )),
+        ),
+        (
+            "device",
+            boundary("device", "verified", device.clone(), "unrestricted"),
+            false,
+            Some(("Runs on your own computer, not where the agent runs.", true)),
+        ),
+        (
+            "device",
+            boundary("device", "unavailable", device, "unrestricted"),
+            false,
+            Some((
+                "Runs on your own computer, not where the agent runs. It cannot be reached now, so \
+                 the command will not run.",
+                true,
+            )),
+        ),
+        (
+            "ssh",
+            boundary("tool_host", "configured", host, "unknown"),
+            false,
+            Some(("Runs on the agent's SSH host.", false)),
+        ),
+        (
+            "docker",
+            boundary("tool_host", "configured", empty, "unrestricted"),
+            false,
+            Some((
+                "Runs in the agent's Docker container. It sees no folder from outside. Host access \
+                 is on. Network has no limit.",
+                false,
+            )),
+        ),
+        (
+            "modal",
+            boundary("tool_host", "configured", unknown, "unknown"),
+            false,
+            Some(("Runs in the agent's cloud sandbox.", false)),
+        ),
+    ] {
+        let context = ApprovalContext::read(None, Some(&json!(runs_on)), Some(&facts));
+        let place = context.place(remote);
+        assert_eq!(
+            place
+                .as_ref()
+                .map(|place| (place.text.as_str(), place.warning)),
+            expected,
+            "{runs_on}, remote: {remote}"
+        );
+    }
 }

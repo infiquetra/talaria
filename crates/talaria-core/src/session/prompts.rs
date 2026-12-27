@@ -260,6 +260,11 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                 command: string(payload, "command"),
                 description,
                 question: string(payload, "question"),
+                context: super::ApprovalContext::read(
+                    payload.get("why"),
+                    payload.get("runs_on"),
+                    payload.get("boundary"),
+                ),
                 choices: bounded_choices(payload.get("choices")),
                 multi_select: payload["multi_select"].as_bool().unwrap_or(false),
                 edit: payload["edit"]

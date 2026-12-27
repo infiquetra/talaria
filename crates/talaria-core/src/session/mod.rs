@@ -3,6 +3,7 @@
 //! Payload fields are read from the raw `params` object on [`Event::Session`].
 //! The function [`update`] does no input or output and reads no clock.
 
+pub mod approval_context;
 pub mod cell;
 pub mod effect;
 pub mod event;
@@ -21,6 +22,7 @@ pub mod tool_view;
 pub mod usage;
 pub mod usage_limit;
 
+pub use approval_context::{ApprovalContext, Place};
 pub use cell::{
     AnswerRefusal, AssistantCell, Cell, CopyBelow, NoticeCell, NoticeKind, PromptCell, PromptKind,
     PromptState, ReasoningCell, ReplyMiss, Settlement, ToolApprovalOrigin, ToolCell, ToolProgress,

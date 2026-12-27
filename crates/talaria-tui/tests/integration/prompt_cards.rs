@@ -90,6 +90,7 @@ fn approval_in(
         command: Some(command.to_owned()),
         description: description.map(str::to_owned),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: choices.iter().map(|c| (*c).to_owned()).collect(),
         multi_select: false,
         edit: None,
@@ -119,6 +120,7 @@ fn clarify(question: &str, choices: &[&str], multi_select: bool) -> PromptCell {
         command: None,
         description: None,
         question: Some(question.to_owned()),
+        context: talaria_core::session::ApprovalContext::default(),
         choices: choices.iter().map(|c| (*c).to_owned()).collect(),
         multi_select,
         edit: None,
@@ -517,6 +519,132 @@ fn approval_card_snapshot_80_and_160_cols() {
         48,
         snapshot!("approval_hostile_160"),
         "approval_hostile_160",
+    );
+}
+
+const WHY: &str = "Asked because approvals are set to Manual and no saved approval for this chat or \
+                   profile covers this. A session approval covers only the chat it was given in.";
+
+fn approval_on(runs_on: &str, availability: &str) -> PromptCell {
+    let device = runs_on == "device";
+    PromptCell {
+        context: talaria_core::session::ApprovalContext::read(
+            Some(&serde_json::json!(WHY)),
+            Some(&serde_json::json!(runs_on)),
+            Some(&serde_json::json!({
+                "host": if device { "device" } else { "tool_host" },
+                "availability": availability,
+                "mounts": {"scope": if device { "device" } else { "host" }, "source": "configured"},
+                "network": {"policy": "unknown", "source": "unknown"},
+            })),
+        ),
+        timeout_s: Some(300.0),
+        ..standard_approval()
+    }
+}
+
+#[test]
+fn an_approval_card_says_where_the_command_runs_and_why_hermes_asks() {
+    let mut rig = Rig::approval(&approval_on("ssh", "configured"));
+    rig.stack.set_gateway("work", None);
+    assert_snapshot(
+        &rig.stack,
+        80,
+        24,
+        "\
+Approval needed · profile work
+$ rm -rf .pytest_cache
+recursive delete
+Runs on the agent's SSH host.
+Hermes: Asked because approvals are set to Manual and no saved approval for
+this chat or profile covers this. A session approval covers only the chat it
+was given in.
+Hermes denies this after 300 s without an answer.
+› 1. Allow once
+  2. Allow 'recursive delete' for this session
+  3. Always allow 'recursive delete' in profile work (saved to Hermes config)
+  4. Deny
+1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+        "approval with its place and reason",
+    );
+}
+
+/// The computer Hermes runs on is the ordinary case and goes without saying, but not for a person
+/// who sits somewhere else.
+#[test]
+fn an_approval_card_names_hermes_own_computer_only_for_a_remote_gateway() {
+    let mut rig = Rig::approval(&approval_on("local", "verified"));
+    assert!(!has_row_containing(&rig.rows(), "Runs on"));
+    rig.stack
+        .set_gateway("work", Some("https://hermes.example"));
+    assert!(has_row(
+        &rig.rows(),
+        "Runs on the computer Hermes runs on, without a sandbox."
+    ));
+}
+
+/// Hermes 1.1 can run a command on the person's own computer. The reason goes first when room is
+/// short, then the rest, and that line last.
+#[test]
+fn a_short_card_drops_the_reason_first_and_keeps_your_own_computer_longest() {
+    let rig = Rig::approval(&approval_on("device", "verified"));
+    let own = "Runs on your own computer";
+    let full = draw(&rig.stack, 80, 24).len() as u16;
+    let without_reason = draw(&rig.stack, 80, full - 1);
+    assert!(
+        has_row_containing(&without_reason, own),
+        "{without_reason:#?}"
+    );
+    assert!(
+        has_row(&without_reason, "recursive delete"),
+        "{without_reason:#?}"
+    );
+    assert!(
+        has_row_containing(&without_reason, "Always allow 'recursive delete'"),
+        "the card keeps its full form: {without_reason:#?}"
+    );
+    assert!(!has_row_containing(&without_reason, "Asked because"));
+    for rows in 7..full {
+        let drawn = draw(&rig.stack, 80, rows);
+        assert!(has_row_containing(&drawn, own), "{rows} rows: {drawn:#?}");
+    }
+}
+
+/// The reason is text from outside. At no size may it stand on the card without the name of the
+/// one who gives it, or it reads like a sentence of this client.
+#[test]
+fn a_reason_never_stands_on_a_card_without_the_name_of_who_gives_it() {
+    for (runs_on, width) in [
+        ("ssh", 28),
+        ("device", 36),
+        ("ssh", 44),
+        ("device", 60),
+        ("ssh", 80),
+    ] {
+        let rig = Rig::approval(&approval_on(runs_on, "configured"));
+        let mut shown = 0;
+        for rows in 3..=40 {
+            let drawn = draw(&rig.stack, width, rows);
+            let text = drawn.join(" ");
+            if text.contains("Asked because") {
+                shown += 1;
+                assert!(
+                    text.contains("Hermes: Asked because") && text.contains("was given in."),
+                    "{runs_on}, {width}x{rows}: {drawn:#?}"
+                );
+            }
+        }
+        assert!(shown > 0, "{runs_on}, {width}");
+    }
+}
+
+#[test]
+fn a_command_that_cannot_run_says_so_on_its_card() {
+    let rig = Rig::approval(&approval_on("device", "unavailable"));
+    let drawn = rig.rows().join(" ");
+    assert!(
+        drawn.contains("It cannot be reached now, so the command will not run."),
+        "{drawn}"
     );
 }
 
@@ -1857,6 +1985,7 @@ fn server_request(id: &str, method: &str) -> PromptCell {
         command: Some(method.to_owned()),
         description: None,
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: Vec::new(),
         multi_select: false,
         edit: None,

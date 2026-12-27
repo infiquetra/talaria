@@ -57,6 +57,18 @@ made up for.
 **Generalizable rule.** Store what a record promises before the record. Test it with a store that fails, which is the same on
 every machine, and not with a kill at the right moment.
 
+## 2026-12-27 — A published contract can leave out what the same program sends
+
+**Evidence.** Stock Hermes v1.1.1 sends `runs_on` and `boundary` with an approval, and again in the snapshot of a session
+that is opened later. Its contract declares them for the first only, so the generated type dropped them and a reopened
+session had a poorer card. Reading both frames side by side in the lab showed it.
+
+**Mechanism.** Hermes copies the waiting approval into the snapshot as it is, and nothing compares that with the
+declaration. The generator can only know what is declared.
+
+**Generalizable rule.** Compare the frames of a live gateway with the generated type before you call a field absent. Add a
+missing one in `SCHEMA_ADDITIONS`, as an open object where a newer Hermes may send more, so that the read never fails.
+
 ## 2026-12-26 — Copies of a Rust project that share a build folder test each other's code
 
 **Evidence.** In a real swarm all copies had one `CARGO_TARGET_DIR`. A worker reported that all 1,565 tests of

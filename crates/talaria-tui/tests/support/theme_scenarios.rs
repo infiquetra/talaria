@@ -346,6 +346,7 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
             command: Some("run checks".into()),
             description: Some("Review the command".into()),
             question: Some("Which option?".into()),
+            context: talaria_core::session::ApprovalContext::default(),
             choices: vec!["First".into(), "Second".into()],
             multi_select: multi,
             edit: None,
