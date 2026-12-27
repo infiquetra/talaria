@@ -1,0 +1,24 @@
+┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
+│ ○ Draft · saved, 3f9a2c41                                     ready to start │
+│┌ Workers ───────────────────────────────────────────────────────────────────┐│
+││  Step 1                                                                    ││
+││> Model         small-model-1.1                                             ││
+││                on provider-two                                             ││
+││  Effort         low [medium] high                                          ││
+││                + Add a model to this step                                  ││
+││                                                                            ││
+││  Step 2                                                                    ││
+││  Model         strong-model-2                                              ││
+││                on provider-one                                             ││
+││  Effort         low  medium [high] xhigh                                   ││
+││                + Add a model to this step                                  ││
+││                + Add a stronger step                                       ││
+││                                                                            ││
+││  A piece moves up when the check fails twice with it, or when the          ││
+││  coordinator is not satisfied with its result and says why. The            ││
+││  coordinator gets it after at most 4 failed checks.                        ││
+│└─ roles.worker.ladder ──────────────────────────────────────────── ↓ 8 rows ┘│
+│                                                                              │
+│ ↑↓ Move · Enter Choose a model · ←→ Earlier or later · Ctrl+D Remove         │
+│ ? All keys · Esc Charter                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘

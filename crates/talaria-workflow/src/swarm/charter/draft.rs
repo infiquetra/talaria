@@ -27,12 +27,12 @@ const DESCRIPTION: usize = 200;
 const NAME: usize = 40;
 const NAME_WORDS: usize = 5;
 
-/// A blank text, an empty list and `None` are not set yet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DraftVerifier {
     pub checks: Checks,
 }
 
+/// A blank text, an empty list and `None` are not set yet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Draft {

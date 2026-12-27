@@ -15,6 +15,9 @@ use talaria_core::models::{
 const ROUTE_HINTS: &str =
     "↑↓ Move · Enter Apply · Tab Scope · Type to filter\nCtrl+U Clear · Ctrl+B Scope · Esc Close";
 
+/// The same where there is only one scope.
+const ONE_SCOPE_HINTS: &str = "↑↓ Move · Enter Apply · Type to filter\nCtrl+U Clear · Esc Close";
+
 /// The longest filter or typed route the picker keeps, in bytes.
 const ROUTE_TEXT_MAX: usize = 256;
 
@@ -111,7 +114,10 @@ impl RoutePicker {
             title: "Route",
             filter: &self.text,
             effort: "",
-            hints: ROUTE_HINTS,
+            hints: match self.scopes.len() {
+                1 => ONE_SCOPE_HINTS,
+                _ => ROUTE_HINTS,
+            },
             refreshing: false,
             rows: &self.rows,
             selected: self.selected,
@@ -260,7 +266,11 @@ impl RoutePicker {
     /// Describe the selected row and the scope for the picker's count line and details pane.
     fn refresh_details(&mut self, routes: &KnownRoutes) {
         let Scope { label, reach } = &self.scopes[self.scope];
-        self.note = format!("Applies to {reach} · Tab changes scope");
+        let tab = match self.scopes.len() {
+            1 => "",
+            _ => " · Tab changes scope",
+        };
+        self.note = format!("Applies to {reach}{tab}");
         let choice = self.selected.and_then(|index| self.choices[index].as_ref());
         let route = match choice {
             Some(RouteChoice::Route { model, provider }) => {

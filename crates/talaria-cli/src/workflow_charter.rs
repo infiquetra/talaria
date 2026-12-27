@@ -87,7 +87,8 @@ async fn report(args: &CheckArgs) -> (CheckReport, Option<Vec<Row>>) {
     (report, Some(charter.rows()))
 }
 
-const LABELS: usize = 13;
+/// The longest label and a gap.
+const LABELS: usize = 14;
 
 /// The rows with a column for the labels, so that no text can pass for a row of its own. On a
 /// terminal that is `width` wide none is longer than that, for the same reason.

@@ -1,23 +1,23 @@
 ┌ Swarm charter · approvals-twice ─────────────────────────────────────────────┐
 │ ○ Draft · saved, 3f9a2c41                                     ready to start │
 │┌ Charter ───────────────────────────────────────────────────────────────────┐│
-││                 lost.                                                      ││
-││  Works on     commit c33f5142. 3 changed files here are not in it.         ││
+││  Works on      commit c33f5142. 3 changed files here are not in it.        ││
+││  May change    none: this swarm only investigates                          ││
 ││                                                                            ││
-││  Coordinator  strong-model-2 on provider-one, effort high                  ││
-││               tools file                                                   ││
-││  Workers      small-model-1.1 on provider-two, effort medium               ││
-││               tools file, terminal                                         ││
+││  Coordinator   strong-model-2 on provider-one, effort high                 ││
+││                tools file                                                  ││
+││  Workers       small-model-1.1 on provider-two, effort medium              ││
+││                tools file, terminal                                        ││
 ││                                                                            ││
-││  At once      4 agents: 4 workers, or the coordinator and 3                ││
-││  Tokens       500,000 tokens                                               ││
-││  Turns        60 turns                                                     ││
-││  Kept back    the last 75,000 tokens for the final answer (15%)            ││
-││  No progress  asks you after 4 rounds without progress                     ││
+││  At once       4 agents: 4 workers, or the coordinator and 3               ││
+││  Tokens        500,000 tokens                                              ││
+││  Turns         60 turns                                                    ││
+││  Kept back     the last 75,000 tokens for the final answer (15%)           ││
+││  No progress   asks you after 4 rounds without progress                    ││
 ││                                                                            ││
-││  Name         approvals-twice                                              ││
-││> Description  the beginning of the goal                                    ││
-│└────────────────────────────────────────────────────────────────── ↑ 9 rows ┘│
+││  Name          approvals-twice                                             ││
+││> Description   the beginning of the goal                                   ││
+│└─ description ─────────────────────────────────────────────────── ↑ 10 rows ┘│
 │ What it is for, in one line.                                                 │
 │ ↑↓ Move · Enter Change · Ctrl+E Your editor                                  │
 │ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat           │

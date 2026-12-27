@@ -11,8 +11,12 @@ use super::{
 };
 
 const NOT_SET: &str = "not set";
-const EVERY_CHECK: &str = "Runs on your computer, as you, with code that agents wrote: once at the start, after every join, once more at the end, and when it fails as often as it takes to be sure whose work broke it.";
-const LAST_CHECK: &str = "Runs in the same way, each time the coordinator says that the work is done. Without the check above also once at the start.";
+/// What a person has to know who approves the command, or writes it.
+pub const EVERY_CHECK: &str = "Runs on your computer, as you, with code that agents wrote: once at the start, after every join, once more at the end, and when it fails as often as it takes to be sure whose work broke it.";
+const LAST_CHECK: &str =
+    "Runs in the same way, each time the coordinator says that the work is done.";
+/// The same when the other check, on which those words lean, is not there or not in view.
+pub const ONLY_LAST_CHECK: &str = "Runs on your computer, as you, with code that agents wrote, each time the coordinator says that the work is done. Without a check after every join also once at the start.";
 /// Stands before a model that is only for when the ones above it cannot go on.
 pub const OTHERWISE: &str = "or, if that cannot go on, ";
 
@@ -60,6 +64,27 @@ impl Setting {
             Self::NoProgress => "No progress",
             Self::Name => "Name",
             Self::Description => "Description",
+        }
+    }
+
+    /// What it is called in the file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Goal => "goal",
+            Self::DoneMeans => "criteria",
+            Self::MayChange => "files.allowed",
+            Self::OffLimits => "files.off_limits",
+            Self::EveryCheck => "verifier.checks.quick",
+            Self::LastCheck => "verifier.checks.all",
+            Self::Coordinator => "roles.coordinator",
+            Self::Workers => "roles.worker",
+            Self::AtOnce => "budget.at_once",
+            Self::Tokens => "budget.tokens",
+            Self::Turns => "budget.turns",
+            Self::KeptBack => "budget.held_back",
+            Self::NoProgress => "budget.stall",
+            Self::Name => "name",
+            Self::Description => "description",
         }
     }
 
@@ -153,9 +178,13 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
     }
     // A person approves what runs on their computer, so it is there word for word, with how often.
     if let Some(DraftVerifier { checks }) = verifier {
+        let last = match checks.quick {
+            Some(_) => LAST_CHECK,
+            None => ONLY_LAST_CHECK,
+        };
         for (setting, command, when) in [
             (Setting::EveryCheck, &checks.quick, EVERY_CHECK),
-            (Setting::LastCheck, &checks.all, LAST_CHECK),
+            (Setting::LastCheck, &checks.all, last),
         ] {
             if let Some(command) = command {
                 let mut row = written(setting, command);
@@ -164,11 +193,9 @@ pub(super) fn of(charter: &Draft) -> Vec<Row> {
             }
         }
     }
-    let checks = verifier.as_ref().map(|verifier| &verifier.checks);
-    let has_quick = checks.is_some_and(|checks| checks.quick.is_some());
     rows.extend([
-        role(Setting::Coordinator, coordinator, false),
-        role(Setting::Workers, worker, has_quick),
+        role(Setting::Coordinator, coordinator, None),
+        role(Setting::Workers, worker, moves_up(charter)),
         written(Setting::AtOnce, &agents),
         written(Setting::Tokens, &budget.unwrap_or_default()),
         written(Setting::Turns, &format!("{turns} turns")),
@@ -223,7 +250,8 @@ fn done_means(criteria: &[String]) -> Row {
 }
 
 /// The routes, the tools below them, and what moves work from one step to the next.
-fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole, has_quick: bool) -> Row {
+fn role(setting: Setting, role: &DraftRole, moves_up: Option<String>) -> Row {
+    let DraftRole { tools, ladder } = role;
     let mut is_missing = tools.is_empty() || ladder.iter().all(Vec::is_empty);
     let mut text = Vec::new();
     // A turn takes the first route of a step that is open.
@@ -246,20 +274,30 @@ fn role(setting: Setting, DraftRole { tools, ladder }: &DraftRole, has_quick: bo
     } else {
         format!("{TOOLS}{}", tools.join(", "))
     });
-    if ladder.len() > 1 {
-        text.push(match has_quick {
-            true => format!(
-                "A piece moves up when the check fails twice with it, or {NOT_CONTENT} The coordinator gets it after at most {} failed checks.",
-                2 * ladder.len()
-            ),
-            false => format!("A piece moves up {NOT_CONTENT}"),
-        });
-    }
+    text.extend(moves_up);
     Row {
         setting,
         lines: text.iter().flat_map(|text| lines(text)).collect(),
         is_missing,
     }
+}
+
+/// What moves work from one step of the workers to the next, if there is a next one.
+pub fn moves_up(
+    Draft {
+        verifier, roles, ..
+    }: &Draft,
+) -> Option<String> {
+    let steps = roles.worker.ladder.len();
+    let checks = verifier.as_ref().map(|verifier| &verifier.checks);
+    let has_quick = checks.is_some_and(|checks| checks.quick.is_some());
+    (steps > 1).then(|| match has_quick {
+        true => format!(
+            "A piece moves up when the check fails twice with it, or {NOT_CONTENT} The coordinator gets it after at most {} failed checks.",
+            2 * steps
+        ),
+        false => format!("A piece moves up {NOT_CONTENT}"),
+    })
 }
 
 fn is_whole(route: &DraftRoute) -> bool {

@@ -87,8 +87,18 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
   offers none of them. When Hermes itself would go on with a model that is not in the list, the row says which one. Add
   it there, or take it out of the fallbacks in `/models` and open the draft again. `talaria workflow check` can tell you
   neither, because it asks no gateway.
-- **May change** and **Off limits** are there when the charter names [files](#when-a-swarm-changes-files). You set them in
-  the file of the draft, not on this screen.
+- **Workers** can have up to four [steps](#stronger-models-for-harder-work), each with its own models. "+ Add a stronger
+  step" makes one, and shows what the step before it costs. Left and Right move a model, also into the next or the last
+  step. A step without a model goes away. The page says what moves work up.
+- **May change** and **Off limits** are [files and folders](#when-a-swarm-changes-files), one on each line. Tab applies
+  them. When nothing may change, the swarm only investigates. Then there is no row for "Off limits", and one for a check
+  only while it is still set, because it has nothing to check.
+- **Check, always** and **Check, at end** are [commands that test the joined work](#checks-on-the-joined-work). Leave one
+  empty to take it out. Talaria suggests none. The warning beside the command is what you agree to: it runs on your
+  computer, as you, with code that agents wrote.
+
+In a window of at least 50 columns and 16 rows, the lower border of the box says what the selected row is called in the
+file, for example `verifier.checks.quick`.
 
 Every change is saved at once, in a private file under `~/.talaria/drafts`. If another program changed that file in the
 meantime, Talaria leaves it alone and goes on in a new file, and says so. If a draft cannot be saved, the screen says
@@ -186,20 +196,20 @@ talaria workflow run footer.charter.json --charter-revision <revision>
 The check prints everything that you approve, in full, and then the revision, which is the SHA-256 of the file:
 
 ```text
-Goal         Find out why the footer is drawn twice.
-Done means   1 The cause is named.
-             2 The code that causes it is quoted.
-Coordinator  <model> on <provider>, effort high
-             tools file
-Workers      <model> on <provider>, effort low
-             tools file, terminal
-At once      4 agents: 4 workers, or the coordinator and 3
-Tokens       2,000,000 tokens
-Turns        60 turns
-Kept back    the last 300,000 tokens for the final answer (15%)
-No progress  asks you after 4 rounds without progress
-Name         footer
-Description  the same as the goal
+Goal          Find out why the footer is drawn twice.
+Done means    1 The cause is named.
+              2 The code that causes it is quoted.
+Coordinator   <model> on <provider>, effort high
+              tools file
+Workers       <model> on <provider>, effort low
+              tools file, terminal
+At once       4 agents: 4 workers, or the coordinator and 3
+Tokens        2,000,000 tokens
+Turns         60 turns
+Kept back     the last 300,000 tokens for the final answer (15%)
+No progress   asks you after 4 rounds without progress
+Name          footer
+Description   the same as the goal
 ```
 
 A limit that the file leaves out is shown with its default. A charter that is not finished is shown too, with "not set"
@@ -217,7 +227,7 @@ The settings and their limits are those of `swarm()`, with these differences:
 - **A toolset is one word**, without a comma or a space, so that the list you approve cannot mislead.
 - `name` and `description` are required, and `session_id` is allowed and ignored.
 
-A setting that Talaria cannot keep to yet, such as `budget.usd` or `verifier`, is refused by name. For a limit in money, use
+A setting that Talaria cannot keep to yet, such as `budget.usd`, is refused by name. For a limit in money, use
 `--budget-usd` or `staffing.toml`.
 
 The run keeps its own copy. You can edit or delete the file and edit every tier; the run and its resumes use the approved

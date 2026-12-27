@@ -175,7 +175,7 @@ impl Editor {
 
     /// What stands beside the approval when there is room.
     pub fn afterwards(&self) -> List {
-        let files = "It changes files, in copies of the project. Each copy ends up as a branch, and talaria workflow join puts them together.";
+        let files = "It changes files, in copies of the project. Finished work is joined at once, on a new branch. Your folder and your branches stay as they are.";
         let files = self.draft.files.is_some().then_some(files);
         let texts = [
             "From Enter on it costs tokens.",
