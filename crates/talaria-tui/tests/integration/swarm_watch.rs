@@ -110,6 +110,25 @@ fn a_check_that_may_hang_needs_the_person() {
     assert!(!line(28.0, 50).contains("cargo"));
 }
 
+/// The first check can take minutes, and until it has run nobody plans anything.
+#[test]
+fn before_the_first_check_has_run_the_coordinator_waits() {
+    let told = story::joining().goes_on(20.2);
+    let first = told.moments.iter().find(|m| m.what.starts_with("check"));
+    let first = first.expect("a check runs first").what.clone();
+    let mut seat = Seat::first(&told, &first, 120, 40);
+    let text = seat.text();
+    assert!(text.contains("○ waiting"), "{text}");
+    assert!(text.contains("when the check has run"), "{text}");
+    assert!(!text.contains("◐ planning"), "{text}");
+    show(&mut seat, Tab::Team);
+    assert!(
+        seat.text().contains("Waits for the check"),
+        "{}",
+        seat.text()
+    );
+}
+
 /// Looking back, nobody knows how long ago that was.
 #[test]
 fn an_earlier_round_has_the_check_of_its_time() {

@@ -424,6 +424,14 @@ journal, so a page made of the board alone cannot say it.
 
 **Worth it when.** Somebody reads boards without their journals.
 
+### What a swarm that changes files spends for nothing
+
+- **Finding who broke the check** costs four or five runs of it, also if only one piece was joined. In a real run each took
+  25 to 85 seconds. With one piece, the pass of the same files before it could count as the run without it.
+- **A worker can use up the share that is kept for the final turn.** It is only looked at before a turn starts. In that run
+  one worker took the last 89,000 of 500,000 tokens, so nobody said what was left to do.
+- **Worth it when:** a check takes minutes, or a second run ends without an answer.
+
 ### Folders of a swarm with uncommitted files that have landed
 
 - `worktrees prune` keeps such a folder and says that `--force` loses nothing. It could remove the folder by itself.

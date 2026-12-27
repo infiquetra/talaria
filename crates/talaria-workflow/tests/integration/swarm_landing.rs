@@ -215,6 +215,76 @@ fn a_swarm_ends_with_one_branch_that_has_all_finished_work() {
     );
 }
 
+/// As in the run that showed the need: the check fails with the change alone, and passes when the
+/// worker mends the test too, which nobody had given it.
+#[test]
+fn a_worker_mends_the_test_that_its_change_breaks() {
+    let (h, request) = swarm(
+        SRC,
+        &[json!([writes(swarm_piece("p", "@p", "x"), &["src/api"])])],
+        vec![(
+            "You are @p,",
+            Box::new(|f| {
+                commit_file(f, "src/api", "two fields\n");
+                commit_file(f, "src/api_test", "two fields\n");
+            }),
+        )],
+    );
+    let same = "test ! -e src/api || cmp src/api src/api_test";
+    super::swarm_checks::add_checks(&h, &json!({"quick": same}));
+    let ended = runs((h, request));
+    assert_eq!(ended.joined("src/api_test").unwrap(), "two fields\n");
+    assert_eq!(ended.result["checks"], "passed");
+    let piece = ended.piece(0);
+    assert_eq!(piece["taken"], json!(["src/api_test"]), "{piece}");
+    assert_eq!(piece["files"], json!(["src/api", "src/api_test"]));
+    let told = super::swarm_checks::prompts(&ended.h, "Coordinator turn 2");
+    assert!(told[0].contains("It also changed these"), "{}", told[0]);
+}
+
+/// The change alone breaks the check for good. Whoever was to do the tests after it takes it over
+/// from its commit, and both are joined as one.
+#[test]
+fn whoever_builds_on_work_that_is_not_joined_can_take_it_over() {
+    let mut test = writes(swarm_piece("q", "@q", "x"), &["src/api_test"]);
+    test["needs"] = json!(["p"]);
+    let (h, request) = swarm(
+        SRC,
+        &[json!([
+            writes(swarm_piece("p", "@p", "x"), &["src/api"]),
+            test
+        ])],
+        vec![
+            (
+                "You are @p,",
+                Box::new(|f| {
+                    if !f.join("src/api").exists() {
+                        commit_file(f, "src/api", "two fields\n");
+                    }
+                }),
+            ),
+            (
+                "You are @q,",
+                Box::new(|f| {
+                    assert!(!f.join("src/api").exists());
+                    let work = git(f, &["log", "--all", "-1", "--format=%H", "--", "src/api"]);
+                    git(f, &["merge", "-q", "--no-edit", work.trim()]);
+                    commit_file(f, "src/api_test", "two fields\n");
+                }),
+            ),
+        ],
+    );
+    let same = "test ! -e src/api || cmp src/api src/api_test";
+    super::swarm_checks::add_checks(&h, &json!({"quick": same}));
+    let ended = runs((h, request));
+    assert!(ended.piece(0)["not_landed"].is_string(), "{}", ended.result);
+    let piece = ended.piece(1);
+    assert_eq!(piece["taken"], json!(["src/api"]), "{piece}");
+    assert_eq!(ended.joined("src/api").unwrap(), "two fields\n");
+    assert_eq!(ended.joined("src/api_test").unwrap(), "two fields\n");
+    assert_eq!(ended.result["checks"], "passed");
+}
+
 /// Each worker has a file of its own and its own way to leave work. What lands is what is in its
 /// folder at the end, and only if nothing else is changed there.
 #[test]

@@ -14,6 +14,7 @@ use talaria_workflow::{
     journal::{AttentionCause, ResolutionSource},
     swarm::{
         Decision,
+        board::Post,
         charter::Charter,
         files::Changed,
         land::{Answer, Checked, Checks, End, Failure, Kind, Landed, Landing, Says},
@@ -60,7 +61,7 @@ pub(super) fn ends(play: &mut Play, label: &str, files: &[&str]) {
     let says = json!({"summary": "Changed.", "not_done": []});
     play.end_as(label, &AgentOutcome::Completed(says), end);
 }
-fn changed(files: &[&str]) -> Changed {
+pub(super) fn changed(files: &[&str]) -> Changed {
     Changed {
         files: files.iter().map(|&file| file.into()).collect(),
         all: Some("work".into()),
@@ -446,6 +447,144 @@ fn a_swarm_ends_after_its_last_landing() {
     assert_eq!(result["pieces"][0]["landed"], json!("commit-p"));
 }
 
+/// Only the work shows that it needs a file that nobody thought of, such as a test that calls what
+/// it changes. Nobody has that file, so the piece takes it and is whole.
+#[test]
+fn a_piece_takes_a_file_that_its_work_needs_and_nobody_has() {
+    let both = ["src/a", "src/test"];
+    let mut play = play();
+    let mut after = writes("after", &["src/test"]);
+    after["needs"] = json!(["p"]);
+    hands_out(
+        &mut play,
+        "coordinator #1",
+        &[writes("p", &["src/a"]), after],
+    );
+    let brief = &play.running("@p p").prompt;
+    assert!(brief.contains("make that change too"), "{brief}");
+    assert!(!brief.contains("which others have now"), "{brief}");
+    ends(&mut play, "@p p", &both);
+    let landing = play.swarm.landing().unwrap();
+    assert_eq!(landing.pieces[0].files, both);
+    lands(&mut play);
+    let result = posted(&play, "p").unwrap();
+    assert_eq!(result["landed"], "commit-p");
+    assert_eq!(result["taken"], json!(["src/test"]), "{result}");
+    assert_eq!(result.get("outside"), None);
+    // The coordinator reads which, and whoever was to change it goes on from there.
+    let told = told(&play);
+    assert!(told.contains("It also changed these"), "{told}");
+    assert_eq!(start(&play, "@after after"), "tip-1");
+}
+
+/// The coordinator may hand out that work together with what needs it, so it decides before
+/// anybody begins without it.
+#[test]
+fn whoever_needs_work_that_is_not_joined_waits_for_the_coordinator() {
+    let needs = |mut piece: Value, need: &str| {
+        piece["needs"] = json!([need]);
+        piece
+    };
+    let both = writes("both", &["src/a", "src/b"]);
+    for gives_up in [true, false] {
+        let mut play = play();
+        hands_out(
+            &mut play,
+            "coordinator #1",
+            &[
+                writes("p", &["src/a"]),
+                needs(writes("q", &["src/b"]), "p"),
+                needs(writes("r", &["src/ui/c"]), "q"),
+                needs(piece("look", "@look", &[]), "p"),
+                writes("s", &["src/ui/d"]),
+            ],
+        );
+        // The coordinator reads another result while the work turns out not to land.
+        changes(&mut play, "@s s", &["src/ui/d"]);
+        changes(&mut play, "@p p", &["src/a", "docs/x"]);
+        assert!(workers(&play).is_empty(), "{:?}", play.on());
+        assert!(!told(&play).contains("`drop`"), "{}", told(&play));
+        hands_out(&mut play, "coordinator #2", &[]);
+        assert!(workers(&play).is_empty(), "{:?}", play.on());
+        let told = told(&play);
+        assert!(
+            told.contains("q needs p; r needs q; look needs p."),
+            "{told}"
+        );
+        let mut says = json!({"plan": "Both in one.", "pieces": [both]});
+        if gives_up {
+            says["drop"] = json!(["q", "r"]);
+        }
+        play.says("coordinator #3", says, 4);
+        if gives_up {
+            assert_eq!(workers(&play), ["@look look", "@both both"]);
+            for id in ["q", "r"] {
+                let result = posted(&play, id).unwrap();
+                assert_eq!(result["outcome"], "skipped");
+                let why = result["summary"].as_str().unwrap();
+                assert!(why.contains("was not joined"), "{why}");
+            }
+        } else {
+            assert_eq!(workers(&play), ["@q q", "@look look"]);
+            let brief = &play.running("@q q").prompt;
+            assert!(brief.contains("run `git merge work`"), "{brief}");
+            assert!(!brief.contains("hand out"), "{brief}");
+        }
+        let brief = &play.running("@look look").prompt;
+        assert!(brief.contains("`git diff HEAD...work` shows it"), "{brief}");
+    }
+}
+
+#[test]
+fn a_piece_takes_nothing_that_somebody_has_and_nothing_that_no_piece_may_have() {
+    let many: Vec<String> = (0..11).map(|n| format!("src/{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (also, takes) in [
+        (&["src/b"][..], false),
+        (&["src/free", "src/B"], false),
+        (&["src/golden/x"], false),
+        (&["docs/b"], false),
+        (&many, false),
+        (&many[1..], true),
+    ] {
+        let mut play = play();
+        let pieces = [writes("p", &["src/a"]), writes("q", &["src/b"])];
+        hands_out(&mut play, "coordinator #1", &pieces);
+        let brief = &play.running("@q q").prompt;
+        let held = "which others have now:\n> `src/a`";
+        assert!(brief.contains(held), "{brief}");
+        ends(&mut play, "@p p", &[&["src/a"], also].concat());
+        assert_eq!(play.swarm.landing().is_some(), takes, "{also:?}");
+        if !takes {
+            let result = posted(&play, "p").unwrap();
+            assert_eq!(result["outside"], json!(also));
+            assert_eq!(result.get("taken"), None);
+        }
+    }
+}
+
+/// What a piece took is its own until its work is joined.
+#[test]
+fn a_file_that_was_taken_waits_like_any_other() {
+    let mut play = play_with_checks(Some("quick"), None);
+    check_says(&mut play, Says::Passed);
+    let pieces = [writes("p", &["src/a"]), writes("q", &["src/b"])];
+    hands_out(&mut play, "coordinator #1", &pieces);
+    ends(&mut play, "@p p", &["src/a", "src/test"]);
+    let landing = play.swarm.landing().unwrap().clone();
+    let broke = |_: &str| End::Broke {
+        commit: "failed".into(),
+        base: "before".into(),
+        failure: failure(),
+    };
+    tells(&mut play, landed(&landing, broke));
+    let again = &play.running("@p p (try 2)").prompt;
+    assert!(again.contains("`src/a`, `src/test`"), "{again}");
+    ends(&mut play, "@q q", &["src/b", "src/test"]);
+    let result = posted(&play, "q").unwrap();
+    assert_eq!(result["outside"], json!(["src/test"]), "{result}");
+}
+
 /// Work that is not finished stays out, is named, and holds no files.
 #[test]
 fn only_finished_work_of_its_own_lands() {
@@ -460,7 +599,7 @@ fn only_finished_work_of_its_own_lands() {
     for (outcome, changed, why) in [
         (
             &done,
-            changed(&["src/a", "src/b"]),
+            changed(&["src/a", "docs/b"]),
             "it changed files that it may not change",
         ),
         (
@@ -922,8 +1061,9 @@ type Files = [u32; 5];
 const FILES: [&str; 5] = ["src/a", "src/b", "src/ui/c", "src/ui/d", "src/golden/x"];
 
 /// Pieces end in every way and do anything to five files, and landings take their time. Everybody
-/// starts at the tip, no landing ever finds a file changed by somebody else, and what lands is all
-/// that a finished piece did and nothing but its own.
+/// starts at the tip, and what lands is all that a finished piece did: to its own files, and to
+/// those that nobody else had when it ended. Only one of the latter can have been changed by
+/// somebody else since the piece began, and then nothing of it lands.
 fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseError> {
     const OWNED: [&[&str]; 9] = [
         &["src/a"],
@@ -950,8 +1090,11 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
     };
     let mut folders: BTreeMap<String, Files> = BTreeMap::new();
     let mut tip = "start".to_owned();
-    // The pieces that ended well and stayed within their files.
+    // The pieces that ended well and stayed within what they may have.
     let mut good: BTreeSet<String> = BTreeSet::new();
+    // Those that have begun and are not over, and what each piece took besides its own files.
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let mut taken: BTreeSet<(String, &str)> = BTreeSet::new();
     let (mut now, mut fresh) = (1, 0);
     for (pick, end, own, acts, land) in steps {
         if matches!(play.actions.last(), Some(Action::Close(_))) {
@@ -967,26 +1110,31 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 let base = state(&commits, &work.base);
                 let all = state(&commits, &work.all);
                 let mut new = state(&commits, &tip);
+                let mut is_late = false;
                 for n in (0..5).filter(|&n| all[n] != base[n]) {
-                    prop_assert!(
-                        has(pieces[&work.piece], FILES[n]),
-                        "{} of {}",
-                        FILES[n],
-                        work.piece
-                    );
-                    prop_assert_eq!(new[n], base[n], "{} was changed by others", FILES[n]);
+                    let is_taken = taken.contains(&(work.piece.clone(), FILES[n]));
+                    let is_own = has(pieces[&work.piece], FILES[n]);
+                    prop_assert!(is_own || is_taken, "{} of {}", FILES[n], work.piece);
+                    let is_changed = new[n] != base[n];
+                    prop_assert!(is_taken || !is_changed, "{} was changed", FILES[n]);
+                    is_late |= is_changed;
                     new[n] = all[n];
                 }
                 prop_assert!(good.remove(&work.piece), "{} landed", work.piece);
-                commits.push(new);
-                tip = (commits.len() - 1).to_string();
+                let end = if is_late {
+                    let why = "others changed the same files since it began".into();
+                    End::NotLanded { why }
+                } else {
+                    commits.push(new);
+                    tip = (commits.len() - 1).to_string();
+                    let commit = tip.clone();
+                    End::Landed { commit }
+                };
                 answers.push(Answer {
                     piece: work.piece.clone(),
                     folder: work.folder.clone(),
                     all: work.all.clone(),
-                    end: End::Landed {
-                        commit: tip.clone(),
-                    },
+                    end,
                 });
             }
             let landed = Landed {
@@ -1015,6 +1163,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 let plan = json!({"plan": "x", "pieces": [writes(&id, own)]});
                 play.says(&turn.label, plan, now);
                 check_starts(&play, &tip)?;
+                note(&play, &mut open);
                 continue;
             };
             let own = pieces[&piece];
@@ -1049,9 +1198,19 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
                 ..stopped(now, why)
             };
             let is_done = !matches!(end % 16, 0..=3);
-            let is_good = is_done && !is_unknown && differs.iter().all(|file| has(own, file));
+            let more = (differs.iter().copied())
+                .filter(|file| !has(own, file) && !taken.contains(&(piece.clone(), file)));
+            let more: Vec<&str> = more.collect();
+            let is_free = |file: &&str| {
+                let holds = |other: &String| {
+                    has(pieces[other], file) || taken.contains(&(other.clone(), file))
+                };
+                *file != "src/golden/x" && !open.iter().any(|other| *other != piece && holds(other))
+            };
+            let is_good = is_done && !is_unknown && more.iter().all(is_free);
             if is_good && !differs.is_empty() {
                 good.insert(piece.clone());
+                taken.extend(more.into_iter().map(|file| (piece.clone(), file)));
             }
             match end % 16 {
                 0 => play.fails(&turn.label, stops("context_overflow")),
@@ -1068,6 +1227,7 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
             }
         }
         check_starts(&play, &tip)?;
+        note(&play, &mut open);
         let waits = play
             .swarm
             .landing()
@@ -1078,6 +1238,21 @@ fn plays_with_files(steps: Vec<(u8, u8, u8, u16, u8)>) -> Result<(), TestCaseErr
         );
     }
     Ok(())
+}
+/// Which pieces have begun, and are not over.
+fn note(play: &Play, open: &mut BTreeSet<String>) {
+    for action in &play.actions {
+        match action {
+            Action::Start(turn) => {
+                open.extend(turn.swarm.as_ref().and_then(|one| one.piece.clone()))
+            }
+            Action::Post {
+                post: Post::Result { piece, .. },
+                ..
+            } => drop(open.remove(piece)),
+            _ => {}
+        }
+    }
 }
 /// What starts now starts at the tip, unless it takes over a try.
 fn check_starts(play: &Play, tip: &str) -> Result<(), TestCaseError> {

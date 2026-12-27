@@ -31,6 +31,19 @@ made up for.
 **Generalizable rule.** Store what a record promises before the record. Test it with a store that fails, which is the same on
 every machine, and not with a kill at the right moment.
 
+## 2026-12-26 — Copies of a Rust project that share a build folder test each other's code
+
+**Evidence.** In a real swarm all copies had one `CARGO_TARGET_DIR`. A worker reported that all 1,565 tests of
+`talaria-core` pass with its change, and in its own copy the tests did not even compile. Two copies of a crate with one test
+show the same: build the first, put a syntax error into the second, and `cargo test` runs the tests of the first there.
+
+**Mechanism.** Cargo names a package of a workspace by its place in the workspace, so two copies have the same names in the
+build folder. Whether a build is fresh goes by the times of the source files, and those of an older copy are older than the
+build of a newer one.
+
+**Generalizable rule.** Give each copy a build folder of its own. To save time, share only what never changes, such as the
+libraries of others, or a cache that goes by content.
+
 ## 2026-12-26 — A commit that only a journal names can be gone when it is needed
 
 **Evidence.** A piece waited to go back to its worker, and the journal had the commit where it was to begin. After
