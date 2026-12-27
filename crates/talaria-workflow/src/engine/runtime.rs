@@ -326,6 +326,8 @@ struct State<'a> {
     /// What the person wants next, and what came.
     wishing: Option<BoxFuture<'static, Wish>>,
     has_wish: Option<Wish>,
+    /// Whether what the person had left before was looked for.
+    has_looked: bool,
     answered: Option<Answered>,
     /// The key of the question that these two are about.
     asks: Option<String>,
@@ -653,8 +655,18 @@ impl<'a> State<'a> {
                 Told::Time(at_ms) => self.pass(*at_ms),
                 Told::Resumed => self.resume_routes(),
                 Told::Landed(landed) => self.landed(landed.clone()),
-                Told::Wish(wish) => self.wished(wish.clone()),
+                Told::Wish(wish) => self.wished(wish.clone(), false),
             });
+        }
+        // The budget of this execution holds what was raised while nobody worked on the run.
+        while self.is_past_the_record()
+            && !self.has_looked
+            && let Some(swarm) = self.swarm.as_ref().map(|open| open.number)
+        {
+            match self.backend.waiting_raise(swarm) {
+                Some(raise) => actions.extend(self.wished(raise, false)),
+                None => self.has_looked = true,
+            }
         }
         // Every recorded turn was handed out again, and what comes now is new. This is before the
         // budget, which can start work at once.
@@ -782,7 +794,7 @@ impl<'a> State<'a> {
             self.asking = Some(self.backend.ask(open.number, ask.clone()));
         }
     }
-    fn wished(&mut self, wish: Wish) -> Vec<Action> {
+    fn wished(&mut self, wish: Wish, is_live: bool) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {
             return Vec::new();
         };
@@ -801,6 +813,19 @@ impl<'a> State<'a> {
                     call: open.rules.call_to_stop(&stop.piece).cloned(),
                     withdraws: before.filter(|before| Some(before) != key(&open.rules).as_ref()),
                     stop,
+                };
+                (actions, event)
+            }
+            Wish::Raise(raise) => {
+                let is_refused = open.rules.why_no_raise(&raise).is_some();
+                let actions = open.rules.raised(raise.clone());
+                if is_live && !is_refused && !actions.is_empty() {
+                    self.backend.raise_budget(raise.to.tokens, raise.to.usd);
+                }
+                let event = EngineEvent::SwarmRaise {
+                    swarm,
+                    raise,
+                    is_refused,
                 };
                 (actions, event)
             }
@@ -1036,7 +1061,7 @@ impl<'a> State<'a> {
             }
         }
         if let Some(wish) = self.has_wish.take() {
-            let mut actions = self.wished(wish);
+            let mut actions = self.wished(wish, true);
             actions.extend(self.told());
             self.act(actions);
             return Some(Ok(None));
@@ -1460,6 +1485,7 @@ pub async fn run(
         asking: None,
         wishing: None,
         has_wish: None,
+        has_looked: false,
         answered: None,
         asks: None,
         landing: None,

@@ -5,7 +5,7 @@ use crate::{
         AdmissionGate, GateDecision, GatePermit, GateReason, JournalReader, Record, ResolvedLaunch,
         SettledTurn, journal_key,
     },
-    staffing::{Availability, Clock, LimitScope, RosterCache, format_timestamp},
+    staffing::{Availability, Clock, LimitScope, RosterCache, RunBudget, format_timestamp},
     tokens::Reading,
 };
 use futures_util::future::BoxFuture;
@@ -70,6 +70,8 @@ struct State {
     last_fold: Option<OffsetDateTime>,
     seen_failures: BTreeSet<(String, u32, u32)>,
     halved: bool,
+    /// What the run may use. The person can raise it while the run works.
+    budget: RunBudget,
     budgets: BTreeSet<BudgetKind>,
     unmetered: BTreeSet<String>,
     subscribers: Vec<mpsc::UnboundedSender<TimedEvent>>,
@@ -115,6 +117,7 @@ impl Scheduler {
             .map_err(|_| ScheduleError::Config("scheduler needs a Tokio runtime".into()))?;
         rosters.get_or_load(&cfg.run_profile).await?;
         let width = cfg.limits.max_in_flight;
+        let budget = cfg.budget.clone();
         let profile = cfg.run_profile.clone();
         let now = clock.now();
         let inner = Arc::new(Inner {
@@ -142,6 +145,7 @@ impl Scheduler {
                 last_fold: None,
                 seen_failures: BTreeSet::new(),
                 halved: false,
+                budget,
                 budgets: BTreeSet::new(),
                 unmetered: BTreeSet::new(),
                 subscribers: vec![],
@@ -244,22 +248,19 @@ impl Inner {
     }
     fn snapshot(&self, s: &State) -> BudgetSnapshot {
         BudgetSnapshot {
-            tokens_total: self.cfg.budget.tokens,
+            tokens_total: s.budget.tokens,
             tokens_spent: s.accounting.current().tokens,
-            money_total: self.cfg.budget.money_usd,
+            money_total: s.budget.money_usd,
             money_spent: s.accounting.spend.money_usd,
         }
     }
     fn reached(&self, s: &State) -> Option<BudgetKind> {
-        if self
-            .cfg
-            .budget
+        if s.budget
             .tokens
             .is_some_and(|t| s.accounting.current().tokens >= t)
         {
             Some(BudgetKind::Tokens)
-        } else if self
-            .cfg
+        } else if s
             .budget
             .money_usd
             .is_some_and(|m| s.accounting.spend.money_usd >= m)
@@ -273,9 +274,8 @@ impl Inner {
         let tokens = s.accounting.current().tokens;
         for kind in [BudgetKind::Tokens, BudgetKind::Money] {
             let reached = match kind {
-                BudgetKind::Tokens => self.cfg.budget.tokens.is_some_and(|t| tokens >= t),
-                BudgetKind::Money => self
-                    .cfg
+                BudgetKind::Tokens => s.budget.tokens.is_some_and(|t| tokens >= t),
+                BudgetKind::Money => s
                     .budget
                     .money_usd
                     .is_some_and(|m| s.accounting.spend.money_usd >= m),
@@ -286,9 +286,9 @@ impl Inner {
                     SchedulerEvent::BudgetReached {
                         kind,
                         tokens_spent: tokens,
-                        tokens_total: self.cfg.budget.tokens,
+                        tokens_total: s.budget.tokens,
                         money_spent_usd: s.accounting.spend.money_usd,
-                        money_total_usd: self.cfg.budget.money_usd,
+                        money_total_usd: s.budget.money_usd,
                     },
                 );
             }
@@ -380,7 +380,7 @@ impl Inner {
             return;
         };
         if silent
-            || self.cfg.budget.tokens.is_none()
+            || s.budget.tokens.is_none()
             || s.accounting.live.contains_key(&session)
             || !s.unmetered.insert(session)
         {
@@ -752,6 +752,16 @@ impl AdmissionGate for Scheduler {
     }
     fn budget(&self) -> BudgetSnapshot {
         Scheduler::budget(self)
+    }
+    fn raise(&self, tokens: Option<u64>, usd: Option<f64>) {
+        let mut s = self.inner.lock();
+        s.budget.tokens = tokens.or(s.budget.tokens);
+        s.budget.money_usd = usd.or(s.budget.money_usd);
+        // One that is reached again is said again.
+        s.budgets.clear();
+        self.inner.drain(&mut s);
+        drop(s);
+        self.inner.wake.notify_one();
     }
     fn limited_until_ms(&self, launch: &ResolvedLaunch) -> Option<i64> {
         let lane = (launch.profile.clone(), launch.provider.clone()?);

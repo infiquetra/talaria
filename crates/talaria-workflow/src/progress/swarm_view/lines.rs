@@ -34,6 +34,8 @@ pub enum Kind {
     Note,
     /// The person stopped a piece.
     Stop,
+    /// The person raised the limits.
+    Raise,
     End,
     /// Something that a later version writes.
     Unknown,
@@ -55,6 +57,7 @@ impl Kind {
             Post::Answered { .. } => Self::Answer,
             Post::Note { .. } | Post::Read { .. } => Self::Note,
             Post::Stop { .. } => Self::Stop,
+            Post::Raise { .. } => Self::Raise,
             Post::Closed { .. } => Self::End,
             Post::Unknown => Self::Unknown,
         }

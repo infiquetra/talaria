@@ -31,7 +31,9 @@ pub use run_dir::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 pub use store::{RunJournal, testing};
-pub(crate) use swarm::{Kept, kept_keys, last_script, last_swarm, restore_board};
+pub(crate) use swarm::{
+    Kept, kept_keys, last_rules, last_script, last_swarm, raised_budget, restore_board,
+};
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
     #[error("run {run_id} is already open in another runner")]

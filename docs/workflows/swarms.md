@@ -638,6 +638,35 @@ still has to end, 1 if there is nothing to stop and 2 if there is no such run. `
 (`stopped`, `ended_first`, `stopping`, `waiting` or `refused`), `saved_branch` and `says`. An older Talaria cannot read a
 run in which you stopped a piece.
 
+## Raise its limits
+
+```bash
+talaria workflow raise <run> --tokens 3000000 --turns 60
+```
+
+On the screen, `b` opens a field with what is used, what is allowed now and what you want instead. Tab goes to the next
+row. When only a few turns are left, or little of the tokens or the money, the screen says so and names the key.
+
+You give the new number for the whole run, not what comes on top, and a limit can only go up. Nothing is raised by one
+key: first comes a question. It shows the limits before and after, and about what the extra tokens cost, without cache
+reads, at the highest price in the charter. It says so if no price is listed for a model. `y` raises them. In a terminal the command asks the
+same. Without one it prints a **revision**, which names the charter and the numbers before and after, and raises them when
+you give that with `--charter-revision`. If somebody else was faster, the numbers are other ones and yours are refused.
+
+| When | What happens |
+| --- | --- |
+| The swarm works | It goes on with the new limits at once, also if the coordinator is in its final turn |
+| The budget has just run out and the agents are being stopped | The new limits count from the next resume |
+| The run has ended for its tokens or its money | The same. Raising starts nothing: go on with `talaria workflow resume <run>` |
+| The swarm has ended because its turns were used up | Nothing is raised. A swarm that is over does not open again. Check out its branch and start a new run there, with more turns |
+
+A number that you give to `resume --budget-tokens` or `--budget-usd` counts instead of the one that you raised to, for that
+resume, and the resume says so. The board has a line for every raise, and for one that was refused the reason. An older
+Talaria cannot read a run in which you raised something.
+
+**An agent with a terminal can run this command like any other of yours.** The limits protect you from work that takes longer
+than you thought, not from an agent that wants to pass them.
+
 ## When it goes in circles
 
 A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
@@ -821,6 +850,7 @@ below the honeycomb says that the goal has the answer.
 | `f` | | On the board: only the lines about the same member, piece or kind, then all again | |
 | `s` | Steer the selected agent while it works | The same | The same |
 | `x` | [Stop the selected piece](#stop-one-piece), or the turn of the coordinator or the verifier | The same | The same |
+| `b` | [Raise the limits](#raise-its-limits) | The same | The same |
 | `n` | [Write a note](#tell-it-something-while-it-runs) to the selected member | The same | The same |
 | `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | | From the honeycomb: the same |
 | `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same | The same |
@@ -869,6 +899,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`, `no_route`, `no_answer` or `not_met`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
+| `raise` | `id`, the new limits in `to` (`tokens`, `usd`, `turns`), the `revision` that you approved, the limits before in `was`, and `refused` with the reason if nothing was raised |
 | `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped the work that waited for it |
 | `stop` | `id` and `piece` of what you stopped, and `refused` with the reason if there was nothing to stop |
 | `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |

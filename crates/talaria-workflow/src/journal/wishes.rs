@@ -6,6 +6,7 @@ use super::{
     run_dir::{private_dir, private_file, random_hex, sync_dir},
 };
 use crate::swarm::{
+    limits::{Limits, Raise},
     notes::{LONGEST, Note, Reader},
     wishes::{Stop, Wish},
 };
@@ -45,6 +46,29 @@ pub(crate) fn stop(run: &Path, swarm: u32, piece: &str) -> Result<Stop, String> 
     };
     write(run, swarm, Wish::Stop(stop.clone()))?;
     Ok(stop)
+}
+
+/// Go on up to these limits, as they were approved.
+pub(crate) fn raise(run: &Path, swarm: u32, to: Limits, revision: &str) -> Result<Raise, String> {
+    let raise = Raise {
+        id: new_id()?,
+        to,
+        revision: revision.into(),
+    };
+    write(run, swarm, Wish::Raise(raise.clone()))?;
+    Ok(raise)
+}
+
+/// The raises that nobody has taken yet, with the numbers of their swarms, in the order in which
+/// they will be.
+pub(super) fn waiting_raises(run: &Path) -> Vec<(u32, Raise)> {
+    let files = files(run).unwrap_or_default().into_iter();
+    let read = files.filter_map(|path| read(&path).ok());
+    read.filter_map(|file| match file.wish {
+        Wish::Raise(raise) => Some((file.swarm, raise)),
+        _ => None,
+    })
+    .collect()
 }
 
 fn new_id() -> Result<String, String> {
@@ -141,18 +165,36 @@ impl RunJournal {
     }
 
     /// Wait for the next wish for this swarm. The file of one that is on record is removed.
-    pub(crate) async fn next_wish(self: &Arc<Self>, swarm: u32) -> Wish {
+    /// A raise stays there while `is_stopping`: then it counts from the next resume.
+    pub(crate) async fn next_wish(
+        self: &Arc<Self>,
+        swarm: u32,
+        is_stopping: impl Fn() -> bool,
+    ) -> Wish {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         loop {
             ticks.tick().await;
             // An error is not worth a run, and the next look may find it.
-            if let Ok(Some(wish)) = self.look_for_wishes(swarm) {
+            let is_meant = |wish: &Wish| !matches!(wish, Wish::Raise(_)) || !is_stopping();
+            if let Ok(Some(wish)) = self.look_for_wishes(swarm, is_meant) {
                 return wish;
             }
         }
     }
 
-    fn look_for_wishes(&self, swarm: u32) -> Result<Option<Wish>, JournalError> {
+    /// The next raise that the budget of this execution was made with. One that came after that is
+    /// taken like any other wish, and then the budget goes up.
+    pub(crate) fn waiting_raise(&self, swarm: u32) -> Option<Wish> {
+        let seen = self.seen_raises.get();
+        let is_seen = |wish: &Wish| matches!(wish, Wish::Raise(raise) if seen.is_some_and(|ids| ids.contains(&raise.id)));
+        self.look_for_wishes(swarm, is_seen).ok().flatten()
+    }
+
+    fn look_for_wishes(
+        &self,
+        swarm: u32,
+        is_meant: impl Fn(&Wish) -> bool,
+    ) -> Result<Option<Wish>, JournalError> {
         for path in files(self.dir.path())? {
             let Ok(read) = read(&path) else {
                 // Whoever left it is told that nobody took it.
@@ -161,6 +203,9 @@ impl RunJournal {
             };
             if self.has_wish(read.wish.id())? {
                 fs::remove_file(&path)?;
+                continue;
+            }
+            if !is_meant(&read.wish) {
                 continue;
             }
             let mut handed = self.handed_wishes.lock().map_err(io_error)?;

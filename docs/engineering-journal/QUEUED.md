@@ -485,3 +485,16 @@ have run are lost (`join/pieces.rs`, `run`).
 
 **Worth it when.** Somebody meets it. The merges are dated by the record and come out with the same ids, so the next
 start could make them again from the record. The other way is a ref of the join's own while it works.
+
+### More turns for a swarm that is over, and another model for one that works
+
+**Priority.** P3. A person can raise the turns before they run out, and the screen says in time that few are left.
+Afterwards a new run can start from the swarm's branch.
+
+**What.** The [design](../explorations/blackboard-swarms.md) names two more changes of a running charter: more turns
+after the swarm has ended for them, and a model that a role may use besides the approved ones. The first one opens a
+closed swarm again, and only if the script has started nothing since it had the result. The second one needs the checks
+that a start makes for each model, and then the same question as a raise.
+
+**Worth it when.** People start new runs only because the turns were used up, or wait for a limit to end although they
+have another model.

@@ -291,6 +291,8 @@ pub trait AdmissionGate: Send + Sync + 'static {
         reason: GateReason,
     ) -> BoxFuture<'static, GateDecision>;
     fn budget(&self) -> BudgetSnapshot;
+    /// The person gave the run more. A limit without a number stays.
+    fn raise(&self, _tokens: Option<u64>, _usd: Option<f64>) {}
     /// Why the budget ends calls that have not completed; `None` while work may continue.
     fn budget_stop(&self) -> Option<String> {
         crate::engine::exhausted(&self.budget())

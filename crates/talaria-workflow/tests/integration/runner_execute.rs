@@ -55,6 +55,8 @@ mod swarm_judged;
 mod swarm_landing;
 #[path = "swarm_noted.rs"]
 mod swarm_noted;
+#[path = "swarm_raising.rs"]
+mod swarm_raising;
 
 /// What an agent does in its working folder before it answers.
 type Work = Arc<dyn Fn(&Path) + Send + Sync>;

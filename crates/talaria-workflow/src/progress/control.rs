@@ -1,7 +1,7 @@
 //! A create-new, durable channel from viewers to the detached runner.
 
 use crate::journal::{JournalReader, Kept, RunDir, kept_keys};
-use crate::swarm::notes::Reader;
+use crate::swarm::{limits::Limits, notes::Reader};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -12,7 +12,7 @@ use std::{
 /// More than any control request holds. A larger file is not one.
 const REQUEST_LIMIT: u64 = 4096;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ControlRequest {
     Pause,
     Resume,
@@ -24,6 +24,11 @@ pub enum ControlRequest {
     Note {
         to: Reader,
         text: String,
+    },
+    /// Raise the limits of the swarm of the run, as they were approved.
+    Raise {
+        to: Limits,
+        revision: String,
     },
     /// End this piece of the swarm of the run.
     StopPiece {
@@ -118,6 +123,17 @@ impl RunControl {
     /// manifest to open yet.
     pub fn request_pause_in(run_dir: &Path, at_ms: i64) -> Result<ControlOutcome, ControlError> {
         publish(run_dir, "pause", None, at_ms)
+    }
+    /// Raise the limits of the swarm of the run.
+    pub fn raise(dir: &RunDir, to: Limits, approved: &str) -> ControlOutcome {
+        match crate::runner::raise_in(dir.path(), to, approved) {
+            Ok(left) => ControlOutcome::Left {
+                id: left.id().to_owned(),
+            },
+            Err(error) => ControlOutcome::Refused {
+                reason: error.to_string(),
+            },
+        }
     }
     /// Stop a piece of the swarm of the run.
     pub fn stop_piece(dir: &RunDir, piece: &str) -> ControlOutcome {

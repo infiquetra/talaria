@@ -11,6 +11,7 @@ use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     charter::{Charter, Route},
     land::Landed,
+    limits::{Limits, Raise},
     notes::Note,
     route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
@@ -166,6 +167,16 @@ pub enum Post {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
+    /// The person raised the limits, by `you`.
+    Raise {
+        #[serde(flatten)]
+        raise: Raise,
+        /// The limits before.
+        was: Limits,
+        /// Why that changes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
     /// A member has these notes in the turn that starts now.
     Read {
         notes: Vec<String>,
@@ -235,6 +246,11 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
+    /// The latest swarm, by its number.
+    pub fn swarm(self) -> Option<(u32, Swarm)> {
+        self.swarm
+    }
+
     pub fn opened(
         &mut self,
         number: u32,
@@ -288,6 +304,7 @@ impl Ledger {
         let actions = match wish {
             Wish::Note(note) => swarm.noted(note),
             Wish::Stop(stop) => swarm.stopped(stop),
+            Wish::Raise(raise) => swarm.raised(raise),
         };
         let number = *number;
         self.write(number, actions)

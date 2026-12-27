@@ -17,6 +17,15 @@ pub struct Reading {
 }
 
 impl Board {
+    /// How many of its turns the swarm has used.
+    pub fn used_turns(&self, progress: &RunProgress) -> u32 {
+        let turns = progress.agents.iter().filter(|agent| {
+            let swarm = agent.swarm.as_deref().map(|turn| turn.swarm);
+            swarm == Some(self.number) && !agent.unpaid
+        });
+        turns.count() as u32
+    }
+
     /// When `to` reads a note that is written now, or why nobody would.
     pub fn reading(&self, to: &Reader, progress: &RunProgress) -> Result<Reading, String> {
         if self.ended.is_some() {
@@ -28,11 +37,7 @@ impl Board {
                 is_unsure: false,
             })
         };
-        let turns = progress.agents.iter().filter(|agent| {
-            let swarm = agent.swarm.as_deref().map(|turn| turn.swarm);
-            swarm == Some(self.number) && !agent.unpaid
-        });
-        let used = turns.count() as u32;
+        let used = self.used_turns(progress);
         let charter = self.charter.as_ref();
         let most = charter.map_or(u32::MAX, |charter| charter.turns_to_work());
         // A run that stopped goes on with a resume, and the note waits for that.

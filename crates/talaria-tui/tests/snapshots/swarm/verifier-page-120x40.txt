@@ -36,5 +36,5 @@
 │└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│
 │● The coordinator needs you · a goes there                                                                            │
 │←→ Piece · [ Back a round · o Session                                                                                 │
-│p Pause · X Stop · n Note · r Replay · Tab Map · Esc Back                                                             │
+│p Pause · X Stop · n Note · b Limits · r Replay · Tab Map · Esc Back                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

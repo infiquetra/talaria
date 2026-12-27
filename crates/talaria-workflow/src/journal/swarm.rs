@@ -23,6 +23,7 @@ use crate::{
         board::{Ledger, Written},
         charter::Charter,
         route::TurnEnd,
+        state::Swarm,
         wishes::Wish,
     },
 };
@@ -247,6 +248,10 @@ impl SwarmLog {
             EngineEvent::SwarmStop { swarm, stop, .. } => Some(Item::Told {
                 swarm: *swarm,
                 told: Told::Wish(Wish::Stop(stop.clone())),
+            }),
+            EngineEvent::SwarmRaise { swarm, raise, .. } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Wish(Wish::Raise(raise.clone())),
             }),
             EngineEvent::AgentFinished {
                 call_id,
@@ -692,6 +697,90 @@ impl Board {
         }
         Ok(())
     }
+}
+
+/// The rules of the run's last swarm, as far as the journal goes.
+pub(crate) fn last_rules(
+    dir: &Path,
+    records: &[RecordLine],
+) -> Result<Option<(u32, Swarm)>, JournalError> {
+    let mut index = Index::default();
+    for record in records {
+        index.apply(record.clone(), dir)?;
+    }
+    let mut board = Board {
+        path: dir.join(board::FILE),
+        ledger: Ledger::default(),
+        posted: 0,
+        file: None,
+        closed: false,
+    };
+    for item in &index.swarms.items {
+        board.fold(dir, &index, item)?;
+    }
+    Ok(board.ledger.swarm())
+}
+
+/// The budget of a run for its next execution.
+pub(crate) struct Raised {
+    pub tokens: Option<u64>,
+    pub usd: Option<f64>,
+    /// A raise gave its swarm room to go on.
+    pub has_room: bool,
+    /// The raises that waited, by their ids. One that comes later is not in these numbers.
+    pub seen: BTreeSet<String>,
+}
+
+/// The budget that a run has which started with `stored`: with what was raised since, and with the
+/// raises that wait in its folder and that its swarm will take.
+pub(crate) fn raised_budget(
+    dir: &Path,
+    records: &[RecordLine],
+    stored: (Option<u64>, Option<f64>),
+) -> Result<Raised, JournalError> {
+    let mut raises = Vec::new();
+    for line in records {
+        if let Some(EngineEvent::SwarmRaise {
+            raise,
+            is_refused: false,
+            ..
+        }) = blobs::event(dir, &line.record, line.seq)?
+        {
+            raises.push(raise.to);
+        }
+    }
+    let waiting = wishes::waiting_raises(dir);
+    let mut last = None;
+    if !waiting.is_empty() || !raises.is_empty() {
+        last = last_rules(dir, records)?;
+    }
+    let mut seen = BTreeSet::new();
+    if let Some((number, rules)) = &mut last {
+        for (_, raise) in waiting.into_iter().filter(|(swarm, _)| swarm == number) {
+            seen.insert(raise.id.clone());
+            if rules.why_no_raise(&raise).is_none() {
+                raises.push(raise.to);
+                rules.raised(raise);
+            }
+        }
+    }
+    let (mut tokens, mut usd) = stored;
+    let is_raised = !raises.is_empty();
+    // A limit only goes up, and every execution writes the raises before it again.
+    for to in raises {
+        tokens = tokens.max(to.tokens);
+        usd = match (usd, to.usd) {
+            (Some(now), Some(to)) => Some(now.max(to)),
+            (now, to) => now.or(to),
+        };
+    }
+    let has_room = is_raised && last.is_some_and(|(_, rules)| rules.has_room_with(tokens, usd));
+    Ok(Raised {
+        tokens,
+        usd,
+        has_room,
+        seen,
+    })
 }
 
 /// Write a finished run's board again when it is missing or torn. A run without a swarm has none.

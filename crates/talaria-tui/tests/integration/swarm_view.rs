@@ -1073,6 +1073,7 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
                     "Stop" => K::StopRun,
                     "Note" => K::Note,
                     "Stop piece" => K::StopAgent,
+                    "Limits" => K::Raise,
                     "Result" => K::ViewResult,
                     "Hide inspector" => K::Swarm(SwarmKey::Inspector),
                     "Next piece" | "Coordinator" | "Goal" => K::Swarm(SwarmKey::NextPiece),
@@ -1086,7 +1087,7 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
             }
         }
     }
-    assert_eq!(seen.len(), 26, "{seen:?}");
+    assert_eq!(seen.len(), 27, "{seen:?}");
 }
 
 #[test]

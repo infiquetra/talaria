@@ -830,3 +830,44 @@ fn a_piece_is_stopped_from_the_command_line() {
     let late = stop(&["layout"]);
     assert!(late.0 == 1, "{late:?}");
 }
+
+/// Without a terminal the command says what it would mean, and only the revision that it names
+/// raises anything.
+#[test]
+fn the_limits_are_raised_from_the_command_line() {
+    let place = Place::new();
+    let (runner, _) = with_a_worker(&place);
+    let folder = runner.0.clone();
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let raise = |args: &[&str]| {
+        let said = place.workflow(&[&["raise", id], args].concat());
+        let said = { said }.output().unwrap();
+        (said.status.code().unwrap(), transcript(&said))
+    };
+    assert_eq!(raise(&[]).0, 2);
+    let (code, said) = raise(&["--turns", "1"]);
+    assert!(code == 1 && said.contains("can only go up"), "{said}");
+    let (code, said) = raise(&["--turns", "90"]);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.contains("90 turns") && said.contains("Nothing is raised yet"),
+        "{said}"
+    );
+    let line = said
+        .lines()
+        .find_map(|line| line.strip_prefix("Revision: "));
+    let revision = line.unwrap();
+    // It is a revision of these numbers and no others.
+    let (code, said) = raise(&["--turns", "91", "--charter-revision", revision]);
+    assert!(code == 1 && said.contains("Nothing was raised"), "{said}");
+    let (code, said) = raise(&["--turns", "90", "--charter-revision", revision, "--json"]);
+    assert_eq!(code, 0, "{said}");
+    let line = said.lines().find(|line| line.starts_with('{')).unwrap();
+    let line: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        (&line["state"], &line["to"]["turns"]),
+        (&json!("raised"), &json!(90))
+    );
+    let (code, said) = raise(&["--turns", "90", "--charter-revision", revision]);
+    assert!(code == 1 && said.contains("turns are at 90 now"), "{said}");
+}

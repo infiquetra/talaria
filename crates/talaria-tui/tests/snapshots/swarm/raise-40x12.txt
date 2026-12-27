@@ -1,0 +1,12 @@
+┌ Swarm run · no-lost-wakeups ─────────┐
+│◐ Round 1  1/4 done        191.0k/2.0M│
+│Check  ◐ running for 2m06s, usually 1…│
+│┌ Limits of the swarm ───────────────┐│
+││              Used       Now  New   ││
+││   Tokens   191.0k      2.0M  3M    ││
+││   Money     $0.04     $5.00        ││
+││ > Turns         9        60  90    ││
+││ The new number is for the whole    ││
+││ run. 3M and 500k are fine, too.    ││
+│└ Enter Next · Tab Row · Esc Close ──┘│
+└──────────────────────────────────────┘

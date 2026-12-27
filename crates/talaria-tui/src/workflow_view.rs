@@ -2,6 +2,7 @@
 mod map;
 mod note;
 mod overview;
+mod raise;
 mod swarm;
 
 use crate::{
@@ -436,6 +437,7 @@ impl WorkflowView {
         let keys = Keys { map: keys, state };
         Self::render_run(area, buf, keys, theme, styles, moved);
         note::draw(area, keys, theme, styles, buf);
+        raise::draw(area, keys, theme, styles, buf);
     }
     fn render_run(
         area: Rect,
@@ -1521,7 +1523,7 @@ pub fn key_input(
             _ => None,
         };
     }
-    if state.note().is_some() {
+    if state.note().is_some() || state.raise().is_some() {
         let is_letter = !key.mods.ctrl && !key.mods.alt && !key.mods.super_key;
         return Some(K::Type(match key.code {
             KeyCode::Char(letter) if is_letter => TypeKey::Char(letter),
@@ -1529,6 +1531,8 @@ pub fn key_input(
             KeyCode::Delete => TypeKey::Delete,
             KeyCode::Left => TypeKey::Left,
             KeyCode::Right => TypeKey::Right,
+            KeyCode::Up => TypeKey::Up,
+            KeyCode::Down => TypeKey::Down,
             KeyCode::Home => TypeKey::Home,
             KeyCode::End => TypeKey::End,
             KeyCode::Tab => TypeKey::NextReader,
@@ -1566,6 +1570,7 @@ pub fn key_input(
             Action::OpenAgent => K::OpenAgent,
             Action::Steer => K::Steer,
             Action::ProgressNote => K::Note,
+            Action::ProgressRaise => K::Raise,
             Action::StopAgent => K::StopAgent,
             Action::RestartAgent => K::RestartAgent,
             Action::PauseRun => K::PauseRun,
