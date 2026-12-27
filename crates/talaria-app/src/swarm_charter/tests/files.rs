@@ -99,6 +99,29 @@ async fn a_person_says_which_files_may_change() {
     assert_eq!(desk.editor().problems(), 0);
 }
 
+/// Somebody who lets files change has not asked for an answer with a line for every claim.
+#[tokio::test]
+async fn done_means_something_else_where_files_change() {
+    let mut desk = whole().await;
+    let finds_out = desk.draft().criteria;
+    desk.writes(MAY_CHANGE, "src/").await;
+    let changes = desk.draft().criteria;
+    let first =
+        "The project does what the goal says, and tests or the output of a command show it.";
+    assert_eq!(changes[0], first);
+    // Another path is no other kind of work.
+    desk.writes(MAY_CHANGE, "src/\ndocs/").await;
+    assert_eq!(desk.draft().criteria, changes);
+    desk.writes(MAY_CHANGE, "").await;
+    assert_eq!(desk.draft().criteria, finds_out);
+    // What a person wrote stays.
+    desk.writes(Spot::Criterion(1), "It takes a second at most.")
+        .await;
+    let own = desk.draft().criteria;
+    desk.writes(MAY_CHANGE, "src/").await;
+    assert_eq!(desk.draft().criteria, own);
+}
+
 #[tokio::test]
 async fn a_check_is_exactly_the_command_that_was_typed() {
     let mut desk = whole().await;

@@ -312,9 +312,11 @@ fn a_page_says_why_the_work_is_not_joined() {
     for part in ["Not joined", "that it may not change", "src/b", "0f1e2d"] {
         assert!(seen.contains(part), "{part}\n{seen}");
     }
-    let joined = page(json!({"landed": "c0ffee"}));
+    let joined = page(json!({"landed": "c0ffee", "taken": ["src/test"]}));
     assert!(joined.contains("as commit c0ffee"), "{joined}");
     assert!(!joined.contains("Not joined"), "{joined}");
+    let needed = "Its work also needed these: `src/test`";
+    assert!(!joined.contains(needed), "{joined}");
 }
 
 /// Like `assert_eq!`, and prints both screens as they look.

@@ -1212,7 +1212,10 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
         }
         ProgressInput::Key(key) => effects.extend(key_input(state, key)),
         ProgressInput::Clock { now_ms } => {
-            if state.now_ms / 1000 != now_ms / 1000 && state.progress.run.counts.running > 0 {
+            // A check runs for minutes, often while no agent does.
+            let run = &state.progress.run;
+            let is_busy = run.counts.running > 0 || run.work_join.is_some();
+            if state.now_ms / 1000 != now_ms / 1000 && is_busy {
                 state.revision += 1;
             }
             state.now_ms = now_ms;

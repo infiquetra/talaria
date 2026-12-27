@@ -69,6 +69,11 @@ struct Ended {
 pub(crate) struct Runner(pub(crate) PathBuf);
 impl Drop for Runner {
     fn drop(&mut self) {
+        // A test can end as soon as the folder is there, and the runner says who it is after that.
+        let until = Instant::now() + Duration::from_secs(5);
+        while pid(&self.0).is_none() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
         if let Some(pid) = pid(&self.0) {
             let _ = kill_process(pid, Signal::KILL);
             crate::support::discard_killed_profile(pid.as_raw_nonzero().get().cast_unsigned());

@@ -171,7 +171,26 @@ pub(super) fn are_free(pieces: &[Piece], index: usize) -> bool {
     piece.start.is_some() || !pieces.iter().enumerate().any(has_them)
 }
 
+/// How many files a piece can take that it was not given. Whoever changes more has left its work.
+pub(super) const MOST_TAKEN: usize = 10;
+
+/// What others have now, besides this piece: what works, or has still to land or to be mended.
+pub(super) fn held_by_others(pieces: &[Piece], index: usize) -> impl Iterator<Item = &String> {
+    let others = pieces.iter().enumerate();
+    others
+        .filter(move |(at, other)| *at != index && other.result.is_none() && other.start.is_some())
+        .flat_map(|(_, other)| &other.files)
+}
+
 impl Files {
+    /// Whether a piece can have these files as well, which it changed without being told to: a list
+    /// that somebody made before the work often misses one, and only the work shows that.
+    pub(super) fn can_take(&self, pieces: &[Piece], index: usize, files: &[String]) -> bool {
+        let is_held = |file| held_by_others(pieces, index).any(|held| overlap(held, file));
+        files.len() <= MOST_TAKEN
+            && (files.iter()).all(|file| self.admits(file).is_ok() && !is_held(file))
+    }
+
     /// The files that a piece asks for, or why it cannot have them.
     pub(super) fn wanted(&self, id: &str, files: &[String]) -> Result<Vec<String>, String> {
         let mut wanted: Vec<String> = Vec::new();

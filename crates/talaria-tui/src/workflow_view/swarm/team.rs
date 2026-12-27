@@ -354,6 +354,7 @@ fn coordinator(facts: &Facts<'_>) -> (State, String) {
             "Answer unfinished".into()
         }
         Standing::Failed => "Found no answer".into(),
+        Standing::Waiting if facts.waits_for_check() => "Waits for the check".into(),
         Standing::Waiting if !facts.plans_next() => "Waits for results".into(),
         Standing::Stopped | Standing::NeverStarted if rounds > 0 => {
             format!("Planned {}", count(rounds, "round"))

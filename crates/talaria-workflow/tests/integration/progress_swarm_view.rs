@@ -1041,6 +1041,19 @@ fn what_was_said_last_is_a_result_or_new_work() {
     assert_eq!(said("finished"), "Done");
 }
 
+/// A check can run for minutes while no agent does. A clock that stands still looks like a run that
+/// hangs.
+#[test]
+fn the_clock_goes_on_while_only_a_check_runs() {
+    let told = story::joining().goes_on(20.2);
+    let first = told.moments.iter().find(|m| m.what.starts_with("check"));
+    let mut state = opened(&told, &first.expect("a check runs first").what);
+    assert_eq!(state.progress.run.counts.running, 0);
+    let (before, now_ms) = (state.revision, state.now_ms + 1_000);
+    update(&mut state, ProgressInput::Clock { now_ms });
+    assert!(state.revision > before);
+}
+
 /// The steps of a replay: the round after each, and what moved.
 fn replayed(state: &mut ProgressState) -> Vec<(usize, usize, usize)> {
     let mut steps = vec![];
