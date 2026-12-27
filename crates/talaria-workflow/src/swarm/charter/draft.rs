@@ -57,6 +57,9 @@ pub struct Draft {
 pub struct DraftRoles {
     pub coordinator: DraftRole,
     pub worker: DraftRole,
+    /// Without it the coordinator alone says when the criteria are met.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<DraftRole>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -126,6 +129,7 @@ impl Draft {
             roles: DraftRoles {
                 coordinator: role(&["file"], session.clone()),
                 worker: role(&["file", "terminal"], worker),
+                verifier: None,
             },
             budget: DraftBudget {
                 tokens: staffing
@@ -278,8 +282,7 @@ impl From<&CharterFile> for Draft {
                 Roles {
                     coordinator,
                     worker,
-                    // A file cannot name one yet.
-                    verifier: _,
+                    verifier,
                 },
             at_once,
             turns: _,
@@ -297,6 +300,7 @@ impl From<&CharterFile> for Draft {
             roles: DraftRoles {
                 coordinator: coordinator.into(),
                 worker: worker.into(),
+                verifier: verifier.as_ref().map(DraftRole::from),
             },
             budget: DraftBudget {
                 tokens: Some(*tokens),

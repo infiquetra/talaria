@@ -234,6 +234,8 @@ impl<'a> Output<'a> {
     fn refuse_role(&mut self, label: &str, text: String) {
         let row = if label.starts_with("coordinator") {
             Setting::Coordinator
+        } else if label.starts_with("verifier") {
+            Setting::Verifier
         } else {
             Setting::Workers
         };

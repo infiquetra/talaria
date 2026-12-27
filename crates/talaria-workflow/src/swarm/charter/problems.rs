@@ -75,13 +75,14 @@ pub(super) fn of_role(draft: &Draft, role: Setting, gateway: &Gateway) -> Vec<(P
 
 fn each(draft: &Draft, gateway: &Gateway) -> impl Iterator<Item = (Setting, Part, String)> {
     let roles = [
-        (Setting::Coordinator, &draft.roles.coordinator),
-        (Setting::Workers, &draft.roles.worker),
+        (Setting::Coordinator, Some(&draft.roles.coordinator)),
+        (Setting::Workers, Some(&draft.roles.worker)),
+        (Setting::Verifier, draft.roles.verifier.as_ref()),
     ];
     let refused =
-        roles.map(|(setting, role)| Some((setting, Part::Model, refused(role, gateway)?)));
+        roles.map(|(setting, role)| Some((setting, Part::Model, refused(role?, gateway)?)));
     let lacking =
-        roles.map(|(setting, role)| Some((setting, Part::Another, lacks(role, gateway)?)));
+        roles.map(|(setting, role)| Some((setting, Part::Another, lacks(role?, gateway)?)));
     let problems = draft.check().err().unwrap_or_default();
     let problems = problems.into_iter().map(|problem| {
         // The reader names the key first, such as `roles.worker.ladder.effort`.
@@ -195,6 +196,7 @@ fn plain(draft: &Draft, key: &str, problem: &str) -> Option<(Setting, String)> {
             let roles = &draft.roles;
             let (setting, role, most) = match name {
                 "coordinator" => (Setting::Coordinator, &roles.coordinator, 1),
+                "verifier" => (Setting::Verifier, roles.verifier.as_ref()?, 1),
                 _ => (Setting::Workers, &roles.worker, MOST_STEPS),
             };
             (setting, in_role(role, rest, most).into())
@@ -208,7 +210,14 @@ fn plain(draft: &Draft, key: &str, problem: &str) -> Option<(Setting, String)> {
                 "stall" => Setting::NoProgress,
                 _ => return None,
             };
-            (setting, format!("Choose {}.", setting.range()?))
+            let text = match setting {
+                // The reader takes less when nothing is kept for a verdict.
+                Setting::Turns if draft.budget.turns == 2 => {
+                    "Choose 3 or more, because one turn is kept for the verdict.".into()
+                }
+                _ => format!("Choose {}.", setting.range()?),
+            };
+            (setting, text)
         }
         _ => return None,
     };

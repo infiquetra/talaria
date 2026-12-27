@@ -164,13 +164,9 @@ fn a_person_approves_the_checks_word_for_word() {
 #[test]
 fn a_setting_that_talaria_cannot_keep_to_yet_is_refused_by_name() {
     let mut later = charter();
-    later["roles"]["verifier"] = json!({});
     later["budget"]["usd"] = json!(1);
-    let found = problems(&later);
-    for name in ["roles.verifier", "budget.usd"] {
-        let told = format!("`{name}` is not supported yet; this Talaria could not keep to it");
-        assert!(found.iter().any(|p| p == &told), "{name}: {found:#?}");
-    }
+    let told = "`budget.usd` is not supported yet; this Talaria could not keep to it";
+    assert_eq!(problems(&later), [told]);
     let route = later["roles"]["worker"]["ladder"][0][0].clone();
     for (ladder, told) in [
         (

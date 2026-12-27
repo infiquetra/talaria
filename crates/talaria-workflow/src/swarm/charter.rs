@@ -372,12 +372,7 @@ impl Reader<'_> {
         }
         let roles = self.object(top.get("roles"), "roles");
         if let Some(roles) = roles {
-            // The approval of a file has no row for it yet, and nobody may approve what is not shown.
-            let (known, later): (&[&str], &[&str]) = match self.file {
-                None => (&["coordinator", "worker", "verifier"], &[]),
-                Some(_) => (&["coordinator", "worker"], &["verifier"]),
-            };
-            self.known(roles, "roles", known, later);
+            self.known(roles, "roles", &["coordinator", "worker", "verifier"], &[]);
         }
         let limits = match top.get("budget") {
             None => self.limits(&Map::new()),
@@ -389,7 +384,7 @@ impl Reader<'_> {
         let coordinator = roles.and_then(|roles| self.role(roles, "coordinator"));
         let worker = roles.and_then(|roles| self.role(roles, "worker"));
         let has_verifier = roles.is_some_and(|roles| roles.contains_key("verifier"));
-        let verifier = roles.filter(|_| has_verifier && self.file.is_none());
+        let verifier = roles.filter(|_| has_verifier);
         let verifier = verifier.map(|roles| self.role(roles, "verifier"));
         if has_verifier && limits.is_some_and(|(_, turns, ..)| turns < 3) {
             self.say::<()>("`budget.turns` must be at least 3 with `roles.verifier`, because one turn is kept for its verdict");

@@ -17,7 +17,7 @@
 ││                tools file, terminal                                        ││
 ││                ● model 'small-model-1.1' is not offered by provider        ││
 ││                  'provider-two'                                            ││
-│└─ roles.worker ─────────────────────────────────────────────── ↑ 3 ↓ 9 rows ┘│
+│└─ roles.worker ────────────────────────────────────────────── ↑ 3 ↓ 10 rows ┘│
 │ It was not started. The row says what is in the way.                         │
 │ ↑↓ Move · Enter Model, effort, tools                                         │
 │ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat           │

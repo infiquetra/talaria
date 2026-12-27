@@ -136,7 +136,7 @@ impl Editor {
                     let noun = if count == 1 { "criterion" } else { "criteria" };
                     vec![line(format!("{count} {noun}"))]
                 }
-                Setting::Coordinator | Setting::Workers => in_order(row.lines),
+                Setting::Coordinator | Setting::Workers | Setting::Verifier => in_order(row.lines),
                 Setting::Name | Setting::Description => continue,
                 _ => row.lines,
             };
@@ -209,7 +209,10 @@ impl Editor {
         let mut highest = 0.0_f64;
         let mut unknown = Vec::new();
         let roles = &self.draft.roles;
-        for role in [&roles.coordinator, &roles.worker] {
+        for role in [&roles.coordinator, &roles.worker]
+            .into_iter()
+            .chain(&roles.verifier)
+        {
             for route in role.ladder.iter().flatten() {
                 let (model, provider) = (&route.model, &route.provider);
                 let price = prices.price(&self.session.owner.profile, provider, model);

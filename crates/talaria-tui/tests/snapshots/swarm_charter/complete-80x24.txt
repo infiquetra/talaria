@@ -17,7 +17,7 @@
 ││  Coordinator   strong-model-2 on provider-one, effort high                 ││
 ││                tools file                                                  ││
 ││  Workers       small-model-1.1 on provider-two, effort medium              ││
-│└─ goal ────────────────────────────────────────────────────────── ↓ 10 rows ┘│
+│└─ goal ────────────────────────────────────────────────────────── ↓ 11 rows ┘│
 │ All that the swarm knows of what you want. It does not see this chat.        │
 │ ↑↓ Move · Enter Change · Ctrl+E Your editor · D Let a model write it         │
 │ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat           │

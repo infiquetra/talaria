@@ -39,7 +39,7 @@ talaria workflow run --budget-tokens 2000000 footer.workflow
 | `charter.criteria` | When it is done: 1 to 50 sentences of at most 1,000 characters. The coordinator judges them |
 | `charter.files` | [What the swarm may change](#when-a-swarm-changes-files): `allowed`, and `off_limits` for exceptions. Without it nothing is changed |
 | `roles.coordinator`, `roles.worker` | `tools` are the toolsets of that role. `ladder` holds steps of 1 to 8 models each, [the best one of a step first](#when-a-model-cannot-go-on). The workers can have up to 4 steps, [the weakest first](#stronger-models-for-harder-work), and the coordinator has one. Each is a tier from [`staffing.toml`](staffing.md), or `{model, provider, effort}` written out |
-| `roles.verifier` | Optional, in the options of `swarm()`. `tools`, and a `ladder` with one step. It [judges the finished work](#somebody-else-judges-the-work) |
+| `roles.verifier` | Optional. `tools`, and a `ladder` with one step. It [judges the finished work](#somebody-else-judges-the-work) |
 | `budget.at_once` | How many agents work at the same time, the coordinator included: 1 to 16, 4 if you leave it out |
 | `budget.turns` | How many turns the swarm may take in all, the coordinator's included: 2 to 500, 60 if you leave it out. A worker with three pieces takes three turns |
 | `budget.held_back` | The share of the budget that is kept for the coordinator's [final turn](#when-the-budget-or-the-turns-run-out): 0 to 0.5, 0.15 if you leave it out |
@@ -90,6 +90,9 @@ Move with the arrow keys and press Enter to change a row. The keys for the selec
 - **Workers** can have up to four [steps](#stronger-models-for-harder-work), each with its own models. "+ Add a stronger
   step" makes one, and shows what the step before it costs. Left and Right move a model, also into the next or the last
   step. A step without a model goes away. The page says what moves work up.
+- **Verifier** is empty at first. With a model there, somebody who did none of the work [judges each
+  criterion](#somebody-else-judges-the-work) before the swarm is done. Take the model out, and the coordinator decides alone
+  again.
 - **May change** and **Off limits** are [files and folders](#when-a-swarm-changes-files), one on each line. Tab applies
   them. When nothing may change, the swarm only investigates. Then there is no row for "Off limits", and one for a check
   only while it is still set, because it has nothing to check.
@@ -106,7 +109,7 @@ why, and the next key tries again. When you quit, Talaria tries once more. If th
 your temporary folder or your home folder and names the file. Move it into the drafts folder to go on with it.
 
 When no row needs you any more, press Ctrl+A. The next screen shows what you approve: the goal, the criteria, the folder
-and its commit, the profile, the models of both roles in the order in which they are used, the limits and the revision
+and its commit, the profile, the models of all roles in the order in which they are used, the limits and the revision
 of the file. Where there is no room for all of it, a long goal is cut and the criteria are only counted; Esc goes back
 to where they stand in full.
 **Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first; Enter
@@ -522,7 +525,8 @@ roles: {
 ```
 
 Without a verifier the coordinator decides alone when the criteria are met. With one, the swarm is `done` only when the
-verifier has seen every criterion as met, or when you take the work as it is. A charter file cannot name a verifier yet.
+verifier has seen every criterion as met, or when you take the work as it is. A charter file has it in the same place, and the set-up
+screen has a row for it.
 
 - **When it works.** The coordinator says done, the last check passes, and then the verifier gets a turn. If the check fails,
   it is not asked. It judges the same work only once: again when other work has landed or, in a swarm that changes no files,

@@ -159,3 +159,48 @@ async fn a_step_has_its_own_models() {
     assert!(page(&desk).contains(&ADD.into()));
     assert!(!page(&desk).contains(&STRONGER.into()));
 }
+
+/// The swarm can do without one, so its last model can go, and with it the role.
+#[tokio::test]
+async fn a_person_adds_a_verifier_and_takes_it_out_again() {
+    let small = json!({"model": "small", "provider": "two", "effort": "low"});
+    let mut desk = workers(json!([[small]])).await;
+    desk.keys("esc").await;
+    let row = |desk: &Desk| desk.row("Verifier");
+    assert!(row(&desk).contains("none: the coordinator alone says when it is done"));
+    let file = desk.file(NAME);
+    assert!(!file.contains("judge") && Draft::parse(&file).unwrap().roles.verifier.is_none());
+    desk.go(Spot::Row(Setting::Verifier)).await;
+    desk.keys("enter").await;
+    let empty = page(&desk);
+    assert_eq!(empty[0], "Model|not set");
+    assert!(
+        !empty
+            .iter()
+            .any(|row| row.starts_with("Tools") || row.contains("step"))
+    );
+    // To look at the page changes nothing.
+    desk.keys("right down right esc").await;
+    assert_eq!(desk.file(NAME), file);
+    desk.keys("enter enter").await;
+    let Some(Control::Model(picker)) = desk.editor().control() else {
+        panic!("no picker");
+    };
+    assert_eq!(picker.scopes().len(), 1);
+    desk.paste("small").await;
+    desk.keys("enter").await;
+    let draft = Draft::parse(&desk.file(NAME)).unwrap();
+    let judge = draft.roles.verifier.as_ref().unwrap();
+    assert_eq!(judge.ladder[0][0].model, "small");
+    assert_eq!(judge.tools, ["file", "terminal"]);
+    // The workers have it too.
+    let shown = page(&desk).join(" ");
+    assert!(
+        shown.contains("small also does the work, and can miss the same thing twice."),
+        "{shown}"
+    );
+    desk.keys("esc").await;
+    assert!(row(&desk).contains("small on"), "{}", row(&desk));
+    desk.keys("enter ^d enter esc").await;
+    assert_eq!(desk.file(NAME), file);
+}

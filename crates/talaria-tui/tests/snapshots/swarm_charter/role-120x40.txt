@@ -19,6 +19,7 @@
 ││                tools file                                          │ │                                             ││
 ││> Workers       small-model-1.1 on provider-two, effort medium      │ │                                             ││
 ││                tools file, terminal                                │ │                                             ││
+││  Verifier      none: the coordinator alone says when it is done    │ │                                             ││
 ││                                                                    │ │                                             ││
 ││  At once       4 agents: 4 workers, or the coordinator and 3       │ │                                             ││
 ││  Tokens        500,000 tokens                                      │ │                                             ││
@@ -28,7 +29,6 @@
 ││                                                                    │ │                                             ││
 ││  Name          approvals-twice                                     │ │                                             ││
 ││  Description   the beginning of the goal                           │ │                                             ││
-││                                                                    │ │                                             ││
 ││                                                                    │ │                                             ││
 ││                                                                    │ │                                             ││
 ││                                                                    │ │                                             ││
