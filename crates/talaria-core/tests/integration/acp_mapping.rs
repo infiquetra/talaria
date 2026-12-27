@@ -289,3 +289,130 @@ fn agent_text_is_sanitised() {
         vec![AcpCell::Text("A␛B␇C‹U+202E›D".into())]
     );
 }
+
+/// A choice without an identifier cannot be answered, and one without a name or a kind cannot be
+/// understood. Neither is offered.
+#[test]
+fn only_choices_that_can_be_read_and_answered_are_offered() {
+    let option = |id: &str, name: &str, kind: &str| PermissionOption {
+        id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+    };
+    let request = |responder: &str, options| PermissionRequest {
+        key: key(),
+        responder: responder.into(),
+        tool_call_id: "t".into(),
+        tool_title: "Run".into(),
+        options,
+    };
+    let broken = || {
+        vec![
+            option("", "Allow", "allow_once"),
+            option("a", "", "allow_once"),
+            option("a", "Allow", ""),
+        ]
+    };
+    let mut mapping = AcpMapping::default();
+    mapping.start_turn();
+    mapping.request_permission(request("1", broken()));
+    assert!(mapping.needs.is_empty(), "nothing to choose from");
+    assert_eq!(mapping.state, RowState::Working);
+    assert_eq!(mapping.diagnostics.len(), 1);
+
+    let good = option("ok", "Allow", "allow_once");
+    let mut mixed = broken();
+    mixed.push(good.clone());
+    mapping.request_permission(request("2", mixed));
+    mapping.request_permission(request("2", vec![good.clone()]));
+    assert_eq!(mapping.needs.len(), 1, "asked once");
+    assert_eq!(mapping.needs[0].options, [good]);
+    assert_eq!(mapping.state, RowState::NeedsYou);
+    // The turn is over, but the question is still open.
+    mapping.finish("end_turn");
+    assert_eq!(mapping.state, RowState::NeedsYou);
+}
+
+#[test]
+fn an_agent_is_shown_with_its_own_plan_and_model() {
+    let mut mapping = AcpMapping::default();
+    let plan = |summary: &str| AcpUpdate::Plan {
+        key: key(),
+        summary: summary.into(),
+    };
+    let set = |name: &str, value: &str| AcpUpdate::ConfigOption {
+        key: key(),
+        name: name.into(),
+        value: value.into(),
+    };
+    mapping.apply(plan("read the code\nchange it"));
+    assert_eq!(mapping.activity.as_deref(), Some("read the code"));
+    mapping.apply(plan(""));
+    assert_eq!(mapping.activity, None);
+    let shown = [AcpCell::Plan("read the code␊change it".into())];
+    assert_eq!(mapping.transcript, shown, "an empty plan is not shown");
+    mapping.apply(set("model", "small"));
+    mapping.apply(set("mode", "fast"));
+    assert_eq!(mapping.model.as_deref(), Some("small"));
+}
+
+/// The preview of a session keeps its lines and nothing that could act on the terminal.
+#[test]
+fn a_preview_keeps_its_lines_and_loses_its_control_characters() {
+    let shown = talaria_core::fleet::herdr::sanitize_visible("one\n\ntw\u{1b}[2Jo\n");
+    let lines: Vec<&str> = shown.split('\n').collect();
+    assert_eq!(
+        (lines.len(), lines[0], lines[1], lines[3]),
+        (4, "one", "", "")
+    );
+    assert!(lines[2].starts_with("tw") && !shown.contains('\u{1b}'));
+}
+
+/// An amount without its currency says nothing, and neither does a currency without an amount.
+#[test]
+fn half_a_price_does_not_replace_a_whole_one() {
+    let usage = |used, amount: Option<f64>, currency: Option<&str>| AcpUpdate::Usage {
+        key: key(),
+        usage: AcpUsage {
+            used,
+            size: 100,
+            cost_amount: amount,
+            cost_currency: currency.map(str::to_owned),
+        },
+    };
+    let mut mapping = AcpMapping::default();
+    mapping.apply(usage(1, Some(1.5), Some("EUR")));
+    for (used, amount, currency) in [
+        (2, Some(9.0), None),
+        (3, None, Some("USD")),
+        (4, None, None),
+    ] {
+        mapping.apply(usage(used, amount, currency));
+        let shown = mapping.usage.clone().expect("usage");
+        assert_eq!(shown.used, used);
+        assert_eq!(shown.cost_amount, Some(1.5), "{amount:?} {currency:?}");
+        assert_eq!(shown.cost_currency.as_deref(), Some("EUR"));
+    }
+}
+
+#[test]
+fn an_empty_update_changes_nothing() {
+    let thought = |text: &str| AcpUpdate::ThoughtChunk {
+        key: key(),
+        text: text.into(),
+    };
+    let title = |title: &str| AcpUpdate::SessionInfo {
+        key: key(),
+        title: title.into(),
+    };
+    let mut mapping = AcpMapping::default();
+    for update in [thought(""), message(""), title("")] {
+        mapping.apply(update);
+        assert_eq!(mapping, AcpMapping::default());
+    }
+    for update in [thought("let me"), thought(" see"), title("Task"), title("")] {
+        mapping.apply(update);
+    }
+    assert_eq!(mapping.transcript, [AcpCell::Thought("let me see".into())]);
+    assert_eq!(mapping.title.as_deref(), Some("Task"));
+}

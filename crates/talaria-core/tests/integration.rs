@@ -171,6 +171,8 @@ mod fleet_queue;
 mod fleet_registry;
 #[path = "integration/fleet_rows.rs"]
 mod fleet_rows;
+#[path = "integration/fleet_rules.rs"]
+mod fleet_rules;
 #[path = "integration/fleet_subscribed.rs"]
 mod fleet_subscribed;
 #[path = "integration/fleet_view_keys.rs"]
