@@ -563,9 +563,10 @@ verdict, or if no turn is left to go on with. The question says so, and then onl
 | `fail` | The swarm is stuck, exit 5, with its branch and what is missing |
 | `abort` | The run ends, exit 3. A resume asks again |
 
-A verdict is one turn. One of the `turns` is kept for it, and it may use the part of the budget that is kept back. The page of
-the goal shows what it said at each criterion. A verifier with a model that also did the work can miss the same things twice,
-so give it another one.
+A verdict is one turn. One of the `turns` is kept for it, and it may use the part of the budget that is kept back. The
+page of the goal shows what it said at each criterion, and which model with which effort judged. The verifier has a
+row in the team, from its first turn on a cell on the honeycomb, and a page with every turn that it had. A verifier
+with a model that also did the work can miss the same things twice, so give it another one.
 
 ## When it goes in circles
 
@@ -713,11 +714,12 @@ questions and its earlier rounds. For a piece it is the result once there is one
 assignment, why the coordinator added it, what it starts from, and its model, effort and spend follow. The coordinator
 and the members call a piece by its id, so the inspector and the page name that too.
 
-The **Team** has a row for each member, the coordinator first. It says how the member stands, which piece it is on, how
-many pieces and turns it had, its model, provider and effort now, and its tokens and cost. With many members each has
-one row, with as many of these as fit, and the inspector has the rest. `●` and `needs you` mark who waits for you, and
-the border counts those who are out of view. Enter on a member that had several pieces shows them below it, each with
-its round, and Enter on one of them opens its page. For a member with one piece Enter opens that page at once.
+The **Team** has a row for each member, first the coordinator and the [verifier](#somebody-else-judges-the-work) if
+there is one. It says how the member stands, which piece it is on, how many pieces and turns it had, its model,
+provider and effort now, and its tokens and cost. With many members each has one row, with as many of these as fit,
+and the inspector has the rest. `●` and `needs you` mark who waits for you, and the border counts those who are out of
+view. Enter on a member that had several pieces shows them below it, each with its round, and Enter on one of them
+opens its page. For a member with one piece Enter opens that page at once.
 
 The **Board** has every line of [`board.jsonl`](#the-board) in the order it was written: when, who, what happened and
 for which piece. A rule marks where each round begins. The inspector has the whole line, and Enter opens the page of the

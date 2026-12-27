@@ -1,12 +1,12 @@
-//! The members of the swarm one below the other, the coordinator first: what each does, what it
-//! runs on, how often it was asked and what it used.
+//! The members of the swarm one below the other, first the coordinator and the verifier: what each
+//! does, what it runs on, how often it was asked and what it used.
 use super::{
     super::workflow_block,
     Paint, draw_parts,
     facts::{Facts, Row as State, count, spend_line},
     list::{Window, pad, pad_left},
     needs_you,
-    sections::{Text, holds, runs_on},
+    sections::{self, Text, holds, runs_on},
 };
 use ratatui::{
     buffer::Buffer,
@@ -279,6 +279,25 @@ impl Cells {
                     ..Self::used(&swarm.spend_of_member(None, progress))
                 }
             }
+            Row::Verifier => {
+                let turns = swarm.verifier_turns(progress).count();
+                let agent = facts.agent(&Focus::Verifier);
+                let about = match facts.board.verifier(facts.agents) {
+                    Standing::Waiting => "Waits for finished work",
+                    Standing::NeverStarted => "Judged nothing",
+                    Standing::Done => "Judged the work",
+                    _ => "Judges the work",
+                };
+                Self {
+                    name: sections::VERIFIER.into(),
+                    state: facts.row(&Focus::Verifier),
+                    about: about.into(),
+                    turns,
+                    model: model(agent, facts),
+                    more: more(&count(turns, "turn"), agent, facts),
+                    ..Self::used(&facts.spend_of(&Focus::Verifier))
+                }
+            }
             Row::Member { member, piece, .. } => {
                 let (state, about) = of_piece(*piece);
                 let turns = swarm.count_turns(Some(member.name), progress);
@@ -346,10 +365,15 @@ impl Cells {
 
 /// What the coordinator does, in the words of someone who looks at it now.
 fn coordinator(facts: &Facts<'_>) -> (State, String) {
+    // The verifier has a row of its own.
+    if facts.is_judged_now() && !facts.is_idle() {
+        return (State::of(Standing::Waiting), "Waits for the verdict".into());
+    }
     let state = facts.row(&Focus::Coordinator);
     let rounds = facts.board.rounds.len();
     let about = match facts.coordinator() {
         Standing::Done => "Gave the answer".into(),
+        _ if facts.waits_for_you() => "Waits for your answer".into(),
         Standing::Failed | Standing::Stopped if facts.answer_so_far().is_some() => {
             "Answer unfinished".into()
         }

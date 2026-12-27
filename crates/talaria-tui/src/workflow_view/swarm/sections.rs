@@ -15,7 +15,7 @@ use talaria_workflow::{
     journal::AttentionCause,
     progress::{
         AgentNode, RunState,
-        swarm::{Piece, Report, Round, Standing},
+        swarm::{Judged, Piece, Report, Round, Standing},
         swarm_view::Focus,
     },
     swarm::{
@@ -30,6 +30,7 @@ use unicode_width::UnicodeWidthStr;
 
 /// What the coordinator is called where a member has its name.
 pub(super) const COORDINATOR: &str = "Coordinator";
+pub(super) const VERIFIER: &str = "Verifier";
 
 /// Text laid out for one width, a row at a time.
 pub(super) struct Text<'a> {
@@ -138,16 +139,63 @@ pub(super) fn goal(facts: &Facts<'_>, text: &mut Text<'_>) {
     text.plain(&charter.goal);
     text.section("Done means");
     criteria(facts, facts.board.verdict.as_ref(), text);
-    if charter.roles.verifier.is_some() && facts.is_judged_now() {
-        text.say(
-            "The verifier is looking at the work.",
-            text.paint.tone(Tone::Running),
-        );
+    looks(facts, text);
+    let last = facts.board.judged.last();
+    if facts.board.verdict.is_some()
+        && let Some(call) = last.and_then(|judged| judged.call.as_deref())
+        && let Some(agent) = facts.state.progress.for_call(call, 0)
+    {
+        text.quiet(&format!("Judged by {}.", model_line(agent)));
     }
     // It is about the criteria above.
     needs_you(facts, |ask| ask.cause == AttentionCause::NotMet, text);
     if !shows_first(facts) {
         joined_work(facts, text);
+    }
+}
+
+/// The verifier is at work, and on which model.
+fn looks(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let running = text.paint.tone(Tone::Running);
+    if facts.is_judged_now() {
+        text.say("The verifier is looking at the work.", running);
+        if let Some(agent) = facts.agent(&Focus::Verifier) {
+            text.quiet(&format!("With {}.", model_line(agent)));
+        }
+    }
+}
+
+/// The model of an agent, where from and with which effort.
+pub(super) fn model_line(agent: &AgentNode) -> String {
+    let mut line = agent.model.as_deref().unwrap_or("unknown model").to_owned();
+    if let Some(provider) = &agent.provider {
+        line.push_str(&format!(" on {provider}"));
+    }
+    if let Some(effort) = agent.effort.as_deref().filter(|effort| !effort.is_empty()) {
+        line.push_str(&format!(" with {effort} effort"));
+    }
+    line
+}
+
+/// What the verifier said last of each criterion, and what the person decides about it.
+pub(super) fn judged_last(facts: &Facts<'_>, text: &mut Text<'_>) {
+    text.section("What it said last");
+    match facts.board.judged.last() {
+        Some(judged) => said_of_work(facts, judged, text),
+        None if facts.is_judged_now() => {}
+        None => text.quiet("Nothing yet."),
+    }
+    looks(facts, text);
+    needs_you(facts, |ask| ask.cause == AttentionCause::NotMet, text);
+}
+
+fn said_of_work(facts: &Facts<'_>, judged: &Judged, text: &mut Text<'_>) {
+    match &judged.verdict {
+        Some(verdict) => criteria(facts, Some(verdict), text),
+        None => {
+            let why = judged.why.as_deref().unwrap_or("nobody knows why");
+            text.say(&format!("No verdict: {why}"), text.paint.theme.warning);
+        }
     }
 }
 
@@ -517,9 +565,14 @@ pub(super) fn said(round: &Round, lead: &str, text: &mut Text<'_>) {
     }
 }
 
-pub(super) fn job(text: &mut Text<'_>) {
+pub(super) fn job(focus: &Focus, text: &mut Text<'_>) {
     text.section("What it does");
-    text.quiet("Reads every result, then adds the next pieces.");
+    text.quiet(match focus {
+        Focus::Verifier => {
+            "Looks at the finished work and says of each criterion whether it is met. It gets the goal, the criteria and the changes, and not the plan or the reports."
+        }
+        _ => "Reads every result, then adds the next pieces.",
+    });
 }
 
 /// Why what is in focus does not go on by itself. For the goal that is the run, unless
@@ -536,6 +589,7 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
             return;
         }
         Focus::Coordinator => None,
+        Focus::Verifier => return verifier_holds(facts, text),
         Focus::Piece(id) => Some(id.as_str()),
     };
     let number = facts.board.number;
@@ -558,23 +612,7 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
     };
     let agent = facts.agent(focus);
     match facts.board.standing(piece, facts.agents) {
-        Standing::NeedsYou => {
-            text.section("Needs you");
-            match agent.and_then(|agent| agent.attention.as_deref()) {
-                Some(cause) => {
-                    let cause = match cause {
-                        "lost" => "Its turn was lost, and the runner cannot tell how it ended.",
-                        "unknown" => "The runner cannot tell how its turn ended.",
-                        "identity_conflict" => "The gateway already has another turn under its id.",
-                        "stopped" => "Its turn was stopped by hand.",
-                        cause => cause,
-                    };
-                    text.say(cause, text.paint.theme.warning);
-                    text.quiet("The run waits for an answer (talaria workflow resolve).");
-                }
-                None => text.say("Its agent waits for an answer.", text.paint.theme.warning),
-            }
-        }
+        Standing::NeedsYou => agent_asks(agent, text),
         Standing::Stopped => {
             let failure = || agent.and_then(|agent| agent.failure.as_deref());
             why(held_up.or_else(failure).or(budget), text);
@@ -594,5 +632,39 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Why the turn of the verifier does not go on by itself.
+fn verifier_holds(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let agent = facts.agent(&Focus::Verifier);
+    match facts.board.verifier(facts.agents) {
+        Standing::NeedsYou => agent_asks(agent, text),
+        Standing::Stopped => {
+            if let Some(reason) = agent.and_then(|agent| agent.failure.as_deref()) {
+                text.section("Why it stopped");
+                text.say(reason, text.paint.theme.warning);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the agent of a turn waits for.
+fn agent_asks(agent: Option<&AgentNode>, text: &mut Text<'_>) {
+    text.section("Needs you");
+    match agent.and_then(|agent| agent.attention.as_deref()) {
+        Some(cause) => {
+            let cause = match cause {
+                "lost" => "Its turn was lost, and the runner cannot tell how it ended.",
+                "unknown" => "The runner cannot tell how its turn ended.",
+                "identity_conflict" => "The gateway already has another turn under its id.",
+                "stopped" => "Its turn was stopped by hand.",
+                cause => cause,
+            };
+            text.say(cause, text.paint.theme.warning);
+            text.quiet("The run waits for an answer (talaria workflow resolve).");
+        }
+        None => text.say("Its agent waits for an answer.", text.paint.theme.warning),
     }
 }

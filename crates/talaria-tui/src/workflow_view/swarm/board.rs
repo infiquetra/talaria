@@ -150,7 +150,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
     let only = match facts.state.swarm.only() {
         None => return " Board ".into(),
         Some(Only::Member(name)) if name.starts_with('@') => name.clone(),
-        Some(Only::Member(_)) => "the coordinator".into(),
+        Some(Only::Member(name)) => format!("the {name}"),
         Some(Only::Piece(id)) => {
             let piece = facts.board.piece(id);
             let title = piece.map_or(id, |piece| &piece.title);
@@ -319,7 +319,7 @@ impl Told {
                     }
                     None => (Tone::Warning, why.clone().unwrap_or_default()),
                 };
-                ("Verifier".into(), "verdict", Some(tone), about)
+                (sections::VERIFIER.into(), "verdict", Some(tone), about)
             }
             Post::Route {
                 kind: Move::Up,
@@ -412,7 +412,7 @@ fn subject(facts: &Facts<'_>, piece: Option<&str>, role: Option<&str>) -> String
             piece.map_or(id, |piece| &piece.title).to_owned()
         }
         (None, Some("worker")) => "New work".into(),
-        (None, Some("verifier")) => "Verifier".into(),
+        (None, Some("verifier")) => sections::VERIFIER.into(),
         _ => capital(sections::COORDINATOR),
     }
 }

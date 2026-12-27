@@ -6,7 +6,7 @@ use crate::progress::{
     swarm::{Board, Member, Standing},
 };
 
-/// The rows of the team, the coordinator first.
+/// The rows of the team: the coordinator, the verifier if there is one, and the others.
 pub struct Team<'a> {
     pub rows: Vec<Row<'a>>,
     /// The row that is selected.
@@ -18,6 +18,7 @@ pub struct Team<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row<'a> {
     Coordinator,
+    Verifier,
     Member {
         member: Member<'a>,
         /// The piece that stands for it, as a place on the board.
@@ -33,6 +34,7 @@ impl Row<'_> {
     fn focus(&self, board: &Board) -> Focus {
         match self {
             Self::Coordinator => Focus::Coordinator,
+            Self::Verifier => Focus::Verifier,
             Self::Member { piece, .. } | Self::Piece(piece) => {
                 Focus::Piece(board.pieces[*piece].id.clone())
             }
@@ -63,6 +65,10 @@ impl SwarmView {
         };
         let mut rows = vec![Row::Coordinator];
         let mut chosen = 0;
+        if board.has_verifier() {
+            chosen = usize::from(self.focus == Focus::Verifier);
+            rows.push(Row::Verifier);
+        }
         for member in board.members() {
             let in_focus = member.pieces.iter().position(|&at| Some(at) == focus);
             let is_open = self.opened.as_deref() == Some(member.name);

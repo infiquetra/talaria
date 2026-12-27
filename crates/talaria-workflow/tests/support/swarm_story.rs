@@ -1035,6 +1035,10 @@ impl Teller {
 
 /// A swarm with a verifier. Its work is joined, and the coordinator said that it is done.
 pub fn judged() -> Teller {
+    judged_on(&["strong"])
+}
+/// The same with these routes for the verifier.
+pub fn judged_on(routes: &[&str]) -> Teller {
     let charter = Charter::parse(&json!({
         "charter": {
             "goal": "The footer is drawn once.",
@@ -1044,7 +1048,7 @@ pub fn judged() -> Teller {
         "roles": {
             "coordinator": {"tools": ["file"], "ladder": [["strong"]]},
             "worker": {"tools": ["file"], "ladder": [["cheap"]]},
-            "verifier": {"tools": ["file", "terminal"], "ladder": [["strong"]]},
+            "verifier": {"tools": ["file", "terminal"], "ladder": [routes]},
         },
         "budget": {"at_once": 3},
     }))
@@ -1068,11 +1072,15 @@ fn is_drawn_once() -> AgentOutcome {
 impl Teller {
     /// The verifier of [`judged`] misses the test, and the coordinator says once more that it is done.
     pub fn misses_a_test(&mut self) {
+        self.says_no();
+        self.end(6.0, "coordinator #3", 9_000, is_drawn_once());
+    }
+    /// The coordinator has not heard of it yet.
+    pub fn says_no(&mut self) {
         let verdict = json!({"criteria": [
             {"criterion": 1, "says": "met", "looked_at": "src/footer.rs has one call.", "missing": ""},
             {"criterion": 2, "says": "not_met", "looked_at": "No test names the footer.", "missing": "A test that fails with two calls."},
         ]});
         self.end(5.0, "verifier #1", 12_000, AgentOutcome::Completed(verdict));
-        self.end(6.0, "coordinator #3", 9_000, is_drawn_once());
     }
 }

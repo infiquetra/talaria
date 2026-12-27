@@ -19,6 +19,7 @@ use super::{
 use crate::swarm::{
     SwarmTurn,
     board::{Line, Post},
+    state::VERIFIER,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -35,6 +36,7 @@ pub enum Focus {
     Goal,
     #[default]
     Coordinator,
+    Verifier,
     /// A piece, by its id on the board.
     Piece(String),
 }
@@ -369,6 +371,8 @@ impl SwarmView {
         match focus {
             Focus::Goal => Some(Place::Goal),
             Focus::Coordinator => Some(Place::Root),
+            // The card of the goal says what it saw.
+            Focus::Verifier => Some(Place::Goal),
             Focus::Piece(id) => board.position(id).map(Place::Item),
         }
     }
@@ -404,6 +408,10 @@ impl SwarmView {
                 None => progress.first_turn(board.number),
             },
             Focus::Coordinator => board.coordinator_turn(progress),
+            Focus::Verifier if self.past.is_some() => {
+                progress.for_call(board.judged.last()?.call.as_deref()?, 0)
+            }
+            Focus::Verifier => board.verifier_turn(progress),
             Focus::Piece(id) => progress.for_call(board.piece(id)?.calls.last()?, 0),
         }
     }
@@ -432,10 +440,25 @@ impl SwarmView {
             match card {
                 Focus::Goal => true,
                 Focus::Coordinator => turn.is_none_or(SwarmTurn::coordinates),
+                Focus::Verifier => turn.is_some_and(SwarmTurn::judges),
                 Focus::Piece(id) => turn.and_then(|turn| turn.piece.as_ref()) == Some(id),
             }
         });
         self.spend_by(progress, turns)
+    }
+
+    /// What one turn used, as far as it was known at the moment looked at.
+    pub fn spend_of_turn(&self, turn: &AgentNode, progress: &RunProgress) -> Spend {
+        self.spend_by(progress, std::iter::once(turn))
+    }
+
+    /// The turns of the verifier, oldest first.
+    pub fn verifier_turns<'a>(
+        &self,
+        progress: &'a RunProgress,
+    ) -> impl Iterator<Item = &'a AgentNode> {
+        let judges = |agent: &&AgentNode| agent.swarm.as_deref().is_some_and(SwarmTurn::judges);
+        self.turns(progress).filter(judges)
     }
 
     /// The turns of a member, or of the coordinator for `None`.
@@ -654,6 +677,7 @@ impl SwarmView {
         let id = match &self.focus {
             Focus::Goal => return Some(Focus::Coordinator),
             Focus::Coordinator => return Some(Focus::Goal),
+            Focus::Verifier => return None,
             Focus::Piece(id) => id,
         };
         let board = self.board()?;
@@ -723,12 +747,14 @@ impl SwarmView {
         if let Some(board) = self.now.swarms.last() {
             let coordinator = board.coordinator_turn(progress).into_iter();
             let coordinator = coordinator.map(|agent| (agent, Focus::Coordinator));
+            let verifier = board.verifier_turn(progress).into_iter();
+            let verifier = verifier.map(|agent| (agent, Focus::Verifier));
             let pieces = board.pieces.iter().filter(|piece| piece.report.is_none());
             let pieces = pieces.filter_map(|piece| {
                 let agent = progress.for_call(piece.calls.last()?, 0)?;
                 Some((agent, Focus::Piece(piece.id.clone())))
             });
-            let cards = coordinator.chain(pieces);
+            let cards = coordinator.chain(verifier).chain(pieces);
             // Its turn has ended when it asks for the swarm.
             let asks_itself = |card: &Focus| {
                 *card == Focus::Coordinator
@@ -802,16 +828,22 @@ impl SwarmView {
 }
 
 /// The card that a line is about. One that names no piece is the coordinator's, except for the
-/// line that opened the swarm.
+/// line that opened the swarm and those about the verifier.
 fn about(post: &Post) -> Focus {
     match post {
-        Post::Opened { .. } | Post::Verdict { .. } => Focus::Goal,
+        Post::Opened { .. } => Focus::Goal,
+        Post::Verdict { .. } => Focus::Verifier,
         Post::Route {
             piece: Some(piece), ..
         }
         | Post::Outside {
             piece: Some(piece), ..
         } => Focus::Piece(piece.clone()),
+        Post::Route { role, .. } | Post::Outside { role, .. }
+            if role.as_deref() == Some(VERIFIER) =>
+        {
+            Focus::Verifier
+        }
         Post::Planned { .. }
         | Post::Landed(_)
         | Post::Asked(_)
@@ -828,8 +860,10 @@ fn about(post: &Post) -> Focus {
 
 /// Every card in the order the pages follow each other.
 pub fn pages(board: &Board) -> Vec<Focus> {
+    let verifier = board.has_verifier().then_some(Focus::Verifier);
     [Focus::Goal, Focus::Coordinator]
         .into_iter()
+        .chain(verifier)
         .chain(
             board
                 .pieces

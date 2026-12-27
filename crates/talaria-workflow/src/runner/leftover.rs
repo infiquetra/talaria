@@ -145,7 +145,8 @@ pub(crate) fn calls(records: &[RecordLine]) -> Vec<Call<'_>> {
 /// configuration, so no other folder is trusted with a git command. A folder agents ran in
 /// without isolation is listed once, with those that ended badly, and no git command runs in it.
 /// Nothing is deleted. `stays` says why a folder without uncommitted changes is still there, when
-/// that is worth a note, and `tries_out` which calls only tried something out. For one that is gone it may put the folder back first.
+/// that is worth a note. For one that is gone it may put the folder back first. `tries_out` says
+/// which calls only tried something out.
 pub(crate) fn leftover_folders(
     records: &[RecordLine],
     run_dir: &Path,
