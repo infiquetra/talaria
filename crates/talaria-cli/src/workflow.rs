@@ -187,6 +187,9 @@ pub enum WorkflowCommand {
     /// Answer an agent call a run parked because its outcome is unknown or because it was
     /// stopped: fail it, run it again, abort the run, or use the stopped agent's next reply.
     Resolve(ResolveArgs),
+    /// Leave a note for a running swarm. It is read at the start of the next turn of whom it is for,
+    /// and interrupts nobody.
+    Note(NoteArgs),
     /// Ask a finished run to run a failed agent again; `workflow resume` then runs it while
     /// finished agents stay kept.
     Restart(RestartArgs),
@@ -473,6 +476,26 @@ pub struct ResolveArgs {
     /// What happens to the parked call.
     #[arg(long, value_enum)]
     pub resolution: ResolutionArg,
+}
+#[derive(Clone, Debug, Args)]
+pub struct NoteArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
+    #[arg(value_name = "RUN", value_parser = required_text)]
+    pub target: String,
+    /// What you want to say, as one argument in quotes.
+    #[arg(value_name = "TEXT", value_parser = required_text)]
+    pub text: String,
+    /// Who reads it: coordinator, a worker such as @parser, or all for the coordinator and every
+    /// worker.
+    #[arg(long, value_name = "NAME", default_value = "coordinator", value_parser = required_text)]
+    pub to: String,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
+    #[arg(long, value_parser = required_path)]
+    pub runs_dir: Option<PathBuf>,
+    /// Print one JSON object instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 fn positive_money(text: &str) -> Result<f64, String> {
     text.parse::<f64>()
@@ -1670,6 +1693,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
                 Err(e) => fail(e, 1),
             }
         }
+        WorkflowCommand::Note(args) => note_command(&args),
         WorkflowCommand::Restart(args) => restart_command(args),
         WorkflowCommand::Result(args) => result_command(args),
         WorkflowCommand::RecoverReport {
@@ -1801,6 +1825,54 @@ fn gate_command(args: GateArgs, pause: bool) -> u8 {
         ) => fail(e, 2),
         Err(e) => fail(e, 1),
     }
+}
+/// How long the command waits for the runner, which looks once a second.
+const NOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn note_command(args: &NoteArgs) -> u8 {
+    use runner::{NoteError, Taken};
+    let runs = runner::runs_dir(args.runs_dir.as_deref());
+    let left = match runner::leave_note(&runs, &args.target, &args.to, &args.text) {
+        Ok(left) => left,
+        Err(e @ (NoteError::Target(_) | NoteError::Unusable(_))) => return fail(e, 2),
+        Err(e) => return fail(e, 1),
+    };
+    let taken = match left.wait(NOTE_WAIT) {
+        Ok(taken) => taken,
+        Err(e) => return fail(e, 1),
+    };
+    let (state, says) = match &taken {
+        Taken::Yes => ("taken", left.reading.when.clone()),
+        Taken::NotYet => (
+            "waiting",
+            format!("The run has not taken it yet. {}", left.reading.when),
+        ),
+        Taken::NoRunner => (
+            "waiting",
+            "Nobody works on this run now. The note stays there, and the next resume takes it."
+                .into(),
+        ),
+        Taken::No(why) => ("refused", why.clone()),
+    };
+    let mut says = says;
+    if left.reading.is_unsure && taken != Taken::NoRunner && !matches!(taken, Taken::No(_)) {
+        says.push_str(" To be sure, write to the coordinator.");
+    }
+    if args.json {
+        let line = json!({
+            "event": "note",
+            "id": left.note.id,
+            "to": left.note.to,
+            "state": state,
+            "says": says,
+        });
+        let printed = print(&format!("{line}\n"));
+        return if state == "refused" { 1 } else { printed };
+    }
+    if state == "refused" {
+        return fail(says, 1);
+    }
+    print(&format!("{}\n", safe(&says)))
 }
 fn restart_command(args: RestartArgs) -> u8 {
     use runner::agents::{RestartTarget, request_restart};

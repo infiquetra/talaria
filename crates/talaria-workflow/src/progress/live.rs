@@ -2,6 +2,7 @@
 use super::{
     AgentState, ControlId, ControlOutcome, ControlRequest, PendingControls, RunProgress, RunState,
     hold_generation,
+    note_field::TypeKey,
     swarm_view::{self, SwarmKey, SwarmView, Tab},
 };
 use crate::{journal::RecordLine, tokens::Reading};
@@ -99,6 +100,10 @@ pub enum ProgressKey {
     Backspace,
     Confirm,
     Swarm(SwarmKey),
+    /// Write a note to the swarm.
+    Note,
+    /// A key in the field of the note.
+    Type(TypeKey),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GatewayAction {
@@ -168,6 +173,7 @@ pub struct ProgressState {
     footer_at_ms: i64,
     pub error: Option<String>,
     pub steer_input: Option<String>,
+    pub(super) notes: super::note_field::Notes,
     pub closed: bool,
     pub revision: u64,
     pub pending_controls: PendingControls,
@@ -274,6 +280,7 @@ impl ProgressState {
             footer_at_ms: 0,
             error: None,
             steer_input: None,
+            notes: super::note_field::Notes::default(),
             closed: false,
             revision: 0,
             pending_controls: PendingControls::default(),
@@ -621,7 +628,7 @@ impl ProgressState {
         self.reveal(NodeKey::Agent(key));
         self.revision += 1;
     }
-    fn write(&mut self, request: ControlRequest) -> ProgressEffect {
+    pub(super) fn write(&mut self, request: ControlRequest) -> ProgressEffect {
         self.next_control += 1;
         let id = ControlId(self.next_control);
         self.pending_files
@@ -1056,12 +1063,13 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                 // Someone who is typing or reading about an agent is not taken away from it.
                 if is_first
                     && state.swarm.tab().is_some()
-                    && (state.steer_input.is_some()
+                    && (state.is_typing()
                         || state.confirmation.is_some()
                         || state.detail_offset.is_some())
                 {
                     state.swarm.stay_with_the_agents();
                 }
+                state.look_for_note();
                 state.revision += 1;
             }
             if state.swarm.problem.take().is_some() {
@@ -1139,6 +1147,14 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
         }
         ProgressInput::ControlDone(id, outcome) => {
             if let Some((request, at_ms)) = state.pending_files.remove(&id) {
+                if let ControlRequest::Note { .. } = &request {
+                    match outcome {
+                        ControlOutcome::Left { id } => state.note_left(id),
+                        ControlOutcome::Refused { reason } => state.note_refused(&reason),
+                        _ => {}
+                    }
+                    return effects;
+                }
                 match (&request, &outcome) {
                     // The agent would not run again, so its turn is not stopped for that.
                     (
@@ -1186,10 +1202,11 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                             ControlRequest::AgentStop { key, .. } => {
                                 effects.extend(noted(state, &key));
                             }
-                            ControlRequest::Resume => {}
+                            ControlRequest::Resume | ControlRequest::Note { .. } => {}
                         }
                     }
                     ControlOutcome::AlreadyRequested => state.refuse("already requested"),
+                    ControlOutcome::Left { .. } => {}
                     ControlOutcome::Removed => {
                         if let Some(pause) = state.pending_controls.pause.take() {
                             state.run_suffix = if state
@@ -1661,9 +1678,7 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
         }
         return vec![];
     }
-    if matches!(key, ProgressKey::SelectNode(_))
-        && (s.confirmation.is_some() || s.steer_input.is_some())
-    {
+    if matches!(key, ProgressKey::SelectNode(_)) && (s.confirmation.is_some() || s.is_typing()) {
         return vec![];
     }
     if let Some((confirmation, _)) = s.confirmation.take() {
@@ -1685,6 +1700,12 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
             };
         }
         return vec![];
+    }
+    if s.note().is_some() {
+        return match key {
+            ProgressKey::Type(key) => s.type_note(key),
+            _ => vec![],
+        };
     }
     if s.steer_input.is_some() {
         match key {
@@ -1713,6 +1734,13 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
             _ => {}
         }
         s.revision += 1;
+        return vec![];
+    }
+    if key == ProgressKey::Note {
+        if s.swarm.tab().is_some() {
+            s.swarm.stop_replay();
+            s.open_note();
+        }
         return vec![];
     }
     if let Some(current) = s.detail_offset {

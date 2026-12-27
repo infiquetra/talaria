@@ -238,6 +238,10 @@ impl SwarmLog {
                 swarm: *swarm,
                 told: Told::Answer(*answer, *source),
             }),
+            EngineEvent::SwarmNote { swarm, note } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Note(note.clone()),
+            }),
             EngineEvent::AgentFinished {
                 call_id,
                 completion_seq: Some(_),
@@ -252,6 +256,11 @@ impl SwarmLog {
             }),
             _ => None,
         }
+    }
+    /// Whether the person's note with this id was taken.
+    pub fn has_note(&self, id: &str) -> bool {
+        let is_it = |item: &Item| matches!(item, Item::Told { told: Told::Note(note), .. } if note.id == id);
+        self.items.iter().any(is_it)
     }
     /// Refuse an event that does not follow from what is recorded. This is asked before the line
     /// is written, because a journal that has such a line cannot be opened again.
@@ -592,6 +601,7 @@ impl Board {
                 Told::Time(at_ms) => self.ledger.passed(*at_ms),
                 Told::Resumed => self.ledger.resumed(),
                 Told::Landed(landed) => self.ledger.landed(landed.clone()),
+                Told::Note(note) => self.ledger.noted(note.clone()),
             },
             Item::Ended {
                 call,

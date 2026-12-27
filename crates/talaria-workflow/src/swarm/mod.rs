@@ -10,6 +10,7 @@ pub mod charter;
 pub mod files;
 mod funds;
 pub mod land;
+pub mod notes;
 mod progress;
 pub mod route;
 pub mod state;

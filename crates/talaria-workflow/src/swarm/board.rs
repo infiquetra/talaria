@@ -11,6 +11,7 @@ use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     charter::{Charter, Route},
     land::Landed,
+    notes::Note,
     route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
     verdict::Verdict,
@@ -148,6 +149,18 @@ pub enum Post {
         #[serde(flatten)]
         used: Used,
     },
+    /// What the person told the swarm, by `you`.
+    Note {
+        #[serde(flatten)]
+        note: Note,
+        /// Why nobody can read it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
+    /// A member has these notes in the turn that starts now.
+    Read {
+        notes: Vec<String>,
+    },
     /// The swarm waits for the person.
     Asked(Asked),
     /// By `you`, or by `runner` for a run that was started with `--on-unknown fail`.
@@ -249,6 +262,17 @@ impl Ledger {
             ));
         };
         let (number, actions) = (*number, swarm.answered(answer, source));
+        self.write(number, actions)
+    }
+
+    /// The person left a note.
+    pub fn noted(&mut self, note: Note) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal has a note for a swarm, and none is open".into(),
+            ));
+        };
+        let (number, actions) = (*number, swarm.noted(note));
         self.write(number, actions)
     }
 

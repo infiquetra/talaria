@@ -36,5 +36,5 @@
 │└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
 │                                                                                                                      │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
-│p Pause · X Stop · i Hide inspector · r Replay · Tab Map · Esc Close                                                  │
+│p Pause · X Stop · n Note · i Hide inspector · r Replay · Tab Map · Esc Close                                         │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

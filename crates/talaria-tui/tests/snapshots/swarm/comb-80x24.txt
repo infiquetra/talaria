@@ -20,5 +20,5 @@
 │└───────────────────────────────────────────────┘ └──────────────────────────┘│
 │                                                                              │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
-│p Pause · X Stop · Space Next piece · r Replay · Tab Map · Esc Close          │
+│p Pause · X Stop · n Note · Space Next piece · r Replay · Tab Map · Esc Close │
 └──────────────────────────────────────────────────────────────────────────────┘

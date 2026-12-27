@@ -16,5 +16,5 @@
 │└────────────────────────────────────────────────────────┘│
 │● @dunlin needs you on “Check the …” · o opens its session│
 │↑↓ Move · Enter Open · [ Back a round · o Session         │
-│p Pause · X Stop · Tab Board · Esc Close                  │
+│p Pause · X Stop · n Note · Tab Board · Esc Close         │
 └──────────────────────────────────────────────────────────┘

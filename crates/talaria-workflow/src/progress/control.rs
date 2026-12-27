@@ -1,6 +1,7 @@
 //! A create-new, durable channel from viewers to the detached runner.
 
 use crate::journal::{JournalReader, Kept, RunDir, kept_keys};
+use crate::swarm::notes::Reader;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -19,6 +20,11 @@ pub enum ControlRequest {
     Restart {
         key: String,
     },
+    /// What the person tells the swarm of the run.
+    Note {
+        to: Reader,
+        text: String,
+    },
     /// A note that the view is about to stop this agent's turn; `restart` when the stop starts
     /// a restart.
     AgentStop {
@@ -33,6 +39,10 @@ pub enum ControlOutcome {
     Published,
     AlreadyRequested,
     Removed,
+    /// A note is in the folder of the run, under this id.
+    Left {
+        id: String,
+    },
     Refused {
         reason: String,
     },
@@ -104,6 +114,15 @@ impl RunControl {
     /// manifest to open yet.
     pub fn request_pause_in(run_dir: &Path, at_ms: i64) -> Result<ControlOutcome, ControlError> {
         publish(run_dir, "pause", None, at_ms)
+    }
+    /// Leave a note for the swarm of the run.
+    pub fn leave_note(dir: &RunDir, to: Reader, text: &str) -> ControlOutcome {
+        match crate::runner::leave_note_in(dir.path(), &String::from(to), text) {
+            Ok(left) => ControlOutcome::Left { id: left.note.id },
+            Err(error) => ControlOutcome::Refused {
+                reason: error.to_string(),
+            },
+        }
     }
     pub fn request_stop(dir: &RunDir, at_ms: i64) -> Result<ControlOutcome, ControlError> {
         publish(dir.path(), "stop", None, at_ms)

@@ -20,5 +20,5 @@
 │└────────────────────────────────────────────────────────────────── 2–6 of 6 ┘│
 │● @dunlin needs you on “Check the retry timer” · a goes there                 │
 │↑↓ Move · Enter Open · [ Back a round · o Session                             │
-│p Pause · X Stop · Space Fold · Tab Board · Esc Back                          │
+│p Pause · X Stop · n Note · Space Fold · Tab Board · Esc Back                 │
 └──────────────────────────────────────────────────────────────────────────────┘

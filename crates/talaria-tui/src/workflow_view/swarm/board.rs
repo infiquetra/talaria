@@ -15,6 +15,7 @@ use ratatui::{
     widgets::{Block, Widget},
 };
 use talaria_workflow::{
+    progress::swarm::Noted,
     progress::swarm_view::{Kind, Listed, Only, SwarmKey, piece_of},
     swarm::{
         Decision, SwarmOutcome,
@@ -169,6 +170,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Outside => "models outside the charter",
             Kind::Question => "questions to you",
             Kind::Answer => "your answers",
+            Kind::Note => "your notes",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -371,6 +373,28 @@ impl Told {
                 let about = said(line, *answer).to_owned();
                 (who.into(), "answered", Some(Tone::Normal), about)
             }
+            Post::Note { note, refused } => {
+                let what = "note";
+                match refused {
+                    None => {
+                        let about = format!("for {}: {}", note.to.named(), note.text);
+                        ("You".into(), what, Some(Tone::Normal), about)
+                    }
+                    Some(why) => {
+                        let about = format!("nobody reads it, because {why}: {}", note.text);
+                        ("You".into(), what, Some(Tone::Warning), about)
+                    }
+                }
+            }
+            Post::Read { notes } => {
+                let who = match line.by.as_str() {
+                    "coordinator" => coordinator(),
+                    name => name.to_owned(),
+                };
+                let texts = noted(facts, notes).map(|noted| noted.note.text.as_str());
+                let about = texts.collect::<Vec<_>>().join("; ");
+                (who, "read you", Some(Tone::Normal), about)
+            }
             Post::Closed { reason, .. } => (
                 coordinator(),
                 "gave up",
@@ -394,6 +418,12 @@ impl Told {
     fn style(&self, paint: Paint<'_>) -> Style {
         self.tone.map_or(paint.new_work(), |tone| paint.tone(tone))
     }
+}
+
+/// The notes with these ids.
+fn noted<'a>(facts: &Facts<'a>, ids: &[String]) -> impl Iterator<Item = &'a Noted> {
+    let notes = facts.board.notes.iter();
+    notes.filter(move |noted| ids.contains(&noted.note.id))
 }
 
 /// What was decided. The runner lets a swarm go on only when a model has opened.
@@ -514,6 +544,13 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             None => text.plain(why.as_deref().unwrap_or_default()),
         },
         Post::Asked(ask) => sections::asks(ask, text),
+        Post::Note { note, .. } => {
+            let ids = std::slice::from_ref(&note.id);
+            noted(facts, ids).for_each(|noted| sections::note(facts, noted, text));
+        }
+        Post::Read { notes } => {
+            noted(facts, notes).for_each(|noted| sections::note(facts, noted, text));
+        }
         Post::Answered { answer, .. } => text.plain(said(line, *answer)),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
         Post::Unknown => {

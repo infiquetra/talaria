@@ -16,5 +16,5 @@
 │└────────────────────────────────────────────────────────┘│
 │                                                          │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session       │
-│p Pause · X Stop · Tab Team · Esc Close                   │
+│p Pause · X Stop · n Note · Tab Team · Esc Close          │
 └──────────────────────────────────────────────────────────┘

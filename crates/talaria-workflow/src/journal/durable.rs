@@ -8,6 +8,7 @@ use crate::{
         Asked, SwarmTurn,
         files::{Changed, fitting},
         land::{Landed, Landing},
+        notes::Note,
         route::{NOT_USABLE, TurnEnd, Used, same_model},
     },
     worktree::SavedWork,
@@ -290,6 +291,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             let answered = journal.ask(swarm, ask).await;
             answered.unwrap_or_else(|error| Err(format!("journal write failed: {error}")))
         })
+    }
+    fn note(&self, swarm: u32) -> BoxFuture<'static, Note> {
+        let journal = self.inner.journal.clone();
+        Box::pin(async move { journal.next_note(swarm).await })
     }
     fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
         Box::pin(async move {

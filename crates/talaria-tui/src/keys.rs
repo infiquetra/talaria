@@ -845,6 +845,8 @@ pub enum Action {
     ProgressRight,
     OpenAgent,
     Steer,
+    /// Write a note to the swarm of the run in view.
+    ProgressNote,
     StopAgent,
     RestartAgent,
     PauseRun,
@@ -1271,13 +1273,14 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 237] = [
+    pub const ALL: [Self; 238] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
         Self::ProgressRight,
         Self::OpenAgent,
         Self::Steer,
+        Self::ProgressNote,
         Self::StopAgent,
         Self::RestartAgent,
         Self::PauseRun,
@@ -1521,6 +1524,7 @@ impl Action {
             Self::ProgressRight => "workflow_expand",
             Self::OpenAgent => "workflow_open",
             Self::Steer => "workflow_steer",
+            Self::ProgressNote => "workflow_note",
             Self::StopAgent => "workflow_stop_agent",
             Self::RestartAgent => "workflow_restart",
             Self::PauseRun => "workflow_pause",
@@ -1769,6 +1773,9 @@ impl Action {
             Self::ProgressRight => "Unfold the selected branch or move to its first child.",
             Self::OpenAgent => "Open the selected agent's transcript.",
             Self::Steer => "Steer the selected agent.",
+            Self::ProgressNote => {
+                "Write a note to the swarm. It is read in the next turn of the selected member."
+            }
             Self::StopAgent => {
                 "Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (talaria workflow resolve)."
             }
@@ -2066,6 +2073,7 @@ impl Action {
             | Self::ProgressRight
             | Self::OpenAgent
             | Self::Steer
+            | Self::ProgressNote
             | Self::StopAgent
             | Self::RestartAgent
             | Self::PauseRun
@@ -2304,6 +2312,7 @@ impl Action {
             Self::ProgressRight => &["right"],
             Self::OpenAgent => &["enter"],
             Self::Steer => &["s"],
+            Self::ProgressNote => &["n"],
             Self::StopAgent => &["x"],
             Self::RestartAgent => &["r"],
             Self::PauseRun => &["p"],
@@ -3857,7 +3866,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 237);
+        assert_eq!(Action::ALL.len(), 238);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3878,6 +3887,7 @@ mod tests {
                 | Action::ProgressRight
                 | Action::OpenAgent
                 | Action::Steer
+                | Action::ProgressNote
                 | Action::StopAgent
                 | Action::RestartAgent
                 | Action::PauseRun
@@ -4078,6 +4088,7 @@ mod tests {
                 | Action::ProgressRight
                 | Action::OpenAgent
                 | Action::Steer
+                | Action::ProgressNote
                 | Action::StopAgent
                 | Action::RestartAgent
                 | Action::PauseRun
@@ -4432,7 +4443,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (386, 386));
+        assert_eq!((listed.len(), distinct.len()), (387, 387));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4613,7 +4624,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 237);
+        assert_eq!(Action::ALL.len(), 238);
     }
 
     #[test]

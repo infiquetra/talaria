@@ -63,6 +63,8 @@ pub(super) struct Play {
     pub swarm: Swarm,
     pub actions: Vec<Action>,
     pub running: Vec<AgentRequest>,
+    /// Who read which notes of the person, in order.
+    pub reads: Vec<(String, Vec<String>)>,
 }
 impl Play {
     pub fn new(budget: Value) -> Self {
@@ -75,6 +77,7 @@ impl Play {
             swarm,
             actions: vec![],
             running: vec![],
+            reads: vec![],
         };
         play.take(actions);
         play
@@ -83,6 +86,13 @@ impl Play {
         for action in &actions {
             if let Action::Start(request) = action {
                 self.running.push(request.as_ref().clone());
+            }
+            if let Action::Post {
+                by,
+                post: Post::Read { notes },
+            } = action
+            {
+                self.reads.push((by.clone(), notes.clone()));
             }
         }
         self.actions = actions;

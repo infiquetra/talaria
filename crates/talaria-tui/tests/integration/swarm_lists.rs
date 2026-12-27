@@ -595,7 +595,7 @@ fn a_swarm_without_a_model_says_what_helps() {
 fn a_line_of_a_later_version_is_shown_and_has_a_page() {
     let mut told = shutdown();
     let n = told.board.len() + 1;
-    let note = json!({"v": 2, "n": n, "swarm": 1, "after": null, "by": "@heron", "type": "note", "text": "Hello"});
+    let note = json!({"v": 2, "n": n, "swarm": 1, "after": null, "by": "@heron", "type": "mention", "text": "Hello"});
     told.board.push(serde_json::from_value(note).unwrap());
     told.moments.last_mut().unwrap().board += 1;
     let mut seat = on(Tab::Board, &told, "finished", (120, 40));

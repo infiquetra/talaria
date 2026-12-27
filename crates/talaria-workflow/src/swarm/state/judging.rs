@@ -57,6 +57,9 @@ impl Swarm {
     /// The coordinator said done and nothing speaks against it. The verdict decides, if there is a
     /// verifier.
     pub(super) fn is_done(&mut self, last: Option<Final>, why: &str) {
+        if self.hears_first() {
+            return;
+        }
         if self.charter.roles.verifier.is_some() {
             self.judging.waits = Some(last);
         } else {
@@ -83,9 +86,11 @@ impl Swarm {
         if !self.is_idle() || self.asking.is_some() || self.paused.is_some() {
             return;
         }
-        // It already said no to this very work.
-        if self.verdict().is_some() {
-            return self.ask_about_the_verdict(None, actions);
+        // It has already judged this very work.
+        match self.verdict() {
+            Some(verdict) if verdict.is_met() => return self.is_met(),
+            Some(_) => return self.ask_about_the_verdict(None, actions),
+            None => {}
         }
         self.paused = self.funds.as_ref().and_then(Funds::used_up);
         if self.paused.is_some() {
@@ -162,10 +167,7 @@ impl Swarm {
             return;
         };
         if verdict.is_met() {
-            self.judging.waits = None;
-            let why =
-                "the coordinator gave its answer, and the verifier saw every criterion as met";
-            return self.end(SwarmOutcome::Done, why.into());
+            return self.is_met();
         }
         self.judging.noes += 1;
         // Without a turn for the coordinator nobody could mend it.
@@ -175,6 +177,15 @@ impl Swarm {
         self.goes_back(verdict);
         if last == Some(Final::Budget) {
             self.paused = self.funds.as_ref().and_then(Funds::low);
+        }
+    }
+
+    fn is_met(&mut self) {
+        if !self.hears_first() {
+            self.judging.waits = None;
+            let why =
+                "the coordinator gave its answer, and the verifier saw every criterion as met";
+            self.end(SwarmOutcome::Done, why.into());
         }
     }
 

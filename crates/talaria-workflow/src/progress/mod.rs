@@ -4,6 +4,8 @@ pub mod blobs;
 pub mod control;
 pub mod live;
 mod nodes;
+pub mod note_field;
+pub mod notes;
 pub mod swarm;
 pub mod swarm_view;
 pub mod tail;

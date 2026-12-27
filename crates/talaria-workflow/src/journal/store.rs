@@ -21,10 +21,10 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 #[cfg(feature = "fake-gateway")]
 type AppendObserver = Arc<dyn Fn(&Record) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 pub struct RunJournal {
-    dir: RunDir,
+    pub(super) dir: RunDir,
     writer: testing::Writer,
     hivecode: Option<Mutex<hivecode::EvidenceWriter>>,
-    index: Arc<Mutex<Index>>,
+    pub(super) index: Arc<Mutex<Index>>,
     board: Arc<Mutex<Board>>,
     changed: watch::Sender<u64>,
     notices: broadcast::Sender<JournalNotice>,
@@ -32,6 +32,8 @@ pub struct RunJournal {
     poll: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Whoever takes the answers of the person. Two at once would take the same one.
     taking: tokio::sync::Mutex<()>,
+    /// The notes that the swarm was handed, which may not be on record yet.
+    pub(super) handed_notes: Mutex<std::collections::HashSet<String>>,
     appends: tokio::sync::RwLock<()>,
     #[cfg(feature = "fake-gateway")]
     observer: Mutex<Option<AppendObserver>>,
@@ -172,6 +174,7 @@ impl RunJournal {
             _lock: lock,
             poll: Mutex::new(None),
             taking: tokio::sync::Mutex::new(()),
+            handed_notes: Mutex::default(),
             appends: tokio::sync::RwLock::new(()),
             #[cfg(feature = "fake-gateway")]
             observer: Mutex::new(None),
@@ -351,6 +354,7 @@ impl RunJournal {
             EngineEvent::SwarmOpened { .. }
                 | EngineEvent::SwarmBudget { .. }
                 | EngineEvent::SwarmAnswered { .. }
+                | EngineEvent::SwarmNote { .. }
                 | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::SwarmTime { .. }
                 | EngineEvent::SwarmLanded { .. }

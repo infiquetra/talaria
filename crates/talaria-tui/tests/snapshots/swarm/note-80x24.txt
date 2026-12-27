@@ -1,0 +1,24 @@
+┌ Swarm run · no-lost-wakeups ─────────────────────────────────────────────────┐
+│◐ Round 1 · 20m12s  1/4 done · 3 working                           191.0k/2.0M│
+│[Swarm] Map  Team  Board                                       Round ◂ 0 [1] ▸│
+│Three places can lose a wake-up. Each gets a fix of its own.                  │
+│Check  ◐ running for 2m06s, usually 1m05s · cargo test -p queue               │
+│┌ Swarm ────────────────────────────────────────┐ ┌ Inspector ───────────────┐│
+││                 ▁▁▁▁▁▁▁▁▁▁▁▁▁                 │ │ Flush the log writer     ││
+││                ╱             ╲                │ │ before it sleeps         ││
+││  ▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁  │ │ ◐ working ↑ step 2 · rou ││
+││ ╱   @heron    ╲               ╱   @dunlin   ╲ │ │ piece log                ││
+││╱Check and slee…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Stop the retry…╲│ │                          ││
+││╲   ✓ joined    ╱ Coordinator ╲ ◐ ↺ sent back ╱│ │ Agent     @plover        ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱The queue must…╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │ Model     gpt-6-sol      ││
+││ ╱  > @plover  ╲  1 of 4 done  ╱    @wren    ╲ │ │ Provider  openai-codex   ││
+││╱Flush the log… ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱Count the wake…╲│ │ Effort    high           ││
+││╲  ◐ ↑ step 2   ╱             ╲   ◐ joining   ╱│ │ Spend     80.0k tokens   ││
+││ ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱               ╲▁▁▁▁▁▁▁▁▁▁▁▁▁╱ │ │           cost unknown   ││
+│┌ Note for @plover ──────────────────────────────────────────────────────────┐│
+││ Look at the resize path, too. It is drawn twice there when the window gets ││
+││ smaller.                                                                   ││
+││ @plover reads it only if it gets more work. To be sure, write to the       ││
+││ coordinator.                                                               ││
+│└ Enter Send · Tab For the coordinator · Esc Close ──────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────────┘

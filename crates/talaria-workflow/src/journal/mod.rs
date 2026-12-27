@@ -5,6 +5,7 @@ mod durable;
 pub mod fake_gateway;
 mod hivecode;
 mod keys;
+pub(crate) mod notes;
 mod port;
 mod reader;
 mod record;

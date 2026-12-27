@@ -304,6 +304,11 @@ impl SwarmView {
         self.now.swarms.last()?.piece(id)
     }
 
+    /// The latest swarm as it is now, also while looking back.
+    pub fn board_now(&self) -> Option<&Board> {
+        self.now.swarms.last()
+    }
+
     /// Whether this is an earlier moment and not the latest one.
     pub fn looks_back(&self) -> bool {
         self.past.is_some()
@@ -848,6 +853,8 @@ fn about(post: &Post) -> Focus {
         | Post::Landed(_)
         | Post::Asked(_)
         | Post::Answered { .. }
+        | Post::Note { .. }
+        | Post::Read { .. }
         | Post::Closed { .. }
         | Post::Route { .. }
         | Post::Outside { .. }

@@ -5,6 +5,7 @@ use crate::{
     progress::swarm::Board,
     swarm::{
         board::{Line, Post},
+        notes::Reader,
         state::{COORDINATOR, RUNNER, VERIFIER},
     },
 };
@@ -29,6 +30,8 @@ pub enum Kind {
     Question,
     /// What was decided.
     Answer,
+    /// What the person told the swarm, and who has read it.
+    Note,
     End,
     /// Something that a later version writes.
     Unknown,
@@ -48,6 +51,7 @@ impl Kind {
             Post::Outside { .. } => Self::Outside,
             Post::Asked(_) => Self::Question,
             Post::Answered { .. } => Self::Answer,
+            Post::Note { .. } | Post::Read { .. } => Self::Note,
             Post::Closed { .. } => Self::End,
             Post::Unknown => Self::Unknown,
         }
@@ -92,6 +96,12 @@ pub fn piece_of(post: &Post) -> Option<&str> {
 pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
     match &line.post {
         Post::Opened { .. } | Post::Landed(_) => None,
+        Post::Note { note, .. } => match &note.to {
+            Reader::Coordinator => Some(COORDINATOR),
+            Reader::Worker(name) => Some(name),
+            Reader::Everybody => None,
+        },
+        Post::Read { .. } => Some(&line.by),
         Post::Verdict { .. } => Some(VERIFIER),
         Post::Planned { .. } | Post::Asked(_) | Post::Answered { .. } | Post::Closed { .. } => {
             Some(COORDINATOR)
