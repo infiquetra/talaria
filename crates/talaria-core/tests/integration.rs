@@ -283,6 +283,8 @@ mod providers_endpoints;
 mod providers_keys;
 #[path = "integration/providers_props.rs"]
 mod providers_props;
+#[path = "integration/providers_rules.rs"]
+mod providers_rules;
 #[path = "integration/providers_signin.rs"]
 mod providers_signin;
 #[path = "integration/providers_steps.rs"]
