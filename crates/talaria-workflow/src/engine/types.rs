@@ -592,6 +592,9 @@ pub enum EngineEvent {
         /// The turn that has to end for it. It ends without another try, now and on a resume.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<CallId>,
+        /// The question that nobody has to answer any more because of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withdraws: Option<String>,
     },
     /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
     SwarmPaused {

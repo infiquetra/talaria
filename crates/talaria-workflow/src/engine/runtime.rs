@@ -327,6 +327,8 @@ struct State<'a> {
     wishing: Option<BoxFuture<'static, Wish>>,
     has_wish: Option<Wish>,
     answered: Option<Answered>,
+    /// The key of the question that these two are about.
+    asks: Option<String>,
     /// What the backend joins now, and how that ended.
     landing: Option<BoxFuture<'static, Result<Landed, String>>>,
     has_landed: Option<Result<Landed, String>>,
@@ -765,6 +767,12 @@ impl<'a> State<'a> {
     }
     /// Ask the person, unless the record has the answer or they were asked already.
     fn ask(&mut self) {
+        let key = self.swarm.as_ref().and_then(|open| open.rules.asking());
+        if self.asks.as_ref() != key.map(|ask| &ask.key) {
+            // Whatever comes for the question before says nothing about this one.
+            (self.asking, self.answered) = (None, None);
+            self.asks = key.map(|ask| ask.key.clone());
+        }
         if self.asking.is_none()
             && self.is_past_the_record()
             && let Some(open) = &self.swarm
@@ -785,9 +793,16 @@ impl<'a> State<'a> {
                 (actions, EngineEvent::SwarmNote { swarm, note })
             }
             Wish::Stop(stop) => {
+                let key = |rules: &Swarm| rules.asking().map(|ask| ask.key.clone());
+                let before = key(&open.rules);
                 let actions = open.rules.stopped(stop.clone());
-                let call = open.rules.call_to_stop(&stop.piece).cloned();
-                (actions, EngineEvent::SwarmStop { swarm, stop, call })
+                let event = EngineEvent::SwarmStop {
+                    swarm,
+                    call: open.rules.call_to_stop(&stop.piece).cloned(),
+                    withdraws: before.filter(|before| Some(before) != key(&open.rules).as_ref()),
+                    stop,
+                };
+                (actions, event)
             }
         };
         // The rules know it already when this is empty, and then it is on record.
@@ -1446,6 +1461,7 @@ pub async fn run(
         wishing: None,
         has_wish: None,
         answered: None,
+        asks: None,
         landing: None,
         has_landed: None,
         clock: None,

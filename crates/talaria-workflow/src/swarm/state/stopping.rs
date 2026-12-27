@@ -39,9 +39,33 @@ impl Swarm {
                 let result = PieceResult::new(self.ended, PieceOutcome::Stopped, STOPPED.into());
                 self.settle(index, result, Some(RUNNER), &mut actions);
             }
+            self.let_go_of_the_question(&mut actions);
             self.go_on(&mut actions);
         }
         actions
+    }
+
+    /// Nobody has to say how work goes on without a model that no work waits for any more. The
+    /// models stay as they are, and the coordinator decides what comes next.
+    fn let_go_of_the_question(&mut self, actions: &mut Vec<Action>) {
+        let is_theirs = self.shut.iter().all(|step| step.who == Who::Worker);
+        let held = !self.shut_steps().is_empty();
+        let ask = self
+            .asking
+            .as_mut()
+            .filter(|ask| ask.cause == AttentionCause::NoRoute);
+        let Some(ask) = ask.filter(|_| is_theirs) else {
+            return;
+        };
+        if held {
+            let pieces = &self.pieces;
+            let waits = |id: &String| pieces.iter().any(|p| p.id == *id && p.is_waiting());
+            ask.held.retain(waits);
+        } else {
+            let key = ask.key.clone();
+            self.asking = None;
+            actions.push(post(RUNNER, Post::Withdrawn { key }));
+        }
     }
 
     /// The call that works on a piece the person stopped, and that has to end now.

@@ -853,6 +853,7 @@ fn about(post: &Post) -> Focus {
         | Post::Landed(_)
         | Post::Asked(_)
         | Post::Answered { .. }
+        | Post::Withdrawn { .. }
         | Post::Note { .. }
         | Post::Read { .. }
         | Post::Closed { .. }

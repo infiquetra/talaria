@@ -6,12 +6,13 @@ use crate::{
 use crossterm::event::KeyCode::{Char, Enter, Esc, Tab as TAB};
 use talaria_workflow::{
     engine::AgentOutcome,
+    journal::AttentionCause,
     progress::{
         ControlOutcome, ControlRequest,
         live::{ProgressEffect, ProgressInput, update},
         swarm_view::{Focus, Tab},
     },
-    swarm::{board::Post, land::Says},
+    swarm::{Asked, board::Post, land::Says},
 };
 
 /// Two pieces are at work. The person stops one, and its turn ends unless it is still to end.
@@ -149,4 +150,37 @@ fn the_board_has_every_stop() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
+}
+
+/// Whoever stops the only piece that waits for an answer needs to give none.
+#[test]
+fn a_question_that_went_away_needs_nobody() {
+    let told = story::judged().goes_on(3.0);
+    let mut seat = Seat::first(&told, "now", 120, 40);
+    show(&mut seat, Tab::Board);
+    let mut line = told.board.last().unwrap().clone();
+    let mut says = |seat: &mut Seat, post: Post| {
+        line.n += 1;
+        line.by = "runner".into();
+        line.post = post;
+        update(
+            &mut seat.state,
+            ProgressInput::Board(Ok((vec![line.clone()], 1))),
+        );
+        seat.text()
+    };
+    let key = "question".to_owned();
+    let ask = Asked {
+        key: key.clone(),
+        cause: AttentionCause::NoRoute,
+        reason: "no model of the worker is open".into(),
+        until_ms: None,
+        held: vec!["p".into()],
+    };
+    let text = says(&mut seat, Post::Asked(ask));
+    assert!(text.contains("no model of the worker is open"), "{text}");
+    assert!(seat.state.swarm.board_now().unwrap().asked.is_some());
+    let text = says(&mut seat, Post::Withdrawn { key });
+    assert!(text.contains("Nobody has to answer any more"), "{text}");
+    assert!(seat.state.swarm.board_now().unwrap().asked.is_none());
 }

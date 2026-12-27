@@ -31,6 +31,8 @@ use unicode_width::UnicodeWidthStr;
 const TIME: usize = 6;
 const NAME: usize = 16;
 const WHAT: usize = 9;
+const WITHDRAWN: &str =
+    "Nobody has to answer any more, because you stopped the work that waited for it.";
 const OUTSIDE: &str = "Hermes went on with this model by itself, by the `fallback_providers` in its own configuration. The charter does not list it for this work.";
 
 /// A row of the list.
@@ -375,6 +377,12 @@ impl Told {
                 let about = said(line, *answer).to_owned();
                 (who.into(), "answered", Some(Tone::Normal), about)
             }
+            Post::Withdrawn { .. } => (
+                "Talaria".into(),
+                "question",
+                Some(Tone::Muted),
+                WITHDRAWN.into(),
+            ),
             Post::Note { note, refused } => {
                 let what = "note";
                 match refused {
@@ -568,6 +576,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             noted(facts, notes).for_each(|noted| sections::note(facts, noted, text));
         }
         Post::Answered { answer, .. } => text.plain(said(line, *answer)),
+        Post::Withdrawn { .. } => text.plain(WITHDRAWN),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
         Post::Unknown => {
             text.plain("A later version of Talaria wrote this line, and this one cannot read it.");

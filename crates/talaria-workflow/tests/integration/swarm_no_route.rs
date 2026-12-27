@@ -9,11 +9,12 @@ use crate::support::harness::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use talaria_workflow::{
-    engine::RunOutcome,
+    engine::{EngineEvent, RunOutcome},
     journal::{
         NewManifest, OnUnknown, Record, Resolution, ResolutionSource,
         fake_gateway::{FakeGateway, FakeOutcome, ScriptRule},
     },
+    runner::stop_piece,
     swarm::{Decision, board::Post, charter::Charter, route::TurnEnd, state::Action},
 };
 
@@ -754,6 +755,114 @@ async fn a_silent_wait_can_be_killed_at_any_line() {
         assert_eq!(result(outcome), end, "{kill}");
         assert_eq!(models(&harness), wanted, "{kill}");
         assert!(finishes(&harness).is_empty(), "{kill}");
+    }
+}
+
+/// The question that waits for an answer, by the lines of the run.
+fn is_asked(harness: &Harness) -> bool {
+    let mut question = talaria_workflow::journal::OpenQuestion::default();
+    let records = harness.records();
+    records.iter().for_each(|line| question.apply(&line.record));
+    question.get().is_some()
+}
+
+/// The person stops the only piece that waits for an answer. The question goes with it, the
+/// coordinator hears of the stop, and a run that is killed at any line from there on asks nobody.
+#[tokio::test]
+async fn a_question_goes_with_the_piece_it_is_about() {
+    let script = script();
+    let rules = || {
+        let mut rules = answers("auth", None);
+        // Nobody works on it again.
+        rules.remove(4);
+        rules
+    };
+    let stopped_run = async |kill: Option<usize>| {
+        let harness = swarm_run(&script, rules());
+        let stops = async {
+            until_recorded(&harness.dir, || is_asked(&harness)).await;
+            // The turn before the question can be written a moment after it.
+            until_recorded(&harness.dir, || {
+                posts(&harness).iter().any(|line| line["type"] == "asked")
+            })
+            .await;
+            stop_piece(harness.dir.path(), "p").unwrap();
+        };
+        let outcome = match kill {
+            None => Some(
+                beside(stops, harness.run_with(&script, Purse))
+                    .await
+                    .outcome,
+            ),
+            Some(lines) => beside(stops, drive(&harness, &script, lines)).await,
+        };
+        (harness, outcome)
+    };
+    let (whole, outcome) = stopped_run(None).await;
+    let ends_well = |harness: &Harness, outcome: RunOutcome| {
+        let result = result(outcome);
+        assert_eq!(result["status"], "done", "{result}");
+        assert_eq!(result["pieces"][0]["outcome"], "stopped");
+        assert!(!is_asked(harness) && finishes(harness).is_empty());
+        let lines = posts(harness);
+        let count = |kind: &str| lines.iter().filter(|line| line["type"] == kind).count();
+        assert_eq!(
+            (count("asked"), count("withdrawn"), count("stop")),
+            (1, 1, 1)
+        );
+        // The closed models were not tried again.
+        assert_eq!(models(harness).len(), 5);
+    };
+    ends_well(&whole, outcome.unwrap());
+    let records = whole.records();
+    let stop = records.iter().position(|line| {
+        matches!(&line.record, Record::Engine { event: Some(EngineEvent::SwarmStop { withdraws, .. }), .. } if withdraws.is_some())
+    });
+    for kill in stop.expect("the stop is on record") + 1..records.len() {
+        let (harness, outcome) = stopped_run(Some(kill)).await;
+        let outcome = match outcome {
+            Some(outcome) => outcome,
+            None => {
+                assert!(!is_asked(&harness), "{kill}");
+                harness.run_with(&script, Purse).await.outcome
+            }
+        };
+        ends_well(&harness, outcome);
+    }
+}
+
+/// The person answers and stops at the same moment. Whoever is first counts, and the run ends.
+#[tokio::test]
+async fn an_answer_beside_a_stop_does_no_harm() {
+    let script = script();
+    for answer in [Resolution::Rerun, Resolution::Fail].repeat(8) {
+        let harness = swarm_run(&script, answers("auth", None));
+        let both = async {
+            until_recorded(&harness.dir, || is_asked(&harness)).await;
+            until_recorded(&harness.dir, || {
+                posts(&harness).iter().any(|line| line["type"] == "asked")
+            })
+            .await;
+            let key = harness
+                .records()
+                .into_iter()
+                .find_map(|line| match line.record {
+                    Record::HostStarted { key, .. } => Some(key),
+                    _ => None,
+                });
+            stop_piece(harness.dir.path(), "p").unwrap();
+            harness
+                .dir
+                .request_resolution(&key.unwrap(), 0, 0, answer)
+                .unwrap();
+        };
+        let ran = beside(both, harness.run_with(&script, Purse)).await;
+        assert!(
+            matches!(&ran.outcome, RunOutcome::Completed { .. }),
+            "{:?}",
+            ran.outcome
+        );
+        assert!(!is_asked(&harness));
     }
 }
 

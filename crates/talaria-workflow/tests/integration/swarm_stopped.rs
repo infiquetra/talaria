@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use talaria_workflow::{
     engine::AgentOutcome,
-    journal::ResolutionSource,
+    journal::{AttentionCause, ResolutionSource},
     swarm::{
         Decision,
         board::Post,
@@ -236,6 +236,109 @@ fn a_stop_neither_stalls_the_swarm_nor_ends_it() {
     }
 }
 
+/// Both models of the workers refuse the sign-in, and the person is asked about these pieces.
+fn asks(pieces: &[&str]) -> Play {
+    let mut play = play(false, 20);
+    let all: Vec<_> = pieces
+        .iter()
+        .map(|id| piece(id, &format!("src/{id}"), &[]))
+        .collect();
+    hands_out(&mut play, &all);
+    let refused = || TurnEnd {
+        unpaid: true,
+        ..stopped(2, "auth")
+    };
+    while let Some(label) = labels(&play).iter().find(|label| label.starts_with('@')) {
+        let label = (*label).to_owned();
+        play.fails(&label, refused());
+    }
+    let turn = coordinator(&play);
+    play.says(&turn, json!({"plan": "Wait.", "pieces": []}), 3);
+    let ask = play.swarm.asking().expect("the person is asked");
+    assert_eq!(ask.cause, AttentionCause::NoRoute);
+    assert_eq!(ask.held, pieces);
+    assert!(labels(&play).is_empty());
+    play
+}
+fn is_withdrawn(play: &Play) -> bool {
+    let is_it = |action: &Action| {
+        matches!(
+            action,
+            Action::Post {
+                post: Post::Withdrawn { .. },
+                ..
+            }
+        )
+    };
+    play.actions.iter().any(is_it)
+}
+
+/// Nobody has to say how work goes on that nobody wants any more.
+#[test]
+fn a_question_about_a_stopped_piece_goes_away() {
+    let mut play = asks(&["p"]);
+    assert_eq!(stops(&mut play, "p"), None);
+    assert!(play.swarm.asking().is_none() && is_withdrawn(&play));
+    assert_eq!(labels(&play), ["coordinator #3"]);
+    assert!(told(&play).contains("p by @p, stopped by the person"));
+    // The models are as closed as before. Whoever gives out more work is asked again.
+    hands_out(&mut play, &[piece("q", "src/q", &[])]);
+    assert_eq!(play.swarm.asking().unwrap().held, ["q"]);
+}
+
+#[test]
+fn a_question_about_two_pieces_stays_for_the_other_one() {
+    let mut play = asks(&["p", "q"]);
+    assert_eq!(stops(&mut play, "p"), None);
+    assert_eq!(play.swarm.asking().unwrap().held, ["q"]);
+    assert!(!is_withdrawn(&play) && labels(&play).is_empty());
+    assert_eq!(stops(&mut play, "q"), None);
+    assert!(play.swarm.asking().is_none() && is_withdrawn(&play));
+    assert_eq!(labels(&play), ["coordinator #3"]);
+}
+
+/// A piece that needs the stopped one cannot start either, whatever the person would answer.
+#[test]
+fn a_question_does_not_stay_for_work_that_needs_the_stopped_one() {
+    let mut play = play(false, 20);
+    let pieces = [piece("p", "src/p", &[]), piece("q", "src/q", &["p"])];
+    hands_out(&mut play, &pieces);
+    for label in ["@p p", "@p p (try 2)"] {
+        play.fails(label, stopped(2, "auth"));
+    }
+    let turn = coordinator(&play);
+    play.says(&turn, json!({"plan": "Wait.", "pieces": []}), 3);
+    assert!(play.swarm.asking().is_some());
+    stops(&mut play, "p");
+    assert!(play.swarm.asking().is_none());
+    assert_eq!(labels(&play), ["coordinator #3"]);
+}
+
+/// A question about the progress is for the person, whatever they stop meanwhile.
+#[test]
+fn other_questions_stay() {
+    let mut play = play(false, 20);
+    let pieces = [piece("p", "src/p", &[]), piece("q", "src/p", &[])];
+    hands_out(&mut play, &pieces);
+    for round in 0..9 {
+        if play.swarm.asking().is_some() {
+            break;
+        }
+        let label = labels(&play)[0].to_owned();
+        if label.starts_with('@') {
+            ends(&mut play, &label, &["src/p"]);
+            lands(&mut play);
+        } else {
+            hands_out(&mut play, &[piece(&format!("n{round}"), "src/p", &[])]);
+        }
+    }
+    let ask = play.swarm.asking().expect("it stalls").clone();
+    assert_eq!(ask.cause, AttentionCause::Stalled);
+    let waiting = ask.held[0].clone();
+    assert_eq!(stops(&mut play, &waiting), None);
+    assert_eq!(play.swarm.asking().unwrap().key, ask.key);
+}
+
 #[test]
 fn a_stop_that_changes_nothing_says_why() {
     let mut play = play(false, 20);
@@ -299,6 +402,24 @@ proptest! {
                 continue;
             }
             let Some(turn) = play.running.first().cloned() else {
+                // A question that is only about pieces goes with the last of them, so stopping
+                // is a way on as well.
+                let held = play.swarm.asking().filter(|ask| {
+                    ask.cause == AttentionCause::NoRoute && !ask.held.is_empty()
+                });
+                if let Some(id) = held.filter(|_| flag).map(|ask| ask.held[0].clone()) {
+                    prop_assert_eq!(stops(&mut play, &id), None);
+                    halted.push(id.clone());
+                    let gone = |ask: &talaria_workflow::swarm::Asked| !ask.held.contains(&id);
+                    prop_assert!(play.swarm.asking().is_none_or(gone));
+                    let goes_on = !play.running.is_empty()
+                        || play.swarm.asking().is_some()
+                        || play.swarm.landing().is_some()
+                        || play.swarm.opens_at().is_some()
+                        || matches!(play.actions.last(), Some(Action::Close(_)));
+                    prop_assert!(goes_on, "it stands still after {id}");
+                    continue;
+                }
                 match (play.swarm.asking().is_some(), play.swarm.opens_at()) {
                     (true, _) => {
                         let actions = play.swarm.answered(Decision::Rerun, ResolutionSource::Operator);
@@ -311,7 +432,10 @@ proptest! {
             };
             let place = turn.swarm.as_ref().unwrap();
             match (how, &place.piece) {
-                (0, _) => play.fails(&turn.label, stopped(at as i64 + 1, "rate_limit")),
+                (0, _) => {
+                    let code = if flag { "rate_limit" } else { "auth" };
+                    play.fails(&turn.label, stopped(at as i64 + 1, code));
+                }
                 (1..=5, Some(piece)) if play.swarm.call_to_stop(piece).is_some() => {
                     is_cut_off(&mut play, &turn.label);
                 }

@@ -493,11 +493,14 @@ impl Board {
                     && refused.is_none()
                 {
                     piece.is_stopped = true;
+                    if let Some(asked) = &mut self.asked {
+                        asked.held.retain(|id| *id != stop.piece);
+                    }
                 }
                 self.stops.push((stop.clone(), refused.clone()));
             }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
-            Post::Answered { .. } => self.asked = None,
+            Post::Answered { .. } | Post::Withdrawn { .. } => self.asked = None,
             Post::Closed {
                 outcome,
                 reason,

@@ -177,6 +177,10 @@ pub enum Post {
         key: String,
         answer: Decision,
     },
+    /// Nobody has to answer any more, because the person stopped the work that waited for it.
+    Withdrawn {
+        key: String,
+    },
     Closed {
         outcome: SwarmOutcome,
         reason: String,

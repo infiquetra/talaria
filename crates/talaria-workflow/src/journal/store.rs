@@ -736,6 +736,10 @@ impl RunJournal {
                     _ => Ok((Decision::Fail, source)),
                 });
             }
+            if known.is_withdrawn {
+                changed.changed().await.map_err(|_| JournalError::Closed)?;
+                continue;
+            }
             if is_open {
                 // The person may have answered since somebody last looked.
                 self.poll_resolutions().await?;

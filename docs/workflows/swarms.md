@@ -626,6 +626,9 @@ it and where its work is. It is told not to give out the same work again unless 
 If it does so all the same, that is a new piece, and you can stop that one too. A piece that needs the stopped one
 starts only if the coordinator says how to go on. Stopping never makes a swarm done: the criteria decide that as before.
 
+If the swarm was waiting for you to say how work goes on without a model, and no work waits for that any more, the
+question goes away and the coordinator decides. The models stay closed.
+
 While nobody works on the run, for example because it is paused, the stop waits in its folder. The piece is stopped as
 soon as the run goes on. The board and the result name every piece that you stopped. **Whoever can write into the folder
 of the run can stop a piece too, and that can be an agent with a terminal.**
@@ -866,6 +869,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`, `no_route`, `no_answer` or `not_met`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
+| `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped the work that waited for it |
 | `stop` | `id` and `piece` of what you stopped, and `refused` with the reason if there was nothing to stop |
 | `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |
 | `read` | `notes`: the ids of the notes that the member in `by` has in the turn that starts now |
