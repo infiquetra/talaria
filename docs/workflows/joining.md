@@ -87,6 +87,9 @@ Saved, not joined:
 - **A conflict is an ordinary result.** An agent's work that does not fit is set aside as a whole, with
   the files and the agents that changed them too, and the rest goes on. The exit code is then 5. When
   Talaria cannot find out what else changed a file, for example after it was moved, it says so.
+- **Two entries in one changelog are no conflict.** When agents only added text at the same place of a
+  document, the branch has [all of it](#documents-that-several-agents-added-to), and the report names the
+  document.
 - **A failed check makes no branch.** The exit code is 1. The report names the log and the folder with
   the joined files, which stays for a look at it, and the command that removes the folder. Talaria can
   [find the work that makes it fail](#when-the-check-fails).
@@ -131,9 +134,30 @@ and give the same command again. Only a folder in the place of `checkout` does n
 check runs beside it, and Talaria says that you can delete it yourself if you need nothing in it. Talaria
 knows its own folder again after a restart, and when you copied it or got it back from a backup.
 
-Talaria merges only what Git can merge by itself. When the repository's own configuration names a merge
+Apart from [text added to documents](#documents-that-several-agents-added-to), Talaria merges only what
+Git can merge by itself. When the repository's own configuration names a merge
 program (`merge.<name>.driver`), it refuses, because an agent could have written that. Move it to your
 global configuration if it is yours.
+
+### Documents that several agents added to
+
+Many agents add an entry to the same changelog or journal, each at the top of the same list. Git calls that
+a conflict, because it does not know which entry comes first. Talaria keeps them all, one after the other in
+the order the work is joined, and says so:
+
+```text
+In docs/CHANGELOG.md, tests and docs added text where other work had added some too. All of it is there, in the order it was joined.
+```
+
+- This is for documents: files that end in `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc` or `.org`. In a
+  program the order can matter, so there it stays a conflict.
+- Both must only have added text there. When one of them changed or removed a line at that place, it is a
+  conflict, and so is a new file that two agents made under the same name.
+- Every added block stays whole. If two agents added the same heading above their entries, it is there twice.
+- The work is set aside as a whole all the same when anything else in it conflicts. The report then names
+  only what stands in the way.
+- A document that `.gitattributes` keeps from being merged as text, with `-merge` or `binary`, stays a
+  conflict.
 
 ### When the check fails
 

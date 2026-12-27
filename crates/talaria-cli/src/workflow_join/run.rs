@@ -7,9 +7,9 @@ use std::{
 
 use talaria_workflow::join::{
     Answers, CheckResult, Checking, Choice, Found, HeldRun, JoinPlan, JoinRequest, Joined, Ledger,
-    NotJoined, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, check_failed,
-    join_pieces, more_checks, quoted as shell_quoted, saved_note, search_takes, slot, why_aside,
-    why_back,
+    NotJoined, Place, Progress, SearchEnd, Selection, SetAside, Slot, Whereabouts, both_kept_of,
+    check_failed, join_pieces, more_checks, quoted as shell_quoted, saved_note, search_takes, slot,
+    why_aside, why_back,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -418,7 +418,8 @@ fn report(
         }
     }
 
-    let mut notes: Vec<String> = Vec::new();
+    let both = both_kept_of(plan, &request.pieces, &joined.kept_both);
+    let mut notes: Vec<String> = both.iter().map(|told| safe(told)).collect();
     let failing = joined.pieces.iter().filter_map(|place| match place {
         Place::SetAside(SetAside::FailsCheck(why)) => Some(why.conflicts.is_empty()),
         _ => None,

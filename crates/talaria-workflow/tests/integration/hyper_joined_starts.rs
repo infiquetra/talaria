@@ -123,6 +123,50 @@ fn an_assignment_starts_from_the_joined_work_of_its_prerequisites() {
 }
 
 #[test]
+fn a_changelog_that_every_assignment_adds_to_keeps_no_work_out() {
+    let hyper = Hyper::new();
+    let log = "CHANGELOG.md";
+    commit(&hyper.repo, log, "# Changes\n\n- older\n");
+    let add = |id: &str| {
+        let line = format!("- by {id}\n- older");
+        hyper.works(id, move |dir| {
+            let text = fs::read_to_string(dir.join(log)).unwrap();
+            commit(dir, log, &text.replacen("- older", &line, 1));
+        });
+    };
+    ["a", "b", "c", "d"].into_iter().for_each(add);
+    // `d` starts from the work of two, and the end adds that of `c`, which nobody waits for.
+    let check = "test $(grep -c '^- by' CHANGELOG.md) -eq 4";
+    let (code, folder, outcome) = hyper.run(Some(check), &["a", "b", "c", "d<a,b"]);
+    assert_eq!(code, 0, "{outcome}");
+    let work = &outcome["joined_work"];
+    assert!(work.get("set_aside").is_none(), "{outcome}");
+    let joined = hyper.file(&work["branch"], log);
+    let mut lines: Vec<&str> = joined.lines().filter(|line| line.contains("by")).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["- by a", "- by b", "- by c", "- by d"], "{joined}");
+    let notes = list(&work["notes"]);
+    let [first, second] = &notes[..] else {
+        panic!("{notes:?}");
+    };
+    // Which of two that work at the same time is joined first depends on when they are done.
+    let words = |name: &str| {
+        format!(
+            "In CHANGELOG.md, Title {name} added text where other work had added some too. All of it is there, in the order it was joined."
+        )
+    };
+    let at_start = ["a", "b"].map(words);
+    let at_start = at_start.iter().find(|words| *words == text(first));
+    let at_start = at_start.unwrap_or_else(|| panic!("{notes:?}"));
+    assert!(text(second).contains("Title c") || text(second).contains("Title d"));
+    // The agent that starts from it knows it, and so does the person at the run.
+    let told = told(&hyper, "d");
+    assert!(told[0].contains(at_start), "{}", told[0]);
+    let logged = fs::read_to_string(folder.join("journal.jsonl")).unwrap();
+    assert!(logged.contains(at_start), "{logged}");
+}
+
+#[test]
 fn a_chain_needs_no_join_and_every_assignment_stands_on_the_one_before() {
     let hyper = Hyper::new();
     hyper.writes("a", "file", "one\n");

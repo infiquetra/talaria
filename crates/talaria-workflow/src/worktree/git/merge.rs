@@ -33,14 +33,18 @@ impl From<String> for Unchanged {
 /// What merging one commit did.
 pub(crate) enum Merge {
     /// The commit the folder is at now. It is the one from before when that held the work already.
-    At(String),
+    At {
+        commit: String,
+        /// The documents where both sides added text at the same place, and which have both now.
+        both: Vec<Conflict>,
+    },
     /// The files Git could not merge. The folder is back where it was.
     Conflict(Vec<Conflict>),
     /// The two have no commit in common.
     Unrelated,
 }
 
-/// A file that is different on the two sides of a merge.
+/// A file that the two sides of a merge changed at the same place.
 pub(crate) struct Conflict {
     /// A name it has on one of the sides.
     pub file: Vec<u8>,
@@ -50,7 +54,7 @@ pub(crate) struct Conflict {
 
 pub(crate) struct JoinFolder {
     repo: PathBuf,
-    folder: PathBuf,
+    pub(super) folder: PathBuf,
     lock: File,
     /// Who the merge commits name, and when. The time is part of the join's record, so that a
     /// merge done again gives the same commit.
@@ -84,14 +88,14 @@ impl JoinFolder {
     }
 
     /// The folder can have been changed for a link since the last look.
-    fn look(&self) -> Result<(), Unchanged> {
+    pub(super) fn look(&self) -> Result<(), Unchanged> {
         let found = in_the_way(&self.folder, true);
         let found = found.map_err(|e| format!("cannot look at {}: {e}", self.folder.display()))?;
         found.map_or(Ok(()), |found| Err(Unchanged::InTheWay(found)))
     }
 
     /// [`Self::change`] in the folder.
-    fn change_here(&self, args: &[&OsStr]) -> Result<Output, Unchanged> {
+    pub(super) fn change_here(&self, args: &[&OsStr]) -> Result<Output, Unchanged> {
         self.look()?;
         Ok(self.change(&self.folder, args)?)
     }
@@ -179,7 +183,8 @@ impl JoinFolder {
         Ok(())
     }
 
-    /// Merge `tip` into the folder, which is at `from`, with a merge commit.
+    /// Merge `tip` into the folder, which is at `from`, with a merge commit. Where both only added
+    /// text at the same place of a document, it has both.
     pub fn merge(&self, from: &str, tip: &str, message: &str) -> Result<Merge, Unchanged> {
         let at = self.folder.as_path();
         // Looked at before each merge: agents can still be at work in the repository.
@@ -247,15 +252,24 @@ impl JoinFolder {
             if again {
                 self.back_to(head[0])?;
             }
-            return Ok(Merge::At(head[0].to_owned()));
+            let commit = head[0].to_owned();
+            return Ok(Merge::At {
+                commit,
+                both: Vec::new(),
+            });
         }
-        self.back_to(from)?;
         let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
-        Ok(Merge::Conflict(self.conflicts(
-            &base,
-            [from, tip],
-            files,
-        )?))
+        let conflicts = |files| self.conflicts(&base, [from, tip], files);
+        match self.with_both(from, tip, message)? {
+            Ok(commit) => {
+                let both = conflicts(files)?;
+                Ok(Merge::At { commit, both })
+            }
+            Err(files) => {
+                self.back_to(from)?;
+                Ok(Merge::Conflict(conflicts(files)?))
+            }
+        }
     }
 
     /// The files Git could not merge, when the merge that gave `output` stopped.
@@ -646,7 +660,7 @@ pub(crate) fn different_since(
 }
 
 /// How many names to put on a command line. It has a limit, and a name can have 4,096 bytes.
-const FEW: usize = 100;
+pub(super) const FEW: usize = 100;
 
 /// Those of `wanted` that `commit` has, as a file or a folder.
 fn names_in(repo: &Path, commit: &str, wanted: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, String> {

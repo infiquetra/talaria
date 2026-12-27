@@ -40,6 +40,9 @@ pub struct Start {
     /// What is not in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub without: Vec<Without>,
+    /// Where several of them added text at the same place, a sentence for each document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub both_kept: Vec<String>,
 }
 
 /// Work of an agent that another one starts without. What it says stays true when somebody took
@@ -82,7 +85,8 @@ impl Start {
         let has = format!("The folder starts from the committed work of {names}.");
         let not = self.without.iter().map(Without::told);
         let has = (!self.from.is_empty()).then_some(has);
-        let all: Vec<String> = has.into_iter().chain(not).collect();
+        let both = self.both_kept.iter().cloned();
+        let all: Vec<String> = has.into_iter().chain(not).chain(both).collect();
         (!all.is_empty()).then(|| all.join("\n"))
     }
 

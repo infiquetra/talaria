@@ -125,6 +125,14 @@ pub struct Failing {
     pub conflicts: Vec<Clash>,
 }
 
+/// Text that a piece added at the same place of a document as other work did. The result has both,
+/// one after the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptBoth {
+    pub piece: usize,
+    pub files: Vec<Clash>,
+}
+
 /// Where a piece is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -207,6 +215,8 @@ pub struct Joined {
     pub search: Option<Search>,
     /// In the order they came back in.
     pub came_back: Vec<CameBack>,
+    /// The pieces that landed so, in the order they were merged.
+    pub kept_both: Vec<KeptBoth>,
     /// `None` when the check failed, or no piece landed.
     pub branch: Option<String>,
     /// The join's folder, when it is still there: after a failed check, for looking at it, or
@@ -542,6 +552,7 @@ fn result(
             all_tried: state.all_tried(),
         }),
         came_back: state.came_back(),
+        kept_both: state.kept_both(),
         branch: state.published.then(|| state.request.branch.clone()),
         folder: left.then(|| folder.path().to_owned()),
         left_alone: left_alone.map(|found| format!("{} is {}", found.path.display(), found.what)),
@@ -594,6 +605,7 @@ fn merge(
     let name = piece.name.clone();
     let message = format!("Join {}", name.replace(char::is_control, " "));
     let mut merges: Vec<String> = Vec::new();
+    let mut kept_both = Vec::new();
     for tip in &piece.tips {
         let at = merges.last().map_or(state.commit(), |last| last).to_owned();
         let merged = folder.merge(&at, tip, &message);
@@ -601,7 +613,10 @@ fn merge(
             Unchanged::Failed(why) => Unchanged::Failed(format!("{name}: {why}")),
             error => error,
         })? {
-            Merge::At(commit) => {
+            Merge::At { commit, both } => {
+                if !both.is_empty() {
+                    kept_both.extend(clashes(&state.request, changes, &at, tip, both)?);
+                }
                 merges.extend((commit != at).then_some(commit));
                 continue;
             }
@@ -620,6 +635,7 @@ fn merge(
         piece: name,
         tree: tree_of(&state.request.repo, commit)?,
         merges,
+        kept_both,
     })
 }
 
