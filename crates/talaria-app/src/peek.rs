@@ -89,6 +89,11 @@ pub enum PeekUpdate {
 /// An answer for the open card, with the same fields as the terminal's prompt intent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardAnswer {
+    /// Not an answer yet: the jobs with a tick on an open schedule card.
+    KeepJobs {
+        key: PromptKey,
+        jobs: Vec<i64>,
+    },
     Approve {
         key: PromptKey,
         choice: String,
@@ -849,6 +854,7 @@ impl PeekService {
                 }
                 Event::AnswerApproval { key, choice }
             }
+            CardAnswer::KeepJobs { key, jobs } => Event::KeepJobs { key, jobs },
             CardAnswer::Clarify { key, answer } => Event::AnswerClarify { key, answer },
         };
         let effects = session::update(&mut session.state, event);

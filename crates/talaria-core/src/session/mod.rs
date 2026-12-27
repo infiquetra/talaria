@@ -24,9 +24,10 @@ pub mod usage_limit;
 
 pub use approval_context::{ApprovalContext, Place};
 pub use cell::{
-    AnswerRefusal, AssistantCell, Cell, CopyBelow, NoticeCell, NoticeKind, PromptCell, PromptKind,
-    PromptState, ReasoningCell, ReplyMiss, Settlement, ToolApprovalOrigin, ToolCell, ToolProgress,
-    ToolStatus, UserCell, assistant_reply, copy_below, is_answerable, recovered_limit_seconds,
+    AnswerRefusal, AssistantCell, Cell, CopyBelow, ListedJob, NoticeCell, NoticeKind, PromptCell,
+    PromptKind, PromptState, ReasoningCell, ReplyMiss, Settlement, ToolApprovalOrigin, ToolCell,
+    ToolProgress, ToolStatus, UserCell, assistant_reply, copy_below, is_answerable,
+    recovered_limit_seconds,
 };
 pub use effect::Effect;
 pub use event::Event;

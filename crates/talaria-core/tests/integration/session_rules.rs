@@ -4289,45 +4289,103 @@ fn answer(state: &mut SessionState, value: &str) -> Vec<Effect> {
     )
 }
 
+fn keep(state: &mut SessionState, jobs: &[i64]) -> Vec<Effect> {
+    let key = prompts(state)[0].key.clone();
+    update(
+        state,
+        Event::KeepJobs {
+            key,
+            jobs: jobs.to_vec(),
+        },
+    )
+}
+
+fn three_jobs() -> Value {
+    json!([
+        {"index": 1, "name": "one", "summary": "\"one\" (0 9 * * *): Say hello."},
+        {"index": 2, "name": "two", "summary": ""},
+        {"index": 3, "name": "three"},
+    ])
+}
+
 /// Hermes 1.1 asks about all jobs of a turn on one card and refuses an allow that names none.
 #[test]
-fn allowing_a_card_with_several_jobs_names_all_of_them() {
-    let two = json!([{"index": 1, "name": "one"}, {"index": 2, "name": "two"}]);
-    for (choice, include) in [("once", Some(vec![1, 2])), ("deny", None)] {
-        let (mut state, _) = run(vec![schedule_card(two.clone(), "Schedule these 2 jobs:")]);
-        let shown = prompts(&state)[0].description.clone().unwrap_or_default();
-        assert_eq!(
-            shown,
-            "All 2 jobs or none: \"one\", \"two\". To keep only some, deny and tell Hermes \
-             which.\nSchedule these 2 jobs:"
-        );
+fn allowing_a_card_with_several_jobs_names_those_with_a_tick() {
+    for (ticks, choice, include) in [
+        (None, "once", Some(vec![1, 2, 3])),
+        (Some(vec![1, 3]), "once", Some(vec![1, 3])),
+        (Some(vec![1, 3]), "deny", None),
+        (Some(vec![]), "deny", None),
+    ] {
+        let (mut state, _) = run(vec![schedule_card(three_jobs(), "Schedule these 3 jobs:")]);
+        assert!(prompts(&state)[0].jobs.iter().all(|job| job.kept));
+        if let Some(ticks) = &ticks {
+            assert!(keep(&mut state, ticks).is_empty(), "a tick sends nothing");
+        }
         let effects = answer(&mut state, choice);
         assert!(
             matches!(&effects[0], Effect::RespondApproval { include: got, .. } if *got == include),
-            "{choice}: {effects:?}"
+            "{ticks:?}, {choice}: {effects:?}"
         );
     }
 }
 
-/// A text that is too long is cut at its end, so the number and the names stay.
 #[test]
-fn a_long_card_keeps_the_number_and_the_names_of_its_jobs() {
+fn an_allow_that_keeps_no_job_is_not_sent() {
+    let (mut state, _) = run(vec![schedule_card(three_jobs(), "Schedule these 3 jobs:")]);
+    keep(&mut state, &[]);
+    let effects = answer(&mut state, "once");
+    assert!(
+        matches!(&effects[0], Effect::RefuseAnswer { reason, .. }
+            if *reason == AnswerRefusal::ChoiceNotOffered),
+        "{effects:?}"
+    );
+    assert_eq!(prompts(&state)[0].state, PromptState::Open);
+}
+
+/// After a lost connection the session is read again. A job that was taken out must stay out.
+#[test]
+fn the_ticks_of_an_open_card_outlive_a_lost_connection() {
+    let card = json!({
+        "kind": "approval", "prompt_id": "schedule-1", "execution_generation": 1,
+        "command": "<cronjob_manage>", "description": "Schedule these 3 jobs:",
+        "choices": ["once", "deny"], "approval_kind": "schedule", "jobs": three_jobs(),
+    });
+    let opened = |id: &str| {
+        let mut snapshot = crate::snapshot_json::base(id);
+        snapshot["running"] = json!(true);
+        snapshot["prompts"] = json!([card]);
+        SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot))
+    };
+    let mut before = opened(SESSION);
+    keep(&mut before, &[2]);
+    let kept = |state: &SessionState| -> Vec<bool> {
+        prompts(state)[0].jobs.iter().map(|job| job.kept).collect()
+    };
+    let mut after = opened(SESSION);
+    after.carry_ticks_from(&before);
+    assert_eq!(kept(&after), [false, true, false]);
+    let mut other = opened("another-session");
+    other.carry_ticks_from(&before);
+    assert_eq!(kept(&other), [true, true, true]);
+}
+
+/// Where jobs cannot be ticked, the text says first how many there are and names them, because a
+/// text that is too long is cut at its end.
+#[test]
+fn a_card_without_ticks_says_that_it_is_all_or_none() {
     let jobs: Vec<Value> = (1..=8)
         .map(|index| json!({"index": index, "name": format!("job {index}\n{}", "x".repeat(40))}))
         .collect();
-    let (mut state, _) = run(vec![schedule_card(json!(jobs), &"y".repeat(20_000))]);
-    let shown = prompts(&state)[0].description.clone().unwrap_or_default();
+    let jobs = talaria_core::session::prompts::listed_jobs(&json!(jobs));
+    let shown = talaria_core::session::prompts::all_or_none(Some("Schedule".into()), &jobs)
+        .expect("a text");
     assert!(
         shown.starts_with("All 8 jobs or none: \"job 1 xxx"),
         "{shown}"
     );
     assert!(shown.contains("\"job 8 xxx"), "{shown}");
-    assert!(shown.ends_with("(truncated)"), "{shown}");
-    let effects = answer(&mut state, "once");
-    assert!(matches!(
-        &effects[0],
-        Effect::RespondApproval { include: Some(got), .. } if *got == (1..=8).collect::<Vec<_>>()
-    ));
+    assert!(shown.ends_with("which.\nSchedule"), "{shown}");
 }
 
 #[test]

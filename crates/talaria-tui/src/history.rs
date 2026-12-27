@@ -421,13 +421,22 @@ fn tool_line(tool: &ToolCell) -> String {
 }
 
 fn prompt_line(prompt: &PromptCell) -> String {
-    let asked = prompt
-        .command
-        .as_deref()
-        .or(prompt.question.as_deref())
-        .or(prompt.description.as_deref())
-        .unwrap_or("");
-    let mut line = asked.to_owned();
+    let mut line = if prompt.jobs.is_empty() {
+        prompt
+            .command
+            .as_deref()
+            .or(prompt.question.as_deref())
+            .or(prompt.description.as_deref())
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        // The command of such a card names the first job, also when it was not kept.
+        let kept = prompt.jobs.iter().filter(|job| job.kept).count();
+        format!(
+            "schedule jobs ({kept} of {} with a tick)",
+            prompt.jobs.len()
+        )
+    };
     match &prompt.state {
         PromptState::Settled(Settlement::Answered(answer)) => {
             line.push_str(" \u{2192} ");

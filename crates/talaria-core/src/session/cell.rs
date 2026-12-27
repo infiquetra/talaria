@@ -564,14 +564,27 @@ pub struct PromptCell {
     pub edit: Option<Value>,
     /// Timeout hint for the application. The reducer does not time out.
     pub timeout_s: Option<f64>,
-    /// The jobs of a schedule card that asks about several at once, by the number Hermes gave
-    /// them. An allow has to name them. Empty on every other card.
-    pub jobs: Vec<i64>,
+    /// The jobs of a schedule card that asks about several at once. An allow has to name those
+    /// that are kept. Empty on every other card.
+    pub jobs: Vec<ListedJob>,
     /// Open, answering or settled.
     pub state: PromptState,
     /// Set for `Settled(Elsewhere)` at once, and for `Settled(Answered)` at `seal_all`
     /// or immediately when the turn is not running.
     pub sealed: bool,
+}
+
+/// One job of a schedule card that asks about several at once.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListedJob {
+    /// The number Hermes gave it. An answer names jobs by it.
+    pub index: i64,
+    /// Its name.
+    pub name: String,
+    /// When it runs and what it does, as Hermes describes it. It starts with the name.
+    pub summary: String,
+    /// Whether an allow saves it. Every job is kept until the person takes its tick away.
+    pub kept: bool,
 }
 
 /// Why an answer effect was refused. The first failing check wins.

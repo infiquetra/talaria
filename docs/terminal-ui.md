@@ -121,6 +121,13 @@ or a cloud sandbox. Over a [remote gateway](remote-gateways.md) it names the com
 Your own computer and a place that cannot be reached are drawn in the warning style. Below that,
 in the muted style after `Hermes:`, stands why Hermes asks. A card that is short of room leaves the reason out first.
 
+When Hermes 1.1 proposes several scheduled jobs at once, the card lists them, each with a tick.
+Press ↑ from the first choice to reach them and Space to take a tick away or put it back. An allow
+saves only the jobs with a tick, and the first choice says how many: `Allow once, 2 of 3 jobs`.
+`Allow 'new jobs' for this session` and `Always allow 'new jobs'` also let later jobs through
+without a card. With little room each job has one row, and the highlighted one shows all of it. In
+an editor there is nothing to tick: an allow saves all of them.
+
 Use `/layout mouse` to toggle pointer navigation for this session. To enable it at
 startup, set `mouse = true` under `[ui]` in Talaria's configuration. The wheel
 scrolls the transcript and moves the selection in the workflow, model and session
