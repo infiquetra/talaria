@@ -115,6 +115,7 @@ fn approval_card_digits_enter_esc_wire_values_and_guard_are_unchanged() {
         command: Some("chmod 777 ./notes.txt".to_owned()),
         description: Some("world/other-writable permissions".to_owned()),
         question: None,
+        context: talaria_core::session::ApprovalContext::default(),
         choices: vec![
             "deny".to_owned(),
             "always".to_owned(),

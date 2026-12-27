@@ -554,6 +554,8 @@ pub struct PromptCell {
     pub description: Option<String>,
     /// Clarification question, when present.
     pub question: Option<String>,
+    /// Why Hermes asks and where the command would run. Empty on every other prompt.
+    pub context: super::ApprovalContext,
     /// Offered approval choices, in wire order. Empty for a free-text clarification.
     pub choices: Vec<String>,
     /// Clarification `multi_select`. Missing or null is false.

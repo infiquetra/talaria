@@ -115,6 +115,12 @@ on event-driven redraws (with zero idle timer frames), while cards restored from
 replay, or background peek display the static notice `Hermes denies this if it is not
 answered in time.` instead of a potentially stale second count.
 
+With Hermes 1.1 the card also says where the command would run, unless that is the computer
+Hermes runs on: your own computer, an SSH host, a container with its folders and its network,
+or a cloud sandbox. Over a [remote gateway](remote-gateways.md) it names the computer Hermes runs on too.
+Your own computer and a place that cannot be reached are drawn in the warning style. Below that,
+in the muted style after `Hermes:`, stands why Hermes asks. A card that is short of room leaves the reason out first.
+
 Use `/layout mouse` to toggle pointer navigation for this session. To enable it at
 startup, set `mouse = true` under `[ui]` in Talaria's configuration. The wheel
 scrolls the transcript and moves the selection in the workflow, model and session
