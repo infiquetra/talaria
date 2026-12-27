@@ -44,6 +44,11 @@ pub enum PromptIntent {
         op_id: String,
         choice: ConnectionChoice,
     },
+    /// The jobs with a tick on a schedule card. The card stays open.
+    KeepJobs {
+        key: PromptKey,
+        jobs: Vec<i64>,
+    },
     Approve {
         key: PromptKey,
         choice: String,
@@ -78,6 +83,7 @@ impl fmt::Debug for PromptIntent {
                 .debug_struct("Connect")
                 .field("choice", choice)
                 .finish_non_exhaustive(),
+            Self::KeepJobs { jobs, .. } => f.debug_struct("KeepJobs").field("jobs", jobs).finish(),
             Self::Approve { choice, note, .. } => f
                 .debug_struct("Approve")
                 .field("choice_chars", &choice.chars().count())

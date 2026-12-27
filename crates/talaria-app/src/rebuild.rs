@@ -80,6 +80,7 @@ pub(crate) fn rebuild_after_rewind(
     if let Some(old) = &mut old {
         carry_over(&mut old.state, &mut fresh.state);
         fresh.state.carry_safety_log_from(&old.state);
+        fresh.state.carry_ticks_from(&old.state);
         fresh.state.queue.carry_waiting_from(&old.state.queue);
         fresh.carry_background_from(old);
     }
@@ -302,6 +303,7 @@ pub(crate) fn recovered(
     };
     carry_over(&mut old.state, &mut fresh.state);
     fresh.state.carry_safety_log_from(&old.state);
+    fresh.state.carry_ticks_from(&old.state);
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
     let shown = state.committed_cells.min(old.state.cells().len());
@@ -427,6 +429,7 @@ pub(crate) fn recover_retained(
     };
     carry_over(&mut old.state, &mut fresh.state);
     fresh.state.carry_safety_log_from(&old.state);
+    fresh.state.carry_ticks_from(&old.state);
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
     fresh.state.queue.observe_time(now_ms);

@@ -349,7 +349,7 @@ fn bounded_inline_text(raw: Option<&str>, max_cols: usize) -> Option<String> {
     Some(truncate_columns(&clean, max_cols))
 }
 
-fn truncate_columns(text: &str, max_cols: usize) -> String {
+pub(super) fn truncate_columns(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
     }

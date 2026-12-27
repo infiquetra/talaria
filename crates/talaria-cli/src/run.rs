@@ -1080,6 +1080,7 @@ fn card_answer(
         | PromptIntent::Failure { .. }
         | PromptIntent::UsageLimit { .. }
         | PromptIntent::CorrectApproval { .. } => return None,
+        PromptIntent::KeepJobs { key, jobs } => CardAnswer::KeepJobs { key, jobs },
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
         PromptIntent::Clarify { key, answer } => CardAnswer::Clarify { key, answer },
         PromptIntent::Masked { target, value } => CardAnswer::Masked {
@@ -3691,6 +3692,9 @@ impl<W: io::Write> TuiScreen<W> {
                     op_id,
                     choice,
                 });
+            }
+            Some(PromptIntent::KeepJobs { key, jobs }) => {
+                actions.push(UserAction::KeepJobs { key, jobs });
             }
             Some(PromptIntent::Approve { key, choice, note }) => {
                 actions.push(UserAction::Approve { key, choice, note });

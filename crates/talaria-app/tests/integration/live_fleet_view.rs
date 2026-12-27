@@ -532,6 +532,7 @@ async fn live_answer_approval_from_peek() {
         note: None,
     };
     let card = match intent {
+        PromptIntent::KeepJobs { key, jobs } => CardAnswer::KeepJobs { key, jobs },
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
         PromptIntent::CorrectApproval { .. } => {
             fail(
