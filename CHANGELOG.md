@@ -37,6 +37,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Say on the same screen [what the swarm may change](docs/workflows/swarms.md#write-a-charter-with-swarm) and what is off limits, which commands check the joined work, and which stronger models the workers get for harder pieces. The border of the box names each row as it is called in the file.
 
 - An assignment of a Hyper plan that depends on others now starts with their committed work in its folder. Before, it started from your checkout and had to fetch that work by itself. With several prerequisites, Talaria joins their work first. When some of it is missing, because it conflicts, was not finished or was not committed, the assignment is told so, and the end of the run names it. The approval, the chat review and the map say whose work an assignment starts from. In scripts of your own, `agent()` has the option `startFrom`. Run `/hyper reinstall` so that the lead no longer tells agents to fetch that work. An older Talaria cannot go on with such a run. See [Hyper workflows](docs/workflows/hyper.md#what-an-assignment-starts-from).
+- Talaria tells you in the conversation when your sign-in to a model provider has stopped working, and when it works again. Needs Hermes 1.1, which watches the sign-ins to OpenAI Codex, Anthropic and Nous. API keys are not watched.
 
 ### Fixed
 

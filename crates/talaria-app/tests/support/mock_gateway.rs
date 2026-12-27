@@ -2322,6 +2322,12 @@ fn plan_request(
         }
         return;
     }
+    // Every client asks this once. Nobody is signed in here to a provider that Hermes watches.
+    if method == "provider.auth.status" {
+        let answer = json!({"jsonrpc": "2.0", "id": id, "result": {"providers": []}});
+        outgoing.push((None, answer.to_string(), reply_meta(id, method)));
+        return;
+    }
     if method != "clarify.respond" {
         state.sess.violations.push(Violation {
             method: method.to_owned(),
