@@ -31,6 +31,8 @@ fn parse_and_resolve_cd_targets() {
         parse_cd_command("  /work/proj-b  "),
         CdCommand::Move("/work/proj-b".to_owned())
     );
+    assert_eq!(parse_cd_command("-"), CdCommand::Previous);
+    assert_eq!(parse_cd_command("  -  "), CdCommand::Previous);
 
     // Relative paths join onto the session's folder.
     assert_eq!(
