@@ -80,6 +80,39 @@ fn chat_frame_names_the_destination_and_keeps_whole_shortcuts_at_narrow_widths()
 }
 
 #[test]
+fn a_suggested_prompt_is_grey_text_until_something_is_typed() {
+    let mut rig = Rig::new();
+    let suggestion = "Run the tests again and fix what fails";
+    for (width, whole) in [(80, true), (30, false)] {
+        let section = rig
+            .composer
+            .section(width, 10)
+            .in_conversation("Conversation", true)
+            .with_suggestion(Some(suggestion));
+        let height = section.height(width);
+        assert_eq!(height, 3, "a suggestion takes one row");
+        let drawn = rows(&section, width, height);
+        assert_eq!(drawn[1].contains(suggestion), whole, "{}", drawn[1]);
+        assert_eq!(drawn[1].contains('…'), !whole, "{}", drawn[1]);
+        assert!(drawn[1].contains("› Run the tests again"), "{}", drawn[1]);
+        assert!(drawn[2].contains("Tab accept"), "{}", drawn[2]);
+        assert!(style_at(&section, width, height, 5, 1).contains(Modifier::DIM));
+        assert!(style_at(&section, width, height, 4, 1).contains(Modifier::REVERSED));
+    }
+
+    rig.composer.load("mine".to_string());
+    let section = rig
+        .composer
+        .section(80, 10)
+        .in_conversation("Conversation", true)
+        .with_suggestion(Some(suggestion));
+    let drawn = rows(&section, 80, section.height(80));
+    assert!(drawn[1].contains("› mine "), "{}", drawn[1]);
+    assert!(!drawn.join("\n").contains("Run the tests"));
+    assert!(!drawn[2].contains("Tab accept"), "{}", drawn[2]);
+}
+
+#[test]
 fn chat_frame_follows_the_border_preset() {
     let mut rig = Rig::new();
     rig.composer.set_keyboard_enhancement(false);

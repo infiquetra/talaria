@@ -4583,3 +4583,83 @@ fn a_place_says_what_a_person_has_to_know() {
         );
     }
 }
+
+fn finished_turn(turn_id: Option<&str>) -> Vec<Event> {
+    let start = turn_id.map_or(json!({}), |id| json!({"turn_id": id}));
+    vec![
+        ev(1, "message.start", start),
+        ev(2, "message.delta", json!({"text": "Done."})),
+        ev(
+            3,
+            "message.complete",
+            json!({"text": "Done.", "status": "complete"}),
+        ),
+    ]
+}
+
+fn suggest(seq: u64, turn_id: &str, text: &str) -> Event {
+    ev(
+        seq,
+        "prompt.suggestion",
+        json!({"text": text, "turn_id": turn_id}),
+    )
+}
+
+/// Hermes 1.1 suggests a next prompt for the turn that has just ended. It is kept for the message
+/// box, draws nothing in the conversation, and ends with the next turn.
+#[test]
+fn a_suggested_prompt_belongs_to_the_turn_that_has_just_ended() {
+    let (mut state, _) = run(finished_turn(Some("turn-1")));
+    let cells = state.cells().len();
+    assert_eq!(state.suggested_prompt(), None);
+    update(&mut state, suggest(4, "turn-1", " now run the tests "));
+    assert_eq!(state.suggested_prompt(), Some("now run the tests"));
+    assert_eq!(state.cells().len(), cells, "it is not part of the talk");
+    update(
+        &mut state,
+        ev(5, "message.start", json!({"turn_id": "turn-2"})),
+    );
+    assert_eq!(state.suggested_prompt(), None);
+    // One that was meant for the turn before arrives late.
+    update(&mut state, suggest(6, "turn-1", "now run the tests"));
+    // And one for the turn that is still running is not shown either.
+    update(&mut state, suggest(7, "turn-2", "and commit"));
+    assert_eq!(state.suggested_prompt(), None);
+}
+
+#[test]
+fn sending_a_prompt_takes_the_suggestion_away_at_once() {
+    let (mut state, _) = run(finished_turn(Some("turn-1")));
+    update(&mut state, suggest(4, "turn-1", "now run the tests"));
+    update(&mut state, submit("something else", "s-2"));
+    assert_eq!(state.suggested_prompt(), None);
+}
+
+/// Only a plain prompt of one line is offered. A slash or an exclamation mark at the start would
+/// make it a command of this client, which is not what Hermes suggests.
+#[test]
+fn a_suggestion_that_is_not_a_plain_prompt_is_dropped() {
+    let long = "x".repeat(201);
+    for text in [
+        "",
+        "  ",
+        "/quit",
+        "!rm -rf build",
+        "one\ntwo",
+        "turned \u{202e}round",
+        long.as_str(),
+    ] {
+        let (mut state, _) = run(finished_turn(Some("turn-1")));
+        update(&mut state, suggest(4, "turn-1", text));
+        assert_eq!(state.suggested_prompt(), None, "{text:?}");
+    }
+}
+
+/// A session that was opened while its turn ran never saw the start of the turn, so it does not
+/// know the turn's name. No later turn has begun here either, so the suggestion is current.
+#[test]
+fn a_suggestion_is_kept_when_the_turn_began_before_the_session_was_opened() {
+    let (mut state, _) = run(finished_turn(None));
+    update(&mut state, suggest(4, "turn-1", "now run the tests"));
+    assert_eq!(state.suggested_prompt(), Some("now run the tests"));
+}

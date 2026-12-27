@@ -73,6 +73,14 @@ the running turn more instructions. Ctrl+Enter stops that turn and sends the dra
 Editing a queued message, scrolling within a long draft and confirming exit take
 priority over those hints.
 
+With Hermes 1.1 the empty input box can show in grey what you may want to ask next. Press
+**Tab** (`suggestion_accept`) to put it into the box. It is not sent: change it if you like,
+then press Enter. Typing anything else puts it away, and it is gone once you send something.
+Hermes asks your model for the suggestion after a reply, which is one more small request. It
+does so only in a conversation with more than one reply, with a provider that caches prompts,
+and not for a model on a local server. To turn it off, set `display.prompt_suggestions` to
+false in Hermes's settings with `/config`.
+
 Up moves the caret up a row. On the first row it recalls an older prompt, even
 when messages are queued. The bottom edge shows your position, for example
 `history 3 of 41`, counting from the oldest prompt. Down takes you back to your
