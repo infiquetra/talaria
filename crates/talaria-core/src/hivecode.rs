@@ -258,8 +258,8 @@ const BYPASSING: [&str; 9] = [
     "plan",
 ];
 /// `/goal` subcommands that manage a standing goal rather than set one.
-const GOAL_SUBCOMMANDS: [&str; 9] = [
-    "show", "draft", "gate", "pause", "resume", "clear", "status", "wait", "unwait",
+const GOAL_SUBCOMMANDS: [&str; 10] = [
+    "show", "draft", "gate", "pause", "resume", "continue", "clear", "status", "wait", "unwait",
 ];
 /// The command name, as typed, when Hyper is on and a slash command sends a prompt that
 /// Hyper does not route.

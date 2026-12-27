@@ -191,7 +191,7 @@ fn goal_rows() {
     assert_eq!(rows[0].label, "⏸ goal paused");
     assert_eq!(
         rows[0].detail,
-        "turn budget exhausted (20/20) · 3 of 20 turns used · 2 subgoals · 1 gate"
+        "/goal resume continues it · turn budget exhausted (20/20) · 3 of 20 turns used · 2 subgoals · 1 gate"
     );
 
     let mut parked = goal("active");
@@ -231,6 +231,60 @@ fn goal_rows() {
         automation_rows(&state, NOW).is_empty(),
         "a done goal shows no row"
     );
+}
+
+/// The way to go on comes first, so that it is still there when the row is cut. It is said once,
+/// also when Hermes's own reason names it. A goal that waits for the person goes on with a reply.
+/// The empty box offers the command before a suggestion, unless the person paused the goal.
+#[test]
+fn a_paused_goal_says_how_it_goes_on() {
+    let paused = |reason: Value| {
+        let mut raw = goal("paused");
+        raw["paused_reason"] = reason;
+        raw["subgoals"] = json!([]);
+        raw["gates"] = json!([]);
+        state_with_view(snapshot(raw, Value::Null, Value::Null))
+    };
+    for (reason, detail, offered, with_suggestion) in [
+        (
+            json!("user-paused"),
+            "/goal resume continues it · user-paused · 3 of 20 turns used",
+            Some("/goal resume"),
+            Some("go on"),
+        ),
+        (
+            json!("Interrupted by user. Use /goal resume to continue."),
+            "/goal resume continues it · Interrupted by user. · 3 of 20 turns used",
+            Some("/goal resume"),
+            Some("/goal resume"),
+        ),
+        (
+            Value::Null,
+            "/goal resume continues it · 3 of 20 turns used",
+            Some("/goal resume"),
+            Some("/goal resume"),
+        ),
+        (
+            json!("waiting on you: approve the invoice"),
+            "waiting on you: approve the invoice · reply when it is done, or /goal resume · 3 of 20 turns used",
+            None,
+            Some("go on"),
+        ),
+    ] {
+        let state = paused(reason);
+        assert_eq!(automation_rows(&state, NOW)[0].detail, detail);
+        assert_eq!(state.offered_prompt(None), offered, "{detail}");
+        assert_eq!(
+            state.offered_prompt(Some("go on")),
+            with_suggestion,
+            "{detail}"
+        );
+    }
+    for running in [goal("active"), goal("done"), Value::Null] {
+        let state = state_with_view(snapshot(running, Value::Null, Value::Null));
+        assert_eq!(state.offered_prompt(None), None);
+        assert_eq!(state.offered_prompt(Some("go on")), Some("go on"));
+    }
 }
 
 #[test]
