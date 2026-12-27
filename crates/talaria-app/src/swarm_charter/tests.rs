@@ -484,9 +484,9 @@ async fn a_number_outside_its_limits_is_not_taken() {
     desk.keys("4 0 enter").await;
     assert_eq!(
         desk.editor().message(),
-        ("Choose 1 to 16.".to_owned(), true)
+        ("Choose 1 to 20.".to_owned(), true)
     );
-    assert_eq!(desk.row("At once"), "At once|40   1 to 16");
+    assert_eq!(desk.row("At once"), "At once|40   1 to 20");
     desk.keys("back enter").await;
     assert_eq!(
         desk.row("At once"),
@@ -497,7 +497,7 @@ async fn a_number_outside_its_limits_is_not_taken() {
     }
     assert_eq!(
         desk.row("At once"),
-        "At once|16 agents: 16 workers, or the coordinator and 15"
+        "At once|20 agents: 20 workers, or the coordinator and 19"
     );
     for _ in 0..20 {
         desk.keys("left").await;

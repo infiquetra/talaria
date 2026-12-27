@@ -4,6 +4,34 @@
 
 ## 2026-12-27
 
+### Ten agents at once by default, and at most 20 in a swarm
+
+**Decision.** `DEFAULT_MAX_IN_FLIGHT` in [`table.rs`](../../crates/talaria-workflow/src/staffing/table.rs) is 10 instead
+of 5, and `budget.at_once` of a swarm goes to 20 instead of 16. A new swarm still starts with 4. The operator said yes to
+both numbers.
+
+**Rationale.** Measured with a stock Hermes (ae5e62d0fa) and a local stand-in for the model that writes 20 pieces of text
+a second, on 4 cores that everything shared. Hermes is one process and can use about one core. Middle of three runs,
+while all agents work:
+
+| | 5 agents | 10 agents | 20 agents | 30 agents |
+| --- | --- | --- | --- | --- |
+| Cores that Hermes uses | 0.27 | 0.45 | 0.82 | 1.09 |
+| First word of a prompt in another window, middle | 0.1 s | 0.1 s | 0.3 s | 2.1 s |
+| The same, longest wait | 0.1 s | 0.3 s | 2.0 s | 10.7 s |
+| The whole run, a turn takes about a minute | 62 s | 63 s | 71 s | 82 s |
+
+Ten agents finish twice the work of five in the same time and other windows do not feel it. At 20 the core is nearly full.
+
+**Consequence.** A provider without a number of its own gets the ten too. One that allows fewer requests at a time
+answers with a limit, and the scheduler waits; [`staffing.md`](../workflows/staffing.md) says to set a number for it.
+
+**Rejected.** 30 in a swarm: the core is full for the whole run, and a prompt in another window waits for seconds. More
+than 4 for a new swarm: a swarm that starts small costs less while its coordinator finds out what the work is.
+
+**Revisit when.** Hermes runs its agents in more than one process, or models write much faster: ten agents with 60 pieces
+a second use as much as 20 with 20.
+
 ### A piece that the person moves changes its step with its next turn
 
 **Decision.** The turn that runs goes on. The rules keep the wanted step beside the one that the turn is on

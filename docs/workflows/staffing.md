@@ -3,7 +3,7 @@
 `staffing.toml` maps workflow tiers to Hermes models. Talaria reads it from
 `$TALARIA_CONFIG_DIR/staffing.toml`, or `~/.talaria/staffing.toml` when that variable
 is absent or empty.
-A missing default file means no tiers, five simultaneous agents and no budget.
+A missing default file means no tiers, ten simultaneous agents and no budget.
 When you supply `--staffing`, the file must exist when the runner starts.
 The library never creates or rewrites your staffing file.
 
@@ -35,6 +35,11 @@ from 1 through 64. Budgets are positive; dollars must also be finite. CLI budget
 values override the corresponding file values. `StaffingTable::TEMPLATE` has
 only the version and default global limit active, with the tier, provider and
 budget examples commented out.
+
+`[limits] max_in_flight` is how many agents of a run work at once, ten if you leave it out. The number also holds for
+each provider, unless `[providers.<name>]` gives it a smaller one. Set one there when your plan allows fewer requests at
+a time. Every agent is one more stream of text through the one Hermes process that also serves your other windows: up to
+about 20 agents it stays quick, and with 30 a prompt in another window can wait for seconds.
 
 However many agents may run at once, at most three of them start at the same time. The next one starts as soon as one
 of the three has sent its first request to its model, which usually takes a second or two, and after ten seconds in
