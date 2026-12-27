@@ -32,6 +32,8 @@ pub enum Kind {
     Answer,
     /// What the person told the swarm, and who has read it.
     Note,
+    /// The person stopped a piece.
+    Stop,
     End,
     /// Something that a later version writes.
     Unknown,
@@ -49,9 +51,10 @@ impl Kind {
             Post::Verdict { .. } => Self::Verdict,
             Post::Route { .. } => Self::Route,
             Post::Outside { .. } => Self::Outside,
-            Post::Asked(_) => Self::Question,
+            Post::Asked(_) | Post::Withdrawn { .. } => Self::Question,
             Post::Answered { .. } => Self::Answer,
             Post::Note { .. } | Post::Read { .. } => Self::Note,
+            Post::Stop { .. } => Self::Stop,
             Post::Closed { .. } => Self::End,
             Post::Unknown => Self::Unknown,
         }
@@ -88,6 +91,7 @@ pub fn piece_of(post: &Post) -> Option<&str> {
             Some(piece)
         }
         Post::Route { piece, .. } | Post::Outside { piece, .. } => piece.as_deref(),
+        Post::Stop { stop, .. } => Some(&stop.piece),
         _ => None,
     }
 }
@@ -103,9 +107,11 @@ pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
         },
         Post::Read { .. } => Some(&line.by),
         Post::Verdict { .. } => Some(VERIFIER),
-        Post::Planned { .. } | Post::Asked(_) | Post::Answered { .. } | Post::Closed { .. } => {
-            Some(COORDINATOR)
-        }
+        Post::Planned { .. }
+        | Post::Asked(_)
+        | Post::Answered { .. }
+        | Post::Withdrawn { .. }
+        | Post::Closed { .. } => Some(COORDINATOR),
         Post::Route {
             piece: None, role, ..
         }

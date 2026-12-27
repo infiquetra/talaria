@@ -19,6 +19,6 @@
 ││↓ more branches  ·  ← earlier                  │ │ … Enter shows all        ││
 │└───────────────────────────────────────────────┘ └──────────────────────────┘│
 │                                                                              │
-│↑↓←→ Move · Enter Open · [ Back a round · o Session                           │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session · x Stop piece            │
 │p Pause · X Stop · n Note · i Hide inspector · Tab Team · Esc Close           │
 └──────────────────────────────────────────────────────────────────────────────┘

@@ -774,3 +774,59 @@ fn a_note_from_the_command_line_is_in_the_next_brief() {
     let late = note(&["Hello."]);
     assert!(late.0 == 1 && late.1.contains("is over"), "{late:?}");
 }
+
+/// The command names the piece, so it asks nothing. It says what became of the piece, and why there
+/// is nothing to stop.
+#[test]
+fn a_piece_is_stopped_from_the_command_line() {
+    let place = Place::new();
+    let (runner, _) = with_a_worker(&place);
+    let folder = runner.0.clone();
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let stop = |args: &[&str]| {
+        let said = place.workflow(&[&["stop-piece", id], args].concat());
+        let said = { said }.output().unwrap();
+        (said.status.code().unwrap(), transcript(&said))
+    };
+    let nobody = stop(&["colour"]);
+    assert!(
+        nobody.0 == 1 && nobody.1.contains("There are: layout."),
+        "{nobody:?}"
+    );
+    // This gateway ends a turn only when the test says so.
+    let (code, said) = std::thread::scope(|scope| {
+        let stops = scope.spawn(|| stop(&["layout", "--json"]));
+        wait_for("the stop", || {
+            let records = records(&folder);
+            records
+                .iter()
+                .any(|one| one.to_string().contains("swarm_stop"))
+        });
+        place
+            .gateway
+            .end_turn("You are @layout", Err("interrupted"));
+        stops.join().unwrap()
+    });
+    assert_eq!(code, 0, "{said}");
+    let line = said.lines().find(|line| line.starts_with('{')).unwrap();
+    let line: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        (&line["piece"], &line["state"]),
+        (&json!("layout"), &json!("stopped"))
+    );
+    let again = stop(&["layout"]);
+    assert!(
+        again.0 == 1 && again.1.contains("has ended already"),
+        "{again:?}"
+    );
+    wait_for("the brief", || place.prompts("stopped by the person") == 1);
+    place
+        .gateway
+        .end_turn("Coordinator turn 2", Ok(&plan(&[], true, "Seen.")));
+    place.wait_for_outcome(&folder);
+    let outcome: Value =
+        serde_json::from_str(&fs::read_to_string(folder.join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(outcome["result"]["pieces"][0]["outcome"], "stopped");
+    let late = stop(&["layout"]);
+    assert!(late.0 == 1, "{late:?}");
+}

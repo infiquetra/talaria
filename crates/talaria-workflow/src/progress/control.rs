@@ -25,6 +25,10 @@ pub enum ControlRequest {
         to: Reader,
         text: String,
     },
+    /// End this piece of the swarm of the run.
+    StopPiece {
+        piece: String,
+    },
     /// A note that the view is about to stop this agent's turn; `restart` when the stop starts
     /// a restart.
     AgentStop {
@@ -114,6 +118,17 @@ impl RunControl {
     /// manifest to open yet.
     pub fn request_pause_in(run_dir: &Path, at_ms: i64) -> Result<ControlOutcome, ControlError> {
         publish(run_dir, "pause", None, at_ms)
+    }
+    /// Stop a piece of the swarm of the run.
+    pub fn stop_piece(dir: &RunDir, piece: &str) -> ControlOutcome {
+        match crate::runner::stop_piece(dir.path(), piece) {
+            Ok(left) => ControlOutcome::Left {
+                id: left.id().to_owned(),
+            },
+            Err(error) => ControlOutcome::Refused {
+                reason: error.to_string(),
+            },
+        }
     }
     /// Leave a note for the swarm of the run.
     pub fn leave_note(dir: &RunDir, to: Reader, text: &str) -> ControlOutcome {

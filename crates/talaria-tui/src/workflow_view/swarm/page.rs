@@ -550,6 +550,7 @@ fn work(facts: &Facts<'_>, text: &mut Text<'_>) {
                 PieceOutcome::CutShort => "result, cut short".to_owned(),
                 PieceOutcome::Failed => "failed".to_owned(),
                 PieceOutcome::Skipped => "skipped".to_owned(),
+                PieceOutcome::Stopped => "stopped by you".to_owned(),
             },
             _ => continue,
         };

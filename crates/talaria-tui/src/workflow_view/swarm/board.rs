@@ -31,6 +31,8 @@ use unicode_width::UnicodeWidthStr;
 const TIME: usize = 6;
 const NAME: usize = 16;
 const WHAT: usize = 9;
+const WITHDRAWN: &str =
+    "Nobody has to answer any more, because you stopped the work that waited for it.";
 const OUTSIDE: &str = "Hermes went on with this model by itself, by the `fallback_providers` in its own configuration. The charter does not list it for this work.";
 
 /// A row of the list.
@@ -171,6 +173,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Question => "questions to you",
             Kind::Answer => "your answers",
             Kind::Note => "your notes",
+            Kind::Stop => "what you stopped",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -278,6 +281,7 @@ impl Told {
                     PieceOutcome::CutShort => ("cut short", Tone::Warning),
                     PieceOutcome::Failed => ("failed", Tone::Failure),
                     PieceOutcome::Skipped => ("skipped", Tone::Muted),
+                    PieceOutcome::Stopped => ("stopped", Tone::Muted),
                 };
                 let about = format!("{}: {summary}", title(piece));
                 (line.by.clone(), what, Some(tone), about)
@@ -373,6 +377,12 @@ impl Told {
                 let about = said(line, *answer).to_owned();
                 (who.into(), "answered", Some(Tone::Normal), about)
             }
+            Post::Withdrawn { .. } => (
+                "Talaria".into(),
+                "question",
+                Some(Tone::Muted),
+                WITHDRAWN.into(),
+            ),
             Post::Note { note, refused } => {
                 let what = "note";
                 match refused {
@@ -385,6 +395,17 @@ impl Told {
                         ("You".into(), what, Some(Tone::Warning), about)
                     }
                 }
+            }
+            Post::Stop { stop, refused } => {
+                let about = title(&stop.piece);
+                let (tone, about) = match refused {
+                    None => (Tone::Normal, about),
+                    Some(why) => (
+                        Tone::Warning,
+                        format!("nothing to stop, because {why}: {about}"),
+                    ),
+                };
+                ("You".into(), "stop", Some(tone), about)
             }
             Post::Read { notes } => {
                 let who = match line.by.as_str() {
@@ -548,10 +569,14 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             let ids = std::slice::from_ref(&note.id);
             noted(facts, ids).for_each(|noted| sections::note(facts, noted, text));
         }
+        Post::Stop { refused, .. } => text.plain(refused.as_deref().unwrap_or(
+            "You stopped this piece. Its work is kept, and the coordinator decides how the swarm goes on without it.",
+        )),
         Post::Read { notes } => {
             noted(facts, notes).for_each(|noted| sections::note(facts, noted, text));
         }
         Post::Answered { answer, .. } => text.plain(said(line, *answer)),
+        Post::Withdrawn { .. } => text.plain(WITHDRAWN),
         Post::Closed { reason, .. } => text.say(reason, text.paint.theme.warning),
         Post::Unknown => {
             text.plain("A later version of Talaria wrote this line, and this one cannot read it.");

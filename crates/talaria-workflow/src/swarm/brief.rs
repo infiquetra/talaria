@@ -692,6 +692,11 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, next: 
             PieceOutcome::Failed | PieceOutcome::Skipped => {
                 writeln!(cards, "Why there is no report:")
             }
+            PieceOutcome::Stopped if next.is_none() => writeln!(
+                cards,
+                "The person stopped it while it was at work or waiting. That is no failure. Do not hand out the same work again, unless the goal cannot be reached without it; then say in `why` that you know of the stop."
+            ),
+            PieceOutcome::Stopped => writeln!(cards, "Why there is no report:"),
         };
         let [length, _] = lengths(piece);
         if length > *limit {
@@ -726,7 +731,7 @@ fn results(out: &mut String, title: &str, swarm: &Swarm, pieces: &Shares, next: 
             }
         }
         landed(&mut cards, piece, result, swarm.quick(), next);
-        if result.outcome == PieceOutcome::Failed {
+        if matches!(result.outcome, PieceOutcome::Failed | PieceOutcome::Stopped) {
             for branch in piece.tries.iter().filter_map(|t| t.branch.as_ref()) {
                 let _ = writeln!(
                     cards,

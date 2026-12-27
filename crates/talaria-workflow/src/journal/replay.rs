@@ -190,6 +190,8 @@ pub enum JournalNotice {
 pub struct OpenQuestion {
     /// Its key and episode, until it is answered.
     asked: Option<(String, u32)>,
+    /// Those that nobody has to answer any more. The line that says so can come before the question.
+    withdrawn: Vec<String>,
     /// Nobody listens to an answer: the run ended, or its budget or a turn that could not start ended
     /// the swarm. A resume asks again.
     dropped: bool,
@@ -197,7 +199,20 @@ pub struct OpenQuestion {
 impl OpenQuestion {
     pub fn apply(&mut self, record: &Record) {
         match record {
-            Record::HostStarted { key, episode, .. } => self.asked = Some((key.clone(), *episode)),
+            Record::HostStarted { key, episode, .. } if !self.withdrawn.contains(key) => {
+                self.asked = Some((key.clone(), *episode));
+            }
+            Record::Engine {
+                event:
+                    Some(EngineEvent::SwarmStop {
+                        withdraws: Some(key),
+                        ..
+                    }),
+                ..
+            } => {
+                self.asked.take_if(|(asked, _)| asked == key);
+                self.withdrawn.push(key.clone());
+            }
             Record::HostFinished { .. } => self.asked = None,
             Record::RunResumed { .. } => self.dropped = false,
             Record::RunFinished { .. } => self.dropped = true,
@@ -228,11 +243,18 @@ pub(crate) struct AskHistory {
     reason: String,
     at_ms: i64,
     pub answer: Option<(Resolution, ResolutionSource)>,
+    /// The person stopped what it was about.
+    pub is_withdrawn: bool,
     /// The execution that took the answer.
     pub execution: u32,
 }
 impl AskHistory {
     pub fn is_open(&self) -> bool {
+        self.answer.is_none() && !self.is_withdrawn
+    }
+    /// Whether a line with an answer can follow. The person can answer at the moment in which they
+    /// stop what the question is about, and then the answer comes second and counts for nothing.
+    fn takes_a_line(&self) -> bool {
         self.answer.is_none()
     }
     /// The run was ended instead, so the question is still to be answered.
@@ -546,7 +568,7 @@ impl Index {
             } => {
                 *resolution != Resolution::UseReply
                     && (self.asks.get(key))
-                        .is_some_and(|ask| ask.is_open() && ask.episode == *episode)
+                        .is_some_and(|ask| ask.takes_a_line() && ask.episode == *episode)
             }
             _ => true,
         };
@@ -618,6 +640,7 @@ impl Index {
                     reason: reason.clone(),
                     at_ms: line.at_ms,
                     answer: None,
+                    is_withdrawn: self.question.withdrawn.contains(key),
                     execution: self.execution,
                 };
                 self.asks.insert(key.clone(), ask);
@@ -628,7 +651,7 @@ impl Index {
                 source,
                 ..
             } => {
-                if let Some(ask) = self.asks.get_mut(key) {
+                if let Some(ask) = self.asks.get_mut(key).filter(|ask| ask.is_open()) {
                     ask.answer = Some((*resolution, *source));
                     ask.execution = self.execution;
                 }
@@ -637,6 +660,14 @@ impl Index {
         }
         if let Some(event) = blobs::event(dir, &line.record, n)? {
             self.swarms.event(&event, n)?;
+            if let EngineEvent::SwarmStop {
+                withdraws: Some(key),
+                ..
+            } = &event
+                && let Some(ask) = self.asks.get_mut(key)
+            {
+                ask.is_withdrawn = true;
+            }
             match event {
                 EngineEvent::AgentStarted { request, replayed } => {
                     if !replayed {

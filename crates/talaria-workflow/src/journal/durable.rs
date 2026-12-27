@@ -8,8 +8,8 @@ use crate::{
         Asked, SwarmTurn,
         files::{Changed, fitting},
         land::{Landed, Landing},
-        notes::Note,
         route::{NOT_USABLE, TurnEnd, Used, same_model},
+        wishes::Wish,
     },
     worktree::SavedWork,
 };
@@ -292,9 +292,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             answered.unwrap_or_else(|error| Err(format!("journal write failed: {error}")))
         })
     }
-    fn note(&self, swarm: u32) -> BoxFuture<'static, Note> {
+    fn wish(&self, swarm: u32) -> BoxFuture<'static, Wish> {
         let journal = self.inner.journal.clone();
-        Box::pin(async move { journal.next_note(swarm).await })
+        Box::pin(async move { journal.next_wish(swarm).await })
     }
     fn reach(&self, at_ms: i64) -> BoxFuture<'static, i64> {
         Box::pin(async move {
@@ -1029,8 +1029,11 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     Ok(_) => {}
                 }
                 let decision = match ready {
-                    std::task::Poll::Ready(decision) => decision,
-                    std::task::Poll::Pending => admission.await,
+                    std::task::Poll::Ready(decision) => Some(decision),
+                    std::task::Poll::Pending => self.unless_stopped(&request, admission).await?,
+                };
+                let Some(decision) = decision else {
+                    return self.finish_stopped((&key, attempt), 0).await;
                 };
                 self.queued
                     .lock()
@@ -1061,8 +1064,25 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             if let Record::CallFinished { outcome, .. } = &last.record {
                 return blobs::outcome(self.journal.dir().path(), outcome, last.seq);
             }
+            // No session has begun for it, so nothing can still be at work in its folder.
+            if matches!(
+                last.record,
+                Record::CallIntent { .. } | Record::SessionBound { .. }
+            ) && self.is_stopped(&request)?
+            {
+                drop(permit.take());
+                return self.finish_stopped((&key, attempt), 0).await;
+            }
             if matches!(last.record, Record::CallAttention { .. }) {
                 let parked = h.attention().ok_or_else(|| io_error("missing attention"))?;
+                let turns = h.turns(self.journal.dir().path())?.len() as u32;
+                // Its turn has ended already. One that nobody can find goes on waiting, because it
+                // may still be at work in the folder.
+                let has_ended = parked.cause == AttentionCause::Stopped;
+                if has_ended && self.is_stopped(&request)? {
+                    drop(permit.take());
+                    return self.finish_stopped((&key, attempt), turns).await;
+                }
                 if parked.cause == AttentionCause::Stopped {
                     self.follow_session(&h, &mut runner).await;
                 }
@@ -1077,7 +1097,15 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     detail: parked.detail.clone(),
                 });
                 drop(permit.take());
-                self.journal.await_resolution(&parked).await?;
+                let answer = self.journal.await_resolution(&parked);
+                if has_ended {
+                    // Without an answer the next look finds the stop.
+                    if let Some(answer) = self.unless_stopped(&request, answer).await? {
+                        answer?;
+                    }
+                } else {
+                    answer.await?;
+                }
                 continue;
             }
             if let Record::CallResolved {
@@ -1290,8 +1318,11 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 let ready = futures::poll!(&mut admission);
                 drop(place.take());
                 let decision = match ready {
-                    std::task::Poll::Ready(decision) => decision,
-                    std::task::Poll::Pending => admission.await,
+                    std::task::Poll::Ready(decision) => Some(decision),
+                    std::task::Poll::Pending => self.unless_stopped(&request, admission).await?,
+                };
+                let Some(decision) = decision else {
+                    return self.finish_stopped((&key, attempt), 0).await;
                 };
                 if reason == GateReason::Fresh {
                     self.queued
@@ -1494,6 +1525,19 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 Record::TurnSettled { .. } => {
                     let turns = h.turns(self.journal.dir().path())?;
                     let next = self.policy.after_turn(&request, &turns);
+                    // An answer that came first counts. Nothing else goes on.
+                    if !matches!(
+                        next,
+                        NextStep::Finish(
+                            AgentOutcome::Completed(_) | AgentOutcome::CutShort { .. }
+                        )
+                    ) && self.is_stopped(&request)?
+                    {
+                        drop(permit.take());
+                        return self
+                            .finish_stopped((&key, attempt), turns.len() as u32)
+                            .await;
+                    }
                     if let Some(turn) = turns.last()
                         && let Some(outcome) =
                             self.recover_report(&request, &h, turn, &next).await?
@@ -1764,6 +1808,39 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         }
     }
 
+    /// The person stopped the piece that this call works on.
+    fn is_stopped(&self, request: &AgentRequest) -> Result<bool, JournalError> {
+        Ok(request.swarm.is_some() && self.journal.is_stopped(&request.call_id)?)
+    }
+    /// What `work` comes to, or `None` once the person has stopped the piece.
+    async fn unless_stopped<R>(
+        &self,
+        request: &AgentRequest,
+        work: impl Future<Output = R>,
+    ) -> Result<Option<R>, JournalError> {
+        if request.swarm.is_none() {
+            return Ok(Some(work.await));
+        }
+        tokio::select! {
+            biased;
+            done = work => Ok(Some(done)),
+            stopped = self.journal.until_stopped(&request.call_id) => stopped.map(|()| None),
+        }
+    }
+    /// The call is over because the person stopped its piece. What is in its folder is saved.
+    async fn finish_stopped(
+        &self,
+        (key, attempt): (&str, u32),
+        turns: u32,
+    ) -> Result<AgentOutcome, JournalError> {
+        self.queued
+            .lock()
+            .map_err(io_error)?
+            .remove(&(key.to_owned(), attempt));
+        let reason = "the person stopped this piece".into();
+        self.finish_call(key, attempt, turns, AgentOutcome::Failed { reason })
+            .await
+    }
     async fn report_baseline(
         &self,
         request: &AgentRequest,

@@ -234,6 +234,8 @@ pub enum StopSource {
     WorkflowViewRestart,
     /// The runner stopped the turn because the run's budget ran out.
     Budget,
+    /// The runner stopped the turn because the person stopped the piece of a swarm it is for.
+    Piece,
 }
 /// The `result_meta` key that names a [`StopSource`].
 pub const STOPPED_BY: &str = "stopped_by";
@@ -244,6 +246,7 @@ impl StopSource {
             Self::WorkflowView => "workflow_view",
             Self::WorkflowViewRestart => "workflow_view_restart",
             Self::Budget => "budget",
+            Self::Piece => "piece",
         }
     }
     /// The source a settled turn's kept metadata names, if any.

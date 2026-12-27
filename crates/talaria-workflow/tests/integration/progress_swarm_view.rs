@@ -710,9 +710,17 @@ fn the_run_is_paused_and_stopped_from_every_tab() {
         let paused = update(&mut state, ProgressInput::Key(ProgressKey::PauseRun));
         assert!(matches!(paused[..], [ProgressEffect::WriteControl(..)]));
     }
-    update(&mut state, ProgressInput::Key(ProgressKey::StopAgent));
-    let asks = state.confirmation_text().unwrap();
-    assert!(asks.starts_with("stop agent @plover force?"), "{asks}");
+    // In the list of agents it is the agent that is stopped, and in the swarm the piece.
+    for (tab, what) in [
+        (Tab::Agents, "stop agent @plover force?"),
+        (Tab::Team, "stop piece force?"),
+    ] {
+        press(&mut state, SwarmKey::Show(tab));
+        update(&mut state, ProgressInput::Key(ProgressKey::StopAgent));
+        let asks = state.confirmation_text().unwrap();
+        assert!(asks.starts_with(what), "{asks}");
+        update(&mut state, ProgressInput::Key(ProgressKey::CloseView));
+    }
 }
 
 #[test]

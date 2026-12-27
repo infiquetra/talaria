@@ -2110,7 +2110,7 @@ async fn execute_inner(
                         journal.record_engine_event(&EngineEvent::Log{message,workflow_path:vec![]}).await.map_err(|e| e.to_string())?;
                     }
                     if event["event"]=="budget_reached" && !stop_requested {
-                        stop_for_budget(&port,dir.path(),&stop_sent,&mut tasks.handles);
+                        stop_turns(&port,dir.path(),&stop_sent,&mut tasks.handles,crate::journal::StopSource::Budget,None);
                     }
                     (output.out)(&RunnerEvent::Scheduler(event));
                 }
@@ -2139,7 +2139,14 @@ async fn execute_inner(
                     // A turn admitted after the budget ran out is stopped on the next tick, and a
                     // stop the gateway did not confirm is sent again.
                     if !stop_requested && gate.budget_stop().is_some() {
-                        stop_for_budget(&port,dir.path(),&stop_sent,&mut tasks.handles);
+                        stop_turns(&port,dir.path(),&stop_sent,&mut tasks.handles,crate::journal::StopSource::Budget,None);
+                    }
+                    if !stop_requested {
+                        // Its call noted that it has to end, so whoever reads the end knows why.
+                        let stopped=journal.stopped_keys().unwrap_or_default();
+                        if !stopped.is_empty() {
+                            stop_turns(&port,dir.path(),&stop_sent,&mut tasks.handles,crate::journal::StopSource::Piece,Some(&stopped));
+                        }
                     }
                 }
                 Some(Input::Failure(error))=>{cancel.cancel();return Err(error);}
@@ -2405,15 +2412,17 @@ fn budget_note(event: &Value, stop: impl FnOnce() -> Option<String>) -> Option<S
         _ => None,
     }
 }
-/// Interrupt every admitted turn through the same stop the operator's stop uses. The
-/// interrupted calls settle and end as stopped for the budget. `sent` holds the admissions
+/// Interrupt every admitted turn, or those of the calls with these keys, through the same stop the
+/// operator's stop uses. The turns settle as stopped by `source`. `sent` holds the admissions
 /// with a stop in flight or confirmed; a stop the gateway did not confirm leaves the set, so
 /// the next tick sends it again while the turn is still admitted.
-fn stop_for_budget(
+fn stop_turns(
     port: &HermesPort,
     dir: &Path,
     sent: &Arc<std::sync::Mutex<BTreeSet<String>>>,
     handles: &mut Vec<tokio::task::JoinHandle<()>>,
+    source: crate::journal::StopSource,
+    only: Option<&BTreeSet<String>>,
 ) {
     let Ok(targets) = control::read_records(dir)
         .map_err(|e| e.to_string())
@@ -2422,13 +2431,15 @@ fn stop_for_budget(
         return;
     };
     handles.retain(|handle| !handle.is_finished());
-    for target in targets {
+    let is_meant =
+        |target: &control::StopTarget| only.is_none_or(|keys| keys.contains(&target.key));
+    for target in targets.into_iter().filter(is_meant) {
         let fresh = sent
             .lock()
             .is_ok_and(|mut set| set.insert(target.admission_id.clone()));
         if fresh {
-            // The note goes first, so a settlement a later execution reads is still the budget's.
-            let noted = note_runner_stop(dir, &target, crate::journal::StopSource::Budget);
+            // The note goes first, so a settlement a later execution reads still names the source.
+            let noted = note_runner_stop(dir, &target, source);
             let (port, sent, dir) = (port.clone(), sent.clone(), dir.to_owned());
             handles.push(tokio::spawn(async move {
                 // `NotRunning` can also mean the port has no receipt yet for a reattached turn.

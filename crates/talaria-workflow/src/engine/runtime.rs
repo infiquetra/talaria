@@ -28,9 +28,9 @@ use crate::swarm::{
     Decision,
     charter::{Charter, by_role},
     land::Landed,
-    notes::Note,
     route::TurnEnd,
     state::{Action, Swarm},
+    wishes::Wish,
 };
 
 pub(super) const ROOT_PREFIX: &str = "(async function () {\"use strict\";";
@@ -323,10 +323,12 @@ struct State<'a> {
     resumed: bool,
     /// The person is asked what the open swarm does now, and what they decided.
     asking: Option<BoxFuture<'static, Answered>>,
-    /// The next note of the person, and the one that came.
-    noting: Option<BoxFuture<'static, Note>>,
-    has_note: Option<Note>,
+    /// What the person wants next, and what came.
+    wishing: Option<BoxFuture<'static, Wish>>,
+    has_wish: Option<Wish>,
     answered: Option<Answered>,
+    /// The key of the question that these two are about.
+    asks: Option<String>,
     /// What the backend joins now, and how that ended.
     landing: Option<BoxFuture<'static, Result<Landed, String>>>,
     has_landed: Option<Result<Landed, String>>,
@@ -651,7 +653,7 @@ impl<'a> State<'a> {
                 Told::Time(at_ms) => self.pass(*at_ms),
                 Told::Resumed => self.resume_routes(),
                 Told::Landed(landed) => self.landed(landed.clone()),
-                Told::Note(note) => self.noted(note.clone()),
+                Told::Wish(wish) => self.wished(wish.clone()),
             });
         }
         // Every recorded turn was handed out again, and what comes now is new. This is before the
@@ -765,6 +767,12 @@ impl<'a> State<'a> {
     }
     /// Ask the person, unless the record has the answer or they were asked already.
     fn ask(&mut self) {
+        let key = self.swarm.as_ref().and_then(|open| open.rules.asking());
+        if self.asks.as_ref() != key.map(|ask| &ask.key) {
+            // Whatever comes for the question before says nothing about this one.
+            (self.asking, self.answered) = (None, None);
+            self.asks = key.map(|ask| ask.key.clone());
+        }
         if self.asking.is_none()
             && self.is_past_the_record()
             && let Some(open) = &self.swarm
@@ -774,15 +782,32 @@ impl<'a> State<'a> {
             self.asking = Some(self.backend.ask(open.number, ask.clone()));
         }
     }
-    fn noted(&mut self, note: Note) -> Vec<Action> {
+    fn wished(&mut self, wish: Wish) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {
             return Vec::new();
         };
         let swarm = open.number;
-        let actions = open.rules.noted(note.clone());
+        let (actions, event) = match wish {
+            Wish::Note(note) => {
+                let actions = open.rules.noted(note.clone());
+                (actions, EngineEvent::SwarmNote { swarm, note })
+            }
+            Wish::Stop(stop) => {
+                let key = |rules: &Swarm| rules.asking().map(|ask| ask.key.clone());
+                let before = key(&open.rules);
+                let actions = open.rules.stopped(stop.clone());
+                let event = EngineEvent::SwarmStop {
+                    swarm,
+                    call: open.rules.call_to_stop(&stop.piece).cloned(),
+                    withdraws: before.filter(|before| Some(before) != key(&open.rules).as_ref()),
+                    stop,
+                };
+                (actions, event)
+            }
+        };
         // The rules know it already when this is empty, and then it is on record.
         if !actions.is_empty() {
-            self.emit(EngineEvent::SwarmNote { swarm, note });
+            self.emit(event);
         }
         actions
     }
@@ -791,9 +816,9 @@ impl<'a> State<'a> {
         let open = self.swarm.as_ref().filter(|open| open.broke.is_none());
         let number = open.map(|open| open.number);
         match number.filter(|_| self.is_past_the_record()) {
-            None => self.noting = None,
-            Some(number) if self.noting.is_none() => {
-                self.noting = Some(self.backend.note(number));
+            None => self.wishing = None,
+            Some(number) if self.wishing.is_none() => {
+                self.wishing = Some(self.backend.wish(number));
             }
             Some(_) => {}
         }
@@ -874,7 +899,7 @@ impl<'a> State<'a> {
                         return;
                     };
                     // What came too late stays where the person left it.
-                    (self.noting, self.has_note) = (None, None);
+                    (self.wishing, self.has_wish) = (None, None);
                     self.emit(EngineEvent::SwarmClosed {
                         swarm: open.number,
                         outcome: closed.outcome,
@@ -910,7 +935,7 @@ impl<'a> State<'a> {
             // A resume asks again.
             (self.asking, self.answered) = (None, None);
             (self.clock, self.time) = (None, None);
-            (self.noting, self.has_note) = (None, None);
+            (self.wishing, self.has_wish) = (None, None);
             if name == "BudgetExhaustedError" {
                 self.emit(EngineEvent::SwarmPaused {
                     swarm: open.number,
@@ -973,10 +998,10 @@ impl<'a> State<'a> {
             (self.asking, self.answered) = (None, Some(answered));
             progress = true;
         }
-        if let Some(noting) = &mut self.noting
-            && let Poll::Ready(note) = noting.as_mut().poll(cx)
+        if let Some(wishing) = &mut self.wishing
+            && let Poll::Ready(wish) = wishing.as_mut().poll(cx)
         {
-            (self.noting, self.has_note) = (None, Some(note));
+            (self.wishing, self.has_wish) = (None, Some(wish));
             progress = true;
         }
         if let Some(landing) = &mut self.landing
@@ -1010,8 +1035,8 @@ impl<'a> State<'a> {
                 return Some(Ok(None));
             }
         }
-        if let Some(note) = self.has_note.take() {
-            let mut actions = self.noted(note);
+        if let Some(wish) = self.has_wish.take() {
+            let mut actions = self.wished(wish);
             actions.extend(self.told());
             self.act(actions);
             return Some(Ok(None));
@@ -1433,9 +1458,10 @@ pub async fn run(
         told_index: 0,
         resumed: false,
         asking: None,
-        noting: None,
-        has_note: None,
+        wishing: None,
+        has_wish: None,
         answered: None,
+        asks: None,
         landing: None,
         has_landed: None,
         clock: None,

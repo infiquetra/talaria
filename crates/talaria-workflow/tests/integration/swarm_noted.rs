@@ -53,7 +53,7 @@ fn told(h: &Harness, text: &str) -> usize {
     briefs.filter(|brief| brief.contains(&quoted)).count()
 }
 fn files(folder: &Path) -> usize {
-    fs::read_dir(folder.join("notes")).map_or(0, Iterator::count)
+    fs::read_dir(folder.join("wishes")).map_or(0, Iterator::count)
 }
 
 /// While the swarm waits for the person, they tell it something from two terminals at once.

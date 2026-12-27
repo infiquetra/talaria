@@ -666,7 +666,7 @@ fn the_selected_agent_is_steered_from_every_tab() {
         seat.hears("@plover force");
         if size.0 >= 80 {
             let keys = keys_shown(&seat);
-            assert!(keys.contains("s Steer · x Stop agent"), "{}", seat.text());
+            assert!(keys.contains("s Steer · x Stop piece"), "{}", seat.text());
         }
         seat.press(Char('s'));
         let typed =
@@ -687,7 +687,7 @@ fn the_selected_agent_is_steered_from_every_tab() {
         seat.press(Esc);
         seat.press(Char('x'));
         let asks = notice(&seat);
-        assert!(asks.starts_with("stop agent @plover force?"), "{asks}");
+        assert!(asks.starts_with("Stop piece force?"), "{asks}");
         assert!(!seat.press(Char('x')).is_empty());
     }
 }

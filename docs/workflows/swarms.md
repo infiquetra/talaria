@@ -606,6 +606,38 @@ runner. It exits with 0 if the note was taken or waits, 1 if nobody can read it 
 prints `id`, `to`, `state` (`taken`, `waiting` or `refused`) and `says`. An older Talaria cannot read a run with a
 note in it.
 
+## Stop one piece
+
+```bash
+talaria workflow stop-piece <run> <piece>
+```
+
+On the screen, `x` asks whether to stop the selected piece, and `x` or `y` confirms. The command does not ask, because
+it names the piece. The rest of the swarm goes on.
+
+- **At work:** its turn is stopped, and Talaria waits until the gateway confirms that. Then it saves what the agent has
+  changed so far on a branch, and only after that may another piece work on the same files. The work is not joined.
+- **Not started yet**, or between two tries: it ends at once.
+- **Done first:** if the agent was done before the stop reached it, its result counts like any other, and Talaria says so.
+
+A piece that you stopped has not failed. No other model goes on with it, it moves up no step, and the round counts
+neither for nor against the swarm [going in circles](#when-it-goes-in-circles). The coordinator hears that you stopped
+it and where its work is. It is told not to give out the same work again unless the goal cannot be reached without it.
+If it does so all the same, that is a new piece, and you can stop that one too. A piece that needs the stopped one
+starts only if the coordinator says how to go on. Stopping never makes a swarm done: the criteria decide that as before.
+
+If the swarm was waiting for you to say how work goes on without a model, and no work waits for that any more, the
+question goes away and the coordinator decides. The models stay closed.
+
+While nobody works on the run, for example because it is paused, the stop waits in its folder. The piece is stopped as
+soon as the run goes on. The board and the result name every piece that you stopped. **Whoever can write into the folder
+of the run can stop a piece too, and that can be an agent with a terminal.**
+
+The command waits up to 20 seconds for the turn to end. It exits with 0 if the piece is stopped, ended by itself first or
+still has to end, 1 if there is nothing to stop and 2 if there is no such run. `--json` prints `piece`, `state`
+(`stopped`, `ended_first`, `stopping`, `waiting` or `refused`), `saved_branch` and `says`. An older Talaria cannot read a
+run in which you stopped a piece.
+
 ## When it goes in circles
 
 A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
@@ -670,7 +702,7 @@ build may hide a failure; only a swarm that ends before its last check says it. 
 commit that has it and `outside` with the files that it may not change. `taken` has the files that it was not given and
 needed.
 
-`outcome` is `completed`, `cut_short`, `failed` or `skipped`, and `null` for a piece that never ended. `saved_branch`
+`outcome` is `completed`, `cut_short`, `failed`, `skipped` or `stopped` (by you), and `null` for a piece that never ended. `saved_branch`
 holds the uncommitted work of a worker that failed.
 
 A stuck swarm ends the run with exit 5. A failed worker does not: the coordinator has dealt with it.
@@ -787,7 +819,8 @@ below the honeycomb says that the goal has the answer.
 | Page Up and Page Down | | Ten rows | Ten rows |
 | Space | On the honeycomb: the next piece this member has had. On the map: fold what came only from this card, or show it again. The card says how many pieces it hides | On the team: show or hide the pieces of a member | From the honeycomb and the team: the next piece this member has had |
 | `f` | | On the board: only the lines about the same member, piece or kind, then all again | |
-| `s` and `x` | Steer or stop the selected agent while it works | The same | The same |
+| `s` | Steer the selected agent while it works | The same | The same |
+| `x` | [Stop the selected piece](#stop-one-piece), or the turn of the coordinator or the verifier | The same | The same |
 | `n` | [Write a note](#tell-it-something-while-it-runs) to the selected member | The same | The same |
 | `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | | From the honeycomb: the same |
 | `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same | The same |
@@ -836,6 +869,8 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`, `no_route`, `no_answer` or `not_met`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
+| `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped the work that waited for it |
+| `stop` | `id` and `piece` of what you stopped, and `refused` with the reason if there was nothing to stop |
 | `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |
 | `read` | `notes`: the ids of the notes that the member in `by` has in the turn that starts now |
 | `closed` | `outcome`, `reason`, `answer` |

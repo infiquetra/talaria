@@ -71,6 +71,7 @@ impl Row {
             Standing::CutShort => ('◒', "cut short", Tone::Warning),
             Standing::Failed => ('✗', "failed", Tone::Failure),
             Standing::Skipped => ('—', "skipped", Tone::Muted),
+            Standing::StoppedByYou => ('—', "stopped by you", Tone::Muted),
             Standing::Stopped => ('—', "stopped", Tone::Warning),
             Standing::NeverStarted => ('—', "never started", Tone::Muted),
         };
@@ -333,6 +334,16 @@ impl<'a> Facts<'a> {
     pub(super) fn can_steer(&self) -> bool {
         let agent = self.agents.and_then(|_| self.agent(self.focus()));
         self.state.connected && agent.is_some_and(|agent| agent.state == AgentState::Running)
+    }
+
+    /// What the key that stops something stops here.
+    pub(super) fn can_stop(&self) -> Option<&'static str> {
+        let Focus::Piece(id) = self.focus() else {
+            return self.can_steer().then_some("Stop agent");
+        };
+        let piece = self.state.swarm.piece_now(id)?;
+        let is_open = piece.report.is_none() && !piece.is_stopped;
+        (is_open && self.can_note()).then_some("Stop piece")
     }
 
     /// Somebody can still read a note.

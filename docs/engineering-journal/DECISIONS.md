@@ -4,6 +4,21 @@
 
 ## 2026-12-27
 
+### A stopped piece has ended, and it has not failed
+
+**Decision.** A stop takes the way of a note: a file in the folder of the run, then `swarm_stop` in the journal, then
+the rules ([`stopping.rs`](../../crates/talaria-workflow/src/swarm/state/stopping.rs)). They keep the piece open until
+its turn has ended, and then it has an outcome of its own, `stopped`. A turn that was done first counts.
+
+**Rationale.** The turn of a stopped piece ends like one that a limit cut off. Taken for a failure, it would go on with
+another model, move up a step or count as a round without progress, and each of those costs money for work that nobody
+wants.
+
+**Rejected.** Freeing its files at once: its session may still write. Forbidding the coordinator the same work: whether
+a new piece is the same work is no question that the rules can answer, and the person can stop that one as well.
+
+**Revisit when.** Coordinators give out stopped work again although the goal does not need it.
+
 ### A note of the person is a delivery with a place in the journal
 
 **Decision.** What the person tells a swarm waits as a file in the folder of the run. The runner writes it to the

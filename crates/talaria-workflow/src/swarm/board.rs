@@ -15,6 +15,7 @@ use super::{
     route::{Move, TurnEnd, Used},
     state::{Action, PieceOutcome, Question, Swarm},
     verdict::Verdict,
+    wishes::{Stop, Wish},
 };
 use crate::{
     engine::{AgentOutcome, BudgetSnapshot, CallId},
@@ -157,6 +158,14 @@ pub enum Post {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
+    /// The person stopped a piece, by `you`.
+    Stop {
+        #[serde(flatten)]
+        stop: Stop,
+        /// Why that changes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
     /// A member has these notes in the turn that starts now.
     Read {
         notes: Vec<String>,
@@ -167,6 +176,10 @@ pub enum Post {
     Answered {
         key: String,
         answer: Decision,
+    },
+    /// Nobody has to answer any more, because the person stopped the work that waited for it.
+    Withdrawn {
+        key: String,
     },
     Closed {
         outcome: SwarmOutcome,
@@ -265,14 +278,18 @@ impl Ledger {
         self.write(number, actions)
     }
 
-    /// The person left a note.
-    pub fn noted(&mut self, note: Note) -> Result<Written, JournalError> {
+    /// The person wants something of the swarm.
+    pub fn wished(&mut self, wish: Wish) -> Result<Written, JournalError> {
         let Some((number, swarm)) = &mut self.swarm else {
             return Err(JournalError::Swarm(
-                "the journal has a note for a swarm, and none is open".into(),
+                "the journal has a wish for a swarm, and none is open".into(),
             ));
         };
-        let (number, actions) = (*number, swarm.noted(note));
+        let actions = match wish {
+            Wish::Note(note) => swarm.noted(note),
+            Wish::Stop(stop) => swarm.stopped(stop),
+        };
+        let number = *number;
         self.write(number, actions)
     }
 

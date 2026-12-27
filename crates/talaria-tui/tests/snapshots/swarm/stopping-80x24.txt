@@ -1,0 +1,24 @@
+┌ Swarm run · no-lost-wakeups ─────────────────────────────────────────────────┐
+│◐ Round 1 · 21m00s  2/4 done · 2 working                           191.0k/2.0M│
+│ Swarm  Map [Team] Board                                       Round ◂ 0 [1] ▸│
+│Three places can lose a wake-up. Each gets a fix of its own.                  │
+│Check  ✓ passed 2m00s ago · cargo test -p queue                               │
+│┌ Team ──────────────────────────────────────────────────────────────────────┐│
+││  Member       State                  Piece                          Tokens ││
+││  Coordinator  ◐ planning             Plans round 2                    9.0k ││
+││  2 turns · gpt-6-sol on openai-codex · high                          $0.04 ││
+││  @heron       ✓ joined               Check and sleep in one step     40.0k ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · low       no price ││
+││  @dunlin      ◐ working ↺ sent back  Stop the retry timer from w…    40.0k ││
+││  1 piece, 2 turns · minimax-m3.1-flash on ollama-cloud · low      no price ││
+││> @plover      ◌ stopping             Flush the log writer before…    80.0k ││
+││  1 piece, 3 turns · gpt-6-sol on openai-codex · high              no price ││
+││  @wren        ✓ joined               Count the wake-ups              22.0k ││
+││  1 piece, 1 turn · minimax-m3.1-flash on ollama-cloud · low       no price ││
+││                                                                            ││
+││                                                                            ││
+│└────────────────────────────────────────────────────────────────────────────┘│
+│                                                                              │
+│↑↓ Move · Enter Open · [ Back a round · o Session                             │
+│p Pause · X Stop · n Note · Tab Board · Esc Close                             │
+└──────────────────────────────────────────────────────────────────────────────┘
