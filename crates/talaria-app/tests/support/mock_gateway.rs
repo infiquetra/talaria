@@ -48,6 +48,9 @@ pub const SESSION_ID: &str = "local-session-1";
 /// The error code hermes-client's own tests use for gateway refusals that carry `data.reason`.
 pub const REFUSAL_CODE: i64 = 4001;
 
+/// A request that the mock answers at once. No script, behaviour or record of a test sees it.
+const ROUND_TRIP: &str = "mock.round_trip";
+
 /// How long a waiting helper waits before it gives up and panics.
 pub const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -1720,6 +1723,25 @@ async fn wait_until_released(shared: &Shared, method: &str) {
     }
 }
 
+/// Wait until every answer that is on its way to `client` has arrived: a request goes to the mock
+/// and back behind them. It is for tests with a paused clock, where counting turns of the runtime
+/// says nothing about the socket. The clock stands still meanwhile, because the runtime is never
+/// idle. A client that lost its connection has nothing to wait for.
+pub async fn round_trip(client: &Client) {
+    let trip = client.call_raw(ROUND_TRIP, json!({}), hermes_client::CallOptions::default());
+    tokio::pin!(trip);
+    let until = Instant::now() + WAIT_LIMIT;
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut trip => return,
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(Instant::now() < until, "the mock did not answer");
+        std::thread::sleep(Duration::from_micros(50));
+    }
+}
+
 /// Record one frame the client wrote and queue whatever the mock writes back.
 ///
 /// A held method is recorded, then answered only after [`MockGateway::release`].
@@ -1738,6 +1760,21 @@ async fn handle_frame(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let id = frame.get("id").cloned();
+    if method.as_deref() == Some(ROUND_TRIP) {
+        if let Some(sender) = own.upgrade() {
+            let _ = sender.send(Cmd::Send {
+                text: json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string(),
+                meta: Meta {
+                    kind: WrittenKind::Reply,
+                    id: None,
+                    method: ROUND_TRIP.to_owned(),
+                    event_type: None,
+                },
+                done: None,
+            });
+        }
+        return;
+    }
     let (kind, params, is_error) = match (&method, &id) {
         (Some(_), Some(_)) => (FrameKind::Request, frame["params"].clone(), false),
         (None, Some(_)) if frame.get("result").is_some() || frame.get("error").is_some() => {

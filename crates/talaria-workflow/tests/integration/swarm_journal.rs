@@ -215,7 +215,10 @@ pub(super) async fn a_minute() {
 pub(super) async fn until_recorded(dir: &RunDir, holds: impl Fn() -> bool) {
     let mut read = 0;
     loop {
-        let length = std::fs::metadata(records_path(dir)).map_or(0, |m| m.len());
+        // The board is written after the journal, so a look at the journal alone can miss it.
+        let files = [records_path(dir), dir.path().join("board.jsonl")];
+        let lengths = files.map(|file| std::fs::metadata(file).map_or(0, |m| m.len()));
+        let length = lengths.iter().sum::<u64>();
         if std::mem::replace(&mut read, length) != length && holds() {
             return;
         }

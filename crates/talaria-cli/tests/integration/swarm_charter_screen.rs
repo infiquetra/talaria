@@ -311,6 +311,8 @@ fn a_swarm_is_started_left_and_found_again() {
         Ok(&plan(&[], true, "A timer sends both.")),
     );
     shows(&mut terminal, "✓ Finished");
+    // The swarm has finished a little before its run.
+    place.wait_for_outcome(run);
     let read = |file: &str| -> Value {
         serde_json::from_slice(&fs::read(run.join(file)).unwrap()).unwrap()
     };
@@ -572,7 +574,7 @@ fn a_start_outlives_the_program_that_began_it() {
     // It works without the program.
     let plan = plan(&[], true, "A timer sends both.");
     place.gateway.end_turn("Coordinator turn 1", Ok(&plan));
-    place.wait_for("the end", || run.join("outcome.json").exists());
+    place.wait_for_outcome(run);
 }
 
 /// The configuration of Hermes changed while the charter was open.
