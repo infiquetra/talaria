@@ -163,6 +163,7 @@ impl<'a> Checks<'a> {
             log: shown.clone(),
             usual_ms: self.check.usual_ms,
         });
+        let note = folder.group_note()?;
         let began = Instant::now();
         let ended = check::run(
             &self.check.command,
@@ -171,7 +172,7 @@ impl<'a> Checks<'a> {
             folder.held(),
             folder.mark(),
             self.stop,
-            |group| folder.began(group),
+            |group| note.write(group),
         )?;
         self.took = began.elapsed();
         folder.let_go();

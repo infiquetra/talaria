@@ -16,6 +16,18 @@ is killed can still have a save under way when the next one saves the same folde
 **Generalizable rule.** When creating something fails because it exists by now, compare it with what you wanted to make
 before you go on. Test it with several at once from one start.
 
+## 2026-12-27 — A program can be faster than the note about it
+
+**Evidence.** `a_link_the_check_puts_in_place_of_the_records_folder_costs_nobody_a_folder` in
+`crates/talaria-cli/tests/integration/workflow_join_safety.rs` failed once, in a full run on a busy machine: the check had
+moved the folder of the join away before Talaria wrote the number of its process there. With 150 ms before that note, and
+400 ms in the check between moving the folder and putting a link there, the test fails every time. It passes with the fix.
+
+**Mechanism.** The number is known only when the program runs, and by then the program can do anything, also with the
+folder in which the note belongs. Behind a link, the note went to somebody else's folder.
+
+**Generalizable rule.** Open the file for the note before you start the program, and write the number into the open file.
+
 ## 2026-12-27 — Git goes on in the background after a commit
 
 **Evidence.** `no_link_an_agent_commits_leads_a_join_outside` in

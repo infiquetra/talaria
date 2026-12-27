@@ -54,6 +54,20 @@ const LABEL: &str = "talaria-check";
 /// How many names are tried when the folders before cannot be used.
 const NAMES: usize = 50;
 
+/// Where the process group of a check is noted. It is empty until the check has one.
+pub(crate) struct GroupNote {
+    path: PathBuf,
+    file: File,
+}
+impl GroupNote {
+    pub fn write(mut self, group: u32) -> Result<(), String> {
+        let start = start_of(group).unwrap_or_default();
+        self.file
+            .write_all(format!("{group} {start}").as_bytes())
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+}
+
 pub(crate) struct CheckFolder<'a> {
     repo: &'a Path,
     /// The folder is made in here.
@@ -239,19 +253,27 @@ impl<'a> CheckFolder<'a> {
         Ok(held)
     }
 
-    /// The check that runs here has this process group.
-    pub fn began(&self, group: u32) -> Result<(), String> {
-        let start = start_of(group).unwrap_or_default();
-        self.note_down("group", &format!("{group} {start}"))
-            .map_err(|e| format!("{}: {e}", self.beside("group").display()))
+    /// The note that gets the process group of the check that starts here next. It has to be there
+    /// before: a check that runs can put something else in the place of any folder above it.
+    pub fn group_note(&self) -> Result<GroupNote, String> {
+        let path = self.beside("group");
+        match self.new_file("group") {
+            Ok(file) => Ok(GroupNote { path, file }),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
     }
 
-    /// Write a file beside the folder. A check can have put a link to another file in its place.
+    /// Write a file beside the folder.
     fn note_down(&self, what: &str, text: &str) -> io::Result<()> {
+        self.new_file(what)?.write_all(text.as_bytes())
+    }
+
+    /// A new file beside the folder. A check can have put a link to another file in its place.
+    fn new_file(&self, what: &str) -> io::Result<File> {
         let path = self.beside(what);
         match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => File::create_new(path)?.write_all(text.as_bytes()),
+            _ => File::create_new(path),
         }
     }
 
@@ -626,7 +648,7 @@ mod tests {
         let f = Fixture::new();
         let (folder, _) = f.made();
         let mut first = waits(&folder).spawn().unwrap();
-        folder.began(first.id()).unwrap();
+        folder.group_note().unwrap().write(first.id()).unwrap();
         let ready = f.place.join("ready");
         let server = "$0 = \"server: ready\"; open(F, \">../ready\"); close(F); sleep 60";
         let (name, mark) = folder.mark().variable();
@@ -648,13 +670,31 @@ mod tests {
         assert_eq!(folder.path(), f.place.join("checkout"));
     }
 
+    /// A check is quick, and it is code that agents wrote.
+    #[test]
+    fn the_group_is_noted_although_the_check_has_put_another_folder_in_the_place() {
+        let f = Fixture::new();
+        let (folder, _) = f.made();
+        let note = folder.group_note().unwrap();
+        let [old, others] = ["old", "others"].map(|name| f.place.with_file_name(name));
+        fs::rename(&f.place, &old).unwrap();
+        fs::create_dir(&others).unwrap();
+        std::os::unix::fs::symlink(&others, &f.place).unwrap();
+        note.write(std::process::id()).unwrap();
+        let noted = fs::read_to_string(old.join("checkout.group")).unwrap();
+        let own = format!("{} ", std::process::id());
+        assert!(noted.starts_with(&own), "{noted}");
+        assert_eq!(fs::read_dir(&others).unwrap().count(), 0);
+    }
+
     /// Something else holds the folder, and the noted number is that of a process no check started:
     /// the system gives each number again after a while.
     #[test]
     fn a_group_that_is_not_shown_to_be_the_checks_is_not_ended() {
         let f = Fixture::new();
         let (folder, _) = f.made();
-        folder.began(std::process::id()).unwrap();
+        let own = std::process::id();
+        folder.group_note().unwrap().write(own).unwrap();
         let noted = fs::read_to_string(folder.beside("group")).unwrap();
         let start = noted.split_once(' ').map_or("", |(_, start)| start);
         let mut at_work = waits(&folder).spawn().unwrap();
