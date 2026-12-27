@@ -2,7 +2,7 @@
 //! The verifier: when it is asked, what its verdict decides, and when the person is asked instead.
 use super::{
     swarm_fallback::{HOUR, Play, stopped},
-    swarm_files::{coordinator, ends, lands, told, writes},
+    swarm_files::{changes, coordinator, ends, lands, told, writes},
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -285,6 +285,41 @@ fn a_low_budget_still_pays_for_the_verdict() {
     play.swarm.read_budget(Some(left(100)));
     judges(&mut play, "verifier #1", "not_met");
     assert!(play.swarm.paused().is_some() && play.running.is_empty());
+}
+
+/// `q` needs work that is not joined, and only the coordinator can say what becomes of it. That the
+/// verifier has a turn changes nothing.
+#[test]
+fn a_piece_that_waits_goes_on_waiting_while_the_verifier_works() {
+    let left = |spent, total| BudgetSnapshot {
+        tokens_total: Some(total),
+        tokens_spent: spent,
+        ..BudgetSnapshot::default()
+    };
+    let charter = Charter::parse(&options(true, 20)).unwrap();
+    let mut play = Play::with(charter, Some(left(0, 100)));
+    let mut later = writes("q", &["src/b"]);
+    later["needs"] = json!(["p"]);
+    let turn = coordinator(&play);
+    let pieces = json!([writes("p", &["src/a"]), later]);
+    play.says(&turn, json!({"plan": "x", "pieces": pieces}), 1);
+    play.swarm.read_budget(Some(left(90, 100)));
+    // A file that the charter does not allow, so nothing of it is joined.
+    changes(&mut play, "@p p", &["README.md"]);
+    assert_eq!(labels(&play), ["coordinator #2"]);
+    is_done(&mut play, "As good as it gets.");
+    assert_eq!(labels(&play), ["verifier #1"]);
+    judges(&mut play, "verifier #1", "not_met");
+    assert!(play.swarm.paused().is_some());
+    // With more to spend the coordinator has the word first.
+    let actions = play.swarm.change_budget(left(90, 1_000));
+    play.take(actions);
+    assert!(
+        labels(&play).contains(&"coordinator #3"),
+        "{:?}",
+        labels(&play)
+    );
+    assert!(told(&play).contains("Criterion 2: not met."));
 }
 
 /// The check comes first. A verdict on work that fails it would be paid for nothing.

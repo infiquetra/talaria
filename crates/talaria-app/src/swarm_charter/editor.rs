@@ -906,7 +906,7 @@ impl Editor {
     fn set_files(&mut self, setting: Setting, text: &str) {
         let paths = text.lines().map(str::trim).filter(|path| !path.is_empty());
         let paths = paths.map(str::to_owned).collect();
-        let mut files = self.draft.files.take().unwrap_or_else(|| Files {
+        let mut files = self.draft.files.clone().unwrap_or_else(|| Files {
             allowed: Vec::new(),
             off_limits: std::mem::take(&mut self.off_limits),
         });
@@ -915,9 +915,10 @@ impl Editor {
             _ => files.allowed = paths,
         }
         if !files.allowed.is_empty() {
-            self.draft.files = Some(files);
+            self.draft.set_files(Some(files));
             return;
         }
+        self.draft.set_files(None);
         self.off_limits = files.off_limits;
         let checks = match self.draft.verifier {
             Some(_) => ", so the checks have nothing to check",

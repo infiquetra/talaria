@@ -101,6 +101,9 @@ fn work_that_breaks_the_check_goes_back_to_its_worker_once() {
     let range = format!("HEAD..{}", ended.result["branch"].as_str().unwrap());
     let log = git(&ended.repo, &["log", "--format=%s", &range]);
     assert_eq!(log.lines().count(), 2, "{log}");
+    let coordinator = prompts(&ended.h, "Coordinator turn 1.").remove(0);
+    let rule = "put a change and what it breaks elsewhere, such as the tests that use what it changes, in one piece";
+    assert!(coordinator.contains(rule), "{coordinator}");
     let briefs = prompts(&ended.h, "You are @p,");
     assert_eq!(briefs.len(), 2);
     for part in [

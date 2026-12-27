@@ -21,6 +21,32 @@ command: Talaria runs the checks itself. A stronger model after `cannot_tell`: t
 
 **Revisit when.** People accept most of what the verifier did not see as met.
 
+### A worker of a swarm may take a file that it was not given
+
+**Decision.** When a piece ends with changes in files that it does not own, Talaria gives it those files, if there are at most
+ten, the charter allows them, and no other piece works on them or has still to land
+([`files.rs`](../../crates/talaria-workflow/src/swarm/files.rs), `can_take`). Otherwise nothing of its work is joined, as
+before. A worker that was sent back and names something in `not_done` hands the piece to the coordinator, without a stronger
+model in between. A piece that needs work which is not joined waits until the coordinator has read that, and the coordinator
+can give it up in that turn.
+
+**Rationale.** The coordinator lists the files before the work, and only the work shows which it needs. In a real run a piece
+added a field to a public struct, and a test that names all fields no longer compiled. The worker mended the test, saw
+everything pass, and took that back, because the file was not in its list. So the check failed a second time, a stronger
+model got a piece that it could not finish either, and each search for the culprit took four or five runs of the check. When
+the piece was given up, the one with the tests began at once in a folder without the code, while the coordinator handed out
+both together. The list is there so that two workers do not write one file, and that still holds: whoever has a file keeps
+it, and a file that somebody changed since the piece began makes its landing fail.
+
+**Consequence.** What the person approved is the border, and the list of a piece is a plan. The board, the page of the piece
+and the coordinator's next brief name the files that were taken.
+
+**Rejected.** Asking the coordinator first: a worker cannot wait, so that costs it a new turn. No limit: a formatter that
+runs over the whole project would be joined with the work. Giving up whatever needs work that is not joined: some of it is of
+use without that, and a worker can finish both, because it is told the commit.
+
+**Revisit when.** Workers take files that their work does not need.
+
 ### Work moves up to a stronger model only after somebody saw it fail
 
 **Decision.** The workers' ladder has up to four steps. A piece starts on the first and moves up one step when the check

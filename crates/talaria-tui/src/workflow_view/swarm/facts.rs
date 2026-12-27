@@ -195,13 +195,23 @@ impl<'a> Facts<'a> {
     pub(super) fn first_plan(&self) -> &'static str {
         if self.is_idle() {
             "No round was planned."
+        } else if self.waits_for_check() {
+            "Plans the first round when the check has run on the project as it is."
         } else {
             "Plans the first round."
         }
     }
 
     pub(super) fn coordinator(&self) -> Standing {
-        self.board.coordinator(self.agents)
+        match self.board.coordinator(self.agents) {
+            Standing::Working if self.waits_for_check() => Standing::Waiting,
+            standing => standing,
+        }
+    }
+
+    /// Nobody begins before it is known what the check says of the project as it is.
+    pub(super) fn waits_for_check(&self) -> bool {
+        self.checks().is_some() && self.board.landed.is_none() && self.board.rounds.is_empty()
     }
 
     /// The state of a card.

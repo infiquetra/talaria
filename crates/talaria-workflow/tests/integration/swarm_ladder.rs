@@ -2,7 +2,9 @@
 //! The steps of a ladder: what moves work up to a stronger model, and what does not.
 use super::{
     swarm_fallback::{HOUR, Play, at, moved, stopped},
-    swarm_files::{coordinator, ends, failure, landed, lands, posted, tells, told, writes},
+    swarm_files::{
+        changed, coordinator, ends, failure, landed, lands, posted, tells, told, writes,
+    },
     swarm_journal::piece,
 };
 use serde_json::{Value, json};
@@ -141,6 +143,43 @@ fn a_piece_moves_up_when_the_check_has_failed_twice_with_it() {
     assert_eq!(model(&play, "@again again"), "four");
     assert_eq!(model(&play, "@other other"), "one");
     assert_eq!(play.moved(), []);
+}
+
+/// Whoever says that the piece does not allow to mend it needs another piece, and no stronger model.
+#[test]
+fn work_that_its_worker_cannot_mend_goes_to_the_coordinator() {
+    for (first, second, tries) in [(false, true, 2), (true, true, 2), (true, false, 3)] {
+        let mut play = with_a_check();
+        hands_out(&mut play, &[writes("p", &["src/a"])]);
+        for (label, is_stuck) in [("@p p", first), ("@p p (try 2)", second)] {
+            let left = is_stuck.then_some("It needs docs/b.");
+            let says = json!({"summary": "Changed.", "not_done": Vec::from_iter(left)});
+            let end = TurnEnd {
+                changed: Some(changed(&["src/a"])),
+                ..at(2)
+            };
+            play.end_as(label, &AgentOutcome::Completed(says), end);
+            let landing = play.swarm.landing().unwrap().clone();
+            let broke = |_: &str| End::Broke {
+                commit: "failed".into(),
+                base: "before".into(),
+                failure: failure(),
+            };
+            tells(&mut play, landed(&landing, broke));
+        }
+        let result = posted(&play, "p");
+        assert_eq!(result.is_some(), tries == 2);
+        match result {
+            None => assert_eq!(model(&play, "@p p (try 3)"), "three"),
+            Some(result) => {
+                let why = result["not_landed"].as_str().unwrap();
+                assert!(why.contains("after 2 tries"), "{why}");
+                assert_eq!(result["not_done"], json!(["It needs docs/b."]));
+                assert!(told(&play).contains("It needs docs/b."));
+                assert_eq!(play.moved(), []);
+            }
+        }
+    }
 }
 
 /// A limit says nothing about the work, so it goes on beside and not above.

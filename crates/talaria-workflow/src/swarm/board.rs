@@ -98,6 +98,9 @@ pub enum Post {
         /// What it changed and was not allowed to. Its work is then not joined.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outside: Vec<String>,
+        /// What it changed besides its own files, because its work needed it and nobody had it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        taken: Vec<String>,
         /// The commit that its work landed as.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         landed: Option<String>,

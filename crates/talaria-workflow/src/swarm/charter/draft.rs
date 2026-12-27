@@ -17,10 +17,16 @@ use crate::{
 };
 
 /// When an investigation is done, for somebody who has only said what to find out.
-const CRITERIA: [&str; 3] = [
+const FINDS_OUT: [&str; 3] = [
     "The goal has an answer, step by step.",
     "Every claim names the file and line, or the command and its output, that shows it.",
     "What stayed unsure or was not looked at is said.",
+];
+/// The same for a swarm that changes files.
+const CHANGES: [&str; 3] = [
+    "The project does what the goal says, and tests or the output of a command show it.",
+    "What worked before still works.",
+    "What was not done or stayed unsure is said.",
 ];
 const TOKENS: u64 = 500_000;
 const DESCRIPTION: usize = 200;
@@ -125,7 +131,7 @@ impl Draft {
         };
         let most = staffing.map_or(AT_ONCE, |table| table.limits.max_in_flight);
         let mut draft = Self {
-            criteria: CRITERIA.map(str::to_owned).into(),
+            criteria: FINDS_OUT.map(str::to_owned).into(),
             roles: DraftRoles {
                 coordinator: role(&["file"], session.clone()),
                 worker: role(&["file", "terminal"], worker),
@@ -156,6 +162,16 @@ impl Draft {
             }
         }
         self.goal = goal.into();
+    }
+
+    /// What may be changed, or `None` for a swarm that only finds something out. When the work is
+    /// done follows from that until somebody writes it.
+    pub fn set_files(&mut self, files: Option<Files>) {
+        let fits = |changes: bool| if changes { CHANGES } else { FINDS_OUT };
+        if self.criteria == fits(self.files.is_some()) {
+            self.criteria = fits(files.is_some()).map(str::to_owned).into();
+        }
+        self.files = files;
     }
 
     /// `None` for a text with anything in it that the draft would not keep: whoever then saved the

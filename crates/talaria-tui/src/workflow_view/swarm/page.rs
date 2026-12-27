@@ -346,6 +346,11 @@ fn assignment(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     if !piece.files.is_empty() {
         text.section("May change");
         text.plain(&names(&piece.files));
+        let taken = piece.report.as_ref().map(|report| &report.taken);
+        if let Some(taken) = taken.filter(|taken| !taken.is_empty()) {
+            let these = names(taken);
+            text.plain(&format!("Its work also needed these: {these}"));
+        }
     }
 
     text.section(&format!("Why it was added in round {}", piece.round));
