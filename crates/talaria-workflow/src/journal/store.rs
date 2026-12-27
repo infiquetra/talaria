@@ -360,6 +360,7 @@ impl RunJournal {
                 | EngineEvent::SwarmNote { .. }
                 | EngineEvent::SwarmStop { .. }
                 | EngineEvent::SwarmRaise { .. }
+                | EngineEvent::SwarmShift { .. }
                 | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::SwarmTime { .. }
                 | EngineEvent::SwarmLanded { .. }

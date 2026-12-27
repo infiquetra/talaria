@@ -864,6 +864,7 @@ fn about(post: &Post) -> Focus {
             Focus::Piece(piece.clone())
         }
         Post::Stop { stop, .. } => Focus::Piece(stop.piece.clone()),
+        Post::Shift { shift, .. } => Focus::Piece(shift.piece.clone()),
     }
 }
 

@@ -4,6 +4,19 @@
 
 ## 2026-12-27
 
+### A piece that the person moves changes its step with its next turn
+
+**Decision.** The turn that runs goes on. The rules keep the wanted step beside the one that the turn is on
+([`moving.rs`](../../crates/talaria-workflow/src/swarm/state/moving.rs)) and take it when the piece needs another turn, also
+after a limit for which the old step had one more model. The failed checks of the old step do not count on the new one.
+
+**Rationale.** What a turn has done is paid for. Whoever wants it to end now can stop the piece.
+
+**Consequence.** The screen cannot always know the step of a piece that waits, because no line says it before a turn
+starts. So the runner makes the question, from the rules.
+
+**Revisit when.** People stop a piece only to have it started again on another step.
+
 ### At most three agents start at the same time
 
 **Decision.** The scheduler lets a new agent in only while fewer than three others are starting

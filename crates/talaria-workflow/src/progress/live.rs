@@ -104,6 +104,8 @@ pub enum ProgressKey {
     Note,
     /// Open the field for new limits.
     Raise,
+    /// Open the field for another step of the selected piece.
+    Step,
     /// A key in the field of the note.
     Type(TypeKey),
 }
@@ -182,6 +184,7 @@ pub struct ProgressState {
     pub steer_input: Option<String>,
     pub(super) notes: super::note_field::Notes,
     pub(super) raises: super::raise_field::Raises,
+    pub(super) shifts: super::step_field::Shifts,
     pub closed: bool,
     pub revision: u64,
     pub pending_controls: PendingControls,
@@ -290,6 +293,7 @@ impl ProgressState {
             steer_input: None,
             notes: super::note_field::Notes::default(),
             raises: super::raise_field::Raises::default(),
+            shifts: super::step_field::Shifts::default(),
             closed: false,
             revision: 0,
             pending_controls: PendingControls::default(),
@@ -1093,6 +1097,7 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                 }
                 state.look_for_note();
                 state.look_for_raise();
+                state.look_for_step();
                 state.revision += 1;
             }
             if state.swarm.problem.take().is_some() {
@@ -1180,6 +1185,15 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                     });
                     return effects;
                 }
+                if let ControlRequest::OfferShift { .. } | ControlRequest::Shift { .. } = &request {
+                    match outcome {
+                        ControlOutcome::Offered(offer) => state.step_offered(*offer),
+                        ControlOutcome::Left { id } => state.step_left(id),
+                        ControlOutcome::Refused { reason } => state.step_refused(&reason),
+                        _ => {}
+                    }
+                    return effects;
+                }
                 if let ControlRequest::Raise { .. } = &request {
                     match outcome {
                         ControlOutcome::Left { id } => state.raise_left(id),
@@ -1246,11 +1260,13 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                             ControlRequest::Resume
                             | ControlRequest::Note { .. }
                             | ControlRequest::Raise { .. }
+                            | ControlRequest::OfferShift { .. }
+                            | ControlRequest::Shift { .. }
                             | ControlRequest::StopPiece { .. } => {}
                         }
                     }
                     ControlOutcome::AlreadyRequested => state.refuse("already requested"),
-                    ControlOutcome::Left { .. } => {}
+                    ControlOutcome::Left { .. } | ControlOutcome::Offered(_) => {}
                     ControlOutcome::Removed => {
                         if let Some(pause) = state.pending_controls.pause.take() {
                             state.run_suffix = if state
@@ -1751,6 +1767,12 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
         }
         return vec![];
     }
+    if s.step_field().is_some() {
+        return match key {
+            ProgressKey::Type(key) => s.type_step(key),
+            _ => vec![],
+        };
+    }
     if s.raise().is_some() {
         return match key {
             ProgressKey::Type(key) => s.type_raise(key),
@@ -1792,11 +1814,15 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
         s.revision += 1;
         return vec![];
     }
-    if matches!(key, ProgressKey::Note | ProgressKey::Raise) {
+    if matches!(
+        key,
+        ProgressKey::Note | ProgressKey::Raise | ProgressKey::Step
+    ) {
         if s.swarm.tab().is_some() {
             s.swarm.stop_replay();
             match key {
                 ProgressKey::Raise => s.open_raise(),
+                ProgressKey::Step => s.open_steps(),
                 _ => s.open_note(),
             }
         }

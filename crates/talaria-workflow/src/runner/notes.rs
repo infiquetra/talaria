@@ -138,7 +138,10 @@ impl Wanted {
         let raises = board.raises.iter();
         let raises =
             raises.map(|(raise, refused)| (&raise.id, refused, "Nothing is raised, because"));
-        let mut wishes = notes.chain(stops).chain(raises);
+        let shifts = board.shifts.iter();
+        let shifts =
+            shifts.map(|(shift, refused)| (&shift.id, refused, "Nothing is moved, because"));
+        let mut wishes = notes.chain(stops).chain(raises).chain(shifts);
         if let Some((_, refused, lead)) = wishes.find(|(id, ..)| **id == self.id) {
             return Ok(Some(match refused {
                 Some(why) => Taken::No(format!("{lead} {why}.")),

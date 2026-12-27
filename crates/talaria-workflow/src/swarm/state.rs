@@ -23,7 +23,10 @@ use super::{
         Work,
     },
     progress::Progress,
-    route::{CHECK_FAILED, Closures, Move, Next, OPEN_AGAIN, TurnEnd, is_the_routes_fault, utc},
+    route::{
+        BY_THE_PERSON, CHECK_FAILED, Closures, Move, Next, OPEN_AGAIN, TurnEnd,
+        is_the_routes_fault, utc,
+    },
     shorten,
     verdict::Verdict,
 };
@@ -34,6 +37,7 @@ use crate::{
 };
 
 mod judging;
+mod moving;
 mod noting;
 mod raising;
 mod stopping;
@@ -172,10 +176,17 @@ pub(super) struct Piece {
     pub tries: Vec<Try>,
     /// The step of the workers' ladder that it is on.
     pub step: usize,
-    /// The route that its latest try started on.
+    /// The route that its latest try started on, and the step of that.
     on: Option<Route>,
+    on_step: usize,
     /// It has moved up and nobody has started on the new step yet.
     raised: Option<Raised>,
+    /// The step that its next turn starts on, because the person moved it.
+    moves_to: Option<usize>,
+    /// The step of the work with which the check failed last.
+    broke_on: usize,
+    /// How often the check had failed with it when it came to this step.
+    broke_before: usize,
     /// A model did the work and it ended by itself, for good or bad.
     was_tried: bool,
     /// The person stopped it. It may still have to end.
@@ -200,6 +211,7 @@ pub(super) struct Piece {
 /// Why a piece is on a higher step than it, or the piece it follows from, was before.
 #[derive(Clone, Debug, PartialEq)]
 struct Raised {
+    kind: Move,
     by: &'static str,
     from: Route,
     reason: String,
@@ -276,9 +288,32 @@ impl Piece {
         })
     }
 
-    /// Its next try is the first on a step that the check brought it to.
-    pub fn is_raised(&self) -> bool {
-        !self.broke.is_empty() && self.broke.len().is_multiple_of(MOST_BROKE)
+    /// The models of another step did the work with which the check failed last.
+    pub fn is_moved(&self) -> bool {
+        self.broke_on != self.step
+    }
+
+    /// The step that its next turn starts on.
+    fn next_step(&self) -> usize {
+        self.moves_to.unwrap_or(self.step)
+    }
+
+    /// It goes on with this step, on which nobody has failed with it yet.
+    fn move_to(&mut self, step: usize, by: &'static str, reason: &str) {
+        let kind = if step < self.on_step {
+            Move::Down
+        } else {
+            Move::Up
+        };
+        let from = self.on.clone().filter(|_| step != self.on_step);
+        self.raised = from.map(|from| Raised {
+            kind,
+            by,
+            from,
+            reason: reason.into(),
+        });
+        (self.step, self.moves_to) = (step, None);
+        self.broke_before = self.broke.len();
     }
 
     fn is_waiting(&self) -> bool {
@@ -417,6 +452,8 @@ pub struct Swarm {
     stops: Vec<String>,
     /// The raises that it knows, by their ids.
     raises: Vec<String>,
+    /// The moves that it knows, by their ids.
+    moves: Vec<String>,
     /// The ids of the notes that it could not take.
     refused: Vec<String>,
     /// The notes that the coordinator's current turn got.
@@ -499,6 +536,7 @@ impl Swarm {
             notes: Vec::new(),
             stops: Vec::new(),
             raises: Vec::new(),
+            moves: Vec::new(),
             refused: Vec::new(),
             reading_notes: Vec::new(),
             answer: String::new(),
@@ -657,20 +695,22 @@ impl Swarm {
                 } => {
                     let piece = &mut self.pieces[index];
                     piece.broke.push(failure);
-                    let is_spent = piece.broke.len().is_multiple_of(MOST_BROKE);
+                    piece.broke_on = piece.on_step;
+                    let here = piece.broke.len() - piece.broke_before;
+                    let is_spent = here.is_multiple_of(MOST_BROKE);
                     let can_rise = piece.step + 1 < self.charter.roles.worker.ladder.len();
                     // A stronger model cannot do either what the piece does not allow.
                     let gives_up = piece.broke.len() > 1 && !result.not_done.is_empty();
                     // It was done before the stop came, and nobody tries it again.
                     let gives_up = gives_up || piece.is_stopped;
-                    if (!is_spent || can_rise) && !gives_up && self.ending.is_none() {
-                        if let Some(from) = piece.on.clone().filter(|_| is_spent) {
-                            piece.step += 1;
-                            piece.raised = Some(Raised {
-                                by: RUNNER,
-                                from,
-                                reason: CHECK_FAILED.into(),
-                            });
+                    let moves_to = piece.moves_to;
+                    let goes_on = !is_spent || can_rise || moves_to.is_some();
+                    if goes_on && !gives_up && self.ending.is_none() {
+                        // What the person wants comes before what the check would do.
+                        if let Some(step) = moves_to {
+                            piece.move_to(step, YOU, BY_THE_PERSON);
+                        } else if is_spent {
+                            piece.move_to(piece.step + 1, RUNNER, CHECK_FAILED);
                         }
                         // Its worker goes on where its work and that of the others is.
                         (piece.start, piece.base) = (Some(commit), Some(base));
@@ -1046,13 +1086,21 @@ impl Swarm {
         else {
             return false;
         };
-        let (given_back, failed) = self
+        let step = self.step(seat).step;
+        let moves_to = match seat {
+            Seat::Worker(index) => self.pieces[index].moves_to,
+            Seat::Coordinator | Seat::Verifier => None,
+        };
+        let here = self
             .tries(seat)
             .iter()
-            .partition::<Vec<_>, _>(|t| !t.failed);
+            .filter(|earlier| earlier.route.step == step);
+        let (given_back, failed) = here.partition::<Vec<_>, _>(|t| !t.failed);
         let has_room = failed.len() < MOST_TRIES && given_back.len() < MOST_GIVEN_BACK;
         // It is noted also for a role with one route, because the other role may list the same.
-        let can_help = self.closures.failed(on, end) && routes.len() > 1;
+        let can_help = self.closures.failed(on, end) && (routes.len() > 1 || moves_to.is_some());
+        // On another step nobody has failed yet.
+        let has_room = has_room || moves_to.is_some();
         if !can_help || self.ending.is_some() || !has_room {
             return false;
         }
@@ -1068,7 +1116,7 @@ impl Swarm {
             Seat::Coordinator => self.charter.turns_to_work(),
             Seat::Worker(_) => self.charter.turns_to_work() - 1,
         };
-        if next == Next::Nowhere || self.used() >= most {
+        if (next == Next::Nowhere && moves_to.is_none()) || self.used() >= most {
             return false;
         }
         let call = match seat {
@@ -1089,7 +1137,13 @@ impl Swarm {
             saved_branch: saved_branch(reason, call.as_ref()),
         };
         match seat {
-            Seat::Worker(index) => self.pieces[index].tries.push(try_),
+            Seat::Worker(index) => {
+                let piece = &mut self.pieces[index];
+                piece.tries.push(try_);
+                if let Some(step) = piece.moves_to {
+                    piece.move_to(step, YOU, BY_THE_PERSON);
+                }
+            }
             Seat::Verifier => self.judging.is_put_back(try_),
             Seat::Coordinator => {
                 self.tries.push(try_);
@@ -1185,7 +1239,8 @@ impl Swarm {
             Next::Start(route) => route,
             Next::Soon | Next::Shut | Next::Nowhere => 0,
         };
-        let last = self.tries(seat).last().cloned();
+        let last = self.tries(seat).last();
+        let last = last.filter(|last| last.route.step == step.step).cloned();
         let current = self.current.entry(step).or_default();
         let from = last.as_ref().map_or(*current, |last| last.route.at);
         // The next piece starts on the first route again, if that one is still open.
@@ -1199,13 +1254,14 @@ impl Swarm {
         let raised = match seat {
             Seat::Worker(index) => {
                 self.pieces[index].on = routes.get(route).cloned();
+                self.pieces[index].on_step = step.step;
                 self.pieces[index].raised.take()
             }
             Seat::Coordinator | Seat::Verifier => None,
         };
         if let Some(raised) = raised {
-            let up = Post::Route {
-                kind: Move::Up,
+            let moved = Post::Route {
+                kind: raised.kind,
                 piece: self.whose(seat).0,
                 role: None,
                 from: raised.from,
@@ -1213,7 +1269,7 @@ impl Swarm {
                 reason: raised.reason,
                 until_ms: None,
             };
-            actions.push(post(raised.by, up));
+            actions.push(post(raised.by, moved));
         }
         if from == route {
             return place;
@@ -1589,6 +1645,10 @@ impl Swarm {
             step,
             raised,
             on: None,
+            on_step: 0,
+            moves_to: None,
+            broke_on: 0,
+            broke_before: 0,
             was_tried: false,
             is_stopped: false,
             needs,
@@ -1636,6 +1696,7 @@ impl Swarm {
             return refused(format!("and {from} already had the strongest ones"));
         }
         let raised = Raised {
+            kind: Move::Up,
             by: COORDINATOR,
             from: on,
             reason: clip(stronger, LINE_LIMIT),

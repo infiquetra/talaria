@@ -871,3 +871,59 @@ fn the_limits_are_raised_from_the_command_line() {
     let (code, said) = raise(&["--turns", "90", "--charter-revision", revision]);
     assert!(code == 1 && said.contains("turns are at 90 now"), "{said}");
 }
+
+/// The workers of this swarm have one step, so there is nothing to choose, and the command says so.
+#[test]
+fn a_piece_without_another_step_stays_where_it_is() {
+    let place = Place::new();
+    let (runner, _) = with_a_worker(&place);
+    let id = runner.0.file_name().unwrap().to_str().unwrap();
+    let step = |args: &[&str]| {
+        let said = place.workflow(&[&["step", id], args].concat());
+        let said = { said }.output().unwrap();
+        (said.status.code().unwrap(), transcript(&said))
+    };
+    let (code, said) = step(&["layout", "2"]);
+    assert!(
+        code == 1 && said.contains("only one step for the workers"),
+        "{said}"
+    );
+    assert_eq!(step(&["layout", "high"]).0, 2);
+}
+
+/// The revision that the command names moves the piece, and it names no other move.
+#[test]
+fn a_piece_is_moved_from_the_command_line() {
+    let place = Place::new();
+    let text = SWARM.replace("[['cheap']]", "[['cheap'], ['strong']]");
+    let (runner, _) = with_a_worker_of(&place, &text);
+    let id = runner.0.file_name().unwrap().to_str().unwrap();
+    let step = |args: &[&str]| {
+        let said = place.workflow(&[&["step", id, "layout"], args].concat());
+        let said = { said }.output().unwrap();
+        (said.status.code().unwrap(), transcript(&said))
+    };
+    let (code, said) = step(&["2"]);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.contains("counts only if the piece gets another turn"),
+        "{said}"
+    );
+    let revision = said
+        .lines()
+        .find_map(|line| line.strip_prefix("Revision: "));
+    let revision = revision.unwrap();
+    let (code, said) = step(&[
+        "2",
+        "--charter-revision",
+        &revision.replace(&revision[..1], "x"),
+    ]);
+    assert!(code == 1 && said.contains("Nothing was moved"), "{said}");
+    let (code, said) = step(&["2", "--charter-revision", revision, "--json"]);
+    assert_eq!(code, 0, "{said}");
+    let line = said.lines().find(|line| line.starts_with('{')).unwrap();
+    let line: Value = serde_json::from_str(line).unwrap();
+    assert_eq!((&line["state"], &line["to"]), (&json!("moved"), &json!(2)));
+    let (code, said) = step(&["2", "--charter-revision", revision]);
+    assert!(code == 1 && said.contains("on step 2 already"), "{said}");
+}

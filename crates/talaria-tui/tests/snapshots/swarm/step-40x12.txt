@@ -1,0 +1,12 @@
+┌ Swarm run · no-lost-wakeups ─────────┐
+│┌ Step of log ───────────────────────┐│
+││ > Step 1  minimax-m3.1-flash on    ││
+││           ollama-cloud, effort low ││
+││   Step 2  gpt-6-sol on             ││
+││           openai-codex, effort     ││
+││           high · where it is now   ││
+││ It is on the last step. For        ││
+││ stronger models, start a new run   ││
+││ 2 more lines: enlarge the window.  ││
+│└ Enter · Up Down · Esc ─────────────┘│
+└──────────────────────────────────────┘

@@ -136,7 +136,10 @@ impl ProgressState {
 
     /// A person is writing, so the keys are letters.
     pub fn is_typing(&self) -> bool {
-        self.steer_input.is_some() || self.note().is_some() || self.raise().is_some()
+        self.steer_input.is_some()
+            || self.note().is_some()
+            || self.raise().is_some()
+            || self.step_field().is_some()
     }
 
     /// Who reads what is in the field, and when, or why nobody would.

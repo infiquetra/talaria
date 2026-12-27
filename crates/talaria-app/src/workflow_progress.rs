@@ -230,6 +230,14 @@ async fn perform(
                 ControlRequest::Stop => RunControl::request_stop(&dir, at_ms),
                 ControlRequest::Restart { key } => RunControl::request_restart(&dir, &key, at_ms),
                 ControlRequest::Note { to, text } => Ok(RunControl::leave_note(&dir, to, &text)),
+                ControlRequest::OfferShift { piece, step } => {
+                    Ok(RunControl::offer_shift(&dir, &piece, step))
+                }
+                ControlRequest::Shift {
+                    piece,
+                    step,
+                    revision,
+                } => Ok(RunControl::shift(&dir, &piece, step, &revision)),
                 ControlRequest::Raise { to, revision } => {
                     Ok(RunControl::raise(&dir, to, &revision))
                 }

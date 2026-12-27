@@ -249,6 +249,10 @@ impl SwarmLog {
                 swarm: *swarm,
                 told: Told::Wish(Wish::Stop(stop.clone())),
             }),
+            EngineEvent::SwarmShift { swarm, shift, .. } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Wish(Wish::Shift(shift.clone())),
+            }),
             EngineEvent::SwarmRaise { swarm, raise, .. } => Some(Item::Told {
                 swarm: *swarm,
                 told: Told::Wish(Wish::Raise(raise.clone())),

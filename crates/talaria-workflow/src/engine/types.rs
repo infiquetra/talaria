@@ -20,6 +20,7 @@ use crate::{
         limits::Raise,
         notes::Note,
         route::TurnEnd,
+        shift::Shift,
         wishes::{Stop, Wish},
     },
 };
@@ -600,6 +601,15 @@ pub enum EngineEvent {
         /// The turn that has to end for it. It ends without another try, now and on a resume.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<CallId>,
+        /// The question that nobody has to answer any more because of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withdraws: Option<String>,
+    },
+    /// The person moved a piece of the open swarm to another step.
+    SwarmShift {
+        swarm: u32,
+        #[serde(flatten)]
+        shift: Shift,
         /// The question that nobody has to answer any more because of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         withdraws: Option<String>,

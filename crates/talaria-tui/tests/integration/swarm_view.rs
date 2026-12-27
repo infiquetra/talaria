@@ -1074,6 +1074,7 @@ fn the_keys_at_the_foot_are_the_ones_that_are_bound() {
                     "Note" => K::Note,
                     "Stop piece" => K::StopAgent,
                     "Limits" => K::Raise,
+                    "Step" => K::Step,
                     "Result" => K::ViewResult,
                     "Hide inspector" => K::Swarm(SwarmKey::Inspector),
                     "Next piece" | "Coordinator" | "Goal" => K::Swarm(SwarmKey::NextPiece),

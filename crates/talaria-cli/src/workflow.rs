@@ -195,6 +195,9 @@ pub enum WorkflowCommand {
     /// Give a swarm more tokens, money or turns, while it runs or before you resume it. This says
     /// what it can cost and asks first.
     Raise(RaiseArgs),
+    /// Move one piece of a running swarm to a stronger or weaker step of its models, from its next
+    /// turn. This says what it means and asks first.
+    Step(StepArgs),
     /// Stop one piece of a running swarm. Its work is kept, and the coordinator is told that you
     /// stopped it.
     StopPiece(StopPieceArgs),
@@ -520,6 +523,29 @@ pub struct RaiseArgs {
     #[arg(long, value_name = "N")]
     pub turns: Option<u32>,
     /// Raise without a question what this revision names. A run of the command without it says the
+    /// revision.
+    #[arg(long, value_name = "SHA256", value_parser = required_text)]
+    pub charter_revision: Option<String>,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
+    #[arg(long, value_parser = required_path)]
+    pub runs_dir: Option<PathBuf>,
+    /// Print one JSON object instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+#[derive(Clone, Debug, Args)]
+pub struct StepArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
+    #[arg(value_name = "RUN", value_parser = required_text)]
+    pub target: String,
+    /// The id of the piece, as the screen and the board show it.
+    #[arg(value_name = "PIECE", value_parser = required_text)]
+    pub piece: String,
+    /// The step, from 1 for the weakest.
+    #[arg(value_name = "STEP")]
+    pub step: usize,
+    /// Do without a question what this revision names. A run of the command without it says the
     /// revision.
     #[arg(long, value_name = "SHA256", value_parser = required_text)]
     pub charter_revision: Option<String>,
@@ -1749,6 +1775,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
         }
         WorkflowCommand::Note(args) => note_command(&args),
         WorkflowCommand::Raise(args) => raise_command(&args),
+        WorkflowCommand::Step(args) => step_command(&args),
         WorkflowCommand::StopPiece(args) => stop_piece_command(&args),
         WorkflowCommand::Restart(args) => restart_command(args),
         WorkflowCommand::Result(args) => result_command(args),
@@ -1930,6 +1957,17 @@ fn note_command(args: &NoteArgs) -> u8 {
     }
     print(&format!("{}\n", safe(&says)))
 }
+/// Ask in the terminal, if there is one.
+fn asked(question: &str) -> Option<bool> {
+    use std::io::{BufRead as _, IsTerminal as _};
+    if !std::io::stdin().is_terminal() || print(&format!("{question} [y/N] ")) != 0 {
+        return None;
+    }
+    let mut answer = String::new();
+    let read = std::io::stdin().lock().read_line(&mut answer);
+    let answer = answer.trim().to_ascii_lowercase();
+    Some(read.is_ok() && matches!(answer.as_str(), "y" | "yes"))
+}
 /// What the person approves, in plain words.
 fn offer_text(offer: &runner::Offer) -> String {
     let after = offer.now.with(&offer.to);
@@ -1943,7 +1981,6 @@ fn offer_text(offer: &runner::Offer) -> String {
 }
 fn raise_command(args: &RaiseArgs) -> u8 {
     use runner::{NoteError, Taken};
-    use std::io::{BufRead as _, IsTerminal as _};
     let runs = runner::runs_dir(args.runs_dir.as_deref());
     let to = Limits {
         tokens: args.tokens,
@@ -1986,19 +2023,12 @@ fn raise_command(args: &RaiseArgs) -> u8 {
                 1,
             );
         }
-        None if args.json || !std::io::stdin().is_terminal() => false,
-        None => {
-            if print(&format!("{}Raise the limits? [y/N] ", offer_text(&offer))) != 0 {
-                return 1;
-            }
-            let mut answer = String::new();
-            let read = std::io::stdin().lock().read_line(&mut answer);
-            if read.is_err() || !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-            {
-                return fail("Nothing was raised.", 2);
-            }
-            true
-        }
+        None if args.json => false,
+        None => match asked(&format!("{}Raise the limits?", offer_text(&offer))) {
+            Some(true) => true,
+            Some(false) => return fail("Nothing was raised.", 2),
+            None => false,
+        },
     };
     if !is_approved {
         let way = "Nothing is raised yet. To raise the limits, run the command again with --charter-revision and this revision.";
@@ -2029,6 +2059,88 @@ fn raise_command(args: &RaiseArgs) -> u8 {
         Ok(Taken::NoRunner) => ("waiting", format!("Nobody works on this run now. {resume}")),
         Ok(Taken::No(why)) => ("refused", why),
         Err(e) => return fail(e, 1),
+    };
+    if args.json {
+        let printed = said(state, &says);
+        return if state == "refused" { 1 } else { printed };
+    }
+    if state == "refused" {
+        return fail(says, 1);
+    }
+    print(&format!("{}\n", safe(&says)))
+}
+fn step_command(args: &StepArgs) -> u8 {
+    use runner::{NoteError, Taken};
+    let runs = runner::runs_dir(args.runs_dir.as_deref());
+    let dir = match runner::find_run(&runs, &args.target) {
+        Ok(dir) => dir,
+        Err(e) => return fail(e, 2),
+    };
+    let offer = match runner::offer_shift(&dir, &args.piece, args.step) {
+        Ok(offer) => offer,
+        Err(e @ NoteError::Target(_)) => return fail(e, 2),
+        Err(e) => return fail(e, 1),
+    };
+    let question = safe(&offer.question);
+    let revision = format!("Revision: {}", offer.revision);
+    let said = |state: &str, says: &str| {
+        let line = json!({
+            "event": "step",
+            "piece": offer.piece,
+            "state": state,
+            "now": offer.now,
+            "to": offer.step,
+            "charter_revision": offer.revision,
+            "says": says,
+        });
+        print(&format!("{line}\n"))
+    };
+    let is_approved = match &args.charter_revision {
+        Some(approved) if *approved == offer.revision => true,
+        Some(_) => {
+            let why = "the piece or the charter is not what this revision names. Nothing was moved";
+            return fail(
+                format!("{why}. This is how it stands:\n{question}\n{revision}"),
+                1,
+            );
+        }
+        None if args.json => false,
+        None => match asked(&question) {
+            Some(true) => true,
+            Some(false) => return fail("Nothing was moved.", 2),
+            None => false,
+        },
+    };
+    if !is_approved {
+        let way = "Nothing is moved yet. To move the piece, run the command again with --charter-revision and this revision.";
+        if args.json {
+            said("not_approved", &offer.question);
+        } else {
+            print(&format!("{question}\n{revision}\n{way}\n"));
+        }
+        return 2;
+    }
+    let left = runner::shift_piece(&dir, &offer.piece, offer.step, &offer.revision);
+    let taken = match left.map(|left| left.wait(NOTE_WAIT)) {
+        Ok(Ok(taken)) => taken,
+        Ok(Err(e)) => return fail(e, 1),
+        Err(e) => return fail(e, 1),
+    };
+    let (piece, step) = (&offer.piece, offer.step);
+    let (state, says) = match taken {
+        Taken::Yes => (
+            "moved",
+            format!("The next turn of the piece {piece} is on step {step}."),
+        ),
+        Taken::NotYet => (
+            "waiting",
+            "The run has not taken it yet, and will.".to_owned(),
+        ),
+        Taken::NoRunner => (
+            "waiting",
+            format!("Nobody works on this run now. The piece {piece} is moved when it goes on."),
+        ),
+        Taken::No(why) => ("refused", why),
     };
     if args.json {
         let printed = said(state, &says);

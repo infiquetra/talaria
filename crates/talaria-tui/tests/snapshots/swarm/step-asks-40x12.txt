@@ -1,0 +1,12 @@
+┌ Swarm run · no-lost-wakeups ─────────┐
+│┌ Step of log ───────────────────────┐│
+││ Move piece log from step 2,        ││
+││ gpt-6-sol on openai-codex, effort  ││
+││ high ($1.50 in and $9.00 out for   ││
+││ a million tokens), to step 1,      ││
+││ minimax-m3.1-flash on              ││
+││ ollama-cloud, effort low (no       ││
+││ price is listed)? It has a turn    ││
+││ 5 more lines: enlarge the window.  ││
+│└ y Move it · Esc Back ──────────────┘│
+└──────────────────────────────────────┘

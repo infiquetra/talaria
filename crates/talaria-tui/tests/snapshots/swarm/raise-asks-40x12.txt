@@ -1,0 +1,12 @@
+┌ Swarm run · no-lost-wakeups ─────────┐
+│┌ Limits of the swarm ───────────────┐│
+││ Raise the limits from 2,000,000    ││
+││ tokens, $5.00 and 60 turns to      ││
+││ 3,000,000 tokens, $5.00 and 90     ││
+││ turns? What 1,000,000 more tokens  ││
+││ cost is not known, because no      ││
+││ price is listed for gpt-6-sol or   ││
+││ minimax-m3.1-flash. The run stops  ││
+││ 3 more lines: enlarge the window.  ││
+│└ y Raise them · Esc Back ───────────┘│
+└──────────────────────────────────────┘

@@ -8,6 +8,7 @@ use super::{
 use crate::swarm::{
     limits::{Limits, Raise},
     notes::{LONGEST, Note, Reader},
+    shift::Shift,
     wishes::{Stop, Wish},
 };
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,24 @@ pub(crate) fn raise(run: &Path, swarm: u32, to: Limits, revision: &str) -> Resul
     };
     write(run, swarm, Wish::Raise(raise.clone()))?;
     Ok(raise)
+}
+
+/// Start the next turn of this piece on this step, as it was approved.
+pub(crate) fn shift(
+    run: &Path,
+    swarm: u32,
+    piece: &str,
+    step: usize,
+    revision: &str,
+) -> Result<Shift, String> {
+    let shift = Shift {
+        id: new_id()?,
+        piece: piece.into(),
+        step,
+        revision: revision.into(),
+    };
+    write(run, swarm, Wish::Shift(shift.clone()))?;
+    Ok(shift)
 }
 
 /// The raises that nobody has taken yet, with the numbers of their swarms, in the order in which
