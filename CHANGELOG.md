@@ -76,6 +76,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - The command in the run view that lets a stopped run go on also works for a run that is not in the usual runs folder: it then has `--runs-dir`. Before, it did not find the run.
 - When an agent has switched its folder to another branch, or to none, a resumed workflow run says so, and gives the command that goes back. Before, it said only that the folder was not the run's. A run that waits for your answer is now described that way by `talaria workflow join` and `talaria workflow worktrees remove`, with what to do.
 - A workflow run that is killed at the moment it ends keeps its result. Before, in rare cases, the run counted as finished and `talaria workflow result` had nothing to show. Now `talaria workflow resume` finishes it, and no agent is asked again.
+- The session you have in front stays in the fleet list while it works and when it comes to rest, also when no session list from Hermes has named it yet. Before, it could disappear until a list named it.
 
 ### Changed
 

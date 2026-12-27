@@ -1024,6 +1024,47 @@ fn the_session_in_front_has_a_row_and_no_result_to_acknowledge() {
     assert_eq!(fleet.state("new"), Some(RowState::Idle));
 }
 
+/// A session can be found by its question before any list names it. While it is in front it stays
+/// in the fleet list, whatever it does; once left, it is again shown only while it needs somebody.
+#[test]
+fn the_session_in_front_stays_in_the_list_before_any_list_names_it() {
+    let front = || {
+        let mut fleet = Fleet::new();
+        fleet.live(&[("x", LiveStatus::Waiting)]);
+        fleet.foreground(Some("x"));
+        assert_eq!(fleet.shown(), ["x"]);
+        fleet
+    };
+    let mut fleet = front();
+    fleet.live(&[("x", LiveStatus::Working)]);
+    assert_eq!(fleet.shown(), ["x"], "it works");
+    fleet.live(&[("x", LiveStatus::Idle)]);
+    fleet.live(&[]);
+    assert_eq!(fleet.shown(), ["x"], "it is at rest");
+    assert_eq!(fleet.state("x"), Some(RowState::Idle));
+
+    fleet.foreground(None);
+    fleet.live(&[("x", LiveStatus::Idle)]);
+    assert!(fleet.shown().is_empty(), "nothing keeps it");
+
+    let mut fleet = front();
+    fleet.live(&[("x", LiveStatus::Working)]);
+    fleet.foreground(None);
+    assert!(
+        fleet.shown().is_empty(),
+        "it works behind, and no list names it"
+    );
+
+    // Opened just after its turn ended, before it is known how.
+    let mut fleet = Fleet::new();
+    fleet.live(&[("x", LiveStatus::Waiting)]);
+    let id = probe(&fleet.live(&[("x", LiveStatus::Idle)])).unwrap();
+    fleet.foreground(Some("x"));
+    assert_eq!(fleet.shown(), ["x"]);
+    fleet.probed("x", id, Outcome::Completed);
+    assert_eq!(fleet.shown(), ["x"], "its end is known");
+}
+
 #[test]
 fn a_need_follows_its_session_to_the_front_and_back() {
     let mut fleet = Fleet::new();
