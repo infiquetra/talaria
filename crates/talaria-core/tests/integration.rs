@@ -291,6 +291,8 @@ mod providers_steps;
 mod queue_intents;
 #[path = "integration/queue_reorder.rs"]
 mod queue_reorder;
+#[path = "integration/queue_rules.rs"]
+mod queue_rules;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
 #[path = "integration/review_parse.rs"]
