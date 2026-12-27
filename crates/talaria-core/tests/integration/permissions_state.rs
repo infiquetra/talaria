@@ -2,9 +2,10 @@
 
 use std::time::Instant;
 
+use talaria_core::commands::CommandOutcome;
 use talaria_core::permissions::{
     ApprovalMode, ApprovalTone, CallFailure, HermesCommandResult, PermissionsCommand,
-    PermissionsEffect, PermissionsInput, PermissionsState, Reading,
+    PermissionsEffect, PermissionsInput, PermissionsState, Reading, hermes_command_finished,
 };
 use talaria_core::session::NoticeKind;
 
@@ -961,5 +962,280 @@ fn reread_triggers_and_failed_read_notices() {
             )],
             "words {words}"
         );
+    }
+}
+
+/// `/yolo` and `/approvals` run in Hermes and can change what Talaria shows about approvals.
+#[test]
+fn a_hermes_command_that_may_have_changed_approvals_is_read_back() {
+    let line = || "/yolo".to_owned();
+    let ran = [
+        CommandOutcome::Output {
+            line: line(),
+            text: String::new(),
+        },
+        CommandOutcome::Submit {
+            text: line(),
+            display: line(),
+            notice: None,
+        },
+    ];
+    let unknown = [
+        CommandOutcome::OutcomeUnknown { message: line() },
+        CommandOutcome::Failed { message: line() },
+    ];
+    let not_run = [
+        CommandOutcome::Refused {
+            name: line(),
+            message: String::new(),
+            dim: false,
+        },
+        CommandOutcome::Prefill {
+            text: line(),
+            notice: None,
+        },
+        CommandOutcome::Nothing,
+    ];
+    for (typed, name) in [("/yolo", "yolo"), (" /Approvals ", "approvals")] {
+        for (outcomes, result) in [
+            (&ran, HermesCommandResult::Ran),
+            (&unknown, HermesCommandResult::Unknown),
+        ] {
+            for outcome in outcomes {
+                assert_eq!(
+                    hermes_command_finished(S1, typed, outcome),
+                    Some(PermissionsInput::HermesCommandFinished {
+                        session_id: S1.to_owned(),
+                        name: name.to_owned(),
+                        result,
+                    }),
+                    "{typed} {outcome:?}"
+                );
+            }
+        }
+        for outcome in &not_run {
+            assert_eq!(hermes_command_finished(S1, typed, outcome), None);
+        }
+    }
+    assert_eq!(hermes_command_finished(S1, "/compact", &ran[0]), None);
+}
+
+/// Another profile starts with a new state. An answer that was meant for the old profile must not
+/// be shown as the setting of the new one.
+#[test]
+fn an_answer_for_the_profile_before_never_counts_for_this_one() {
+    let mut old = fresh();
+    open_known(&mut old, S1, ApprovalMode::Manual, false);
+    let effects = update(
+        &mut old,
+        PermissionsInput::TurnCompleted {
+            session_id: S1.to_owned(),
+        },
+    );
+    let late = reads(&effects).0[0];
+    assert_eq!((old.profile_name(), old.session_id()), (PROFILE, Some(S1)));
+
+    let mut new = PermissionsState::new_starting_at("work".to_owned(), old.next_generation());
+    assert_eq!((new.profile_name(), new.session_id()), ("work", None));
+    let effects = update(&mut new, PermissionsInput::ConnectionOpened);
+    let asked = reads(&effects).0[0];
+    assert!(asked > late, "no request number is used twice");
+    answer_profile(&mut new, late, Ok(ApprovalMode::Off));
+    assert_ne!(*new.profile(), Reading::Known(ApprovalMode::Off));
+    answer_profile(&mut new, asked, Ok(ApprovalMode::Smart));
+    assert_eq!(*new.profile(), Reading::Known(ApprovalMode::Smart));
+}
+
+/// Each time the session's own setting cannot be read, the person is told once, and again only
+/// after it could be read in between.
+#[test]
+fn a_session_setting_that_cannot_be_read_is_reported_once_each_time() {
+    let mut state = fresh();
+    open_known(&mut state, S1, ApprovalMode::Manual, false);
+    let mut told = Vec::new();
+    for result in [
+        Err(CallFailure::Unknown),
+        Err(CallFailure::Unknown),
+        Ok(false),
+        Err(CallFailure::Unreadable),
+    ] {
+        let effects = update(
+            &mut state,
+            PermissionsInput::TurnCompleted {
+                session_id: S1.to_owned(),
+            },
+        );
+        let (profile, bypass) = reads(&effects);
+        answer_profile(&mut state, profile[0], Ok(ApprovalMode::Manual));
+        told.push(notices(&answer_bypass(&mut state, S1, bypass[0].1, result)).len());
+    }
+    assert_eq!(told, [1, 0, 0, 1]);
+}
+
+fn shown(state: &mut PermissionsState) -> String {
+    let effects = update(
+        state,
+        PermissionsInput::Command {
+            command: PermissionsCommand::Show,
+            now: Instant::now(),
+        },
+    );
+    notices(&effects).remove(0).1
+}
+
+/// `/permissions` must not say "not read yet" for a setting that was read and is now in doubt.
+#[test]
+fn a_setting_in_doubt_is_shown_as_unknown() {
+    let mut state = fresh();
+    open_known(&mut state, S1, ApprovalMode::Manual, false);
+    let effects = update(
+        &mut state,
+        PermissionsInput::HermesCommandFinished {
+            session_id: S1.to_owned(),
+            name: "yolo".to_owned(),
+            result: HermesCommandResult::Unknown,
+        },
+    );
+    let text = shown(&mut state);
+    assert!(text.contains("Profile fixture: unknown."), "{text}");
+    assert!(text.contains("This session: unknown."), "{text}");
+
+    let (profile, bypass) = reads(&effects);
+    answer_profile(&mut state, profile[0], Ok(ApprovalMode::Manual));
+    answer_bypass(&mut state, S1, bypass[0].1, Err(CallFailure::Unknown));
+    let text = shown(&mut state);
+    assert!(text.contains("Profile fixture: manual."), "{text}");
+    assert!(text.contains("This session: unknown."), "{text}");
+}
+
+/// The reason Hermes gives for a refusal, in words, for a read and for a change.
+#[test]
+fn a_refusal_is_explained_for_reads_and_for_changes() {
+    for (reason, read, change) in [
+        (
+            "permission_denied",
+            "this connection may not read settings",
+            "this connection may not change settings",
+        ),
+        (
+            "storage_unavailable",
+            "Hermes could not read the profile's settings",
+            "Hermes could not save the profile's settings",
+        ),
+        (
+            "invalid_params",
+            "did not accept the request",
+            "did not accept the request",
+        ),
+        (
+            "profile_mismatch",
+            "a different profile",
+            "a different profile",
+        ),
+        (
+            "not_found",
+            "the session no longer exists",
+            "the session no longer exists",
+        ),
+    ] {
+        let mut state = fresh();
+        open_known(&mut state, S1, ApprovalMode::Manual, false);
+        let generation = toggle_on(&mut state);
+        let effects = answer_write(
+            &mut state,
+            generation,
+            true,
+            Err(refused(reason, 4001, reason)),
+        );
+        let told = notices(&effects);
+        assert!(told[0].1.contains(change), "{reason}: {told:?}");
+
+        let effects = update(
+            &mut state,
+            PermissionsInput::TurnCompleted {
+                session_id: S1.to_owned(),
+            },
+        );
+        let generation = reads(&effects).0[0];
+        let effects = answer_profile(&mut state, generation, Err(refused(reason, 4001, reason)));
+        let told = notices(&effects);
+        assert!(told[0].1.contains(read), "{reason}: {told:?}");
+    }
+}
+
+/// A session setting that could not be read at all is in doubt too.
+#[test]
+fn a_failed_first_read_is_shown_as_unknown() {
+    let mut state = fresh();
+    let effects = update(
+        &mut state,
+        PermissionsInput::SessionOpened {
+            session_id: S1.to_owned(),
+        },
+    );
+    let (profile, bypass) = reads(&effects);
+    answer_profile(&mut state, profile[0], Ok(ApprovalMode::Manual));
+    answer_bypass(&mut state, S1, bypass[0].1, Err(CallFailure::Unknown));
+    let text = shown(&mut state);
+    assert!(text.contains("This session: unknown."), "{text}");
+}
+
+/// What belonged to a closed session is gone: its setting, an answer still on its way, and a
+/// confirmation that was half given.
+#[test]
+fn nothing_of_a_closed_session_is_left() {
+    let mut state = fresh();
+    open_known(&mut state, S1, ApprovalMode::Manual, true);
+    let now = Instant::now();
+    let off = || PermissionsInput::Command {
+        command: PermissionsCommand::Profile(ApprovalMode::Off),
+        now,
+    };
+    assert_eq!(
+        notices(&update(&mut state, off()))[0].0,
+        NoticeKind::Warning
+    );
+    let effects = update(
+        &mut state,
+        PermissionsInput::TurnCompleted {
+            session_id: S1.to_owned(),
+        },
+    );
+    let late = reads(&effects).1[0].1;
+
+    update(&mut state, PermissionsInput::SessionClosed);
+    assert_eq!((state.session_id(), state.segment()), (None, None));
+    assert_eq!(*state.session_off(), Reading::NotRead);
+    answer_bypass(&mut state, S1, late, Ok(true));
+    assert_eq!(*state.session_off(), Reading::NotRead);
+
+    // Approvals must not go off for the whole profile by what now is a first command.
+    let effects = update(&mut state, off());
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, PermissionsEffect::SetProfileMode { .. }))
+    );
+    assert_eq!(notices(&effects)[0].0, NoticeKind::Warning);
+}
+
+/// "Within 30 seconds" is what the person was told, so the thirtieth second is too late.
+#[test]
+fn the_confirmation_of_turning_approvals_off_runs_out_after_thirty_seconds() {
+    use std::time::Duration;
+    for (after, sent) in [(29_999, true), (30_000, false)] {
+        let mut state = fresh();
+        open_known(&mut state, S1, ApprovalMode::Manual, false);
+        let start = Instant::now();
+        let mut off = |now| {
+            let command = PermissionsCommand::Profile(ApprovalMode::Off);
+            update(&mut state, PermissionsInput::Command { command, now })
+        };
+        assert_eq!(notices(&off(start)).len(), 1);
+        let effects = off(start + Duration::from_millis(after));
+        let written = effects
+            .iter()
+            .any(|effect| matches!(effect, PermissionsEffect::SetProfileMode { .. }));
+        assert_eq!(written, sent, "{after}");
     }
 }

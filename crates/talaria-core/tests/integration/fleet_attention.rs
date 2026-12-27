@@ -1468,3 +1468,172 @@ proptest! {
         }
     }
 }
+
+/// A tracker whose quiet time is over at the returned instant.
+fn loud(needs_you: FleetScope, finished: FleetScope) -> (FleetAttention, Instant) {
+    let base = Instant::now();
+    let mut attn = FleetAttention::new(cfg(needs_you, finished), "fixture".into());
+    open_settled(&mut attn, base);
+    (attn, base + QUIET_CAP)
+}
+
+fn needs_you(attn: &mut FleetAttention, key: &RowKey, id: &str, at: Instant) -> Option<String> {
+    attn.on_attention(
+        AlertKind::NeedsYou,
+        key,
+        Some(&prompt(key, id)),
+        Some(&known(NeedSummary::Sudo)),
+        false,
+        None,
+        at,
+    )
+    .map(|alert| alert.text)
+}
+
+fn done(attn: &mut FleetAttention, key: &RowKey, at: Instant) -> bool {
+    let finished = row(
+        key.clone(),
+        "",
+        RowState::Done,
+        Some(Outcome::Completed),
+        false,
+        false,
+    );
+    attn.on_attention(AlertKind::Done, key, None, None, false, Some(&finished), at)
+        .is_some()
+}
+
+fn rows_in(state: RowState, count: usize, subscribed: bool) -> Vec<FleetRow> {
+    (0..count)
+        .map(|index| {
+            let key = key("fixture", &format!("sess-{index}"));
+            row(key, "", state, None, false, subscribed)
+        })
+        .collect()
+}
+
+#[test]
+fn an_alert_names_the_profile_only_when_it_is_not_the_one_in_front() {
+    let (mut attn, at) = loud(FleetScope::All, FleetScope::All);
+    let work = key("work", "sess-000001");
+    let text = needs_you(&mut attn, &work, "a", at).expect("alert");
+    assert!(text.starts_with("work/#000001: "), "{text}");
+    attn.set_foreground_profile("work".into());
+    let text = needs_you(&mut attn, &work, "b", at).expect("alert");
+    assert!(text.starts_with("#000001: "), "{text}");
+}
+
+#[test]
+fn a_turn_of_just_the_set_length_is_announced() {
+    for (seconds, announced) in [(19, false), (20, true)] {
+        let (mut attn, at) = loud(FleetScope::All, FleetScope::All);
+        attn.observe_rows(&rows_in(RowState::Working, 1, false), at);
+        let end = at + Duration::from_secs(seconds);
+        assert_eq!(
+            done(&mut attn, &key("fixture", "sess-0"), end),
+            announced,
+            "{seconds}"
+        );
+    }
+}
+
+/// While there is no connection nobody knows when a turn began, so its end is announced however
+/// short it looks.
+#[test]
+fn a_turn_first_seen_without_a_connection_counts_as_long() {
+    for (connected, announced) in [(true, false), (false, true)] {
+        let (mut attn, at) = loud(FleetScope::All, FleetScope::All);
+        attn.set_link_connected(connected);
+        attn.observe_rows(&rows_in(RowState::Working, 1, false), at);
+        attn.set_link_connected(true);
+        let end = at + Duration::from_secs(1);
+        assert_eq!(
+            done(&mut attn, &key("fixture", "sess-0"), end),
+            announced,
+            "connected: {connected}"
+        );
+    }
+}
+
+/// Every profile that lists later must not keep the alerts quiet for longer.
+#[test]
+fn only_the_first_full_listing_sets_the_end_of_the_quiet_time() {
+    let base = Instant::now();
+    let after = |seconds| base + Duration::from_secs(seconds);
+    let mut attn = FleetAttention::new(cfg(FleetScope::All, FleetScope::All), "fixture".into());
+    assert_eq!(attn.window_end(), None);
+    attn.observe_link(true, base);
+    assert_eq!(attn.window_end(), Some(base + QUIET_CAP));
+    assert_eq!(attn.observe_settled(after(3)), Some(after(6)));
+    assert_eq!(attn.observe_settled(after(5)), None);
+    assert_eq!(attn.window_end(), Some(after(6)));
+    attn.on_wake(after(6), 0, None);
+    assert_eq!(attn.window_end(), None);
+
+    // A listing that comes after the longest quiet time does not open it again.
+    let mut attn = FleetAttention::new(cfg(FleetScope::All, FleetScope::All), "fixture".into());
+    attn.observe_link(true, base);
+    assert_eq!(attn.observe_settled(base + QUIET_CAP), None);
+    assert_eq!(attn.window_end(), Some(base + QUIET_CAP));
+}
+
+/// Hundreds of sessions at once lose nothing. Beyond that the oldest is forgotten, so what is
+/// kept stays bounded.
+#[test]
+fn five_hundred_and_twelve_sessions_are_kept_apart() {
+    let first = key("fixture", "sess-0");
+    let last = key("fixture", "sess-512");
+
+    // When each turn began.
+    for (count, first_known) in [(512, true), (513, false)] {
+        let (mut attn, at) = loud(FleetScope::All, FleetScope::All);
+        attn.observe_rows(&rows_in(RowState::Working, count, false), at);
+        let end = at + Duration::from_secs(60);
+        assert_eq!(done(&mut attn, &first, end), first_known, "{count} turns");
+        assert_eq!(done(&mut attn, &last, end), !first_known, "{count} turns");
+    }
+
+    // Which sessions a person has watched. Seeing them again and again takes no more room.
+    for (count, first_known) in [(512, true), (513, false)] {
+        let (mut attn, at) = loud(FleetScope::Watched, FleetScope::Off);
+        for _ in 0..3 {
+            attn.observe_rows(&rows_in(RowState::Idle, count, true), at);
+        }
+        assert_eq!(
+            needs_you(&mut attn, &first, "p", at).is_some(),
+            first_known,
+            "{count} watched"
+        );
+        assert_eq!(
+            needs_you(&mut attn, &last, "p", at).is_some(),
+            !first_known,
+            "{count} watched"
+        );
+    }
+
+    // One that is seen again counts as new, so the next one takes the place of another.
+    let (mut attn, at) = loud(FleetScope::Watched, FleetScope::Off);
+    let rows = rows_in(RowState::Idle, 513, true);
+    attn.observe_rows(&rows[..512], at);
+    attn.observe_rows(&rows[..1], at);
+    attn.observe_rows(&rows[512..], at);
+    let second = key("fixture", "sess-1");
+    let alerts = [&first, &second, &last].map(|key| needs_you(&mut attn, key, "p", at).is_some());
+    assert_eq!(alerts, [true, false, true]);
+
+    // Which requests were announced.
+    let (mut attn, at) = loud(FleetScope::All, FleetScope::All);
+    let mut announced = |id: usize| needs_you(&mut attn, &first, &format!("p-{id}"), at).is_some();
+    assert!((0..512).all(&mut announced), "each is new");
+    assert!(!announced(0), "the first of 512 is remembered");
+    assert!((512..1_100).all(&mut announced), "each is new");
+    assert!(announced(0), "the oldest is forgotten");
+}
+
+#[test]
+fn a_key_without_a_name_is_not_offered() {
+    let text = "2 background sessions need you.";
+    for label in [None, Some(""), Some(" ")] {
+        assert_eq!(startup_notice_text(2, label), text, "{label:?}");
+    }
+}

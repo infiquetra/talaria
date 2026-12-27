@@ -171,6 +171,8 @@ mod fleet_queue;
 mod fleet_registry;
 #[path = "integration/fleet_rows.rs"]
 mod fleet_rows;
+#[path = "integration/fleet_rules.rs"]
+mod fleet_rules;
 #[path = "integration/fleet_subscribed.rs"]
 mod fleet_subscribed;
 #[path = "integration/fleet_view_keys.rs"]
@@ -255,6 +257,8 @@ mod pager_copy;
 mod permissions_command;
 #[path = "integration/permissions_profile.rs"]
 mod permissions_profile;
+#[path = "integration/permissions_saved_rules.rs"]
+mod permissions_saved_rules;
 #[path = "integration/permissions_state.rs"]
 mod permissions_state;
 #[path = "integration/picker_state.rs"]
@@ -279,6 +283,8 @@ mod providers_endpoints;
 mod providers_keys;
 #[path = "integration/providers_props.rs"]
 mod providers_props;
+#[path = "integration/providers_rules.rs"]
+mod providers_rules;
 #[path = "integration/providers_signin.rs"]
 mod providers_signin;
 #[path = "integration/providers_steps.rs"]
@@ -287,6 +293,8 @@ mod providers_steps;
 mod queue_intents;
 #[path = "integration/queue_reorder.rs"]
 mod queue_reorder;
+#[path = "integration/queue_rules.rs"]
+mod queue_rules;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
 #[path = "integration/review_parse.rs"]
@@ -313,6 +321,8 @@ mod rewind_text;
 mod rewind_turns;
 #[path = "integration/safety_log.rs"]
 mod safety_log;
+#[path = "integration/seat_record.rs"]
+mod seat_record;
 #[path = "integration/seat_status.rs"]
 mod seat_status;
 #[path = "integration/session_cost.rs"]
