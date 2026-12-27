@@ -2315,7 +2315,6 @@ impl PromptSection<'_> {
         let mut command_rows = Vec::new();
         let mut desc_rows = Vec::new();
         let mut place_rows = Vec::new();
-        let mut why_rows = Vec::new();
         let mut edit_rows = Vec::new();
         let mut timeout_rows = Vec::new();
 
@@ -2378,7 +2377,6 @@ impl PromptSection<'_> {
         };
         let urgent = place.as_ref().is_some_and(|place| place.warning);
         parts.insert(if urgent { 0 } else { parts.len() }, Part::Place);
-        parts.push(Part::Why);
         for part in parts {
             let (text, rows) = match part {
                 Part::Command => (cell.command.as_deref(), &mut command_rows),
@@ -2387,7 +2385,6 @@ impl PromptSection<'_> {
                     place.as_ref().map(|place| place.text.as_str()),
                     &mut place_rows,
                 ),
-                Part::Why => (cell.context.why.as_deref(), &mut why_rows),
             };
             let Some(text) = text.filter(|text| remaining > 0 && !text.is_empty()) else {
                 continue;
@@ -2406,7 +2403,6 @@ impl PromptSection<'_> {
                     let token = place.as_ref().map_or(t::DIALOG_TEXT, place_token);
                     single.sentences(token, text);
                 }
-                Part::Why => single.sentences(t::DIALOG_MUTED, text),
             }
             single.rows.truncate(remaining);
             remaining -= single.rows.len();
@@ -2418,7 +2414,6 @@ impl PromptSection<'_> {
         out.extend(command_rows);
         out.extend(desc_rows);
         out.extend(place_rows);
-        out.extend(why_rows);
         out.extend(edit_rows);
         out.extend(timeout_rows);
         for idx in kept_choice_indices {
@@ -2547,13 +2542,13 @@ fn session_label(card: &Card, stack: &PromptStack) -> Option<String> {
     }
 }
 
-/// What an approval card says above its choices, besides its title and warnings.
+/// What a small approval card says above its choices, besides its title and warnings. It has no
+/// room for the reason.
 #[derive(Clone, Copy)]
 enum Part {
     Command,
     Description,
     Place,
-    Why,
 }
 
 fn place_token(place: &Place) -> Token {

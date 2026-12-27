@@ -610,6 +610,34 @@ fn a_short_card_drops_the_reason_first_and_keeps_your_own_computer_longest() {
     }
 }
 
+/// The reason is text from outside. At no size may it stand on the card without the name of the
+/// one who gives it, or it reads like a sentence of this client.
+#[test]
+fn a_reason_never_stands_on_a_card_without_the_name_of_who_gives_it() {
+    for (runs_on, width) in [
+        ("ssh", 28),
+        ("device", 36),
+        ("ssh", 44),
+        ("device", 60),
+        ("ssh", 80),
+    ] {
+        let rig = Rig::approval(&approval_on(runs_on, "configured"));
+        let mut shown = 0;
+        for rows in 3..=40 {
+            let drawn = draw(&rig.stack, width, rows);
+            let text = drawn.join(" ");
+            if text.contains("Asked because") {
+                shown += 1;
+                assert!(
+                    text.contains("Hermes: Asked because") && text.contains("was given in."),
+                    "{runs_on}, {width}x{rows}: {drawn:#?}"
+                );
+            }
+        }
+        assert!(shown > 0, "{runs_on}, {width}");
+    }
+}
+
 #[test]
 fn a_command_that_cannot_run_says_so_on_its_card() {
     let rig = Rig::approval(&approval_on("device", "unavailable"));
