@@ -43,7 +43,7 @@ those it depends on.
   Talaria joins their work, and that of the agents they started from, as
   [`talaria workflow join`](joining.md#join-the-work) does, in `starts/<call>/<n>/` in the run's folder.
   This join has no check and makes no branch of its own. Work that conflicts stays out whole. When several
-  only [added text to the same document](joining.md#documents-that-several-agents-added-to), it has all of
+  only [added text to the same document](joining.md#text-that-several-agents-added-at-one-place), it has all of
   that, and the agent is told.
 - The join starts where the named agents' work began, not at a newer `HEAD`.
 - Only commits of agents that completed go in. When the others left something, or a completed one left

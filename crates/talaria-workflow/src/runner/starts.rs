@@ -300,7 +300,7 @@ impl Inner {
             // must not find a start that was made without it.
             _ if stop.is_cancelled() => Err("stopped".into()),
             Ok(joined) => {
-                let both_kept = join::both_kept(&selection.pieces, &joined.kept_both);
+                let both_kept = join::both_kept(&selection.pieces, &joined);
                 let aside = names
                     .zip(joined.pieces)
                     .filter_map(|(name, place)| match place {

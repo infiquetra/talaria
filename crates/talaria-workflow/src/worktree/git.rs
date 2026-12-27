@@ -14,6 +14,7 @@ mod aside;
 mod both;
 mod changed;
 mod checked;
+pub(crate) use both::{Both, is_document};
 pub(crate) use changed::{NOTHING_IN_COMMON, own_changes};
 pub(crate) use checked::CheckFolder;
 mod expiry;

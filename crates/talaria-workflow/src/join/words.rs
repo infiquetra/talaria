@@ -2,9 +2,10 @@
 //! labels in it are as the agents wrote them, so whoever prints it makes it safe to show.
 
 use super::{
-    Answers, Clash, Failing, JoinAgent, JoinPlan, Joined, KeptBoth, Piece, Place, SavedBecause,
-    SetAside, checks_to_find_one, incomplete_ending,
+    Answers, Clash, Failing, JoinAgent, JoinPlan, Joined, Piece, Place, SavedBecause, SetAside,
+    checks_to_find_one, incomplete_ending,
 };
+use crate::worktree::is_document;
 use std::{fmt::Write as _, time::Duration};
 
 /// Why the piece called `name` is not in the result.
@@ -29,11 +30,11 @@ pub fn why_back(needed: Option<&str>) -> String {
     }
 }
 
-/// For each document in which some of `pieces` added text at the same place as other work, that all
-/// of it is there.
-pub fn both_kept(pieces: &[Piece], kept: &[KeptBoth]) -> Vec<String> {
+/// For each file in which some of `pieces` added text at the same place as other work, what became
+/// of that.
+pub fn both_kept(pieces: &[Piece], joined: &Joined) -> Vec<String> {
     let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
-    for one in kept {
+    for one in &joined.kept_both {
         let name = pieces[one.piece].name.as_str();
         for Clash { file, .. } in &one.files {
             match files.iter_mut().find(|(there, _)| there == file) {
@@ -43,23 +44,41 @@ pub fn both_kept(pieces: &[Piece], kept: &[KeptBoth]) -> Vec<String> {
             }
         }
     }
-    let told = files.iter().map(|(file, names)| {
+    let passed = joined.check.as_ref().is_some_and(|check| check.passed);
+    let kept = files.iter().map(|(file, names)| {
+        let check = match passed && !is_document(file.as_bytes()) {
+            true => ", and the check passed with it",
+            false => "",
+        };
         format!(
-            "In {file}, {} added text where other work had added some too. All of it is there, in the order it was joined.",
+            "In {file}, {} added text where other work had added some too. All of it is there, in the order it was joined{check}.",
             listed(names)
         )
     });
-    told.collect()
+    let mut told: Vec<String> = kept.collect();
+    let not = joined.not_both.iter().flat_map(|one| &one.files);
+    let mut not: Vec<&str> = not.map(|clash| clash.file.as_str()).collect();
+    not.sort_unstable();
+    not.dedup();
+    if !not.is_empty() {
+        let again = match joined.check.is_some() {
+            true => ", and the check ran again without it",
+            false => "",
+        };
+        told.push(format!(
+            "The check failed while {} had the text of several agents at the same place. So that counts as a conflict{again}.",
+            listed(&not)
+        ));
+    }
+    told
 }
 
 /// [`both_kept`] with what is known of the starts of the agents in `plan`, each sentence once.
-pub fn both_kept_of(plan: &JoinPlan, pieces: &[Piece], kept: &[KeptBoth]) -> Vec<String> {
+pub fn both_kept_of(plan: &JoinPlan, pieces: &[Piece], joined: &Joined) -> Vec<String> {
     let starts = plan.agents.iter().flat_map(|agent| &agent.start);
+    let starts = starts.flat_map(|start| start.both_kept.clone());
     let mut all: Vec<String> = Vec::new();
-    for told in starts
-        .flat_map(|start| start.both_kept.clone())
-        .chain(both_kept(pieces, kept))
-    {
+    for told in starts.chain(both_kept(pieces, joined)) {
         if !all.contains(&told) {
             all.push(told);
         }
@@ -198,7 +217,10 @@ pub fn quoted(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::CheckResult, *};
+    use super::{
+        super::{CheckResult, KeptBoth},
+        *,
+    };
 
     #[test]
     fn a_conflict_names_what_is_known_of_the_other_side() {
@@ -244,30 +266,78 @@ mod tests {
         }
     }
 
+    /// A join whose last check took six minutes.
+    fn joined(pieces: Vec<Place>, passed: bool) -> Joined {
+        let check = CheckResult {
+            passed,
+            exit: Some(i32::from(!passed)),
+            asked: false,
+            log: "check.log".into(),
+            took: Duration::from_secs(370),
+            answered: true,
+        };
+        Joined {
+            pieces,
+            commit: "1".into(),
+            check: Some(check),
+            search: None,
+            came_back: vec![],
+            kept_both: vec![],
+            not_both: vec![],
+            branch: None,
+            folder: None,
+            left_alone: None,
+        }
+    }
+
+    #[test]
+    fn a_file_with_the_text_of_several_is_named_with_what_the_check_said() {
+        let pieces = ["one", "two", "three"].map(|name| Piece {
+            name: name.into(),
+            tips: vec![],
+        });
+        let clash = |file: &&str| Clash {
+            file: file.to_string(),
+            also_changed_by: vec!["one".into()],
+            changed_at_start: false,
+        };
+        let kept = |piece, files: &[&str]| KeptBoth {
+            piece,
+            files: files.iter().map(clash).collect(),
+        };
+        let both = vec![kept(1, &["LOG.md", "main.rs"]), kept(2, &["main.rs"])];
+        let mut join = joined(vec![Place::Landed; 3], true);
+        join.kept_both = both;
+        let there = "added text where other work had added some too. All of it is there, in the order it was joined";
+        assert_eq!(
+            both_kept(&pieces, &join),
+            [
+                format!("In LOG.md, two {there}."),
+                format!("In main.rs, two and three {there}, and the check passed with it.")
+            ]
+        );
+        // Without a check only documents have both.
+        (join.check, join.kept_both) = (None, vec![kept(1, &["LOG.md"])]);
+        assert_eq!(
+            both_kept(&pieces, &join),
+            [format!("In LOG.md, two {there}.")]
+        );
+
+        let mut join = joined(vec![Place::Landed; 3], true);
+        join.not_both = vec![kept(1, &["main.rs"]), kept(2, &["lib.rs", "main.rs"])];
+        let failed = "The check failed while lib.rs and main.rs had the text of several agents at the same place. So that counts as a conflict";
+        let again = format!("{failed}, and the check ran again without it.");
+        assert_eq!(both_kept(&pieces, &join), [again]);
+        join.check = None;
+        assert_eq!(both_kept(&pieces, &join), [format!("{failed}.")]);
+    }
+
     #[test]
     fn a_search_is_offered_for_what_was_joined_when_something_would_be_left() {
-        let takes = |joined: usize, passed| {
+        let takes = |landed: usize, passed| {
             let mut pieces = vec![Place::SetAside(SetAside::Conflict(vec![])); 3];
-            pieces.extend(vec![Place::Landed; joined]);
-            let check = CheckResult {
-                passed,
-                exit: Some(1),
-                asked: false,
-                log: "check.log".into(),
-                took: Duration::from_secs(370),
-                answered: true,
-            };
-            search_takes(&Joined {
-                pieces,
-                commit: "1".into(),
-                check: Some(check),
-                search: None,
-                came_back: vec![],
-                kept_both: vec![],
-                branch: None,
-                folder: None,
-                left_alone: None,
-            })
+            pieces.extend(vec![Place::Landed; landed]);
+            search_takes(&joined(pieces, passed))
         };
         let words = "up to 5 more checks, and more if the work of several agents fails. The one that failed took about 6 minutes; one that passes can take longer";
         assert_eq!(takes(2, false).as_deref(), Some(words));

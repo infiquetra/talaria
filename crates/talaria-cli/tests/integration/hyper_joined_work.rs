@@ -271,6 +271,25 @@ fn an_approved_plan_ends_with_its_work_joined_and_checked_on_one_branch() {
 }
 
 #[test]
+fn the_run_says_when_it_checks_again_without_what_two_added_to_a_program() {
+    let mut hyper = Hyper::new();
+    fs::write(hyper.repo.join("words.txt"), "").unwrap();
+    git(&hyper.repo, &["add", "words.txt"]);
+    git(&hyper.repo, &["commit", "-q", "-m", "words"]);
+    let (plan, revision) = hyper.plan(Some("test $(wc -l < words.txt) -eq 1"), "now");
+    let agents = [
+        ("write lexer", "words.txt", "tokens\n"),
+        ("write grammar", "words.txt", "rules\n"),
+    ];
+    let approved = [&plan[..], "--plan-revision", &revision];
+    let text = shown(&hyper.run(&approved, &agents).0);
+    let first = text.find("\nlog: running the check; what it prints is in ");
+    let again = "\nlog: running the check again, without the text of several agents at the same place of a program; what it prints is in ";
+    assert!(first.is_some() && first < text.find(again), "{text}");
+    assert!(text.contains("The check passed: test "), "{text}");
+}
+
+#[test]
 fn a_failed_check_and_work_that_does_not_fit_are_in_the_printed_end_and_in_its_json() {
     let mut hyper = Hyper::new();
     let (plan, revision) = hyper.plan(Some("echo no; exit 9"), "now");

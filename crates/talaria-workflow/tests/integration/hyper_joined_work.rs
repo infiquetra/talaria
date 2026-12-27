@@ -231,6 +231,53 @@ fn a_check_that_fails_makes_no_branch_and_keeps_the_files_and_the_log() {
     assert!(!folder.join("joins/2").exists());
 }
 
+/// Two assignments add a line at the same place of a program. The check says whether both can stay.
+#[test]
+fn what_two_assignments_add_to_a_program_is_kept_when_the_check_passes_with_it() {
+    for (check, kept) in [
+        ("test -f code.py", true),
+        ("test $(wc -l < code.py) -eq 3", false),
+    ] {
+        let hyper = Hyper::new();
+        commit(&hyper.repo, "code.py", "first\nlast\n");
+        for id in ["a", "b"] {
+            hyper.writes(id, "code.py", &format!("first\n{id}\nlast\n"));
+        }
+        let (code, folder, outcome) = hyper.run(Some(check), &["a", "b"]);
+        let work = &outcome["joined_work"];
+        assert_eq!(work["check"]["passed"], true, "{outcome}");
+        let program = hyper.file(&work["branch"], "code.py");
+        // Which of them is joined first depends on when they are done.
+        let (one, two) = match program.starts_with("first\na") {
+            true => ("a", "b"),
+            false => ("b", "a"),
+        };
+        let notes = list(&work["notes"]);
+        let said = notes[0].as_str().unwrap();
+        let checks = join_events(&folder);
+        let checks = checks.iter().filter(|step| *step == "checking").count();
+        assert_eq!(checks, if kept { 1 } else { 2 });
+        if kept {
+            assert_eq!(code, 0, "{outcome}");
+            assert_eq!(program, format!("first\n{one}\n{two}\nlast"));
+            let words = format!(
+                "In code.py, Title {two} added text where other work had added some too. All of it is there, in the order it was joined, and the check passed with it."
+            );
+            assert_eq!(said, words);
+        } else {
+            assert_eq!(code, 5, "{outcome}");
+            assert_eq!(program, format!("first\n{one}\nlast"));
+            let aside = &work["set_aside"][0];
+            let why = format!("conflicts in code.py (also changed by Title {one})");
+            assert_eq!(aside["why"], why, "{outcome}");
+            assert_eq!(
+                said,
+                "The check failed while code.py had the text of several agents at the same place. So that counts as a conflict, and the check ran again without it."
+            );
+        }
+    }
+}
+
 /// The command that the end of the run names after a failed check. It goes on with the join that
 /// the run made: nothing is merged again, and the check does not run again on all of the work.
 fn goes_on(folder: &Path, outcome: &Value) -> String {

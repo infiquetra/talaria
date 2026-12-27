@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-27 — Git goes on in the background after a commit
+
+**Evidence.** `no_link_an_agent_commits_leads_a_join_outside` in
+`crates/talaria-cli/tests/integration/workflow_join_safety.rs` failed once on a Mac at GitHub: a file it had just found in
+the repository was gone when it looked at it. With a stand-in for Git that makes and removes `objects/maintenance.lock`
+in the background after each commit, that test and `a_plan_changes_no_ref_file_or_folder` fail at once, on Linux too.
+
+**Mechanism.** `git commit` starts `git maintenance run --auto`, and since Git 2.47 this goes on after the commit has
+returned. Its lock and its temporary files come and go in `.git`. The machines at GitHub have different versions of Git, so
+only some of them show it.
+
+**Generalizable rule.** Set `maintenance.auto` to false in a repository that a test reads or compares as a whole.
+
 ## 2026-12-27 — A long list for a program that answers line by line stops both
 
 **Evidence.** Talaria gave 3,200 names to `git check-attr --stdin` and read the answers afterwards. Both waited for good.
