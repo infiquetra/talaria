@@ -684,7 +684,6 @@ impl Swarm {
             .take_if(|_| self.tip.as_ref() != Some(&landed.tip));
         (self.tip, self.branch) = (Some(landed.tip), landed.branch);
         let was_empty = landed.pieces.is_empty();
-        let mut sent_back = Vec::new();
         for Answer { piece, end, .. } in landed.pieces {
             let index = self.pieces.iter().position(|other| other.id == piece);
             let Some(index) = index else { continue };
@@ -706,6 +705,9 @@ impl Swarm {
                     failure,
                 } => {
                     let piece = &mut self.pieces[index];
+                    // Its folder has what landed before it, and not what lands behind it.
+                    piece.missed = piece.seen..self.joined.len();
+                    piece.seen = piece.missed.end;
                     piece.broke.push(failure);
                     piece.broke_on = piece.on_step;
                     let here = piece.broke.len() - piece.broke_before;
@@ -729,7 +731,6 @@ impl Swarm {
                         (piece.home, piece.call) = (None, None);
                         piece.tries.clear();
                         piece.sent_back = Some((result, work));
-                        sent_back.push(index);
                         continue;
                     }
                     let why = format!(
@@ -745,11 +746,6 @@ impl Swarm {
                 }
             }
             self.settle(index, result, None, &mut actions);
-        }
-        for index in sent_back {
-            let piece = &mut self.pieces[index];
-            piece.missed = piece.seen..self.joined.len();
-            piece.seen = piece.missed.end;
         }
         if let Some(checked) = landed.check {
             self.take_check(checked, was_empty, &mut actions);

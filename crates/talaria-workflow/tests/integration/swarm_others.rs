@@ -2,7 +2,7 @@
 //! The check fails with a piece, and its worker hears which files others changed meanwhile.
 use super::{
     swarm_fallback::{Play, stopped},
-    swarm_files::{changes, ends, landed, tells, writes},
+    swarm_files::{changes, ends, failure, landed, lands, tells, writes},
     swarm_ladder::{breaks, hands_out, with_a_check},
 };
 use talaria_workflow::swarm::land::{End, Failure};
@@ -98,6 +98,43 @@ fn a_second_failure_names_only_what_is_new() {
         told.contains("`src/r` by r") && !told.contains("src/q"),
         "{told}"
     );
+}
+
+/// Three pieces are joined at once, and the check fails with the second one. The folder that comes
+/// back has the work of the first one only.
+#[test]
+fn what_lands_behind_a_piece_is_not_in_its_folder() {
+    let mut play = with_a_check();
+    let all = ["x", "q", "p", "r"].map(|id| writes(id, &[&format!("src/{id}")]));
+    hands_out(&mut play, &all);
+    // They wait for the join of the one before them.
+    for id in ["x", "q", "p", "r"] {
+        ends(&mut play, &format!("@{id} {id}"), &[&format!("src/{id}")]);
+    }
+    lands(&mut play);
+    let landing = play.swarm.landing().unwrap().clone();
+    let ids: Vec<_> = landing.pieces.iter().map(|work| &*work.piece).collect();
+    assert_eq!(ids, ["q", "p", "r"]);
+    let end = |piece: &str| match piece {
+        "p" => End::Broke {
+            commit: "failed".into(),
+            base: "before".into(),
+            failure: failure(),
+        },
+        _ => End::Landed {
+            commit: format!("commit-{piece}"),
+        },
+    };
+    tells(&mut play, landed(&landing, end));
+    let told = beside(&play, "@p p (try 2)");
+    assert!(told.contains("`src/q` by q"), "{told}");
+    assert!(!told.contains("src/r"), "{told}");
+    ends(&mut play, "@p p (try 2)", &["src/p"]);
+    let landing = play.swarm.landing().unwrap().clone();
+    tells(&mut play, landed(&landing, end));
+    let told = beside(&play, "@p p (try 3)");
+    assert!(told.contains("`src/r` by r"), "{told}");
+    assert!(!told.contains("src/q"), "{told}");
 }
 
 /// Nobody else is to blame, and nobody hears of it who has nothing to mend.

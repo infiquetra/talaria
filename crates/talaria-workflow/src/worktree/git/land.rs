@@ -1564,9 +1564,12 @@ mod tests {
                     .unwrap();
                 assert_eq!(landed.check.unwrap().says, Says::Passed, "{plan}");
                 let mut out = String::new();
+                // The answers come in the order in which the work was joined. So the folder of a
+                // piece that comes back has the work of those that landed before it, and no other.
+                let mut before = Vec::new();
                 for (at, piece) in landed.pieces.iter().enumerate() {
                     match &piece.end {
-                        End::Landed { .. } => {}
+                        End::Landed { commit } => before.push(commit.clone()),
                         End::Broke {
                             commit,
                             base,
@@ -1574,6 +1577,9 @@ mod tests {
                         } => {
                             out.push_str(&(at + 1).to_string());
                             assert_eq!(&failure.log, commit);
+                            let has = ["rev-list", "--reverse", &format!("{start}..{base}")];
+                            let has = git(&repo, &has);
+                            assert_eq!(has.lines().collect::<Vec<_>>(), before, "{plan}");
                             let own = changes(&repo, base, commit).unwrap();
                             assert_eq!(own, changes(&repo, &start, &piece.all).unwrap());
                         }
