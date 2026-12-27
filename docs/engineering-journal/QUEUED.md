@@ -498,3 +498,15 @@ that a start makes for each model, and then the same question as a raise.
 
 **Worth it when.** People start new runs only because the turns were used up, or wait for a limit to end although they
 have another model.
+
+### Members of a swarm that write to each other, and notes about changed interfaces
+
+**Priority.** P3. The [design](../explorations/blackboard-swarms.md#notes-between-members) names both. Neither is built.
+
+**Why not.** A mention of an idle worker is a paid turn that reads everything again, and one of a working member arrives
+with its next turn, which is mostly too late. The coordinator reads every result and writes the next brief already. A
+note about an interface costs room in every brief, and its claim has to be proven from the diff. Of 834 runs on real pull
+requests in the source of the design, one had such a clash, and late warnings helped no more than none. What the check
+finds goes back to the worker with the files that others changed meanwhile, which comes from Git and costs no turn.
+
+**Worth it when.** A real run has a break that only the check found and that a note would have prevented.

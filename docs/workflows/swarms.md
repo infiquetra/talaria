@@ -487,7 +487,8 @@ and no agent waits for a place because of them.
 - **If `quick` fails after a join,** Talaria looks for the piece that broke it. The check has to fail twice with that piece
   and pass twice without it. All other work that was joined at the same time stays.
 - **That piece goes back to its worker once,** with the command, its exit code and the end of what it printed. The new
-  folder holds the joined project with the work just as it failed. After a second failure the coordinator gets the piece,
+  folder holds the joined project with the work just as it failed. If other pieces were joined since that work began, the
+  worker is told which files they changed: first those that it changed too or that the check names, at most 20 in all. After a second failure the coordinator gets the piece,
   or [a stronger model](#stronger-models-for-harder-work) if the workers have one. A worker that says that it cannot mend it, for example
   because that needs a file that somebody else has, hands the piece to the coordinator at once.
   Until its worker begins again, a ref under `refs/talaria/swarm/` keeps that commit from Git's own clean-up.
