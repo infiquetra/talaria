@@ -2,6 +2,7 @@ mod accounts;
 mod endpoints;
 mod keys;
 mod model;
+pub mod sign_in_watch;
 pub mod text;
 pub use model::*;
 use std::collections::HashMap;

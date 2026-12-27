@@ -192,6 +192,10 @@ pub struct SessionState {
     pub(crate) tool_folder: Option<String>,
     pub(crate) tools: HashMap<String, usize>,
     pub(crate) prompts: HashMap<PromptKey, usize>,
+    /// Hermes's name for the latest turn, when it was seen to start.
+    pub(crate) turn_id: Option<String>,
+    /// What Hermes suggests to ask next. It belongs to the turn that has just ended.
+    pub(crate) suggestion: Option<String>,
     /// Prompts currently `Open` or `Answering`. Admission stops at 64.
     pub(crate) open_prompt_count: usize,
     /// Settled prompt keys, oldest first. Length is the settled count.
@@ -329,6 +333,8 @@ impl SessionState {
             tool_folder: None,
             tools: HashMap::new(),
             prompts: HashMap::new(),
+            turn_id: None,
+            suggestion: None,
             open_prompt_count: 0,
             settled_order: VecDeque::new(),
             commit_cursor: 0,
@@ -597,6 +603,12 @@ impl SessionState {
     /// start a new run.
     pub(crate) fn seal_read_run(&mut self) {
         self.read_run_floor = self.next_id().get();
+    }
+
+    /// The next prompt Hermes suggests after the turn that has just ended.
+    #[must_use]
+    pub fn suggested_prompt(&self) -> Option<&str> {
+        self.suggestion.as_deref()
     }
 
     /// Idle, running, or finished.
@@ -978,6 +990,8 @@ impl SessionState {
     pub(crate) fn begin_turn(&mut self) {
         self.seal_read_run();
         self.dismiss_failure();
+        self.turn_id = None;
+        self.suggestion = None;
         self.turn_started_ms = None;
         self.usage.last_turn_tokens = None;
         self.observed_from_start = false;

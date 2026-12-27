@@ -27,6 +27,7 @@ pub struct ComposerSection<'a> {
     conversation: Option<&'a str>,
     focused: bool,
     running: Option<&'a QueueKeyLabels>,
+    suggestion: Option<&'a str>,
 }
 
 impl<'a> ComposerSection<'a> {
@@ -37,6 +38,7 @@ impl<'a> ComposerSection<'a> {
             conversation: None,
             focused: false,
             running: None,
+            suggestion: None,
         }
     }
 
@@ -59,6 +61,12 @@ impl<'a> ComposerSection<'a> {
         self
     }
 
+    /// Show a suggested prompt in place of the placeholder while the draft is empty.
+    pub fn with_suggestion(mut self, suggestion: Option<&'a str>) -> Self {
+        self.suggestion = suggestion.filter(|_| self.composer.draft.text().is_empty());
+        self
+    }
+
     /// Draw with the selected frame preset while retaining the prepared draft.
     pub fn render_with_theme(&self, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
         let section = Self {
@@ -66,6 +74,7 @@ impl<'a> ComposerSection<'a> {
             conversation: self.conversation,
             focused: self.focused,
             running: self.running,
+            suggestion: self.suggestion,
             border_preset: if views.active() {
                 views.border_preset()
             } else {
@@ -123,7 +132,12 @@ impl<'a> ComposerSection<'a> {
                 }
                 return out;
             }
-            let placeholder = if self.conversation.is_some() {
+            let placeholder = if let Some(suggestion) = self.suggestion {
+                fit_title(suggestion, cells)
+                    .into_iter()
+                    .map(|(symbol, _)| symbol)
+                    .collect()
+            } else if self.conversation.is_some() {
                 "Type a message".to_owned()
             } else {
                 composer.placeholder()
@@ -454,6 +468,9 @@ impl<'a> ComposerSection<'a> {
             }
         };
         let submit = keys.label(Action::Submit);
+        if self.suggestion.is_some() {
+            add(keys.label(Action::SuggestionAccept).as_deref(), "accept");
+        }
         if let Some(queue) = self.running {
             add(submit.as_deref(), "queue");
             add(queue.steer.as_deref(), "steer");

@@ -73,6 +73,14 @@ the running turn more instructions. Ctrl+Enter stops that turn and sends the dra
 Editing a queued message, scrolling within a long draft and confirming exit take
 priority over those hints.
 
+With Hermes 1.1 the empty input box can show in grey what you may want to ask next. Press
+**Tab** (`suggestion_accept`) to put it into the box. It is not sent: change it if you like,
+then press Enter. Typing anything else puts it away, and it is gone once you send something.
+Hermes asks your model for the suggestion after a reply, which is one more small request. It
+does so only in a conversation with more than one reply, with a provider that caches prompts,
+and not for a model on a local server. To turn it off, set `display.prompt_suggestions` to
+false in Hermes's settings with `/config`.
+
 Up moves the caret up a row. On the first row it recalls an older prompt, even
 when messages are queued. The bottom edge shows your position, for example
 `history 3 of 41`, counting from the oldest prompt. Down takes you back to your
@@ -873,6 +881,10 @@ Press `o` to open its https link, `c` to copy its code, or Esc to cancel. Extern
 can be copied and run in a separate terminal. Ctrl+D signs out after confirmation when Hermes
 supports it; otherwise the card gives the provider's removal instructions. Clipboard copying
 depends on the terminal allowing access.
+
+With Hermes 1.1 the conversation says when a sign-in to OpenAI Codex, Anthropic or Nous has stopped
+working, and when it works again. When you open a session, only the sign-in of the provider it runs
+on is looked at, so an old one that you no longer use stays quiet. API keys are not watched.
 
 **Endpoints.** Choose `+ Add an endpoint`, or Enter on an existing row to edit it. Fill in Name,
 Base URL, API key, API mode, Model and optional Context length. Tab and Shift+Tab move between
