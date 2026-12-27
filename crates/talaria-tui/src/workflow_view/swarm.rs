@@ -238,7 +238,7 @@ pub(super) fn render(
 /// Turn a key into what it does here. Where the next card is and how far a page scrolls depends
 /// on what is drawn.
 pub(super) fn route(state: &ProgressState, area: Rect, key: ProgressKey) -> ProgressKey {
-    if state.confirmation_text().is_some() || state.steer_input.is_some() {
+    if state.confirmation_text().is_some() || state.is_typing() {
         return key;
     }
     let Some(facts) = Facts::new(state) else {
@@ -942,7 +942,7 @@ type Hint = (String, &'static str, u8);
 fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<Hint>; 2] {
     use Action::{
         CloseView, CycleFilter, OpenAgent, PauseRun, ProgressDetails, ProgressDown, ProgressLeft,
-        ProgressRight, ProgressUp, ProgressViewResult, Steer, StopAgent, StopRun,
+        ProgressNote, ProgressRight, ProgressUp, ProgressViewResult, Steer, StopAgent, StopRun,
     };
     let state = facts.state;
     let view = &state.swarm;
@@ -1000,6 +1000,9 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
     if state.progress.run.state == RunState::Running {
         second.push(bound(&[PauseRun], "Pause", rank));
         second.push(bound(&[StopRun], "Stop", rank));
+        if facts.can_note() {
+            second.push(bound(&[ProgressNote], "Note", rank));
+        }
     } else {
         second.push(bound(&[ProgressViewResult], "Result", rank));
     }

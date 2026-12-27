@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod judging;
+mod noting;
 
 pub(crate) const COORDINATOR: &str = "coordinator";
 pub(crate) const VERIFIER: &str = "verifier";
@@ -288,6 +289,8 @@ pub(super) enum Remark {
     CheckFailed { command: String, failure: Failure },
     /// It said done, and the verifier did not see every criterion as met.
     NotMet(Verdict),
+    /// It said done, and has not read yet what the person told it.
+    NoteFirst,
 }
 
 /// Why a check ran.
@@ -398,6 +401,12 @@ pub struct Swarm {
     wake: bool,
     /// The results the coordinator's current turn was given as new.
     reading: Vec<usize>,
+    /// What the person told it, oldest first.
+    notes: Vec<noting::Taken>,
+    /// The ids of the notes that it could not take.
+    refused: Vec<String>,
+    /// The notes that the coordinator's current turn got.
+    reading_notes: Vec<String>,
     pub(super) answer: String,
     ending: Option<(SwarmOutcome, String)>,
     closed: bool,
@@ -473,6 +482,9 @@ impl Swarm {
             misses: 0,
             wake: true,
             reading: Vec::new(),
+            notes: Vec::new(),
+            refused: Vec::new(),
+            reading_notes: Vec::new(),
             answer: String::new(),
             ending: None,
             closed: false,
@@ -1128,6 +1140,7 @@ impl Swarm {
         for index in std::mem::take(&mut self.reading) {
             self.pieces[index].unread = true;
         }
+        self.takes_notes_back();
     }
 
     /// The route that work starts on now, with a line on the board if it is another one than
@@ -1851,6 +1864,9 @@ impl Swarm {
                     self.reading.push(index);
                 }
             }
+            let notes = self.notes_for(COORDINATOR, None);
+            self.reading_notes = notes.map(|note| note.id.clone()).collect();
+            self.gives_notes(COORDINATOR, None, actions);
             self.start(request, Seat::Coordinator, None, None, actions);
             let turn = (Seat::Coordinator, route);
             self.running.insert(self.sessions, turn);
@@ -1882,6 +1898,8 @@ impl Swarm {
                 self.pieces[index].start.clone_from(&self.tip);
             }
             let is_writer = home.is_some();
+            let worker = self.pieces[index].worker.clone();
+            self.gives_notes(&worker, Some(&id), actions);
             let call = self.start(
                 request,
                 Seat::Worker(index),
@@ -2113,6 +2131,10 @@ impl Swarm {
         }
         if let Some(verdict) = self.criteria() {
             result["verdict"] = verdict;
+        }
+        let not_read = self.not_read();
+        if !not_read.is_empty() {
+            result["notes_not_read"] = json!(not_read);
         }
         result
     }

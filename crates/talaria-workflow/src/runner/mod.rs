@@ -9,6 +9,7 @@ mod joined_work;
 pub(crate) mod leftover;
 #[cfg(feature = "mock")]
 pub mod mock_support;
+mod notes;
 mod recording;
 pub mod resolver;
 pub mod runs;
@@ -29,6 +30,7 @@ pub use execute::{
 pub use execute::{run_new_with_services, run_resume_with_services};
 pub use joined_work::{FindFailing, JoinedWork, NotInIt, WorkCheck};
 pub use leftover::CallEnding;
+pub use notes::{Left, NoteError, Taken, leave_note, leave_note_in};
 pub use resolver::FilesystemResolver;
 pub use runs::{
     FindError, RunAttention, RunStatus, RunSummary, discover_runs, discover_runs_since, find_run,

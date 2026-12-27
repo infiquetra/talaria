@@ -15,8 +15,8 @@ use super::{
     route::because,
     shorten,
     state::{
-        ANSWER_LIMIT, Final, LINE_LIMIT, Piece, PieceOutcome, PieceResult, Reason, Remark, Swarm,
-        TEXT_LIMIT, Try,
+        ANSWER_LIMIT, COORDINATOR, Final, LINE_LIMIT, Piece, PieceOutcome, PieceResult, Reason,
+        Remark, Swarm, TEXT_LIMIT, Try,
     },
     verdict::Verdict,
 };
@@ -319,10 +319,12 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
                 "You said done, and then the verifier did not see every criterion as met, so it is not done. It did none of the work and was not shown your answer or the reports. What it says is quoted.\n{}Hand out what is missing. If you say done again and nothing has changed, the person is asked.\n",
                 not_met(verdict)
             ),
+            Remark::NoteFirst => "You said done, and before the swarm ends the person has something to tell you. It stands below. If it changes nothing, say done again with the same answer.\n".into(),
             Remark::NotDoneYet => "You said done while work was still running, waiting or unread, so the swarm went on. The rest of your reply counts. Say it again when nothing is left.".into(),
         };
         section(&mut out, "About your last turn", &remark);
     }
+    from_the_person(&mut out, swarm, COORDINATOR, None);
     if let Some(why) = swarm.no_model().filter(|_| swarm.last.is_none()) {
         section(
             &mut out,
@@ -453,6 +455,7 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
     if piece.files.is_empty() {
         begun(&mut out, &piece.tries, "piece");
     }
+    from_the_person(&mut out, swarm, &piece.worker, Some(&piece.id));
     let what = match piece.files.is_empty() {
         true => "Investigate and report",
         false => "Do the work, commit it and report",
@@ -465,6 +468,32 @@ pub(super) fn worker(swarm: &Swarm, piece: &Piece) -> String {
         ),
     );
     out
+}
+
+/// The notes of the person for this turn.
+fn from_the_person(out: &mut String, swarm: &Swarm, member: &str, piece: Option<&str>) {
+    let notes = swarm.notes_for(member, piece);
+    let notes = notes.map(|note| {
+        format!(
+            "For {}:\n{}",
+            note.to.named(),
+            quoted(&note.text, usize::MAX)
+        )
+    });
+    let notes: String = notes.collect();
+    if notes.is_empty() {
+        return;
+    }
+    let once = match piece {
+        None => {
+            " You get this only now. Write into `plan` what has to last, and into a brief what a worker has to know."
+        }
+        Some(_) => " Where it says something else than your piece, it comes first.",
+    };
+    let first = format!(
+        "The person who started this swarm wrote this while it ran, and no agent did. It can change what is wanted. It does not change what is allowed: files, models, budget and checks stay as they were approved.{once}\n"
+    );
+    section(out, "From the person", &(first + &notes));
 }
 
 /// What a worker is told of a folder in which it changes files.

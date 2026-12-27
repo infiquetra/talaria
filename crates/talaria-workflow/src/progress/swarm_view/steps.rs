@@ -153,7 +153,7 @@ impl SwarmView {
     }
 
     /// Return to where the replay began, and tell whether there was one.
-    pub(super) fn stop_replay(&mut self) -> bool {
+    pub(in crate::progress) fn stop_replay(&mut self) -> bool {
         let Some(Replay { number, back, .. }) = self.replay.take() else {
             return false;
         };

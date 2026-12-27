@@ -36,7 +36,7 @@ fn line(value: Value) -> Line {
 /// A line of a kind that no version knows yet.
 fn note(n: usize) -> Line {
     line(
-        json!({"v": 2, "n": n, "swarm": 1, "after": null, "by": "@heron", "type": "note", "text": "Hello"}),
+        json!({"v": 2, "n": n, "swarm": 1, "after": null, "by": "@heron", "type": "mention", "text": "Hello"}),
     )
 }
 

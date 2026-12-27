@@ -14,6 +14,7 @@ use talaria_workflow::{
         charter::Charter,
         files::Changed,
         land::{Answer, Checked, End, Failure, Landed, Says},
+        notes::{Note, Reader},
         route::{TurnEnd, Used},
         state::{Action, Swarm},
     },
@@ -504,6 +505,16 @@ impl Teller {
         turn.attempt += 1;
         self.launch(minute, turn);
         self.moment(minute, &format!("{label} rerun"));
+    }
+
+    /// The person leaves a note.
+    pub fn says(&mut self, minute: f64, to: &str, text: &str) {
+        let to = Reader::try_from(to.to_owned()).unwrap();
+        let note = Note::new(format!("note-{}", self.lines), to, text).unwrap();
+        let actions = self.swarm.noted(note);
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, "note");
     }
 
     /// The run ends before its swarm does.

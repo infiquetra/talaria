@@ -1,5 +1,6 @@
 //! Windowed alternate-screen progress presentation. Untrusted content stays literal.
 mod map;
+mod note;
 mod overview;
 mod swarm;
 
@@ -25,6 +26,7 @@ pub use talaria_workflow::progress::live::ProgressKey;
 use talaria_workflow::progress::{
     AgentNode, AgentState, RunState, format_money, format_tokens,
     live::{NodeKey, ProgressState, VisibleNode, WaitView},
+    note_field::TypeKey,
     swarm_view::{SwarmKey, Tab},
 };
 use talaria_workflow::tokens::tokens_text;
@@ -432,6 +434,18 @@ impl WorkflowView {
         moved: Option<f64>,
     ) {
         let keys = Keys { map: keys, state };
+        Self::render_run(area, buf, keys, theme, styles, moved);
+        note::draw(area, keys, theme, styles, buf);
+    }
+    fn render_run(
+        area: Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        keys: Keys<'_>,
+        theme: &WorkflowTheme,
+        styles: Option<&crate::theme::surfaces::ViewStyles>,
+        moved: Option<f64>,
+    ) {
+        let state = keys.state;
         if Self::shows_swarm(state) {
             swarm::render(area, keys, theme, styles, moved, buf);
             return;
@@ -1366,7 +1380,7 @@ pub fn opens_results(
     }
     let busy = state.is_some_and(|state| {
         state.evidence.is_some()
-            || state.steer_input.is_some()
+            || state.is_typing()
             || state.confirmation_text().is_some()
             || state.swarm.replays()
     });
@@ -1507,6 +1521,22 @@ pub fn key_input(
             _ => None,
         };
     }
+    if state.note().is_some() {
+        let is_letter = !key.mods.ctrl && !key.mods.alt && !key.mods.super_key;
+        return Some(K::Type(match key.code {
+            KeyCode::Char(letter) if is_letter => TypeKey::Char(letter),
+            KeyCode::Backspace => TypeKey::Backspace,
+            KeyCode::Delete => TypeKey::Delete,
+            KeyCode::Left => TypeKey::Left,
+            KeyCode::Right => TypeKey::Right,
+            KeyCode::Home => TypeKey::Home,
+            KeyCode::End => TypeKey::End,
+            KeyCode::Tab => TypeKey::NextReader,
+            KeyCode::Enter => TypeKey::Send,
+            KeyCode::Esc => TypeKey::Close,
+            _ => return None,
+        }));
+    }
     if state.steer_input.is_some() {
         return match key.code {
             KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt && !key.mods.super_key => {
@@ -1535,6 +1565,7 @@ pub fn key_input(
             Action::ProgressRight => K::Right,
             Action::OpenAgent => K::OpenAgent,
             Action::Steer => K::Steer,
+            Action::ProgressNote => K::Note,
             Action::StopAgent => K::StopAgent,
             Action::RestartAgent => K::RestartAgent,
             Action::PauseRun => K::PauseRun,

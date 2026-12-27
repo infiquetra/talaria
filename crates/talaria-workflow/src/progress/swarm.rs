@@ -10,6 +10,7 @@ use crate::swarm::{
     board::{Line, Post},
     charter::{Charter, Route},
     land::{End, Failure, Landed},
+    notes::Note,
     route::Move,
     state::{PieceOutcome, Question},
     verdict::Verdict,
@@ -39,6 +40,8 @@ pub struct Board {
     pub verdict: Option<Verdict>,
     /// What each turn of the verifier came to, oldest first.
     pub judged: Vec<Judged>,
+    /// What the person told the swarm, oldest first.
+    pub notes: Vec<Noted>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -154,6 +157,16 @@ pub struct Judged {
     pub round: usize,
     /// How many members had work by then.
     pub members: usize,
+}
+
+/// A note of the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Noted {
+    pub note: Note,
+    /// Why nobody can read it.
+    pub refused: Option<String>,
+    /// Who has read it, in order.
+    pub read_by: Vec<String>,
 }
 
 /// One worker and the work it was given.
@@ -305,6 +318,7 @@ impl Board {
             landed: None,
             verdict: None,
             judged: Vec::new(),
+            notes: Vec::new(),
             asked: None,
             after: None,
             index: HashMap::new(),
@@ -451,6 +465,18 @@ impl Board {
                     round: self.rounds.len(),
                     members: self.members().len(),
                 });
+            }
+            Post::Note { note, refused } => self.notes.push(Noted {
+                note: note.clone(),
+                refused: refused.clone(),
+                read_by: Vec::new(),
+            }),
+            Post::Read { notes } => {
+                for noted in &mut self.notes {
+                    if notes.contains(&noted.note.id) {
+                        noted.read_by.push(line.by.clone());
+                    }
+                }
             }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } => self.asked = None,

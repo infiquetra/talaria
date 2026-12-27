@@ -228,6 +228,8 @@ mod swarm_journal;
 mod swarm_ladder;
 #[path = "integration/swarm_no_route.rs"]
 mod swarm_no_route;
+#[path = "integration/swarm_notes.rs"]
+mod swarm_notes;
 #[path = "integration/swarm_order.rs"]
 mod swarm_order;
 #[path = "integration/swarm_random.rs"]

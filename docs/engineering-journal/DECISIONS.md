@@ -4,6 +4,25 @@
 
 ## 2026-12-27
 
+### A note of the person is a delivery with a place in the journal
+
+**Decision.** What the person tells a swarm waits as a file in the folder of the run. The runner writes it to the
+journal as `swarm_note`, and only then does the swarm go on by it
+([`noting.rs`](../../crates/talaria-workflow/src/swarm/state/noting.rs)). Who has read it follows from the rules. A
+swarm that would be done lets its coordinator read first.
+
+**Rationale.** A brief is part of the identity of a turn. A note that a resume put at another place would change a
+brief that is paid for already.
+
+**Consequence.** An older Talaria cannot read a journal with a note. Any process that can write into the folder of a
+run can leave one, so a note changes what is wanted and never what is allowed.
+
+**Rejected.** Notes for the verifier: they would lead its look, and it is there because nobody does. A turn that
+starts for a note at once: most notes can wait for the turn that comes anyway, and each turn is paid for.
+
+**Revisit when.** People steer a running turn to say what a note could have said, because the next turn is too far
+away.
+
 ### A join keeps both texts where two agents only added some to a document
 
 **Decision.** When Git stops at a place of a document where both sides only added text, a join takes both blocks, whole and in

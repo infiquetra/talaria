@@ -439,7 +439,7 @@ fn a_line_of_an_unknown_type_is_kept_out() {
     for known in lines {
         mixed.push(line(
             json!({"v": 2, "n": known.n * 2 - 1, "swarm": 1, "after": null, "by": "@heron",
-            "type": "note", "text": "Hello", "to": ["everyone"], "piece": {"nested": true}}),
+            "type": "mention", "text": "Hello", "to": ["everyone"], "piece": {"nested": true}}),
         ));
         mixed.push(Line {
             n: known.n * 2,
@@ -449,7 +449,8 @@ fn a_line_of_an_unknown_type_is_kept_out() {
     let read = Boards::read(&mixed);
     assert_eq!(read.swarms, known.swarms);
     // It says nothing about a swarm that nothing else speaks of either.
-    let note = line(json!({"v": 2, "n": 1, "swarm": 3, "after": null, "by": "x", "type": "note"}));
+    let note =
+        line(json!({"v": 2, "n": 1, "swarm": 3, "after": null, "by": "x", "type": "mention"}));
     assert_eq!(note.post, Post::Unknown);
     assert!(Boards::read([&note]).swarms.is_empty());
 }

@@ -28,6 +28,7 @@ use crate::swarm::{
     Decision,
     charter::{Charter, by_role},
     land::Landed,
+    notes::Note,
     route::TurnEnd,
     state::{Action, Swarm},
 };
@@ -322,6 +323,9 @@ struct State<'a> {
     resumed: bool,
     /// The person is asked what the open swarm does now, and what they decided.
     asking: Option<BoxFuture<'static, Answered>>,
+    /// The next note of the person, and the one that came.
+    noting: Option<BoxFuture<'static, Note>>,
+    has_note: Option<Note>,
     answered: Option<Answered>,
     /// What the backend joins now, and how that ended.
     landing: Option<BoxFuture<'static, Result<Landed, String>>>,
@@ -647,6 +651,7 @@ impl<'a> State<'a> {
                 Told::Time(at_ms) => self.pass(*at_ms),
                 Told::Resumed => self.resume_routes(),
                 Told::Landed(landed) => self.landed(landed.clone()),
+                Told::Note(note) => self.noted(note.clone()),
             });
         }
         // Every recorded turn was handed out again, and what comes now is new. This is before the
@@ -769,6 +774,30 @@ impl<'a> State<'a> {
             self.asking = Some(self.backend.ask(open.number, ask.clone()));
         }
     }
+    fn noted(&mut self, note: Note) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.noted(note.clone());
+        // The rules know it already when this is empty, and then it is on record.
+        if !actions.is_empty() {
+            self.emit(EngineEvent::SwarmNote { swarm, note });
+        }
+        actions
+    }
+    /// Listen for what the person says, once the record says nothing more.
+    fn listen(&mut self) {
+        let open = self.swarm.as_ref().filter(|open| open.broke.is_none());
+        let number = open.map(|open| open.number);
+        match number.filter(|_| self.is_past_the_record()) {
+            None => self.noting = None,
+            Some(number) if self.noting.is_none() => {
+                self.noting = Some(self.backend.note(number));
+            }
+            Some(_) => {}
+        }
+    }
     fn change_budget(&mut self, left: BudgetSnapshot) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {
             return Vec::new();
@@ -844,6 +873,8 @@ impl<'a> State<'a> {
                     let Some(open) = self.swarm.take() else {
                         return;
                     };
+                    // What came too late stays where the person left it.
+                    (self.noting, self.has_note) = (None, None);
                     self.emit(EngineEvent::SwarmClosed {
                         swarm: open.number,
                         outcome: closed.outcome,
@@ -857,6 +888,7 @@ impl<'a> State<'a> {
         self.ask();
         self.watch();
         self.land();
+        self.listen();
         // A swarm that may start nothing more rejects as soon as its running turns have ended.
         let drained = self.landing.is_none()
             && !self
@@ -878,6 +910,7 @@ impl<'a> State<'a> {
             // A resume asks again.
             (self.asking, self.answered) = (None, None);
             (self.clock, self.time) = (None, None);
+            (self.noting, self.has_note) = (None, None);
             if name == "BudgetExhaustedError" {
                 self.emit(EngineEvent::SwarmPaused {
                     swarm: open.number,
@@ -940,6 +973,12 @@ impl<'a> State<'a> {
             (self.asking, self.answered) = (None, Some(answered));
             progress = true;
         }
+        if let Some(noting) = &mut self.noting
+            && let Poll::Ready(note) = noting.as_mut().poll(cx)
+        {
+            (self.noting, self.has_note) = (None, Some(note));
+            progress = true;
+        }
         if let Some(landing) = &mut self.landing
             && let Poll::Ready(landed) = landing.as_mut().poll(cx)
         {
@@ -970,6 +1009,12 @@ impl<'a> State<'a> {
                 self.act(actions);
                 return Some(Ok(None));
             }
+        }
+        if let Some(note) = self.has_note.take() {
+            let mut actions = self.noted(note);
+            actions.extend(self.told());
+            self.act(actions);
+            return Some(Ok(None));
         }
         if let Some(landed) = self.has_landed.take() {
             self.landing = None;
@@ -1388,6 +1433,8 @@ pub async fn run(
         told_index: 0,
         resumed: false,
         asking: None,
+        noting: None,
+        has_note: None,
         answered: None,
         landing: None,
         has_landed: None,

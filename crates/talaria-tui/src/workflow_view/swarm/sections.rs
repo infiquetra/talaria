@@ -15,7 +15,7 @@ use talaria_workflow::{
     journal::AttentionCause,
     progress::{
         AgentNode, RunState,
-        swarm::{Judged, Piece, Report, Round, Standing},
+        swarm::{Judged, Noted, Piece, Report, Round, Standing},
         swarm_view::Focus,
     },
     swarm::{
@@ -362,6 +362,28 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
         return;
     }
     text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
+}
+
+/// A note of the person, for whom it is and who has read it.
+pub(super) fn note(facts: &Facts<'_>, noted: &Noted, text: &mut Text<'_>) {
+    text.quiet(&format!("For {}", noted.note.to.named()));
+    text.plain(&noted.note.text);
+    let muted = text.paint.theme.muted;
+    let warning = text.paint.theme.warning;
+    let (says, style) = match (&noted.refused, &noted.read_by[..]) {
+        (Some(why), _) => (format!("Nobody reads it, because {why}."), warning),
+        (None, []) if facts.is_over() => ("Nobody read it.".into(), warning),
+        (None, []) => ("Not read yet.".into(), muted),
+        (None, names) => {
+            let named = |name: &String| match name.as_str() {
+                "coordinator" => "the coordinator".to_owned(),
+                name => name.to_owned(),
+            };
+            let names: Vec<_> = names.iter().map(named).collect();
+            (format!("Read by {}.", names.join(", ")), muted)
+        }
+    };
+    text.say(&says, style);
 }
 
 pub(super) fn verdict(answer: Decision) -> &'static str {

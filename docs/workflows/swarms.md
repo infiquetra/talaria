@@ -568,6 +568,44 @@ page of the goal shows what it said at each criterion, and which model with whic
 row in the team, from its first turn on a cell on the honeycomb, and a page with every turn that it had. A verifier
 with a model that also did the work can miss the same things twice, so give it another one.
 
+## Tell it something while it runs
+
+```bash
+talaria workflow note <run> "Look at the resize path, too."
+talaria workflow note <run> --to @parser "Keep the old name."
+```
+
+On the screen, `n` opens a field for whom you have selected. Tab changes the reader, Enter sends, and Esc closes the field and
+keeps your text.
+
+A note is read at the **start of the next turn** of whom it is for. It interrupts nobody and starts nobody. To say
+something to an agent in the turn that runs now, steer it with `s`.
+
+| `--to` | Who reads it |
+| --- | --- |
+| `coordinator` | The coordinator. This is what you get if you leave `--to` out |
+| `@name` | That worker. It gets the note also with every later try of the same piece |
+| `all` | The coordinator and every worker once, also those who come later. Not the verifier, because it goes by the criteria alone |
+
+Each reader has a note once. The coordinator is told to write into its plan what has to last. When the swarm would be
+done and the coordinator has not read your note yet, it gets one more turn first, if there is one besides the one that
+is kept for the verdict. A verdict that everything is met still counts after that, unless other work has come. A swarm
+that ends because its turns or its budget are used up gets no extra turn.
+
+Talaria says at once when nobody can read a note: the name is unknown, the swarm is over, or the last turn has begun.
+A worker that has no more work reads a note only if it gets some, so write to the coordinator then. What nobody has
+read when the swarm ends is in the result, as `notes_not_read`. For a run that has stopped, the note waits in its
+folder, and the next resume takes it.
+
+**A note changes what you want, and never what is allowed.** Files, models, budget and checks stay as you approved
+them, and the brief says so. Whoever can write into the folder of the run can leave a note, and that can be an agent
+with a terminal.
+
+A note has at most 2,000 characters, and at most 20 wait at the same time. The command waits up to ten seconds for the
+runner. It exits with 0 if the note was taken or waits, 1 if nobody can read it and 2 if it is no note. `--json`
+prints `id`, `to`, `state` (`taken`, `waiting` or `refused`) and `says`. An older Talaria cannot read a run with a
+note in it.
+
 ## When it goes in circles
 
 A **round** is over when the coordinator has read the results of all pieces that it had handed out by the end of the
@@ -624,6 +662,7 @@ and the held-back share come together, the turns count, because no larger budget
 | `plan`, `questions` | The last plan, and each question with `open` true or false |
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
 | `verdict` | Only with a verifier. `criteria` has for each `criterion` what it `says`, `looked_at` and `missing`; `not_judged` if nobody has judged this very work. `accepted_by_you` is true after `accept` |
+| `notes_not_read` | Only if there are any: what you told the swarm and nobody has read, with `id`, `to` and `text` |
 
 A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`: `passed`,
 `passed, not in a new folder`, `failed` or `not checked`, by the latest check on that commit. The second one means that an old
@@ -749,6 +788,7 @@ below the honeycomb says that the goal has the answer.
 | Space | On the honeycomb: the next piece this member has had. On the map: fold what came only from this card, or show it again. The card says how many pieces it hides | On the team: show or hide the pieces of a member | From the honeycomb and the team: the next piece this member has had |
 | `f` | | On the board: only the lines about the same member, piece or kind, then all again | |
 | `s` and `x` | Steer or stop the selected agent while it works | The same | The same |
+| `n` | [Write a note](#tell-it-something-while-it-runs) to the selected member | The same | The same |
 | `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | | From the honeycomb: the same |
 | `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same | The same |
 | `o` | Open the agent's session | The same | The same |
@@ -796,6 +836,8 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `outside` | `piece` or `role`, `model`, `provider`: Hermes used a model that the role does not list |
 | `asked` | `key`, `cause` (`stalled`, `no_route`, `no_answer` or `not_met`), `reason`, `held` with the pieces that wait, and `until_ms` if it goes on by itself |
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
+| `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |
+| `read` | `notes`: the ids of the notes that the member in `by` has in the turn that starts now |
 | `closed` | `outcome`, `reason`, `answer` |
 
 A line has no time of its own. It happened when the call in `after` ended. What a larger budget started on a resume has

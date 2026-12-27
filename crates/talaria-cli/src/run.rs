@@ -4754,6 +4754,15 @@ impl<W: io::Write> TuiScreen<W> {
                 _ => {}
             }
         }
+        if let Event::Paste(text) = &event
+            && let Some(progress) = view.workflow_progress
+            && progress.note().is_some()
+        {
+            let key = talaria_workflow::progress::note_field::TypeKey::Text(text.clone());
+            return vec![UserAction::Workflow(
+                talaria_workflow::progress::live::ProgressKey::Type(key),
+            )];
+        }
         match event {
             Event::Key(raw) => {
                 let card_keys = self.card_key_inputs(view);

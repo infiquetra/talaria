@@ -712,3 +712,65 @@ fn a_resume_checks_the_routes_of_an_open_swarm_first() {
     let resumed = place.resume(&folder);
     assert!(resumed.status.success(), "{}", transcript(&resumed));
 }
+
+/// What the person tells a running swarm is in the next brief of its reader, and the command says
+/// who that is and when.
+#[test]
+fn a_note_from_the_command_line_is_in_the_next_brief() {
+    let place = Place::new();
+    let (runner, _) = with_a_worker(&place);
+    let folder = runner.0.clone();
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let note = |args: &[&str]| {
+        let said = place.workflow(&[&["note", id], args].concat());
+        let said = { said }.output().unwrap();
+        (said.status.code().unwrap(), transcript(&said))
+    };
+    let (code, said) = note(&["Look at\nthe resize path."]);
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains("The coordinator reads it in its next turn."),
+        "{said}"
+    );
+    let (code, said) = note(&["--json", "--to", "@layout", "Be brief."]);
+    assert_eq!(code, 0, "{said}");
+    let line = said.lines().find(|line| line.starts_with('{')).unwrap();
+    let line: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        (&line["to"], &line["state"]),
+        (&json!("@layout"), &json!("taken"))
+    );
+    assert!(said.contains("only if it gets more work"), "{said}");
+    for (args, code, why) in [
+        (
+            &["--to", "@nobody", "Hello."][..],
+            1,
+            "Nobody in this swarm is called @nobody.",
+        ),
+        (
+            &["--to", "verifier", "Hello."],
+            2,
+            "goes by the criteria alone",
+        ),
+        (&["\u{1b}"], 2, "the note is empty"),
+    ] {
+        let said = note(args);
+        assert!(said.0 == code && said.1.contains(why), "{args:?}: {said:?}");
+    }
+    let found = answer("@layout layout").unwrap();
+    place.gateway.end_turn("You are @layout", Ok(&found));
+    wait_for("the brief", || {
+        place.prompts("> Look at\n> the resize path.") == 1
+    });
+    place
+        .gateway
+        .end_turn("Coordinator turn 2", Ok(&plan(&[], true, "Seen.")));
+    place.wait_for_outcome(&folder);
+    let outcome = fs::read_to_string(folder.join("outcome.json")).unwrap();
+    assert!(
+        outcome.contains("notes_not_read") && outcome.contains("Be brief."),
+        "{outcome}"
+    );
+    let late = note(&["Hello."]);
+    assert!(late.0 == 1 && late.1.contains("is over"), "{late:?}");
+}

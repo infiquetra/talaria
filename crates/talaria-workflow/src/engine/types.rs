@@ -17,6 +17,7 @@ use crate::{
         Asked, Decision, SwarmOutcome, SwarmTurn,
         charter::Charter,
         land::{Landed, Landing, Running},
+        notes::Note,
         route::TurnEnd,
     },
 };
@@ -134,6 +135,8 @@ pub enum Told {
     Time(i64),
     /// How a landing ended.
     Landed(Landed),
+    /// The person left a note.
+    Note(Note),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedSwarm {
@@ -162,6 +165,11 @@ pub trait AgentBackend: Send + Sync + 'static {
     /// be asked, the swarm ends with what it has.
     fn ask(&self, _swarm: u32, _ask: Asked) -> BoxFuture<'static, Answered> {
         Box::pin(async { Ok((Decision::Fail, ResolutionSource::Policy)) })
+    }
+    /// Wait for the next note that the person leaves for this swarm. One that was handed out stays
+    /// with whoever keeps it until it is on record.
+    fn note(&self, _swarm: u32) -> BoxFuture<'static, Note> {
+        Box::pin(std::future::pending())
     }
     /// The commit that a swarm changes files from.
     fn swarm_start(&self) -> Result<String, String> {
@@ -568,6 +576,12 @@ pub enum EngineEvent {
         swarm: u32,
         answer: Decision,
         source: ResolutionSource,
+    },
+    /// The person left a note for the open swarm. The rules say who reads it, or why nobody can.
+    SwarmNote {
+        swarm: u32,
+        #[serde(flatten)]
+        note: Note,
     },
     /// The budget ended a swarm before it was done. A resume with a larger one goes on with it.
     SwarmPaused {

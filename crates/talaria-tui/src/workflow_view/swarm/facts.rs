@@ -335,6 +335,14 @@ impl<'a> Facts<'a> {
         self.state.connected && agent.is_some_and(|agent| agent.state == AgentState::Running)
     }
 
+    /// Somebody can still read a note.
+    pub(super) fn can_note(&self) -> bool {
+        let board = self.state.swarm.board_now();
+        let run = self.state.progress.run.state;
+        let is_over = matches!(run, RunState::Completed | RunState::CompletedWithFailures);
+        !is_over && board.is_some_and(|board| board.ended.is_none())
+    }
+
     /// `o` can open the session of a card.
     pub(super) fn has_session(&self, focus: &Focus) -> bool {
         let agent = self.agent(focus);

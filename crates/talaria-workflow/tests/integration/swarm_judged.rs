@@ -5,10 +5,10 @@ use super::{
     *,
 };
 
-const JUDGES: &str = "You judge the finished work of others.";
+pub(super) const JUDGES: &str = "You judge the finished work of others.";
 
 /// The swarm of [`swarm`] with a verifier that always says this, and what it found in its folder.
-fn judged(says: &str) -> (Harness, RunRequest, Arc<Mutex<Vec<String>>>) {
+pub(super) fn judged(says: &str) -> (Harness, RunRequest, Arc<Mutex<Vec<String>>>) {
     let work: InFolder = Box::new(|f| put(f, "src/p"));
     let (h, request) = swarm(
         SRC,
