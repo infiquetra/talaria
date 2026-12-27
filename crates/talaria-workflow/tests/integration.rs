@@ -234,6 +234,8 @@ mod swarm_no_route;
 mod swarm_notes;
 #[path = "integration/swarm_order.rs"]
 mod swarm_order;
+#[path = "integration/swarm_others.rs"]
+mod swarm_others;
 #[path = "integration/swarm_raised.rs"]
 mod swarm_raised;
 #[path = "integration/swarm_random.rs"]

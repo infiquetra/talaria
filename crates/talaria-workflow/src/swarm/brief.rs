@@ -540,6 +540,7 @@ fn own_folder(swarm: &Swarm, piece: &Piece) -> String {
             "{who} did this piece before, and the check of the swarm failed with {that} work and passed without it. The folder is a new one with the joined project and that work in it, just as it failed. {}Mend that. The check has to pass with this piece alone, also if your piece says that it may fail for now. All of it is then joined as a whole. If you cannot mend it, say in `not_done` what that needs, and the coordinator hands the work out in another way.",
             failed(command, failure)
         );
+        changed_by_others(&mut out, swarm, piece);
     }
     if piece.tries.iter().any(|earlier| earlier.branch.is_some()) {
         let last = piece.tries.iter().rev().find(|earlier| earlier.failed);
@@ -551,6 +552,43 @@ fn own_folder(swarm: &Swarm, piece: &Piece) -> String {
         );
     }
     out
+}
+
+/// Which files others changed while the work was done with which the check failed. The first ones are
+/// the likely reason, and only so many are named.
+fn changed_by_others(out: &mut String, swarm: &Swarm, piece: &Piece) {
+    const MOST: usize = 20;
+    let others = swarm.changed_by_others(piece);
+    let all = others.likely.len() + others.rest.len();
+    if all == 0 {
+        return;
+    }
+    out.push_str("Other pieces were joined since that work began, so it was not made for what they changed. Their changes are in the folder.\n");
+    let mut room = MOST;
+    for (what, files) in [
+        (
+            "These files your piece changed as well, or the check names them, so look here first:",
+            &others.likely,
+        ),
+        ("They changed these files:", &others.rest),
+    ] {
+        let shown = &files[..files.len().min(room)];
+        room -= shown.len();
+        if !shown.is_empty() {
+            let rows = shown
+                .iter()
+                .map(|(file, by)| format!("`{file}` by {}", by.join(" and ")));
+            let rows: Vec<_> = rows.collect();
+            let _ = writeln!(
+                out,
+                "{what}\n{}",
+                quoted(&rows.join("\n"), usize::MAX).trim_end()
+            );
+        }
+    }
+    if all > MOST {
+        let _ = writeln!(out, "And {} more files.", all - MOST);
+    }
 }
 
 /// What the tries before this one left behind. One that no model worked on left nothing.

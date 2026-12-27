@@ -39,6 +39,7 @@ use crate::{
 mod judging;
 mod moving;
 mod noting;
+mod others;
 mod raising;
 mod stopping;
 
@@ -202,6 +203,12 @@ pub(super) struct Piece {
     pub base: Option<String>,
     /// How the check failed with its work so far.
     pub broke: Vec<Failure>,
+    /// All that its latest work changed.
+    changed: Vec<String>,
+    /// How many pieces had been joined when its folder was made.
+    seen: usize,
+    /// Those that were joined beside the work with which the check failed last, by their places.
+    missed: std::ops::Range<usize>,
     /// It is done with this result and its work, and that has still to land.
     pub lands: Option<(PieceResult, String)>,
     /// What it did before the check sent it back, in case nobody gets to mend it.
@@ -406,6 +413,8 @@ pub struct Swarm {
     pub(super) began: Option<String>,
     /// What landed since a check passed that said the work was done.
     pub(super) since: Vec<String>,
+    /// The places of all pieces whose work was joined, in that order.
+    joined: Vec<usize>,
     /// The coordinator has heard that no model is open, and no worker has worked since.
     heard: bool,
     /// Its current turn may give up pieces that wait.
@@ -510,6 +519,7 @@ impl Swarm {
             finishing: None,
             judging: judging::Judging::default(),
             since: Vec::new(),
+            joined: Vec::new(),
             heard: false,
             offered: false,
             dropped: Vec::new(),
@@ -674,6 +684,7 @@ impl Swarm {
             .take_if(|_| self.tip.as_ref() != Some(&landed.tip));
         (self.tip, self.branch) = (Some(landed.tip), landed.branch);
         let was_empty = landed.pieces.is_empty();
+        let mut sent_back = Vec::new();
         for Answer { piece, end, .. } in landed.pieces {
             let index = self.pieces.iter().position(|other| other.id == piece);
             let Some(index) = index else { continue };
@@ -683,6 +694,7 @@ impl Swarm {
             match end {
                 End::Landed { commit } => {
                     self.since.push(piece);
+                    self.joined.push(index);
                     result.landed = Some(commit);
                 }
                 End::NotLanded { why } => {
@@ -717,6 +729,7 @@ impl Swarm {
                         (piece.home, piece.call) = (None, None);
                         piece.tries.clear();
                         piece.sent_back = Some((result, work));
+                        sent_back.push(index);
                         continue;
                     }
                     let why = format!(
@@ -732,6 +745,11 @@ impl Swarm {
                 }
             }
             self.settle(index, result, None, &mut actions);
+        }
+        for index in sent_back {
+            let piece = &mut self.pieces[index];
+            piece.missed = piece.seen..self.joined.len();
+            piece.seen = piece.missed.end;
         }
         if let Some(checked) = landed.check {
             self.take_check(checked, was_empty, &mut actions);
@@ -1636,6 +1654,9 @@ impl Swarm {
             start: None,
             base: None,
             broke: Vec::new(),
+            changed: Vec::new(),
+            seen: 0,
+            missed: 0..0,
             lands: None,
             sent_back: None,
             worker: format!("@{worker}"),
@@ -1796,6 +1817,7 @@ impl Swarm {
                 _ if !is_done => Some("it is not finished".into()),
                 (None, None) => Some("nobody knows which commit has it".into()),
                 (None, Some(all)) => {
+                    self.pieces[index].changed = changed.files;
                     self.pieces[index].lands = Some((result, all.clone()));
                     return;
                 }
@@ -2004,6 +2026,7 @@ impl Swarm {
             let is_first = self.pieces[index].home.is_none();
             if home.is_some() && self.pieces[index].start.is_none() {
                 self.pieces[index].start.clone_from(&self.tip);
+                self.pieces[index].seen = self.joined.len();
             }
             let is_writer = home.is_some();
             let worker = self.pieces[index].worker.clone();
