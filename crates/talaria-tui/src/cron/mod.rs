@@ -38,9 +38,12 @@ pub fn new_action_hit(view: &CronView, area: Rect, x: u16, y: u16) -> bool {
 }
 
 mod detail;
+mod first_reply;
 mod form;
 mod inbox;
 mod list;
+
+pub use first_reply::FirstReplySection;
 
 #[derive(Default)]
 pub struct CronFrameGate {

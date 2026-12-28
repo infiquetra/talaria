@@ -97,7 +97,7 @@ use talaria_tui::markdown::MarkdownOptions;
 use talaria_tui::markdown::cells::MarkdownCellLines;
 use talaria_tui::markdown::section::MarkdownTailSection;
 use talaria_tui::mention::MentionSection;
-use talaria_tui::model_picker::ModelConfirmSection;
+use talaria_tui::model_picker::{ModelConfirmSection, Readiness};
 use talaria_tui::pager::{
     ConnectionBanner, Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerOutcome,
     SearchIndex, SearchInput,
@@ -647,6 +647,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     launch_seen: u64,
     confirmation: Option<Confirmation>,
     confirmation_focused: Option<Instant>,
+    /// The same for the question before the first message into a scheduled run.
+    first_reply_focused: Option<Instant>,
     confirmation_wake: Option<Instant>,
     /// The rewind overlay holds the alternate screen. Issue #233.
     rewind_open: bool,
@@ -2633,7 +2635,7 @@ impl<W: io::Write> TuiScreen<W> {
     }
     fn confirmation_takes_keys(&self, view: &View<'_>) -> bool {
         self.overlay == Overlay::Live
-            && self.confirmation.is_some()
+            && (self.confirmation.is_some() || view.first_reply)
             && !Self::menu_takes_keys(view)
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !view.pager_open
@@ -2768,6 +2770,7 @@ impl<W: io::Write> TuiScreen<W> {
                 && (view.palette.open
                     || self.mention_list_open()
                     || self.confirmation.is_some()
+                    || view.first_reply
                     || view.choice.is_some()
                     || view.effort_scale.is_some()
                     || view.hivecode_plan.is_some()
@@ -2906,6 +2909,9 @@ impl<W: io::Write> TuiScreen<W> {
         {
             lines.extend(help.lines().map(str::to_owned));
             ("Prompt card", KeyContext::Composer)
+        } else if self.confirmation_takes_keys(view) && self.confirmation.is_none() {
+            lines.push("Esc returns to the question. When its keys appear, y sends the message and Esc or n puts it back into the composer.".to_owned());
+            ("First message to a scheduled run", KeyContext::Composer)
         } else if self.confirmation_takes_keys(view) {
             lines.push("Esc returns to the confirmation card. When its keys appear, Enter or y switches models and Esc or n keeps the current model.".to_owned());
             ("Model confirmation", KeyContext::Composer)
@@ -3025,10 +3031,17 @@ impl<W: io::Write> TuiScreen<W> {
     }
 
     fn sync_confirmation_focus(&mut self, view: &View<'_>, now: Instant) {
-        if self.confirmation_takes_keys(view) {
-            self.confirmation_focused.get_or_insert(now);
-        } else {
-            self.confirmation_focused = None;
+        let takes_keys = self.confirmation_takes_keys(view);
+        let model = takes_keys && self.confirmation.is_some();
+        for (takes_keys, focused) in [
+            (model, &mut self.confirmation_focused),
+            (takes_keys && !model, &mut self.first_reply_focused),
+        ] {
+            if takes_keys {
+                focused.get_or_insert(now);
+            } else {
+                *focused = None;
+            }
         }
     }
 
@@ -4426,6 +4439,12 @@ impl<W: io::Write> TuiScreen<W> {
                     actions.push(UserAction::Interrupt);
                 } else if !view.turn_running() && view.configure.is_some() {
                     actions.push(UserAction::Configure(Box::new(ConfigureInput::Interrupt)));
+                } else if view.first_reply
+                    && self.confirmation.is_none()
+                    && self.confirmation_takes_keys(view)
+                {
+                    // A second Ctrl+C may leave, so the message goes back into the composer first.
+                    actions.push(UserAction::FirstReply(ConfirmKey::Decline));
                 } else {
                     actions.push(UserAction::Interrupt);
                 }
@@ -5410,6 +5429,14 @@ impl<W: io::Write> TuiScreen<W> {
                     && !key.mods.alt
                     && !key.mods.super_key
                     && matches!(key.code, KeyCode::Char('c' | 'C'));
+                if self.first_reply_focused.is_some() && !control_c {
+                    // Enter sent the message, so a second Enter is no answer.
+                    return confirmation_key(key, self.first_reply_focused, now)
+                        .filter(|_| key.code != KeyCode::Enter)
+                        .map(UserAction::FirstReply)
+                        .into_iter()
+                        .collect();
+                }
                 if self.confirmation_takes_keys(view) && !control_c {
                     return confirmation_key(key, self.confirmation_focused, now)
                         .map(UserAction::ModelConfirm)
@@ -7905,8 +7932,21 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         });
         self.confirmation_wake = self
             .confirmation_focused
+            .or(self.first_reply_focused)
             .map(|focused| focused + CONFIRMATION_GUARD)
             .filter(|deadline| now < *deadline);
+        let first_reply = (view.first_reply && prompts.is_none() && self.confirmation.is_none())
+            .then(|| talaria_tui::cron::FirstReplySection {
+                readiness: if !self.composer.is_empty() {
+                    Readiness::Draft
+                } else if self.first_reply_focused.is_none() {
+                    Readiness::Unfocused
+                } else if self.confirmation_wake.is_some() {
+                    Readiness::Guarded
+                } else {
+                    Readiness::Ready
+                },
+            });
         let confirmation = if prompts.is_none() {
             self.confirmation.as_ref().map(|card| {
                 let section =
@@ -8214,6 +8254,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || mention.is_some()
             || prompts.is_some()
             || confirmation.is_some()
+            || first_reply.is_some()
             || choice.is_some()
             || effort_scale.is_some()
             || self.search.is_some();
@@ -8268,6 +8309,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
         if let Some(confirmation) = &confirmation {
             sections.push(confirmation);
+        }
+        if let Some(first_reply) = &first_reply {
+            sections.push(first_reply);
         }
         if show_connecting_footer(self.connecting, start.is_some(), workspace_cockpit_visible) {
             sections.push(&connecting);
@@ -9914,6 +9958,7 @@ fn session(
         launch_seen: 0,
         confirmation: None,
         confirmation_focused: None,
+        first_reply_focused: None,
         confirmation_wake: None,
         rewind_open: false,
         rewind_rows: 0,
@@ -12966,6 +13011,90 @@ mod tests {
     }
 
     #[test]
+    fn a_scheduled_run_asks_before_its_first_message() {
+        use talaria_app::app::AppEffect;
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = opened_fixture(|snapshot| {
+            snapshot["running"] = json!(false);
+            snapshot["info"]["source"] = json!("cron");
+        });
+        state.attached_to_remote_gateway();
+        let start = Instant::now();
+        let press = |screen: &mut TuiScreen<Vec<u8>>, state: &mut AppState, code, ms| {
+            let event = crossterm::event::Event::Key(KeyEvent::from(code));
+            let actions = screen.terminal_input(
+                event,
+                &state.view(),
+                start + std::time::Duration::from_millis(ms),
+            );
+            let mut effects = Vec::new();
+            for action in actions {
+                effects.extend(update(state, AppMessage::ForegroundKey(action)));
+            }
+            effects
+        };
+        let sends = |effects: &[AppEffect]| {
+            effects.iter().any(|effect| {
+                matches!(effect, AppEffect::Send(talaria_core::session::Effect::SendPrompt { text, .. }) if text == "hello")
+            })
+        };
+        screen.composer.load("hello".into());
+        assert!(!sends(&press(&mut screen, &mut state, KeyCode::Enter, 0)));
+        assert!(state.view().first_reply);
+        assert!(screen.composer.is_empty());
+
+        // Neither a key that was on its way nor a second Enter answers.
+        press(&mut screen, &mut state, KeyCode::Char('y'), 100);
+        press(&mut screen, &mut state, KeyCode::Enter, 1_000);
+        assert!(state.view().first_reply);
+        let rows = draw_rows(&mut screen, &state).join("\n");
+        assert!(
+            rows.contains("This turns the scheduled run into a chat. Send?"),
+            "{rows}"
+        );
+
+        let effects = press(&mut screen, &mut state, KeyCode::Char('n'), 1_100);
+        assert!(!sends(&effects) && !state.view().first_reply);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::LoadDraft(text) if text == "hello"))
+        );
+
+        // Ctrl+C takes the message back too, and does not leave with it.
+        screen.composer.load("hello".into());
+        press(&mut screen, &mut state, KeyCode::Enter, 1_500);
+        let event = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let actions = screen.terminal_input(
+            crossterm::event::Event::Key(event),
+            &state.view(),
+            start + std::time::Duration::from_millis(1_550),
+        );
+        assert!(
+            matches!(
+                actions[..],
+                [UserAction::FirstReply(
+                    talaria_core::models::ConfirmKey::Decline
+                )]
+            ),
+            "Ctrl+C is a no"
+        );
+        for action in actions {
+            update(&mut state, AppMessage::ForegroundKey(action));
+        }
+        assert!(!state.view().first_reply);
+
+        screen.composer.load("hello".into());
+        press(&mut screen, &mut state, KeyCode::Enter, 2_000);
+        press(&mut screen, &mut state, KeyCode::Down, 2_100);
+        let effects = press(&mut screen, &mut state, KeyCode::Char('y'), 3_000);
+        assert!(sends(&effects), "{effects:?}");
+        let rows = draw_rows(&mut screen, &state).join("\n");
+        assert!(!rows.contains("into a chat"), "{rows}");
+    }
+
+    #[test]
     fn up_arrow_recalls_history_with_a_queued_prompt_then_alt_up_selects() {
         let home = tempfile::tempdir().unwrap();
         let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
@@ -15629,6 +15758,7 @@ mod tests {
             launch_seen: 0,
             confirmation: None,
             confirmation_focused: None,
+            first_reply_focused: None,
             confirmation_wake: None,
             rewind_open: false,
             rewind_rows: 0,
@@ -16902,6 +17032,7 @@ mod tests {
             launch_seen: 0,
             confirmation: None,
             confirmation_focused: None,
+            first_reply_focused: None,
             confirmation_wake: None,
             rewind_open: false,
             rewind_rows: 0,
