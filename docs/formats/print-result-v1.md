@@ -91,6 +91,9 @@ any correction or later input turn. Warnings appear on standard error and in
 integers; cost is a nonnegative number and cost status is a string. Each value
 comes only from the receipt's stored `result`. Missing or mistyped values become
 `null`, never a substituted zero. Numeric strings are not converted.
+The tokens, `api_calls` and the cost are running totals since Hermes loaded the
+session's agent, so a later turn of the same session counts the earlier ones
+again: after turns of 0.106 and 0.106 US dollars it reports 0.212.
 
 Exit 0 means completed. Exit 1 means failed or unknown. Exit 3 means input
 required. Exit 4 means nothing started and retry is safe. Exit 5 means the

@@ -72,7 +72,9 @@ tracked; later calls still produce records and a warning.
 
 Each `result` has exactly the [print result version 1](print-result-v1.md)
 shape. Its `duration_ms` is the time from process start to that turn's end,
-not the duration of that turn alone. With a token budget, `spent_tokens` is
+not the duration of that turn alone. Its `usage` is a running total too: the
+tokens and the cost of a second turn include those of the first, so a turn of
+0.106 US dollars after another one of 0.106 reports 0.212. With a token budget, `spent_tokens` is
 the measured spending across the invocation so far, when available. Turn
 warnings appear as `warning` records just before the result, remain in
 `result.warnings`, and appear on standard error. This includes a warning when

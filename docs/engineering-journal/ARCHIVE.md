@@ -17,8 +17,13 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [councils](DECISIONS.md#a-council-leaves-one-receipt-at-the-end-of-its-turn), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
-[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
+[the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null) and for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
+
+### I-169. Status command input, version 3
+
+The [document of the status command](../formats/status-line.md) has cache, context, allowance, latency and the cost of the last turn. The session's own total is not in it, because Hermes starts it at zero again with each new agent. The built-in line forgets the allowance of the old provider after a change.
 
 ### #854. See, correct and remove what Hermes has learned
 

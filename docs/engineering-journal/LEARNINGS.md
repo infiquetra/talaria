@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — The cost in a turn's receipt is the cost of all turns so far
+
+**Evidence.** Three turns against stock Hermes v1.1.1 with a scripted model of a known price. They cost 0.106, 0.318 and 0.105 US dollars.
+The receipts said 0.106, 0.424 and 0.529, and `talaria -p` with a stream of two equal turns prints 0.212 for the second.
+`each_finished_turn_shows_its_own_cost` in `crates/talaria-app/tests/integration/turn_receipts.rs` has three such turns.
+
+**Mechanism.** A receipt has two counts side by side. `usage` belongs to the turn. The tokens and the cost in `result` are read from the agent,
+which adds up since it was built. Both are right in the first turn, so a test with one turn can't tell them apart. After a model
+change or a restart the total starts again, and a difference of two totals is then as wrong as the total.
+
+**Generalizable rule.** Test a figure that a service gives "for this turn" with three turns of different size. Two equal ones can hide a
+total, and one always does.
+
 ## 2026-12-28 — Two memories about one subject read more alike than two versions of one
 
 **Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
