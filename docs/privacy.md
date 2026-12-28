@@ -36,7 +36,8 @@ Other destinations depend on what you choose to do.
 
 - **Sign in.** Adding a remote normally probes that gateway. Remote login uses
   a browser and Proof Key for Code Exchange (PKCE) with the gateway and its
-  sign-in provider. Connections can refresh saved credentials. To stay local,
+  sign-in provider. Connections can refresh saved credentials, and a sign-out
+  asks the gateway that gave them out to end the login. To stay local,
   use `--local` and skip remote setup. See [Remote gateways](remote-gateways.md)
   for browser sign-in, status requests and sign-out.
 - **Update or install.** When you explicitly run `talaria update`, including
@@ -93,9 +94,12 @@ purge. Treat them as private.
 and sign-in references. Each `remote-credentials/<name>.<id>/` directory holds
 a gateway binding and an owner-only PKCE token file at
 `remote-tokens/<name>.json` (Unix mode `0600`). It contains access and refresh
-tokens. Keep this directory private. Run `talaria remote logout <name>` to
-delete local credentials or `talaria remote remove <name>` to remove the saved
-remote as well. Local logout does not revoke tokens on the server.
+tokens and the gateway's id for the login. Keep this directory private. Run
+`talaria remote logout <name>` to end the login on the gateway and delete the
+local credentials, or `talaria remote remove <name>` to remove the saved remote
+as well. The local credentials are deleted even if the gateway does not confirm
+the end of the login. Talaria then says that it may [stay valid until it
+expires](remote-gateways.md#what-a-sign-out-ends).
 
 **Terminal integration.** When running in [Herdr](herdr-seat.md), Talaria can
 report session state to the terminal and write a temporary file under

@@ -4,6 +4,36 @@
 
 ## 2026-12-27
 
+### A sign-out asks the gateway first, and never keeps the tokens because of its answer
+
+**Decision.** Signing out of a remote gateway, removing it, changing its address and signing in again end the login on
+the gateway that gave it out ([`sign_out.rs`](../../crates/talaria-app/src/remote_store/sign_out.rs)). The gateway is
+asked under the lock that a renewal of the same tokens takes, for at most five seconds, and then the tokens are deleted,
+whatever it said. `remotes.lock`, for which every other change of a remote waits, is never held meanwhile; what was read
+under it is checked again afterwards. A sign-out or removal keeps the record of the sign-in until the tokens are gone. A
+new address or sign-in is saved first, with the old one as `pending_retirement`, and then the old one is ended.
+
+**Rationale.** Asking needs the tokens, so they cannot go first. A sign-out that is killed while it waits leaves a whole
+sign-in, and the same command works again. A replaced login must not block the new one, and its record makes the next
+change try again. Tokens are sent to the address in the `gateway` file beside them and never to the one in
+`remotes.toml`, which may have changed.
+
+**Consequence.** `POST /auth/native/logout` exists for the web app of a gateway only; `hermes serve` and `hermes
+dashboard` answer it with `revoked: false`, and so does the web app for a login that is already over or that got no id.
+So after such an answer Talaria sends the request of a dashboard page's own sign-out, `POST /auth/logout`, with the tokens
+as its cookies, whose answer says nothing, and then looks: the login has ended if the gateway refuses an access token
+that has time left, or else the refresh token. Everything else is "not confirmed". A web app puts its own name behind
+its cookies, which a client cannot know, so the second way never ends a login there. One case looks better than it is: a
+web app that ended the login but could not write that down accepts it again if it restarts before its next write.
+
+**Rejected.** Deleting first and asking from a copy in memory: a kill in between leaves a login open that nobody can end.
+Asking under `remotes.lock`: a silent gateway would stop every other window for seconds. Renewing tokens without a login
+id first, to learn the id: it makes a login live longer that should end, and one from before the ids never gets one.
+Writing version 2 of the token file for the id: an older Talaria would call the person signed out, while it skips a key
+that it does not know.
+
+**Revisit when.** Hermes ends logins in the same way on all of its servers, or tells the client why it did not end one.
+
 ### Ten agents at once by default, and at most 20 in a swarm
 
 **Decision.** `DEFAULT_MAX_IN_FLIGHT` in [`table.rs`](../../crates/talaria-workflow/src/staffing/table.rs) is 10 instead
