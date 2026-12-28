@@ -106,6 +106,8 @@ picker_search = ["/"]
 picker_profile_next = ["tab"]
 picker_profile_prev = ["shift+tab"]
 picker_refresh = ["ctrl+r"]
+picker_source = ["s"]
+picker_open_copy = ["o"]
 picker_close = ["q"]
 picker_format_markdown = ["m"]
 picker_format_json = ["j"]
@@ -745,7 +747,9 @@ the key names that screen prints are the built-in defaults. Esc leaves the searc
 the search, then closes the transcript. Across overlays Ctrl+C interrupts the foreground turn
 and keeps the current field or selection. Ctrl+Z suspends to a shell with job control and
 `fg` returns to the overlay. The session picker has its own keys (`j` moves down there and picks
-JSON in its export dialog); `session_picker_open` has no default; Esc and Ctrl+C are fixed.
+JSON in its export dialog); `session_picker_open` has no default; Esc and Ctrl+C are fixed. `picker_source`
+changes between Hermes, Claude Code and Codex, and `picker_open_copy` opens the copy that the question
+before a [copy](coming-from-other-agents.md#go-on-with-an-old-conversation) names.
 
 With a local gateway and the fleet enabled, Alt+L (`fleet_view_open`) or `/fleet`
 opens the fleet list. Set `fleet_view_open = []` under `[keys]` to remove the
@@ -1128,7 +1132,7 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 394 action names. The default block holds 360 of them: 359 set to their default
+`[keys]` accepts 396 action names. The default block holds 362 of them: 361 set to their default
 keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 143 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
@@ -1137,9 +1141,9 @@ The block leaves out the other 34:
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
 - 25 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 242 names, with what each one does. It leaves out the model
+[Keybindings](keybindings.md) lists 244 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for a table of the scheduled jobs screen, so the two
-pages together cover all 394.
+pages together cover all 396.
 
 ### `editor`
 

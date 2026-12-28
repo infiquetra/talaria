@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — An open import says nothing about where it came from
+
+**Evidence.** Stock Hermes v1.1.1 answered `session.resume` for an import of a Claude Code conversation with
+`"info": {"desktop_protocol": "hermes-gateway-v1"}` and nothing else: no source, no title, no folder. The first version of the offer to
+go on in a new session looked for `info.source`. It passed its test, because the mock gateway sent that field, and did
+nothing in the lab. `a_message_to_an_import_stays_and_goes_into_the_new_session` in
+`crates/talaria-app/tests/integration/foreign_wire.rs` now has the reply of the real gateway.
+
+**Mechanism.** Hermes mounts such a session for reading only and builds no agent for it, so the block that describes an agent is
+empty. The source is in the live `session.list`, and the refusal of a prompt has the reason `session_read_only`.
+
+**Generalizable rule.** Record one real reply before a mock gets a new shape, and take a refusal as the signal when it is the only
+thing that every version sends.
+
 ## 2026-12-28 — A step out of a session can fail after its first half
 
 **Evidence.** Stock Hermes 1.1.1 recorded, the link was cut, and `/clear` followed before the next connection. Talaria said "Could not leave
