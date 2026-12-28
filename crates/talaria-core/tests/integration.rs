@@ -219,6 +219,8 @@ mod mcp_form;
 mod mcp_servers;
 #[path = "integration/mcp_signin.rs"]
 mod mcp_signin;
+#[path = "integration/mcp_tools.rs"]
+mod mcp_tools;
 #[path = "integration/memory_command.rs"]
 mod memory_command;
 #[path = "integration/memory_fields.rs"]

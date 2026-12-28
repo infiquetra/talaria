@@ -279,6 +279,7 @@ fn mcp(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
     let mut view = McpView {
         title: "MCP servers · profile fixture".into(),
         tab: McpTab::Catalogue,
+        catalogue: true,
         banner: None,
         filter: String::new(),
         placeholder: None,
@@ -286,7 +287,6 @@ fn mcp(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
             name: "Example server".into(),
             kind: "remote".into(),
             label: "available · 3 tools".into(),
-            dim: false,
         }],
         selected: Some(0),
         status_line: None,
@@ -295,6 +295,7 @@ fn mcp(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         notice: None,
         footer: "enter details · esc close".into(),
         secret_focus: None,
+        page: None,
     };
     out.push(draw("mcp-catalogue", "mcp", |area, buf| {
         resolved.draw_mcp(&view, &|_| 0, area, buf)

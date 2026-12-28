@@ -265,7 +265,7 @@ mod additional {
             (json!({"exclude":["write"]}), "all except: write"),
             (
                 json!({"include":["read"],"exclude":["write"]}),
-                "only: read; except: write",
+                "only: read. Hermes uses only the include list of this server and ignores its exclude list. Unused: write",
             ),
             (json!("not a map"), "all tools"),
         ] {
@@ -342,15 +342,14 @@ mod additional {
             "Environment variables: none",
             "API key header",
             "test ok, 23 tools",
-            "tool-19 — description-19",
-            "… and 3 more",
+            "tool-19 description-19",
+            "tool-22 description-22",
         ] {
             assert!(
                 visible.contains(expected),
                 "missing {expected:?} in {visible}"
             );
         }
-        assert!(!visible.contains("tool-20"));
     }
 
     #[test]
@@ -579,12 +578,7 @@ mod additional {
     #[test]
     fn plugin_rows_refuse_writes_locally() {
         let now = Instant::now();
-        for requested in [
-            McpAction::Toggle,
-            McpAction::SetKey,
-            McpAction::SignIn,
-            McpAction::Remove,
-        ] {
+        for requested in [McpAction::SetKey, McpAction::SignIn, McpAction::Remove] {
             let mut state = loaded(
                 vec![server(
                     "alpha",
@@ -598,10 +592,13 @@ mod additional {
                 Some("alpha comes from plugin demo; change it in the plugin's settings.")
             );
             assert!(view(&state, now).card.is_none());
-            assert!(view(&state, now).rows[0].dim);
             assert!(view(&state, now).rows[0].label.starts_with("plugin demo ·"));
             assert!(
                 matches!(action(&mut state, McpAction::Test, now).as_slice(), [McpEffect::Test { name }] if name == "alpha")
+            );
+            // Switching it on or off is Hermes's to allow, not this screen's to refuse.
+            assert!(
+                matches!(action(&mut state, McpAction::Toggle, now).as_slice(), [McpEffect::SetEnabled { name, enabled: false }] if name == "alpha")
             );
         }
     }
@@ -655,6 +652,15 @@ mod additional {
         assert_eq!(view(&state, now).filter, "");
         action(&mut state, McpAction::OpenLink, now);
         assert_eq!(view(&state, now).filter, "o");
+        let catalogue: Value =
+            serde_json::from_str(include_str!("../fixtures/mcp/catalog.json")).unwrap();
+        update(
+            &mut state,
+            McpInput::CatalogLoaded(Ok(
+                serde_json::from_value(catalogue["servers"].clone()).unwrap()
+            )),
+            now,
+        );
         action(&mut state, McpAction::NextTab, now);
         assert_eq!(view(&state, now).tab, McpTab::Catalogue);
         assert_eq!(view(&state, now).filter, "");

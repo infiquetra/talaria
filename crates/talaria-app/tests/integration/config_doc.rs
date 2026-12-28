@@ -563,6 +563,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("mcp_add", &["ctrl+n"][..]),
         ("mcp_test", &["ctrl+t"][..]),
         ("mcp_toggle", &["ctrl+e"][..]),
+        ("mcp_tools_all", &["ctrl+a"][..]),
         ("mcp_set_key", &["ctrl+k"][..]),
         ("mcp_sign_in", &["ctrl+o"][..]),
         ("mcp_remove", &["ctrl+d"][..]),

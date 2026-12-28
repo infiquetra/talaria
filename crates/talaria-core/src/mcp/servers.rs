@@ -51,7 +51,7 @@ pub(super) fn test_suffix(test: &TestOutcome, now: Instant) -> String {
             " · testing… {}s",
             now.saturating_duration_since(*since).as_secs()
         ),
-        TestOutcome::Ok { tools, .. } => format!(" · test ok, {} tools", tools.len()),
+        TestOutcome::Ok { tools, .. } => format!(" · test ok, {tools} tools"),
         TestOutcome::NeedsSignIn => " · test: needs sign-in".into(),
         TestOutcome::Failed { .. } => " · test failed".into(),
     }
@@ -97,6 +97,25 @@ pub(super) fn visible_catalogue(state: &McpState) -> Vec<&McpCatalogEntry> {
         .filter(|r| matched(&format!("{} {}", r.name, r.description), &state.filter))
         .collect()
 }
+/// Take over a fresh list, and keep the cursor on the server it was on.
+pub(super) fn replace(state: &mut McpState, mut list: Vec<McpServerSummary>) {
+    let selected = selected_name(state);
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    state.servers = list
+        .into_iter()
+        .map(|summary| ServerRow {
+            runtime: state
+                .runtime
+                .iter()
+                .find(|r| r.name == summary.name)
+                .cloned(),
+            summary,
+        })
+        .collect();
+    state.list_loaded = true;
+    state.list_error = None;
+    select_name(state, selected.as_deref().unwrap_or_default());
+}
 pub(super) fn selected_name(state: &McpState) -> Option<String> {
     match state.tab {
         McpTab::Servers => visible_servers(state)
@@ -127,12 +146,13 @@ pub(super) fn tested(
     now: Instant,
 ) -> Vec<McpEffect> {
     let mut effects = vec![];
+    let mut listed = None;
     let (outcome, mut notice, failed) = match result {
         Ok(reply) if reply.ok => {
             let tools: Vec<_> = reply
                 .tools
                 .into_iter()
-                .map(|t| (short(&t.name), short(&t.description)))
+                .map(|t| (t.name, t.description))
                 .collect();
             let prompts = reply.prompts.unwrap_or(0).max(0) as u64;
             let resources = reply.resources.unwrap_or(0).max(0) as u64;
@@ -140,9 +160,11 @@ pub(super) fn tested(
                 "{name} works: {} tools, {prompts} prompts, {resources} resources.",
                 tools.len()
             );
+            let found = tools.len();
+            listed = Some(tools);
             (
                 TestOutcome::Ok {
-                    tools,
+                    tools: found,
                     prompts,
                     resources,
                 },
@@ -191,6 +213,9 @@ pub(super) fn tested(
     }
     if state.open && !state.preserve_notice {
         state.notice = Some(notice);
+    }
+    if let Some(tools) = listed {
+        effects.extend(tools::listed(state, &name, tools));
     }
     state.clock = Some(now);
     effects

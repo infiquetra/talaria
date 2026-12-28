@@ -356,6 +356,7 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         Action::McpAdd => &["Ctrl+N"],
         Action::McpTest => &["Ctrl+T"],
         Action::McpToggle => &["Ctrl+E"],
+        Action::McpToolsAll => &["Ctrl+A"],
         Action::McpSetKey => &["Ctrl+K"],
         Action::McpSignIn => &["Ctrl+O"],
         Action::McpRemove => &["Ctrl+D"],

@@ -65,6 +65,7 @@ impl McpWiring {
                 Action::McpAdd => McpAction::Add,
                 Action::McpTest => McpAction::Test,
                 Action::McpToggle => McpAction::Toggle,
+                Action::McpToolsAll => McpAction::ToggleAll,
                 Action::McpSetKey => McpAction::SetKey,
                 Action::McpSignIn => McpAction::SignIn,
                 Action::McpRemove => McpAction::Remove,

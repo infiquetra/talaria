@@ -1236,6 +1236,7 @@ pub enum Action {
     McpAdd,
     McpTest,
     McpToggle,
+    McpToolsAll,
     McpSetKey,
     McpSignIn,
     McpRemove,
@@ -1285,7 +1286,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 242] = [
+    pub const ALL: [Self; 243] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1515,6 +1516,7 @@ impl Action {
         Self::McpAdd,
         Self::McpTest,
         Self::McpToggle,
+        Self::McpToolsAll,
         Self::McpSetKey,
         Self::McpSignIn,
         Self::McpRemove,
@@ -1764,6 +1766,7 @@ impl Action {
             Self::McpAdd => "mcp_add",
             Self::McpTest => "mcp_test",
             Self::McpToggle => "mcp_toggle",
+            Self::McpToolsAll => "mcp_tools_all",
             Self::McpSetKey => "mcp_set_key",
             Self::McpSignIn => "mcp_sign_in",
             Self::McpRemove => "mcp_remove",
@@ -2046,19 +2049,30 @@ impl Action {
             Self::ProvidersOpenLink => "Open the sign-in link in the browser.",
             Self::ProvidersCopy => "Copy the sign-in code or the setup command.",
             Self::ProvidersDetails => "Open full provider details.",
-            Self::McpNextTab => "Switch between the Servers and Catalogue tabs.",
-            Self::McpPrevTab => "Switch between the Catalogue and Servers tabs.",
+            Self::McpNextTab => {
+                "Next field of a form, or the other tab when Hermes has a catalogue."
+            }
+            Self::McpPrevTab => {
+                "Previous field of a form, or the other tab when Hermes has a catalogue."
+            }
             Self::McpReload => {
                 "Reload the server list, and the catalogue on that tab, from Hermes."
             }
             Self::McpAdd => "Open the form to add a remote or local MCP server.",
             Self::McpTest => "Test the selected server's connection and list its tools.",
-            Self::McpToggle => "Enable or disable the selected server.",
+            Self::McpToggle => {
+                "Switch the selected server on or off, or the selected tool on a server's page."
+            }
+            Self::McpToolsAll => {
+                "Switch all shown tools of a server on, or all off, before a save."
+            }
             Self::McpSetKey => "Save an API key or environment value for the selected server.",
             Self::McpSignIn => "Start browser sign-in for the selected OAuth server.",
             Self::McpRemove => "Remove the selected server, after asking.",
             Self::McpApply => "Apply saved MCP changes to the current session, after a warning.",
-            Self::McpSave => "Save the new server form, or the key being entered.",
+            Self::McpSave => {
+                "Save the switched tools, the new server form or the key being entered."
+            }
             Self::McpOpenLink => "Open the sign-in link in the browser.",
             Self::McpCopy => "Copy the sign-in link, login command or install command.",
             Self::McpPasteRedirect => {
@@ -2323,6 +2337,7 @@ impl Action {
             | Self::McpAdd
             | Self::McpTest
             | Self::McpToggle
+            | Self::McpToolsAll
             | Self::McpSetKey
             | Self::McpSignIn
             | Self::McpRemove
@@ -2574,6 +2589,7 @@ impl Action {
             Self::McpAdd => &["ctrl+n"],
             Self::McpTest => &["ctrl+t"],
             Self::McpToggle => &["ctrl+e"],
+            Self::McpToolsAll => &["ctrl+a"],
             Self::McpSetKey => &["ctrl+k"],
             Self::McpSignIn => &["ctrl+o"],
             Self::McpRemove => &["ctrl+d"],
@@ -3906,7 +3922,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 242);
+        assert_eq!(Action::ALL.len(), 243);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4073,6 +4089,7 @@ mod tests {
                 | Action::McpAdd
                 | Action::McpTest
                 | Action::McpToggle
+                | Action::McpToolsAll
                 | Action::McpSetKey
                 | Action::McpSignIn
                 | Action::McpRemove
@@ -4276,6 +4293,7 @@ mod tests {
                 | Action::McpAdd
                 | Action::McpTest
                 | Action::McpToggle
+                | Action::McpToolsAll
                 | Action::McpSetKey
                 | Action::McpSignIn
                 | Action::McpRemove
@@ -4487,7 +4505,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (394, 394));
+        assert_eq!((listed.len(), distinct.len()), (395, 395));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4668,7 +4686,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 242);
+        assert_eq!(Action::ALL.len(), 243);
     }
 
     #[test]

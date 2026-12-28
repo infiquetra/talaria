@@ -8,6 +8,7 @@ fn blank_view() -> McpView {
     McpView {
         title: "MCP servers · profile fixture".into(),
         tab: McpTab::Servers,
+        catalogue: true,
         banner: None,
         filter: String::new(),
         placeholder: None,
@@ -17,8 +18,9 @@ fn blank_view() -> McpView {
         card: None,
         pending_line: None,
         notice: None,
-        footer: "Enter details · Esc close".into(),
+        footer: "Enter tools · Esc close".into(),
         secret_focus: None,
+        page: None,
     }
 }
 
@@ -53,7 +55,7 @@ fn servers_footer_keeps_escape_when_other_actions_do_not_fit() {
         let rows = screen(&view, width, height);
         let footer = &rows[usize::from(height - 1)];
         assert!(footer.ends_with("Esc close"), "{width}: {footer}");
-        assert!(footer.starts_with("Enter details"), "{width}: {footer}");
+        assert!(footer.starts_with("Enter tools"), "{width}: {footer}");
     }
 }
 
@@ -121,7 +123,6 @@ fn layout_matches_specification() {
         name: "deepwiki".into(),
         kind: "remote".into(),
         label: "connected · 3 tools · test ok, 3 tools".into(),
-        dim: false,
     }];
     view.selected = Some(0);
     view.pending_line = Some(
@@ -208,6 +209,7 @@ fn secret_fields_draw_bullets_only() {
     let view = McpView {
         title: "MCP servers · profile fixture".into(),
         tab: McpTab::Servers,
+        catalogue: true,
         banner: None,
         filter: String::new(),
         placeholder: None,
@@ -231,6 +233,7 @@ fn secret_fields_draw_bullets_only() {
         notice: None,
         footer: String::new(),
         secret_focus: Some(SecretSlot::KeyValue),
+        page: None,
     };
     let area = Rect::new(0, 0, 120, 40);
     let mut buffer = Buffer::empty(area);
@@ -253,6 +256,7 @@ fn keymap_defaults_for_mcp() {
         ("mcp_add", "Ctrl+N"),
         ("mcp_test", "Ctrl+T"),
         ("mcp_toggle", "Ctrl+E"),
+        ("mcp_tools_all", "Ctrl+A"),
         ("mcp_set_key", "Ctrl+K"),
         ("mcp_sign_in", "Ctrl+O"),
         ("mcp_remove", "Ctrl+D"),
@@ -271,4 +275,135 @@ fn keymap_defaults_for_mcp() {
             "{name}"
         );
     }
+}
+
+fn page_view(state: &talaria_core::mcp::McpState) -> McpView {
+    talaria_core::mcp::view(state, std::time::Instant::now())
+}
+
+/// The page of a server with sixty tools, two of them off, in a pretended conversation with Hermes.
+fn page() -> talaria_core::mcp::McpState {
+    use serde_json::json;
+    use talaria_core::mcp::{McpEffect, McpInput, McpKey, McpOpen, McpState, update};
+    let now = std::time::Instant::now();
+    let row = json!({"name":"books","transport":"stdio","command":"python3","args":["server.py"],
+        "env":[],"enabled":true,"source":"config","tools":{"exclude":["tool_01","old_*"]}});
+    let servers = || vec![serde_json::from_value(row.clone()).unwrap()];
+    let tools: Vec<_> = (0..60)
+        .map(|n| json!({"name":format!("tool_{n:02}"),"description":format!("Does the thing number {n} for a shelf of books.")}))
+        .collect();
+    let mut state = McpState::default();
+    let mut send = |input| update(&mut state, input, now);
+    send(McpInput::Open {
+        open: McpOpen::Tab(McpTab::Servers),
+        profile_name: "fixture".into(),
+        connected: true,
+        over_ssh: false,
+        foreground: None,
+    });
+    send(McpInput::CatalogLoaded(Ok(vec![])));
+    send(McpInput::ListLoaded(Ok(servers())));
+    send(McpInput::Key(McpKey::Enter));
+    let effects = send(McpInput::Tested {
+        name: "books".into(),
+        result: Ok(
+            serde_json::from_value(json!({"ok":true,"tools":tools,"oauth_needed":false})).unwrap(),
+        ),
+    });
+    let [McpEffect::ReadTools { turn, .. }] = effects.as_slice() else {
+        panic!("a test is followed by a read: {effects:?}");
+    };
+    send(McpInput::ToolsRead {
+        name: "books".into(),
+        turn: *turn,
+        own: None,
+        result: Ok(servers()),
+    });
+    state
+}
+
+fn press(state: &mut talaria_core::mcp::McpState, key: talaria_core::mcp::McpKey) {
+    use talaria_core::mcp::{McpInput, update};
+    update(state, McpInput::Key(key), std::time::Instant::now());
+}
+
+#[test]
+fn a_page_shows_the_marks_and_reaches_the_last_tool_at_every_width() {
+    use talaria_core::mcp::McpKey;
+    for (width, height) in [(120, 40), (60, 24), (60, 12)] {
+        let mut state = page();
+        press(&mut state, McpKey::Char(' '));
+        let rows = screen(&page_view(&state), width, height);
+        assert!(rows[0].starts_with("books"), "{}", rows[0]);
+        assert!(rows[0].ends_with("59 → 58 of 60 tools on · 1 change waits"));
+        assert!(!rows.join("\n").to_lowercase().contains("catalogue"));
+        let first = rows
+            .iter()
+            .find(|row| row.starts_with("› "))
+            .expect("the cursor is on the screen");
+        assert!(first.starts_with("› ● on → off tool_00"), "{first}");
+        assert!(first.contains("Does the thing"), "{first}");
+        let footer = rows.last().unwrap();
+        assert!(footer.starts_with("Space on/off · Ctrl+S save"), "{footer}");
+        assert!(footer.ends_with("Esc back"), "{footer}");
+        if height > 12 {
+            assert!(
+                rows.iter()
+                    .any(|row| row.starts_with("  ○ off      tool_01"))
+            );
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains("all except: tool_01, old_*"))
+            );
+        }
+        press(&mut state, McpKey::End);
+        press(&mut state, McpKey::Up);
+        let rows = screen(&page_view(&state), width, height);
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with("› ● on       tool_59")),
+            "{rows:#?}"
+        );
+        press(&mut state, McpKey::Down);
+        let rows = screen(&page_view(&state), width, height);
+        assert!(rows.iter().any(|row| row.starts_with("› · kept     old_*")));
+    }
+}
+
+#[test]
+fn a_mark_has_its_own_colour() {
+    use ratatui::style::{Color, Modifier};
+    let mut state = page();
+    press(&mut state, talaria_core::mcp::McpKey::Char(' '));
+    let area = Rect::new(0, 0, 120, 40);
+    let mut buffer = Buffer::empty(area);
+    draw_mcp(&page_view(&state), &|_| 0, area, &mut buffer);
+    let style = |name: &str| {
+        let row = (0..area.height)
+            .find(|y| {
+                let text: String = (13..26).map(|x| buffer[(x, *y)].symbol()).collect();
+                text.trim() == name
+            })
+            .unwrap();
+        buffer[(2, row)].style()
+    };
+    assert_eq!(style("tool_00").fg, Some(Color::Yellow));
+    assert_eq!(style("tool_02").fg, Some(Color::Green));
+    assert!(style("tool_01").add_modifier.contains(Modifier::DIM));
+}
+
+#[test]
+fn a_long_answer_is_readable_at_sixty_columns() {
+    let mut view = blank_view();
+    view.catalogue = false;
+    view.notice = Some("Not saved. Your changes are still here. Hermes says: Cannot save tools: this Hermes installation is managed by NixOS.\nUse your package manager to upgrade or reinstall Hermes.".into());
+    let rows = screen(&view, 60, 24);
+    assert_eq!(rows[0], "MCP servers · profile fixture");
+    let text = rows[19..23].join(" ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.starts_with("Not saved."), "{rows:#?}");
+    assert!(
+        text.ends_with("Use your package manager to upgrade or reinstall Hermes."),
+        "{rows:#?}"
+    );
 }

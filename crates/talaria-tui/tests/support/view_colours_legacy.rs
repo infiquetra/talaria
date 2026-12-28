@@ -891,6 +891,7 @@ fn mcp(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
     let mut view = McpView {
         title: "MCP servers · profile fixture".into(),
         tab: McpTab::Servers,
+        catalogue: true,
         banner: Some("Offline fixture".into()),
         filter: String::new(),
         placeholder: Some("No servers configured".into()),
@@ -902,6 +903,7 @@ fn mcp(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         notice: Some("Configuration unchanged".into()),
         footer: "enter details · esc close".into(),
         secret_focus: None,
+        page: None,
     };
     fixtures.push(draw("mcp", "dialog", true, |area, buffer| {
         resolved.draw_mcp(&view, &|_| 0, area, buffer);

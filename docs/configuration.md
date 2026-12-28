@@ -274,6 +274,7 @@ mcp_reload = ["ctrl+r"]
 mcp_add = ["ctrl+n"]
 mcp_test = ["ctrl+t"]
 mcp_toggle = ["ctrl+e"]
+mcp_tools_all = ["ctrl+a"]
 mcp_set_key = ["ctrl+k"]
 mcp_sign_in = ["ctrl+o"]
 mcp_remove = ["ctrl+d"]
@@ -1128,7 +1129,7 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 394 action names. The default block holds 360 of them: 359 set to their default
+`[keys]` accepts 395 action names. The default block holds 361 of them: 360 set to their default
 keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 143 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
@@ -1137,9 +1138,9 @@ The block leaves out the other 34:
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
 - 25 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 242 names, with what each one does. It leaves out the model
+[Keybindings](keybindings.md) lists 243 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for a table of the scheduled jobs screen, so the two
-pages together cover all 394.
+pages together cover all 395.
 
 ### `editor`
 

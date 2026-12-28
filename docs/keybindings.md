@@ -476,20 +476,23 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Mcp next tab | Tab | Switch between the Servers and Catalogue tabs. | `mcp_next_tab` |
-| Mcp prev tab | Shift+Tab | Switch between the Catalogue and Servers tabs. | `mcp_prev_tab` |
+| Mcp next tab | Tab | Next field of a form, or the other tab when Hermes has a catalogue. | `mcp_next_tab` |
+| Mcp prev tab | Shift+Tab | Previous field of a form, or the other tab when Hermes has a catalogue. | `mcp_prev_tab` |
 | Mcp reload | Ctrl+R | Reload the server list, and the catalogue on that tab, from Hermes. | `mcp_reload` |
 | Mcp add | Ctrl+N | Open the form to add a remote or local MCP server. | `mcp_add` |
 | Mcp test | Ctrl+T | Test the selected server's connection and list its tools. | `mcp_test` |
-| Mcp toggle | Ctrl+E | Enable or disable the selected server. | `mcp_toggle` |
+| Mcp toggle | Ctrl+E | Switch the selected server on or off, or the selected tool on a server's page. | `mcp_toggle` |
+| Mcp tools all | Ctrl+A | Switch all shown tools of a server on, or all off, before a save. | `mcp_tools_all` |
 | Mcp set key | Ctrl+K | Save an API key or environment value for the selected server. | `mcp_set_key` |
 | Mcp sign in | Ctrl+O | Start browser sign-in for the selected OAuth server. | `mcp_sign_in` |
 | Mcp remove | Ctrl+D | Remove the selected server, after asking. | `mcp_remove` |
 | Mcp apply | Ctrl+Y | Apply saved MCP changes to the current session, after a warning. | `mcp_apply` |
-| Mcp save | Ctrl+S | Save the new server form, or the key being entered. | `mcp_save` |
+| Mcp save | Ctrl+S | Save the switched tools, the new server form or the key being entered. | `mcp_save` |
 | Mcp open link | O | Open the sign-in link in the browser. | `mcp_open_link` |
 | Mcp copy | C | Copy the sign-in link, login command or install command. | `mcp_copy` |
 | Mcp paste redirect | P | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
+
+On the page of a server, Space switches the selected tool too, as long as the filter is empty.
 
 ## Turn failure card
 
