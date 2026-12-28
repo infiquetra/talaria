@@ -6372,7 +6372,10 @@ mod screens {
         ] {
             let mut terminal = session.replay(&[ID, "--at", at], 10, 60);
             assert!(terminal.wait_for_text(wanted[4], LIMIT));
-            terminal.type_keys(" ");
+            // At the end the player stops by itself, and Space would start again.
+            if at != "30" {
+                terminal.type_keys(" ");
+            }
             assert!(terminal.wait_for_text("paused", LIMIT));
             assert_eq!(shown(&terminal).0, wanted, "{at}");
             quit(terminal, "q", 0);
