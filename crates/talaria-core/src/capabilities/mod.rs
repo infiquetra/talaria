@@ -1,8 +1,11 @@
+mod action;
 mod install;
+mod rights;
 mod rows;
 mod state;
 mod text;
-pub use install::{classify_install_input, redact_paths};
+pub use install::{classify_install_input, hide_paths, redact_paths};
+pub use rights::Rights;
 pub use state::CapabilitiesState;
 pub use text::{clean as clean_summary, format_text};
 
@@ -19,6 +22,16 @@ pub struct SessionRef {
     pub session_id: String,
     pub profile: String,
 }
+/// The folder of a skill at the gateway, which tells two skills with one name apart.
+///
+/// Talaria sends it back to Hermes and never shows it, so `Debug` leaves it out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SkillPath(pub String);
+impl std::fmt::Debug for SkillPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SkillPath(..)")
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillRow {
     pub name: String,
@@ -27,6 +40,10 @@ pub struct SkillRow {
     pub enabled: bool,
     pub usage: u64,
     pub provenance: Provenance,
+    /// The last part of the skill's folder. The hub knows an installed skill by it.
+    pub folder: Option<String>,
+    /// Only for a name that the gateway lists more than once.
+    pub path: Option<SkillPath>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Provenance {
@@ -103,7 +120,12 @@ pub struct PluginRow {
     pub source: PluginSource,
     pub status: PluginStatus,
     pub servers: Vec<PluginServer>,
+    pub catalog_name: Option<String>,
     pub catalog_tier: Option<String>,
+    /// The version that the catalog has now, not the installed one.
+    pub catalog_version: String,
+    /// The last part of the plugin's folder, which Hermes uses as its name for updates.
+    pub folder: Option<String>,
     pub update_available: bool,
     pub settings: Vec<PluginSetting>,
 }
@@ -154,6 +176,8 @@ pub enum KeyAction {
     Install,
     Catalog,
     Remove,
+    Update,
+    Source,
     ShowAll,
     Refresh,
     Confirm,
@@ -224,6 +248,77 @@ pub struct Activation {
     pub live_skills: Vec<String>,
     pub deferred: Vec<(String, Vec<String>)>,
 }
+/// How a command that Hermes ran in the background ended. It does not prove a change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActionEnd {
+    pub succeeded: bool,
+    pub last_line: String,
+    /// Hermes said that it kept the skill because the person changed it.
+    pub kept_changes: bool,
+    pub nothing_new: bool,
+    /// What the scan of Hermes said, if the output names it.
+    pub verdict: Option<String>,
+}
+/// What Hermes asks before it goes on with the update of a plugin. Nothing was changed yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateQuestion {
+    Rights {
+        lines: Vec<String>,
+        rights: Rights,
+        sha: String,
+    },
+    Scan {
+        verdict: String,
+        findings: Vec<Finding>,
+    },
+}
+/// What an updated plugin may do beyond what the person saw before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RightsAfter {
+    #[default]
+    Unread,
+    Extra(Rights),
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginUpdateReply {
+    pub question: Option<UpdateQuestion>,
+    /// The name after the update. A new version can rename the plugin.
+    pub name: String,
+    pub sha: String,
+    pub rights: RightsAfter,
+    /// Hermes put copies of files that the person changed aside.
+    pub kept_copies: bool,
+}
+/// What a look for updates said about one installed plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginUpdate {
+    /// The folder of the plugin.
+    pub name: String,
+    pub current: String,
+    pub latest: String,
+    /// `None` when Hermes cannot tell.
+    pub available: Option<bool>,
+    pub reason: String,
+    pub needs_hermes: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateLook {
+    /// The folders of the hub skills for which Hermes reports an update. Hermes says nothing
+    /// about the others: they can be current, or their source can be gone.
+    Skills(Vec<String>),
+    Plugins {
+        updates: Vec<PluginUpdate>,
+        rows: Vec<PluginRow>,
+    },
+}
+/// One place that the skill hub searches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HubSource {
+    pub id: String,
+    pub label: String,
+    /// Why a search may find nothing there now, or empty.
+    pub state: String,
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WriteReceipt {
     pub unchanged: bool,
@@ -237,6 +332,8 @@ pub struct WriteReceipt {
     pub known_issues: Vec<String>,
     pub enabled: bool,
     pub cleared_memory_provider: bool,
+    pub action: Option<Box<ActionEnd>>,
+    pub update: Option<Box<PluginUpdateReply>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginLookup {
@@ -301,6 +398,21 @@ pub enum CapInput {
         result: Result<Vec<CatalogEntry>, CapError>,
     },
     ReloadDone(Result<String, CapError>),
+    UpdatesFound {
+        tab: CapTab,
+        generation: u64,
+        result: Result<UpdateLook, CapError>,
+    },
+    /// The list and a new look for updates, both read after an update ended.
+    LookedBack {
+        op_id: u64,
+        data: Result<CapData, CapError>,
+        look: Result<UpdateLook, CapError>,
+    },
+    SourcesLoaded {
+        generation: u64,
+        result: Result<Vec<HubSource>, CapError>,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapEffect {
@@ -318,6 +430,7 @@ pub enum CapEffect {
         profile: String,
         tab: CapTab,
         key: String,
+        path: Option<SkillPath>,
         generation: u64,
     },
     HubBrowse {
@@ -328,6 +441,12 @@ pub enum CapEffect {
     HubSearch {
         profile: String,
         q: String,
+        /// The id of one source, or `None` for all.
+        source: Option<String>,
+        generation: u64,
+    },
+    FetchSources {
+        profile: String,
         generation: u64,
     },
     HubPreview {
@@ -342,6 +461,7 @@ pub enum CapEffect {
         profile: String,
         op_id: u64,
         name: String,
+        path: Option<SkillPath>,
         enabled: bool,
     },
     ToggleToolset {
@@ -378,6 +498,40 @@ pub enum CapEffect {
         op_id: u64,
         name: String,
     },
+    /// Remove a skill that came from the hub, by the name the hub knows it by.
+    RemoveSkill {
+        profile: String,
+        op_id: u64,
+        name: String,
+    },
+    LookForUpdates {
+        profile: String,
+        tab: CapTab,
+        generation: u64,
+    },
+    UpdateSkill {
+        profile: String,
+        op_id: u64,
+        name: String,
+    },
+    UpdatePlugin {
+        profile: String,
+        op_id: u64,
+        name: String,
+        /// The person said yes to more rights.
+        accept_rights: bool,
+        /// The person said yes to a doubtful scan.
+        accept_scan: bool,
+        /// The rights the person saw when they said yes, and the commit those were about.
+        shown: Rights,
+        shown_sha: String,
+    },
+    /// Look for updates again after an update, as the proof of it.
+    LookBack {
+        profile: String,
+        tab: CapTab,
+        op_id: u64,
+    },
     FetchCatalog {
         profile: String,
         generation: u64,
@@ -407,6 +561,10 @@ pub struct CapListRow {
     pub installed: bool,
     pub update_available: bool,
     pub is_header: bool,
+    /// What tells this row from another one with the same name.
+    pub note: String,
+    /// What the last look for updates said.
+    pub update: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillMetadata {
@@ -440,7 +598,11 @@ pub struct CapView {
     pub hints: String,
     pub open: bool,
     pub loading: bool,
+    /// A list to choose from, without switches: the plugin catalog or the sources of the hub.
     pub catalog: bool,
+    /// The message is a question that waits for a yes.
+    pub dialog: bool,
+    pub message_scroll: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapText {
@@ -498,6 +660,47 @@ pub enum CapText {
     FindingsTail,
     EmptyFilter,
     EmptyLog,
+    ConfirmRemoveSkill,
+    RemovingSkill,
+    RemovedSkill,
+    NotRemoved,
+    StillListed,
+    RemovalUnknown,
+    RemovalUnknownListed,
+    RemovalUnread,
+    RemovedAnswerLost,
+    LearnedRemove,
+    ExternalRemove,
+    UnknownRemove,
+    NothingFromHub,
+    LookingForUpdates,
+    SkillUpdates,
+    PluginUpdates,
+    ConfirmUpdateSkill,
+    UpdatingSkill,
+    UpdatedSkill,
+    KeptSkill,
+    NotUpdated,
+    UpdateStillReported,
+    UpdateUnread,
+    UpdateUnknown,
+    UpdateUnknownAfter,
+    NoSingleUpdate,
+    ConfirmUpdatePlugin,
+    ConfirmRights,
+    ConfirmScan,
+    DangerousScan,
+    QuestionWaits,
+    UpdatingPlugin,
+    UpdatedPlugin,
+    UnchangedUpdate,
+    MoreRights,
+    RightsUnread,
+    AlreadyUpdated,
+    LookFailed,
+    NewerCommit,
+    RightsMoveOn,
+    NoSources,
 }
 #[derive(Clone, Debug, Default)]
 pub struct TextArgs {
@@ -525,4 +728,11 @@ pub struct TextArgs {
     pub known_issues: Vec<String>,
     pub cleared_memory_provider: bool,
     pub session_line: Option<Result<String, String>>,
+    /// The version before and after an update, as shown.
+    pub from: String,
+    pub to: String,
+    /// The plugin comes from the Hermes catalog, not from an address.
+    pub from_catalog: bool,
+    /// Hermes asks before it gives the plugin more rights.
+    pub asks_for_rights: bool,
 }

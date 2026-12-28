@@ -591,6 +591,8 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("capabilities_install", &["i"][..]),
         ("capabilities_catalog", &["c"][..]),
         ("capabilities_remove", &["x"][..]),
+        ("capabilities_update", &["u"][..]),
+        ("capabilities_source", &["s"][..]),
         ("capabilities_show_all", &["a"][..]),
         ("capabilities_refresh", &["r"][..]),
         ("capabilities_confirm", &["y"][..]),

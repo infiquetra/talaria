@@ -7780,6 +7780,9 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
                     "Plugin ",
                     "Installing ",
                     "Hermes is installing ",
+                    "Removing ",
+                    "Updating ",
+                    "Updated ",
                 ]
                 .iter()
                 .any(|prefix| text.starts_with(prefix));
@@ -7910,6 +7913,22 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
         CapEffect::HubScan { .. } => CapInput::ScanDone(Err(error)),
         CapEffect::LookupPlugin { .. } => CapInput::LookupDone(Err(error)),
         CapEffect::ReloadSkills { .. } => CapInput::ReloadDone(Err(error)),
+        CapEffect::LookForUpdates {
+            tab, generation, ..
+        } => CapInput::UpdatesFound {
+            tab,
+            generation,
+            result: Err(error),
+        },
+        CapEffect::LookBack { op_id, .. } => CapInput::LookedBack {
+            op_id,
+            data: Err(error.clone()),
+            look: Err(error),
+        },
+        CapEffect::FetchSources { generation, .. } => CapInput::SourcesLoaded {
+            generation,
+            result: Err(error),
+        },
         CapEffect::FetchCatalog { generation, .. } => CapInput::CatalogLoaded {
             generation,
             result: Err(error),
@@ -7919,6 +7938,9 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
         | CapEffect::TogglePlugin { op_id, .. }
         | CapEffect::InstallSkill { op_id, .. }
         | CapEffect::InstallPlugin { op_id, .. }
+        | CapEffect::RemoveSkill { op_id, .. }
+        | CapEffect::UpdateSkill { op_id, .. }
+        | CapEffect::UpdatePlugin { op_id, .. }
         | CapEffect::RemovePlugin { op_id, .. } => CapInput::WriteDone {
             op_id,
             result: Err(error),
@@ -7986,6 +8008,8 @@ mod capabilities_wiring_tests {
                     enabled: true,
                     usage: 0,
                     provenance: Provenance::Bundled,
+                    folder: None,
+                    path: None,
                 }])),
             },
         );
@@ -8059,6 +8083,8 @@ mod capabilities_wiring_tests {
                     enabled: false,
                     usage: 0,
                     provenance: Provenance::Bundled,
+                    folder: None,
+                    path: None,
                 }])),
             },
         );

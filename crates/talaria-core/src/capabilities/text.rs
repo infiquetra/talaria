@@ -20,6 +20,8 @@ pub(super) fn with_paths(
         &mut a.reason,
         &mut a.query,
         &mut a.repository,
+        &mut a.from,
+        &mut a.to,
     ] {
         *s = redact(s);
     }
@@ -217,7 +219,7 @@ fn mapping<'a>(
     Some(fully_rendered)
 }
 
-fn scalar(raw: &str) -> Option<String> {
+pub(super) fn scalar(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.starts_with('"') {
         let mut stream = serde_json::Deserializer::from_str(raw).into_iter::<String>();
@@ -239,7 +241,7 @@ fn scalar(raw: &str) -> Option<String> {
     .then(|| clean(value))
 }
 
-fn values(raw: &str) -> Option<Vec<String>> {
+pub(super) fn values(raw: &str) -> Option<Vec<String>> {
     if raw.is_empty() {
         return Some(Vec::new());
     }
@@ -303,6 +305,70 @@ fn activation(a: &TextArgs) -> Vec<String> {
     lines
 }
 
+fn listed(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|s| clean(s))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What the person must know before a plugin is updated. The first line holds the keys, so that
+/// it is on the screen however small the window is.
+fn confirm_plugin_update(a: &TextArgs) -> String {
+    let n = clean(&a.name);
+    let mut lines = vec![format!(
+        "Update plugin {n} in profile {} from {} to {}? Press y to update, any other key to keep what you have.",
+        clean(&a.profile),
+        clean(&a.from),
+        clean(&a.to)
+    )];
+    if a.from_catalog {
+        lines.push(if a.asks_for_rights {
+            "It comes from the Hermes catalog. If the new version wants more rights, Hermes asks before it changes anything.".into()
+        } else {
+            "Hermes does not ask about new rights here: it takes the new version as it is, also with more rights.".into()
+        });
+        lines.push("It does not ask if its scan finds something doubtful.".into());
+        lines.push(
+            "Files of the plugin that you changed are replaced. Hermes keeps a copy of them."
+                .into(),
+        );
+    } else {
+        lines.push(
+            "It comes from an address, not from the Hermes catalog, so nobody has reviewed it."
+                .into(),
+        );
+        lines.push("Hermes takes the new version as it is, also with more rights. It asks only if its scan finds something doubtful.".into());
+        lines.push(
+            "Files of the plugin that you changed can be replaced. Hermes then keeps a copy of them."
+                .into(),
+        );
+    }
+    lines.join("\n")
+}
+
+fn updated_plugin(a: &TextArgs) -> String {
+    let mut lines = vec![format!(
+        "Updated plugin {} in profile {}: {} is now {}.",
+        clean(&a.name),
+        clean(&a.profile),
+        clean(&a.from),
+        clean(&a.to)
+    )];
+    if a.reason == "copies" {
+        lines.push(
+            "Hermes replaced files that you changed and kept a copy of them in its plugins-backup folder."
+                .into(),
+        );
+    }
+    for warning in &a.warnings {
+        lines.push(format!("Warning: {}", clean(warning)));
+    }
+    lines.extend(activation(a));
+    lines.join("\n")
+}
+
 pub fn format_text(kind: CapText, a: &TextArgs) -> String {
     let p = clean(&a.profile);
     let n = clean(&a.name);
@@ -344,7 +410,7 @@ pub fn format_text(kind: CapText, a: &TextArgs) -> String {
         CapText::UnknownPlugin=>format!("The Hermes plugin catalog has no plugin named {n}."),
         CapText::CatalogUnavailable=>"Hermes could not read its plugin catalog. Try again later, or install from an https:// repository address.".into(),
         CapText::InstalledPlugin=>{let mut lines=vec![format!("Installed plugin {n}.")];for w in &a.warnings {lines.push(format!("Warning: {}",clean(w)));}if !a.missing_env.is_empty(){lines.push(format!("It needs these settings before it works: {}.",a.missing_env.iter().map(|s|clean(s)).collect::<Vec<_>>().join(", ")));}for k in &a.known_issues {lines.push(format!("Known issue: {}",clean(k)));}lines.extend(activation(a));if !a.enabled{lines.push("It is turned off; press Space to turn it on.".into());}lines.join("\n")},
-        CapText::ConfirmRemove=>format!("Remove plugin {n} from profile {p}? Press y to remove, any other key to cancel."),
+        CapText::ConfirmRemove=>format!("Remove plugin {n} from profile {p}? Press y to remove, any other key to cancel.\nThis deletes its folder, also what you changed in it."),
         CapText::RemovedPlugin=>format!("Removed plugin {n}.{}",if a.cleared_memory_provider {"\nIt was the memory provider; Hermes now uses its built-in memory."}else{""}),
         CapText::BundledRemove=>format!("{n} ships with Hermes and cannot be removed; turn it off instead."),
         CapText::ReadOnly=>format!("Talaria shows {n} read-only: the gateway listed it without a key or with a status Talaria does not know."),
@@ -367,6 +433,47 @@ pub fn format_text(kind: CapText, a: &TextArgs) -> String {
         CapText::FindingsTail=>format!("and {} more",a.number),
         CapText::EmptyFilter=>format!("Nothing matches \"{}\".",clean(&a.query)),
         CapText::EmptyLog=>"(Hermes sent no install log)".into(),
+        CapText::ConfirmRemoveSkill=>{let mut s=format!("Remove skill {n} from profile {p}? Press y to remove, any other key to cancel.\nThis deletes its folder, also what you changed in it.");if !key.is_empty(){s.push_str(&format!(" The folder is named {key}."));}if !a.reason.is_empty(){s.push('\n');s.push_str(&clean(&a.reason));}s},
+        CapText::RemovingSkill=>format!("Removing skill {n}... Hermes does this in the background."),
+        CapText::RemovedSkill=>format!("Removed skill {n} from profile {p}. New sessions no longer have it."),
+        CapText::NotRemoved=>format!("Hermes did not remove {n}: {message}"),
+        CapText::StillListed=>format!("Hermes did not remove {n} from the list: profile {p} still has a {label} of that name. Hermes said: {message}"),
+        CapText::RemovalUnknown=>format!("Talaria lost the answer: {label} {n} may or may not have been removed. Reading the list again."),
+        CapText::RemovalUnknownListed=>format!("Talaria lost the answer: {label} {n} may or may not have been removed. The list still has it; press r to read it again."),
+        CapText::RemovalUnread=>format!("Talaria could not read the list again: {label} {n} may or may not have been removed. Press r to refresh."),
+        CapText::RemovedAnswerLost=>"Talaria lost the answer of Hermes, but the list no longer has it.".into(),
+        CapText::LearnedRemove=>format!("{n} did not come from the skill hub: it was learned or made in this profile. Talaria removes only skills from the hub; turn it off instead."),
+        CapText::ExternalRemove=>format!("{n} comes from a folder outside the profile. Talaria removes only skills from the hub; turn it off instead."),
+        CapText::UnknownRemove=>format!("Hermes does not say that {n} came from the skill hub. Talaria removes only skills from the hub; turn it off instead."),
+        CapText::NothingFromHub=>match a.tab {CapTab::Skills=>format!("Profile {p} has no skill from the hub, so there is nothing to look up."),_=>format!("You have not installed any plugins in profile {p}, so there is nothing to look up.")},
+        CapText::LookingForUpdates=>format!("Looking for updates of your {}... Hermes asks each source; this can take a minute.",if a.tab==CapTab::Skills {"hub skills"}else{"plugins"}),
+        CapText::SkillUpdates=>{let mut s=if a.sources.is_empty(){format!("Hermes reports no update for your {} hub {}. It does not say if it could not reach a source.",a.number,if a.number==1 {"skill"}else{"skills"})}else{format!("Hermes reports an update for {}. Press u on one to update it.",listed(&a.sources))};if !a.warnings.is_empty(){s.push_str(&format!("\nIt also names {}, which the list does not show under that name.",listed(&a.warnings)));}s},
+        CapText::PluginUpdates=>{let mut parts=Vec::new();if a.counts[0]>0{parts.push(format!("{} with an update",a.counts[0]));}if a.counts[1]>0{parts.push(format!("{} up to date",a.counts[1]));}if a.counts[2]>0{parts.push(format!("{} that Hermes can't tell about",a.counts[2]));}format!("Your plugins: {}.{}",parts.join(", "),if a.counts[0]>0{" Press u on one with an update to update it."}else{""})},
+        CapText::ConfirmUpdateSkill=>format!("Update skill {n} in profile {p}? Press y to update, any other key to keep what you have.\nHermes does not ask if its scan finds something doubtful: it takes the new version as it is.\nIf you changed this skill, Hermes leaves it as it was."),
+        CapText::UpdatingSkill=>format!("Updating skill {n}... Hermes fetches and scans it; this can take a minute."),
+        CapText::UpdatedSkill=>format!("Updated skill {n} in profile {p}. Hermes reports no update for it any more."),
+        CapText::KeptSkill=>format!("Hermes left {n} as it was, because you changed it."),
+        CapText::NotUpdated=>format!("Hermes did not update {n}: {message}"),
+        CapText::UpdateStillReported=>format!("Hermes still reports an update for {n}, so it was not updated. Hermes said: {message}"),
+        CapText::UpdateUnread=>format!("Talaria could not check if {n} was updated. Press u to look again."),
+        CapText::UpdateUnknown=>format!("Talaria lost the answer: {label} {n} may or may not have been updated. Looking again."),
+        CapText::UpdateUnknownAfter=>format!("Talaria lost the answer: {label} {n} may or may not have been updated. {message}"),
+        CapText::NoSingleUpdate=>"This gateway cannot update one skill alone from here. Update it at the computer of the gateway with `hermes skills update`.".into(),
+        CapText::ConfirmUpdatePlugin=>confirm_plugin_update(a),
+        CapText::ConfirmRights=>format!("The new version of {n} ({}) wants more rights. Press y to allow them and update, any other key to keep what you have.",clean(&a.to)),
+        CapText::ConfirmScan=>format!("The scan of Hermes rates the new version of {n} as {}. Press y to update anyway, any other key to keep what you have.",clean(&a.verdict)),
+        CapText::DangerousScan=>format!("Hermes did not update {n}: its scan rates the new version as {}, and a yes cannot change that.",clean(&a.verdict)),
+        CapText::QuestionWaits=>format!("Hermes has a question before it updates {n}. Nothing was changed. Press u on it in the list of plugins to see the question."),
+        CapText::UpdatingPlugin=>format!("Updating plugin {n}... Hermes fetches and scans it; this can take a minute."),
+        CapText::UpdatedPlugin=>updated_plugin(a),
+        CapText::UnchangedUpdate=>format!("Hermes left {n} as it was, at {}: it found nothing newer.",clean(&a.from)),
+        CapText::MoreRights=>format!("{n} can now do more than {}: {}. {}",if a.asks_for_rights {"you saw"}else{"before"},a.sources.iter().map(|s|clean(s)).collect::<Vec<_>>().join("; "),if a.enabled{"Press Space on it to turn it off."}else{"It is turned off; Space would turn it on."}),
+        CapText::RightsUnread=>format!("Talaria could not read what the new version of {n} may do. {}",if a.enabled{"Press Space on it to turn it off if you are not sure."}else{"It is turned off."}),
+        CapText::AlreadyUpdated=>format!("{n} is still at {}. Press u to look again.",clean(&a.from)),
+        CapText::LookFailed=>format!("Talaria could not look for updates: {message}. Press u to try again."),
+        CapText::NewerCommit=>format!("Hermes installed another version than the one it asked about: {} instead of {}.",clean(&a.to),clean(&a.from)),
+        CapText::RightsMoveOn=>"If the catalog has a newer version by then, Hermes takes that one. Talaria reads the rights again afterwards.".into(),
+        CapText::NoSources=>"This gateway does not list the sources of its skill hub, so a search goes to all of them.".into(),
     }
 }
 

@@ -524,6 +524,21 @@ model roles, the route picker, memory, configure and the model picker, each with
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
 
+### Capabilities
+
+These keys remove and update in [`/capabilities`](terminal-ui.md#capabilities). Each of them asks before it changes
+anything, and only Y says yes.
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Capabilities remove | X | Remove the selected skill from the hub or plugin you installed, after asking. | `capabilities_remove` |
+| Capabilities update | U | Look for updates in the Skills or Plugins tab. On a row with an update: update it, after asking. | `capabilities_update` |
+| Capabilities source | S | In the Skill hub, choose the source that a search goes to. | `capabilities_source` |
+| Capabilities confirm | Y | Say yes to a question. | `capabilities_confirm` |
+
+While a question is open, the arrow and page keys scroll it when it is longer than the screen. Any other key keeps
+everything as it is.
+
 ### Scheduled jobs
 
 These keys work in the list of `/cron` and in the details of a job. Tab in the list switches to the
