@@ -353,6 +353,99 @@ async fn a_folder_that_hermes_has_just_seen_is_used_when_talaria_cannot_see_it()
     assert_eq!(rig.gateway.foreign_copies()[0].session()["cwd"], json!(far));
     let lines = committed_text(&log).join("\n");
     assert!(!lines.contains("is gone"), "{lines}");
+    assert_eq!(rig.gateway.foreign_looks(), 0, "the import is left again");
+    rig.gateway.assert_no_violations();
+}
+
+/// The other way round: Talaria sees the folder and Hermes does not. A session there would take no
+/// prompt.
+#[tokio::test]
+async fn a_folder_that_only_talaria_sees_is_not_used() {
+    let rig = drive::Rig::start();
+    let folder = rig.folder.to_string_lossy().to_string();
+    rig.gateway.set_resume_snapshot(resume_snapshot(&folder));
+    rig.gateway.add_foreign_log(log_of(turns(6), Some(&folder)));
+    rig.drive(StartMode::New, |driver| async move {
+        to_question(&driver).await;
+        answer(&driver, ForeignInput::Yes);
+        driver.line("The old folder is gone").await;
+        leave(&driver).await;
+    })
+    .await;
+    assert!(
+        rig.gateway.foreign_copies()[0]
+            .session()
+            .get("cwd")
+            .is_none()
+    );
+}
+
+/// Hermes never gives out the id of a deleted session again.
+#[tokio::test]
+async fn a_conversation_goes_on_anew_after_its_copies_were_deleted() {
+    let rig = rig_with(turns(6));
+    let third = format!("{}-c3", foreign_archive_id(0));
+    rig.drive(StartMode::New, |driver| {
+        let gateway = &rig.gateway;
+        let third = third.clone();
+        async move {
+            for number in 1..=2 {
+                to_question(&driver).await;
+                answer(&driver, ForeignInput::Yes);
+                driver
+                    .session(&format!("{}-c{number}", foreign_archive_id(0)))
+                    .await;
+            }
+            gateway.delete_foreign_copies();
+            let question = to_question(&driver).await;
+            assert!(
+                question.contains("New session: \"Fix the build (continued)\""),
+                "{question}"
+            );
+            answer(&driver, ForeignInput::Yes);
+            driver.session(&third).await;
+            leave(&driver).await;
+        }
+    })
+    .await;
+    assert_eq!(copied_texts(&rig).len(), 6);
+    // The title is the one of the question. The deleted ones do not count.
+    assert_eq!(
+        rig.gateway.foreign_copies()[0].session()["title"],
+        "Fix the build (continued)"
+    );
+}
+
+/// A store that fails says the same as a deleted id. Then nothing is made, and its words are shown.
+#[tokio::test]
+async fn a_store_that_fails_is_said() {
+    let rig = rig_with(turns(6));
+    rig.drive(StartMode::New, |driver| {
+        let gateway = &rig.gateway;
+        async move {
+            for _ in 0..40 {
+                gateway.queue_behavior(
+                    "session.mutate",
+                    Behavior::FailCode {
+                        code: 5001,
+                        message: "storage_unavailable".to_owned(),
+                        reason: Some("storage_unavailable".to_owned()),
+                    },
+                );
+            }
+            to_question(&driver).await;
+            answer(&driver, ForeignInput::Yes);
+            driver
+                .page("storage_unavailable. Nothing was copied.")
+                .await;
+            leave(&driver).await;
+        }
+    })
+    .await;
+    let sent = rig.gateway.requests("session.mutate");
+    assert!((2..=20).contains(&sent.len()), "{}", sent.len());
+    assert_eq!(sent[0].params, sent[1].params, "the same request first");
+    assert!(rig.gateway.foreign_copies().is_empty());
 }
 
 /// Hermes looks for the folder when it imports. An older import can name one that is gone since,
@@ -493,6 +586,7 @@ async fn a_message_to_an_import_stays_and_goes_into_the_new_session() {
 async fn an_import_from_the_list_offers_the_way_on_without_a_refusal() {
     let rig = rig_with(turns(6));
     let archive = rig.gateway.import_foreign_log(LOG);
+    rig.gateway.hold_foreign_import_open(&archive);
     rig.drive(StartMode::New, |driver| {
         let archive = archive.clone();
         async move {

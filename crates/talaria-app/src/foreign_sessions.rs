@@ -105,7 +105,12 @@ struct Work {
 struct Prepared {
     archive: String,
     session_id: String,
+    /// The number in the id.
     number: u64,
+    /// The number that the person was told, for the title.
+    title_number: u64,
+    /// Hermes had no store for the request as it stands.
+    had_no_store: bool,
     /// The titles that Hermes did not take.
     refused_titles: u64,
     turns: Vec<Turn>,
@@ -343,7 +348,19 @@ async fn read_archive(
     order: &Order,
 ) -> Result<(Facts, Vec<Turn>), ReadError> {
     let Checked { turns, missing } = read_turns(caller, archive, order).await?;
+    // Hermes lists an import only while somebody has it open, and no other answer has its folder.
+    let look = json!({"session_id": archive, "omit_messages": true});
+    let look = match caller.call("session.resume", look, LOOK_TIMEOUT).await {
+        Ok(value) => value["subscription_id"].as_str().map(str::to_owned),
+        Err(CallFailure::Refused { .. }) => None,
+        Err(error) => return Err(error.into()),
+    };
     let live = live_sessions(caller).await?;
+    if let Some(look) = look {
+        let end = json!({"session_id": archive, "subscription_id": look});
+        // The end of the connection ends it, too.
+        drop(caller.call("session.detach", end, LOOK_TIMEOUT).await);
+    }
     let stored = list_sessions(
         caller,
         json!({"scope": "stored", "limit": 200, "query": archive, "include_hidden": true}),
@@ -487,8 +504,8 @@ async fn read_turns(
 }
 
 /// Where the copy will work. The import keeps a folder only when it was there. `row` is how
-/// Hermes lists the import, which it does once its history was read. An older import can name a
-/// folder that is gone since, so that one is looked for here, if this is the computer of Hermes.
+/// Hermes lists the import. An older import can name a folder that is gone since, so that one is
+/// looked for here, if this is the computer of Hermes.
 async fn old_folder(link: &Link, row: Option<&Value>, order: &Order) -> Folder {
     let listed = row.and_then(|row| row.get("cwd"));
     let (folder, is_kept) = match (row.and_then(folder_of), &order.folder) {
@@ -584,6 +601,7 @@ async fn copy_once(job: &Job, work: &mut Work, link: &Link, order: &Order) -> St
     if has_left() && !work.was_sent {
         return Stop::End(CopyEnd::Stopped);
     }
+    let mut last = None;
     for _ in 0..NAMES {
         let Some(prepared) = work.prepared.as_mut() else {
             return Stop::Broken;
@@ -619,8 +637,26 @@ async fn copy_once(job: &Job, work: &mut Work, link: &Link, order: &Order) -> St
             Err(CallFailure::Refused { reason, .. })
                 if reason.as_deref() == Some("admission_conflict") =>
             {
-                prepared.number += 1;
-                prepared.write(order, &work.request_id);
+                prepared.next_id(order, &work.request_id);
+            }
+            // Hermes says the same about a store that fails and about the id of a deleted copy. The
+            // same request once more makes sure that the copy is not there, and then the next id
+            // shows which of the two it is.
+            Err(CallFailure::Refused {
+                code,
+                message,
+                reason,
+            }) if reason.as_deref() == Some("storage_unavailable") => {
+                if prepared.had_no_store {
+                    prepared.next_id(order, &work.request_id);
+                } else {
+                    prepared.had_no_store = true;
+                }
+                last = Some(CallFailure::Refused {
+                    code,
+                    message,
+                    reason,
+                });
             }
             // The title is taken. The whole request is undone then, so the ids are still free.
             Err(CallFailure::Refused { code: -32603, .. })
@@ -632,9 +668,10 @@ async fn copy_once(job: &Job, work: &mut Work, link: &Link, order: &Order) -> St
             Err(error) => return Stop::End(refused(error)),
         }
     }
-    Stop::End(CopyEnd::Refused(
-        "Hermes did not take the copy. Nothing was copied.".to_owned(),
-    ))
+    Stop::End(match last {
+        Some(error) => refused(error),
+        None => CopyEnd::Refused("Hermes did not take the copy. Nothing was copied.".to_owned()),
+    })
 }
 
 /// The import that a copy is made from. Hermes keeps one for each log.
@@ -725,9 +762,12 @@ async fn copy_is_there(
 
 impl Prepared {
     fn new(order: &Order, request_id: &str, facts: Facts, turns: Vec<Turn>) -> Self {
+        let number = order.number.max(facts.number);
         let mut prepared = Self {
             archive: facts.archive,
-            number: order.number.max(facts.number),
+            number,
+            title_number: number,
+            had_no_store: false,
             refused_titles: 0,
             turns,
             folder: facts.folder,
@@ -739,11 +779,17 @@ impl Prepared {
         prepared
     }
 
+    fn next_id(&mut self, order: &Order, request_id: &str) {
+        self.number += 1;
+        self.had_no_store = false;
+        self.write(order, request_id);
+    }
+
     /// Write the request. It is sent as it is until an answer comes.
     fn write(&mut self, order: &Order, request_id: &str) {
         self.session_id = copy_id(&self.archive, self.number);
         self.title = if self.refused_titles < SECOND_TITLES {
-            copy_title(&order.title, self.number + self.refused_titles)
+            copy_title(&order.title, self.title_number + self.refused_titles)
         } else {
             distinct_title(&order.title, &self.archive, self.number)
         };

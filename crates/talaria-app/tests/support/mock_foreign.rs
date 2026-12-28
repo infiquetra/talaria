@@ -2,7 +2,8 @@
 //
 // Opt-in: without a log these requests are unknown, as on an older gateway. The rules are those of
 // the gateway: one import for each log, a receipt for each request id, an id and a title only
-// once, and a folder in an import only when it is there.
+// once, a folder in an import only when it is there, and an import in the list of live sessions
+// only while somebody has it open.
 
 /// One log of another program.
 #[derive(Clone, Debug)]
@@ -26,6 +27,11 @@ struct ForeignSide {
     folders: Vec<String>,
     archives: Vec<ForeignArchive>,
     copies: Vec<ForeignCopy>,
+    /// The ids of deleted copies. The gateway never gives one out again.
+    deleted: Vec<String>,
+    /// Who has an import open without its messages: the subscription and the import.
+    looks: Vec<(String, String)>,
+    looked: usize,
 }
 
 struct ForeignArchive {
@@ -74,6 +80,27 @@ impl MockGateway {
     /// The sessions that `session.mutate` with `import` made, in order.
     pub fn foreign_copies(&self) -> Vec<ForeignCopy> {
         lock(&self.shared).foreign.copies.clone()
+    }
+
+    /// Delete every copy, as a person does in Hermes.
+    pub fn delete_foreign_copies(&self) {
+        let mut state = lock(&self.shared);
+        for copy in std::mem::take(&mut state.foreign.copies) {
+            let id = copy.session()["id"].as_str().expect("an id").to_owned();
+            state.sess.sessions.remove(&id);
+            state.foreign.deleted.push(id);
+        }
+    }
+
+    /// Another program has this import open, so it is in the list.
+    pub fn hold_foreign_import_open(&self, archive: &str) {
+        let look = ("another-program".to_owned(), archive.to_owned());
+        lock(&self.shared).foreign.looks.push(look);
+    }
+
+    /// How many imports are open only to look at them.
+    pub fn foreign_looks(&self) -> usize {
+        lock(&self.shared).foreign.looks.len()
     }
 }
 
@@ -160,7 +187,25 @@ fn plan_foreign(
         outgoing.push((None, text, reply_meta(id, method)));
         return true;
     }
-    if !is_import && !is_read && !method.starts_with("session.foreign.") {
+    let is_look = method == "session.resume"
+        && params["omit_messages"] == true
+        && state
+            .foreign
+            .archives
+            .iter()
+            .any(|item| Some(item.session_id.as_str()) == params["session_id"].as_str());
+    let is_end_of_look = method == "session.detach"
+        && state
+            .foreign
+            .looks
+            .iter()
+            .any(|(look, _)| Some(look.as_str()) == params["subscription_id"].as_str());
+    if !is_import
+        && !is_read
+        && !is_look
+        && !is_end_of_look
+        && !method.starts_with("session.foreign.")
+    {
         return false;
     }
     if state.foreign.logs.is_empty() && state.foreign.archives.is_empty() {
@@ -217,6 +262,29 @@ fn plan_foreign(
             foreign_import(state, &log)
                 .map(|session| json!({"session_id": session, "already_imported": is_known}))
                 .ok_or_else(foreign_unknown)
+        }
+        "session.resume" => {
+            state.foreign.looked += 1;
+            let look = format!("look-{}", state.foreign.looked);
+            let id = params["session_id"].as_str().unwrap_or_default().to_owned();
+            state.foreign.looks.push((look.clone(), id));
+            Ok(json!({
+                "session_id": params["session_id"],
+                "stored_session_id": params["session_id"],
+                "messages": [],
+                "messages_omitted": true,
+                "subscription_id": look,
+                "info": {"desktop_protocol": "hermes-gateway-v1"},
+            }))
+        }
+        "session.detach" => {
+            let look = params["subscription_id"].as_str().unwrap_or_default();
+            state.foreign.looks.retain(|(open, _)| open != look);
+            Ok(json!({
+                "session_id": params["session_id"],
+                "subscription_id": params["subscription_id"],
+                "detached": true,
+            }))
         }
         "session.history" => Ok(foreign_history(state, params, "text", 0)),
         "session.export" => {
@@ -368,6 +436,16 @@ fn foreign_copy(state: &mut State, params: &Value) -> Result<Value, Value> {
         }
         return Ok(receipt);
     }
+    // The gateway trips over the record that the deleted session left, and says no more than this.
+    if state
+        .foreign
+        .deleted
+        .iter()
+        .any(|id| Some(id.as_str()) == params["session_id"].as_str())
+    {
+        let text = "storage_unavailable";
+        return Err(foreign_error(5001, text, Some(text)));
+    }
     let title = &session["title"];
     let is_taken = state.foreign.copies.iter().any(|copy| copy.session()["title"] == *title)
         || state.foreign.archives.iter().any(|item| *title == item.title);
@@ -394,7 +472,19 @@ fn foreign_copy(state: &mut State, params: &Value) -> Result<Value, Value> {
     Ok(receipt)
 }
 
-/// The rows that imports and copies add to a list: an import is live, a copy is stored.
+/// Whether somebody has an import open.
+fn is_foreign_open(state: &State, archive: &str) -> bool {
+    let is_attached = state.sess.attaches.iter().any(|seen| {
+        seen.session_id == archive
+            && state
+                .sess
+                .live_subscriptions
+                .contains(&seen.subscription_id)
+    });
+    is_attached || state.foreign.looks.iter().any(|(_, id)| id == archive)
+}
+
+/// The rows that imports and copies add to a list: an open import is live, a copy is stored.
 fn foreign_rows(state: &State, params: &Value) -> Vec<Value> {
     let row = |id: &str, title: &str, source: &str, cwd: &Value, count: usize| {
         let mut row = list_row(id, title, Some(1_792_800_000.0), None, count as u64, false);
@@ -409,6 +499,7 @@ fn foreign_rows(state: &State, params: &Value) -> Vec<Value> {
             .foreign
             .archives
             .iter()
+            .filter(|item| is_foreign_open(state, &item.session_id))
             .map(|item| {
                 row(
                     &item.session_id,

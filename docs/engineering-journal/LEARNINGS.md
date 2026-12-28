@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A gateway of a test that is kinder than the real one hides two faults
+
+**Evidence.** With stock Hermes v1.1.1 in the lab, a conversation could not go on again after its copies had been deleted
+(`5001 storage_unavailable`), and a folder that only Hermes could see counted as gone. The tests for both passed. The mock gateway
+listed every import as live, and it knew no deleted ids. `a_conversation_goes_on_anew_after_its_copies_were_deleted` and
+`a_folder_that_hermes_has_just_seen_is_used_when_talaria_cannot_see_it` in
+[`foreign_wire.rs`](../../crates/talaria-app/tests/integration/foreign_wire.rs) fail without the fixes, now that the mock does what
+the real gateway does.
+
+**Mechanism.** Hermes lists an import only while a client has it open; reading its history does not count. The source of
+Hermes names a deleted id as `admission_conflict`, but the record of the importer is written before that check and is still
+there from the first time, so the store fails first.
+
+**Generalizable rule.** A state that only a mock reports (listed, open, deleted) needs one look at the real gateway in that
+state. The source tells which error is meant; only the running program tells which one comes.
+
 ## 2026-12-28 — An open import says nothing about where it came from
 
 **Evidence.** Stock Hermes v1.1.1 answered `session.resume` for an import of a Claude Code conversation with
