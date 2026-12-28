@@ -149,6 +149,8 @@ pub struct Usage {
 /// What the running turn is doing now, for the working row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TurnStep {
+    /// Advisor models work before the answer is written.
+    Advisors(super::Progress),
     /// A `lifecycle` or `fallback` status line, cut to its first line.
     Status(String),
     /// Hermes's activity text from `thinking.delta`.
@@ -234,6 +236,8 @@ pub struct SessionState {
     pub(crate) queued_admissions_ignored: usize,
     /// The tool name `tool.generating` reported, until the call starts or the turn ends.
     pub(crate) drafting: Option<String>,
+    /// The advisor models of the running turn, once Hermes reported one.
+    pub(super) council: Option<Box<super::Council>>,
     /// In a box, because a debug build has many copies of this state on one stack.
     pub(crate) side: Box<SideTasks>,
     pub(crate) history_truncated: bool,
@@ -369,6 +373,7 @@ impl SessionState {
             unknown: Vec::new(),
             queued_admissions_ignored: 0,
             drafting: None,
+            council: None,
             side: Box::default(),
             history_truncated: false,
             queue: crate::queue::QueueState::default(),
@@ -497,6 +502,44 @@ impl SessionState {
     #[must_use]
     pub fn permissions_log(&self) -> String {
         self.safety_log.render()
+    }
+
+    /// The advisor models of the running turn.
+    #[must_use]
+    pub fn council(&self) -> Option<&super::Council> {
+        self.council.as_deref()
+    }
+
+    /// Keep what the advisors said when the same running turn is read again. Hermes does not
+    /// store it, so a snapshot never brings it back.
+    pub fn carry_council_from(&mut self, previous: &Self) {
+        let same = self.session_id == previous.session_id
+            && self.turn == TurnState::Running
+            && previous.turn == TurnState::Running
+            && self.execution_generation.is_some()
+            && self.execution_generation == previous.execution_generation;
+        if !same || self.council.is_some() {
+            return;
+        }
+        self.council.clone_from(&previous.council);
+        if self.cursor != previous.cursor {
+            let rounds = super::reducer::turn_ran_tools(&self.cells, self.cells.len());
+            if let Some(council) = &mut self.council {
+                council.missed(rounds);
+            }
+        }
+    }
+
+    /// Turn the running turn's council into its receipt. `ended` is empty when nobody saw how
+    /// the turn ended.
+    pub(super) fn fold_council(&mut self, ended: Option<TurnOutcome>) {
+        if let Some(cell) = self
+            .council
+            .take()
+            .and_then(|council| council.fold(self.next_id(), ended))
+        {
+            self.cells.push(Cell::Council(Box::new(cell)));
+        }
     }
 
     /// Insert one final cell at [`Self::final_prefix_len`], so it commits at once even while a
@@ -639,6 +682,7 @@ impl SessionState {
             return;
         }
         self.seal_all();
+        self.fold_council(None);
         self.advance_prefix();
         self.turn = TurnState::Idle;
         self.end_step();
@@ -651,12 +695,16 @@ impl SessionState {
 
     /// What the running turn is doing now, or nothing when no turn runs or no step is known.
     ///
-    /// The newest status line wins, then Hermes's activity text, then the latest running tool.
+    /// Advisors at work win: nothing else happens until they are done. Then the newest status
+    /// line, then Hermes's activity text, then the latest running tool.
     /// After a tool completes the turn waits for the model until something streams; while a
     /// reply streams it is writing that reply.
     pub fn step(&self) -> Option<TurnStep> {
         if self.turn != TurnState::Running {
             return None;
+        }
+        if let Some(progress) = self.council().and_then(super::Council::waiting) {
+            return Some(TurnStep::Advisors(progress.clone()));
         }
         if let Some(line) = &self.status_step {
             return Some(TurnStep::Status(line.clone()));
@@ -837,6 +885,7 @@ impl SessionState {
         self.dismiss_failure();
         self.observed_from_start = false;
         self.seal_all();
+        self.fold_council(None);
         if self.turn == TurnState::Running {
             self.turn = TurnState::Idle;
         }

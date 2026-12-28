@@ -159,6 +159,9 @@ mod context_replay;
 #[path = "integration/context_wiring.rs"]
 mod context_wiring;
 
+#[path = "integration/council_session.rs"]
+mod council_session;
+
 #[path = "integration/cron_inbox_service.rs"]
 mod cron_inbox_service;
 

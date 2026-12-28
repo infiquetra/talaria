@@ -7,8 +7,8 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::{buffer::Buffer, layout::Rect};
 use talaria_core::session::{
-    AssistantCell, Cell, NoticeCell, PromptCell, PromptState, ReasoningCell, Settlement, ToolCell,
-    ToolStatus, UserCell,
+    AssistantCell, Cell, CouncilCell, NoticeCell, PromptCell, PromptState, ReasoningCell,
+    Settlement, ToolCell, ToolStatus, UserCell,
 };
 
 use crate::history::{CellLines, Speaker, word_wrapped, wrap_lines};
@@ -48,6 +48,7 @@ impl CellLines for PagerCellLines<'_> {
             Cell::Tool(inner) => self.tool_lines(inner, &views),
             Cell::Notice(inner) => self.notice_lines(inner, width, &views),
             Cell::Prompt(inner) => self.prompt_lines(inner, &views),
+            Cell::Council(inner) => self.council_lines(inner, width, &views),
             _ => self.other.lines(cell, width),
         }
     }
@@ -288,6 +289,28 @@ impl<'a> PagerCellLines<'a> {
         out
     }
 
+    /// The advisors of one turn, with every text in full when expanded.
+    fn council_lines(
+        &self,
+        council: &CouncilCell,
+        width: u16,
+        views: &ViewStyles,
+    ) -> Vec<Line<'static>> {
+        crate::council::full_lines(
+            council,
+            width,
+            self.details,
+            &self.markdown,
+            views,
+            &crate::council::CouncilLooks {
+                muted: views.inline(t::TRANSCRIPT_NOTICE, self.theme.dim),
+                label: views.inline(t::TRANSCRIPT_ASSISTANT_LABEL, Style::default()),
+                failed: views.inline(t::STATUS_ERROR, self.theme.tool_failed),
+                omission: views.inline(t::TRANSCRIPT_OMISSION, self.theme.dim),
+            },
+        )
+    }
+
     /// An approval or a question.
     fn prompt_lines(&self, cell: &PromptCell, views: &ViewStyles) -> Vec<Line<'static>> {
         let mut out = Vec::new();
@@ -401,6 +424,7 @@ impl CellLines for ThemedPagerCellLines<'_> {
             Cell::Tool(cell) => self.base.tool_lines(cell, &self.views),
             Cell::Notice(cell) => self.base.notice_lines(cell, width, &self.views),
             Cell::Prompt(cell) => self.base.prompt_lines(cell, &self.views),
+            Cell::Council(cell) => self.base.council_lines(cell, width, &self.views),
             _ => self.base.lines(cell, width),
         };
         if self.views.active() {

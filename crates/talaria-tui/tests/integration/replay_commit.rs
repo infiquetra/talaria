@@ -141,6 +141,9 @@ fn expected_first_line(cell: &Cell) -> String {
         Cell::Background(_) => {
             panic!("the recorded turn holds a background cell, which this test does not expect")
         }
+        Cell::Council(_) => {
+            panic!("the recorded turn asked no advisors, which this test does not expect")
+        }
     };
     line.trim_end().to_string()
 }

@@ -18304,6 +18304,7 @@ fn cell_line(cell: &Cell) -> String {
             Some(prompt) => format!("bg \u{b7} {prompt}"),
             None => format!("bg \u{b7} {}", cell.task_id),
         },
+        Cell::Council(council) => council.receipt(),
     };
     plain(text.lines().next().unwrap_or_default())
 }

@@ -100,6 +100,8 @@ mod configure_render;
 mod connectors_render;
 #[path = "integration/context_render.rs"]
 mod context_render;
+#[path = "integration/council.rs"]
+mod council;
 #[path = "integration/cron_render.rs"]
 mod cron_render;
 #[path = "integration/doctor_view.rs"]

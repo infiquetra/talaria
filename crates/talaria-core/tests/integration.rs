@@ -135,6 +135,8 @@ mod context_compact;
 mod context_tracker;
 #[path = "integration/context_usage.rs"]
 mod context_usage;
+#[path = "integration/council.rs"]
+mod council;
 #[path = "integration/cron_edit.rs"]
 mod cron_edit;
 #[path = "integration/cron_form.rs"]
