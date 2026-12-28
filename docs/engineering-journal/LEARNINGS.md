@@ -2,6 +2,34 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — What works on a remote may work only because it asks this computer
+
+**Evidence.** Two stock Hermes v1.1.1 in one room, the second as a saved remote, and a listener before the first. Opening every page
+on the remote sent the first one 50 requests, among them `PUT /api/skills/toggle`, `PUT …/enabled` for a tool server that
+only the second one has, and `POST /api/providers/validate` with a key typed for the second. Closing that way showed what had
+leaned on it: `/providers` could no longer replace the key of a provider that is ready. Hermes names `auth_type` and `key_env`
+only for a provider that is not ready, and the page had taken both from the key list of this computer.
+`a_key_for_the_remote_is_never_checked_here` in
+[`remote_pages.rs`](../../crates/talaria-core/tests/integration/remote_pages.rs) holds it with rows of the real shape. Its first
+version had `auth_type` in every row and would have passed.
+
+**Mechanism.** The two halves of a page used two connections, and only one followed the person's choice of a host.
+
+**Generalizable rule.** Before you close a wrong way, list what came through it, and test the rest with answers copied from the
+real peer.
+
+## 2026-12-28 — Hermes does two things over its web address that it can't do over the connection
+
+**Evidence.** Stock Hermes v1.1.1 over the session socket. `skills.manage` with `search` answers `5024`,
+"'SkillMeta' object has no attribute 'describe'", as soon as it finds a skill, and an empty list when it finds none.
+`model.disconnect` for `openrouter` answers `4005 no credentials found` while the key is in the profile's `.env`, and
+`model.save_key` answers `4002 unknown provider`.
+
+**Mechanism.** The search formats its results with a method that belongs to another class. OpenRouter is not in the table of
+providers that both key methods read. The web routes have their own code for both.
+
+**Generalizable rule.** Two routes to one feature are two features. Try each one in the lab before you offer it.
+
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 
 **Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in

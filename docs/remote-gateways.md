@@ -273,6 +273,7 @@ describe client behavior. The study did not test a live image or audio device.
 | [Client voice](configuration.md#client-voice) | Records and plays on your own computer. Sends no recording to a remote unless you set `remote_audio = true` in `[voice]`. |
 | File attachments | Talaria checks the file locally and sends the path only. The gateway must see the intended file there. |
 | Image attachments | Talaria sends encoded image bytes with `image.attach_bytes`. |
+| Pages for Hermes itself, such as `/mcp` and `/config` | Some work, some in part, some only on this computer. See [Which pages work remotely](#which-pages-work-remotely). |
 | `talaria doctor --remote work` | Exited 0 in the live check. Inspects saved sign-in and public status. A prompt can still fail. |
 | Remote doctor with `--restart` | Exits 2. Restart Hermes on the gateway machine. |
 | `talaria fleet --remote` | Exits 2. Fleet requires a local gateway. |
@@ -280,6 +281,25 @@ describe client behavior. The study did not test a live image or audio device.
 | `talaria profiles --remote` | Exits 2. Use `/profiles` in a remote session. |
 | `talaria capabilities --remote` | Exits 2. This command has no remote option. |
 | `talaria workflow --remote` | Exits 2. With a saved remote, use `talaria workflow --local`. |
+
+## Which pages work remotely
+
+While a remote is chosen, no page shows or changes the Hermes on this computer. That also counts
+while Talaria connects to the remote or has lost it. What a page can't do for the remote, it says in
+its place, with the name of the remote and a way that works: usually to start `talaria` on that computer
+and open the page there. Its command stays in the slash list, with the reason in place of the description.
+
+| Page | On a remote |
+| --- | --- |
+| `/model`, `/hosts`, `/resume`, `/theme` | Work. |
+| `/profiles` | Works. The models of a profile, a rename and a delete are only on that computer. The name that Talaria shows for `default` can be changed. |
+| `/capabilities` | In part. **Plugins** and **Skill hub** show and change the remote. A skill from the hub is installed there after its own scan, which Talaria can't show before. The search of the hub fails in Hermes v1.1.1; page through the list with `n` and `p` instead. **Skills**, **Toolsets** and the list of plugins to choose from are only on that computer. |
+| `/mcp` | In part. The servers, their state and their tools, adding, removing, testing, keys, sign-in and `/mcp apply` work. Switching a server or single tools on and off is only on that computer. |
+| `/cron` | In part. The jobs, a new job, pause, resume, remove and the Inbox work. Run now, stop, edit, the run history and the list of messaging targets are only on that computer. |
+| `/providers` | In part. The list of providers with their models works, and so do saving and removing a key. A key goes to the remote only; Talaria does not check it first. **Keys**, **Accounts**, **Endpoints**, an account sign-in and the key of OpenRouter are only on that computer. |
+| `/config`, `/models`, `/memory-settings`, `/doctor`, `/messaging`, `/connectors`, `/kanban`, `/configure`, `/fleet` | Only on that computer. For the health check of a remote, run `talaria doctor --remote work`. |
+| `/permissions rules` | Only on that computer. The approval mode works. |
+| A workflow run on the screen | Workflows run on your own computer, and its view keeps reading the files of the run. The live text of its agents and opening the session of one need the Hermes here, so they are off until you switch back. |
 
 ## Verify a release against a live gateway
 

@@ -4,6 +4,37 @@
 
 ## 2026-12-28
 
+### One file decides whether a page may reach the Hermes on this computer
+
+**Decision.** The dashboard routes and the control socket belong to the Hermes on this computer. Talaria has no such way to a
+remote one. Everything the interface does over them goes through one pass, `LocalHermes` in
+[`local_hermes.rs`](../../crates/talaria-app/src/local_hermes.rs):
+
+1. A page asks `AppState::local_hermes` for the pass. It is open for `HostTarget::Local` and for nothing else, so a new kind of
+   target is closed until somebody names it there. A shut pass finds no gateway, gives no ticket and sends nothing.
+2. The target that the person chose decides, not the connection. The pass is also shut while Talaria connects to the remote and
+   after it has lost it.
+3. The pass is asked again for each ticket, and each request needs a new ticket. A change to a remote shuts every pass that was
+   given out before, for good. A page, a retry or a save that comes late reaches nothing.
+4. A test at the end of that file reads the sources of the interface. Code that builds such a client, takes such a ticket or asks
+   the control socket anywhere else fails it, except for a short list with a count and a reason for each entry.
+5. What a page says instead is in [`this_computer.rs`](../../crates/talaria-core/src/this_computer.rs): one sentence with the page,
+   the remote by name, and a way that works.
+
+`/capabilities`, `/mcp`, `/cron` and `/providers` keep the half that goes over the connection of the session. Their services get no
+client for the other half, and the page says in its place why it is missing.
+
+**Rationale.** Each page had found the gateway by itself, from the home folder of Hermes on this computer, and only a few asked for the
+target first. A check in each page would have repaired the pages of today and not the next one. The connection is the wrong thing to
+ask: while a remote is away the screen still shows its session, and a restart or a save would then have gone to this computer.
+
+**Consequence.** An API key for a remote is saved without a check before it: the check is a dashboard route, so the key would go to
+another computer. A skill from the hub is installed on a remote without Talaria's view of its scan. Hermes scans there all the same
+and refuses what its rules forbid. Workflows run on this computer, and the view of a run reads its files; the live events of its
+sessions, which it asked the gateway here for, are left out while a remote is chosen.
+
+**Revisit** when the owner decides on [these pages for the remote itself](QUEUED.md#dashboard-pages-for-a-remote-hermes).
+
 ### A tool filter is read before and after each save
 
 **Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only

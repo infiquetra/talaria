@@ -10,6 +10,8 @@ model: use `/model` for that.
 
 Type `/models` in the composer, or choose the "Model roles" row on the `/config` settings page.
 `/models` takes no argument; with one, Talaria answers `Usage: /models` and opens nothing.
+The page works with the Hermes on this computer only. On a [remote gateway](remote-gateways.md#which-pages-work-remotely)
+it stays closed and says so.
 
 The page edits the profile Talaria is attached to; its title reads `Model roles - profile
 <name>`. The tab row `1 Main  2 Fallbacks  3 Helpers  4 Subagents  5 Mixture of Agents` names

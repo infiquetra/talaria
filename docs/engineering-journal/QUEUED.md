@@ -223,6 +223,15 @@ Five of them. With the next change beside each. S.
 
 ## Waits for the owner
 
+### Dashboard pages for a remote Hermes
+
+`/config`, `/models`, the Skills tab and the others that [stay closed on a remote](DECISIONS.md#one-file-decides-whether-a-page-may-reach-the-hermes-on-this-computer)
+could work with the remote itself: with the saved sign-in as `Authorization: Bearer`, stock Hermes answers every route they use. The owner decides whether Talaria may. L.
+
+### Shell commands that answer for this computer while `default_remote` is set
+
+`talaria capabilities skills`, `talaria profiles` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
+
 ### Require the benchmark check on `main`
 
 Decided on 2026-12-28. Only somebody who manages the repository can switch it on: Settings, Branches, the rule for `main`, "Require
