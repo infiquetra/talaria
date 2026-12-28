@@ -239,8 +239,10 @@ agent stopped: Talaria's runner did not send this stop; a person or Hermes did, 
 Talaria records who sent a stop it knows about in the settled turn's `result_meta.stopped_by`:
 `run_stop` when the runner stopped the turn because the run was being stopped (`workflow stop`,
 the stop-run key, or a signal), `budget` when the runner stopped it because the run's budget
-ran out, `workflow_view` for the workflow view's stop-agent key, and `workflow_view_restart`
-when the view stopped a running agent to restart it. The runner knows this even when the turn
+ran out, `piece` when you stopped the [piece of a swarm](swarms.md#stop-one-piece) that the turn was for, `share` when
+only the part of the budget was left that a swarm keeps for its
+[final turn](swarms.md#when-the-budget-or-the-turns-run-out), `workflow_view` for the workflow view's stop-agent key, and
+`workflow_view_restart` when the view stopped a running agent to restart it. The runner knows this even when the turn
 settles only after it went away, for example when a run stop could not confirm the turn's
 settlement within its bound, when a second Ctrl+C ended the runner, or when the runner crashed
 after a budget stop: before it sends a stop it leaves a note (see
@@ -389,8 +391,8 @@ The corresponding names are `pause.json`, `stop.json`, and `restart-<key>.json` 
 `control/`. Before the workflow view sends a stop to an agent, from the stop-agent key or as the
 first step of restarting a running agent, it writes `agent-stop-<key>.json` (kind `agent_stop`
 or `agent_restart`) and sends the stop once the note is written, or could not be. The runner
-writes the same note, with kind `run_stop` or `budget_stop`, before it sends the stops of a run
-stop or of a budget stop. Each note names the turn it is about by `attempt`, `turn` and, once
+writes the same note, with kind `run_stop`, `budget_stop`, `piece_stop` or `share_stop`, before it sends a stop of its
+own. Each note names the turn it is about by `attempt`, `turn` and, once
 the turn was admitted, `admission_id`:
 
 ```json

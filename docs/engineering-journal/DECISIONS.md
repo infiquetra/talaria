@@ -52,6 +52,43 @@ nobody watches could start runs. To ask Hermes's transcript who wrote a prompt: 
 **Revisit when.** Hermes sends an event when a running turn gets another message, a plan gets a field for its limit, or the
 runner can prove who approved a script.
 
+### A swarm stops its workers when only the share for the final answer is left
+
+**Decision.** Workers go on until only the held-back share of the tokens is left. A turn that still works then is stopped, a
+planning turn of the coordinator too, and the final turn gets the rest
+([`running_out.rs`](../../crates/talaria-workflow/src/swarm/state/running_out.rs)). The owner approved that a swarm may stop a
+running agent for this. It replaces the rejection of "a share that no running worker can touch" of 2026-12-25, which let one worker
+take the last 89,000 of 500,000 tokens of a real run, so that nobody said what was left to do.
+
+**What is promised, and what is not.** No request begins after the limit, and no worker's request begins once only the share is
+left. "Never more than approved" would be false: Hermes reports the tokens of a request only when the next one begins, so one
+request of each agent can be under way when a limit is reached. It names none for a request that was cut off, so the numbers of the
+run leave that one out. If the requests under way take the share too, there is no final answer, and the end of the run says so. The
+limit is never raised for an answer.
+
+**It is a line of its own in the journal.** The live number of tokens is not recorded, so a resume could not come to the same
+decision by itself. `swarm_share` holds what the budget read and which turns end, and it is written before anybody is stopped. The
+stop then goes the way of a [piece that the person stopped](../workflows/swarms.md#stop-one-piece), with a source of its own, so
+nobody is told that a person did it. The number stays the least that the swarm takes for used: what was only streamed can be
+missing from the record of a turn that was stopped.
+
+**A stopped piece waits again.** It has no result, no failure and no closed route, and goes on in its folder. A verifier is not
+stopped, because the answer that it judges is there already.
+
+**After a kill.** Hermes goes on with a turn while nobody watches it. A resume asks `session.stats` for the tokens of each such
+session before it decides anything, and
+[stops the ones that went too far](LEARNINGS.md#2026-12-28--an-agent-that-is-refused-at-a-resume-goes-on-in-hermes). When the final
+turn is on record and was never sent, and the resume has a larger budget, `swarm_let_go` ends it without an answer: the person
+paid for work, not for an answer to a budget that no longer counts.
+
+**Money is left out.** Hermes names the cost of a turn only when it has ended (measured: $1.45 of an approved $1.00). A price
+that Talaria guesses could stop work that is within the limit. The guide advises a token limit beside the money.
+
+**Rejected.** To ask the worker for a summary before the edge: that is one more request of unknown size, and it would have to
+begin before the edge, while there is still room for work. A larger share: it would only move the edge.
+
+**Revisit when.** Hermes reports tokens or cost while a request runs.
+
 ### A skill inside a prompt is loaded by the first word of a second request
 
 **Decision.** A name that a person chose with Tab in the middle of a prompt is loaded in two steps. Talaria sends
@@ -833,7 +870,8 @@ that every larger budget gives room for work.
 Closing it would fix its result, and a larger budget could no longer go on.
 
 **Rejected.** `tokens` and `usd` for the swarm beside those of the run: whoever approves a charter would see two numbers
-that mean almost the same. A share that no running worker can touch: it would mean stopping paid work early.
+that mean almost the same. A share that no running worker can touch: it would mean stopping paid work early. That one was
+[decided otherwise](#a-swarm-stops-its-workers-when-only-the-share-for-the-final-answer-is-left) on 2026-12-28.
 
 **Revisit when.** A script wants to save budget for a phase after its swarm.
 
