@@ -340,6 +340,33 @@ fn hyper_and_legacy_planner_transcripts_hide_instructions_in_replay_rewind_and_q
 }
 
 #[test]
+fn the_lead_hears_the_truth_about_a_run_that_talaria_started() {
+    use talaria_core::hivecode::{PLAN_STARTED, plan_started, shown_text};
+    let digest = "b".repeat(64);
+    let text = plan_started("\"/plans/a.plan.json\"", &digest, "run-7", 850_000);
+    for words in [
+        "\"/plans/a.plan.json\"",
+        digest.as_str(),
+        "Run: run-7",
+        "for this revision only",
+        "The next plan needs its own approval",
+        "do not start it again",
+        "850,000 tokens",
+        "talaria workflow result --json --wait run-7",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(!text.contains("agreed budget"), "{text}");
+    assert!(!text.contains("--plan-revision"), "nothing here starts a run: {text}");
+    // On the screen it is one line, also when Hermes folded the line breaks.
+    let state = resumed(json!([{"role": "user", "text": text}]));
+    assert_eq!(users(&state), [PLAN_STARTED]);
+    assert_eq!(shown_text(&text.replace('\n', " ")), PLAN_STARTED);
+    let quoted = format!("{PLAN_STARTED} Why?");
+    assert_eq!(shown_text(&quoted), quoted);
+}
+
+#[test]
 fn resumed_routed_prompts_show_what_was_typed() {
     let follow_up = |typed: &str| follow_up_text(typed);
     let state = resumed(json!([

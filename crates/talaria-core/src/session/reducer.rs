@@ -463,6 +463,7 @@ fn session(
             };
             state.begin_turn();
             state.turn_id = nonblank(payload, "turn_id").map(str::to_owned);
+            state.author_started(payload);
             state.turn_started_ms = started;
             state.observed_from_start = observed;
             state.execution_generation = generation;
@@ -584,7 +585,13 @@ fn session(
                 }
             }
         }
-        "message.complete" => complete(state, payload, live_ms),
+        "message.complete" => {
+            let is_open = !matches!(state.turn, TurnState::Finished(_));
+            complete(state, payload, live_ms);
+            if is_open {
+                state.author_finished(payload);
+            }
+        }
         "tool.start" | "tool.complete" => tool(state, name, payload),
         "tool.progress" => {
             if let Some(index) = payload["tool_id"]

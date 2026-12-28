@@ -141,6 +141,7 @@ pub fn next_tick(tasks: &SideTasks, now_ms: u64) -> Option<u64> {
 /// their timeout and a late answer still matches.
 pub fn carry_over(old: &mut SessionState, new: &mut SessionState) {
     new.side = std::mem::take(&mut old.side);
+    new.authors_from(old);
     for cell in old.cells().iter().filter(|cell| match cell {
         Cell::Shell(_) | Cell::Side(_) => true,
         Cell::Notice(notice) => notice.text == SIDE_UNKNOWN_NOTICE,

@@ -1,0 +1,107 @@
+//! Whose prompt a turn answered, as far as Hermes says so.
+//!
+//! Two windows can send the same words, so the text of a prompt proves nothing. Hermes names the
+//! prompt when a turn starts, and the stored prompts of the turn when it ends. A message that
+//! another client sends into the running turn makes one stored prompt more.
+
+use std::collections::VecDeque;
+
+use serde_json::Value;
+
+use super::{SessionState, TurnOutcome, TurnState};
+
+/// How many turns are remembered: a plan is looked at right after its turn, or on the way back
+/// from another session.
+const KEPT: usize = 8;
+
+/// What is known of the turn that a prompt started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnAuthor {
+    /// The turn answered this prompt and nothing else.
+    OnePrompt,
+    /// Hermes joined the prompt with others that were waiting. They can be of another client.
+    Joined,
+    /// Somebody sent another message while the turn ran.
+    Steered,
+    /// The turn was stopped, or it failed.
+    CutShort,
+    /// No finished turn is known to be of this prompt.
+    Unseen,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Turn {
+    submission: String,
+    is_joined: bool,
+    end: Option<End>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct End {
+    is_complete: bool,
+    /// Prompts that Hermes stored for the turn. None when it did not name all of them.
+    prompts: Option<usize>,
+}
+
+fn word<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    value[name].as_str().filter(|text| !text.is_empty())
+}
+
+impl SessionState {
+    /// Whose prompt started the turn of `submission`.
+    #[must_use]
+    pub fn turn_author(&self, submission: &str) -> TurnAuthor {
+        let mut turns = self.authors.iter().rev();
+        match turns.find(|turn| turn.submission == submission) {
+            Some(turn) if turn.is_joined => TurnAuthor::Joined,
+            Some(Turn { end: Some(end), .. }) => match end.prompts {
+                _ if !end.is_complete => TurnAuthor::CutShort,
+                Some(1) => TurnAuthor::OnePrompt,
+                Some(more) if more > 1 => TurnAuthor::Steered,
+                _ => TurnAuthor::Unseen,
+            },
+            _ => TurnAuthor::Unseen,
+        }
+    }
+
+    pub(super) fn author_started(&mut self, payload: &Value) {
+        // The end of an earlier turn that was not seen can't be told from the end of this one.
+        self.authors.retain(|turn| turn.end.is_some());
+        let Some(submission) = word(payload, "user_submission_id") else {
+            return;
+        };
+        self.authors.push_back(Turn {
+            submission: submission.to_owned(),
+            is_joined: payload["user_prompt_batch"] == true,
+            end: None,
+        });
+        while self.authors.len() > KEPT {
+            self.authors.pop_front();
+        }
+    }
+
+    pub(super) fn author_finished(&mut self, payload: &Value) {
+        let is_complete = matches!(self.turn, TurnState::Finished(TurnOutcome::Completed));
+        let receipt = &payload["persisted_turn"];
+        let Some(turn) = self.authors.back_mut().filter(|turn| turn.end.is_none()) else {
+            return;
+        };
+        if word(receipt, "submission_id") != Some(turn.submission.as_str()) {
+            self.authors.pop_back();
+            return;
+        }
+        turn.end = Some(End {
+            is_complete,
+            prompts: receipt["user_row_ids"].as_array().map(Vec::len),
+        });
+    }
+
+    /// Keep what `old` knew when a new snapshot of the same session replaces it.
+    pub(crate) fn authors_from(&mut self, old: &mut Self) {
+        let mut authors = std::mem::take(&mut old.authors);
+        authors.append(&mut self.authors);
+        self.authors = authors;
+    }
+}
+
+pub(crate) type Authors = VecDeque<Turn>;

@@ -194,6 +194,8 @@ pub struct SessionState {
     pub(crate) prompts: HashMap<PromptKey, usize>,
     /// Hermes's name for the latest turn, when it was seen to start.
     pub(crate) turn_id: Option<String>,
+    /// Whose prompts the latest turns answered, oldest first.
+    pub(super) authors: super::author::Authors,
     /// What Hermes suggests to ask next. It belongs to the turn that has just ended.
     pub(crate) suggestion: Option<String>,
     /// Prompts currently `Open` or `Answering`. Admission stops at 64.
@@ -334,6 +336,7 @@ impl SessionState {
             tools: HashMap::new(),
             prompts: HashMap::new(),
             turn_id: None,
+            authors: Default::default(),
             suggestion: None,
             open_prompt_count: 0,
             settled_order: VecDeque::new(),

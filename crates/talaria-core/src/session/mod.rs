@@ -4,6 +4,7 @@
 //! The function [`update`] does no input or output and reads no clock.
 
 pub mod approval_context;
+mod author;
 pub mod cell;
 pub mod effect;
 pub mod event;
@@ -23,6 +24,7 @@ pub mod usage;
 pub mod usage_limit;
 
 pub use approval_context::{ApprovalContext, Place};
+pub use author::TurnAuthor;
 pub use cell::{
     AnswerRefusal, AssistantCell, Cell, CopyBelow, ListedJob, NoticeCell, NoticeKind, PromptCell,
     PromptKind, PromptState, ReasoningCell, ReplyMiss, Settlement, ToolApprovalOrigin, ToolCell,
