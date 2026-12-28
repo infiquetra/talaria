@@ -881,3 +881,156 @@ fn recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size() {
         );
     }
 }
+
+/// How long a screen stays that a player is compared with.
+const STILL: Duration = Duration::from_millis(1_900);
+
+/// The player on a recording of `home`, halted at once.
+fn played(home: &Path, args: &[&str], rows: u16, cols: u16) -> support::Terminal {
+    let mut all = vec!["flight", "replay"];
+    all.extend_from_slice(args);
+    let mut terminal = support::Launch::new(home)
+        .args(&all)
+        .env("TALARIA_FLIGHT_DIR", home.join("flights").to_str().unwrap())
+        .size(rows, cols)
+        .spawn();
+    assert!(
+        terminal.wait_for_text("q quit", WAIT),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys(" ");
+    assert!(terminal.wait_for_text("paused", WAIT));
+    terminal.settle();
+    terminal
+}
+
+/// The recorded part of a played screen, as tall as the recorded window was.
+fn played_rows(terminal: &support::Terminal, rows: usize) -> Vec<String> {
+    let mut shown = screen_rows(&terminal.screen());
+    shown.pop();
+    shown.truncate(rows);
+    shown
+}
+
+fn quit(mut terminal: support::Terminal) {
+    terminal.type_keys("q");
+    let result = terminal.finish(WAIT);
+    assert_eq!(result.exit_code, Some(0), "{}", result.text);
+    assert!(support::cooked_mode(&result.termios));
+}
+
+#[test]
+fn a_played_session_and_its_clip_show_what_the_terminal_showed_live() {
+    let (home, _gateway, mut terminal) = interactive(&[]);
+    let dir = flight(home.path());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    let started = manifest["started_at_ms"].as_u64().unwrap();
+    // Each screen stays for a while, so that a player started there still shows it when it is
+    // paused.
+    let look = |terminal: &support::Terminal| {
+        let seen = live_screen(terminal, started);
+        std::thread::sleep(STILL);
+        seen
+    };
+    let mut live = vec![look(&terminal)];
+    for turn in 0..9 {
+        type_line(&mut terminal, &format!("/unknown-{turn}"));
+        if turn % 4 == 0 {
+            live.push(look(&terminal));
+        }
+    }
+    type_line(&mut terminal, "/mark the wrong file");
+    assert!(terminal.wait_for_text("the wrong file", WAIT));
+    let marked = look(&terminal);
+    live.push(marked.clone());
+    // Not narrower: terminals differ in whether they wrap the rows they hold anew.
+    terminal.resize(26, 110);
+    std::thread::sleep(Duration::from_millis(400));
+    type_line(&mut terminal, "/unknown-in-a-smaller-window");
+    live.push(look(&terminal));
+    end(terminal);
+
+    let at_time = |file: &[&str], at: u64, rows: &[String]| {
+        let time = format!("{at}ms");
+        let mut args = file.to_vec();
+        args.extend_from_slice(&["--at", &time]);
+        let player = played(home.path(), &args, 40, 120);
+        assert_eq!(played_rows(&player, rows.len()), rows, "at {at} ms");
+        quit(player);
+    };
+    for (at, rows) in &live {
+        at_time(&[], *at, rows);
+    }
+    let player = played(home.path(), &["--mark", "the wrong file"], 40, 120);
+    assert_eq!(played_rows(&player, marked.1.len()), marked.1);
+    quit(player);
+
+    // A part from the middle shows the same, also when the flight is gone.
+    let (from, _) = live[2];
+    let clip = home.path().join("part.cast");
+    let written = invoke(
+        home.path(),
+        &home.path().join("flights"),
+        &[
+            "flight",
+            "clip",
+            "--yes",
+            "--from",
+            &format!("{from}ms"),
+            "--out",
+            clip.to_str().unwrap(),
+        ],
+    );
+    assert!(written.status.success(), "{written:?}");
+    let preview = String::from_utf8(written.stdout).unwrap();
+    assert!(preview.contains("the wrong file"), "{preview}");
+    fs::remove_dir_all(&dir).unwrap();
+    for (at, rows) in &live[2..] {
+        for row in rows.iter().filter(|row| !row.trim().is_empty()) {
+            assert!(preview.contains(row.trim_end()), "{row:?} is missing");
+        }
+        at_time(&[clip.to_str().unwrap()], at - from, rows);
+    }
+}
+
+#[test]
+fn a_panic_while_a_recording_plays_gives_the_screen_back() {
+    const CHILD: &str = "TALARIA_REPLAY_PANIC_TEST";
+    if std::env::var_os(CHILD).is_some() {
+        use talaria_tui::terminal::{FullScreen, TerminalGuard};
+
+        std::panic::set_hook(Box::new(|_| eprintln!("the message of the panic")));
+        let guard = TerminalGuard::acquire().unwrap();
+        let mut screen = FullScreen::open(std::io::stdout(), (80, 24), guard.link()).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            screen
+                .draw(|_, buf| {
+                    buf.cell_mut((0, 0)).unwrap().set_symbol("X");
+                })
+                .unwrap();
+            screen.draw(|_, _| panic!("while it draws")).unwrap();
+        }));
+        assert!(result.is_err());
+        drop(guard);
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let terminal = support::Launch::new(home.path())
+        .script(
+            "echo before; exec \"$TALARIA_FLIGHT_TEST_EXE\" --exact \
+             a_panic_while_a_recording_plays_gives_the_screen_back --nocapture",
+        )
+        .env(
+            "TALARIA_FLIGHT_TEST_EXE",
+            std::env::current_exe().unwrap().to_str().unwrap(),
+        )
+        .env(CHILD, "1")
+        .spawn();
+    let result = terminal.finish(WAIT);
+    assert_eq!(result.exit_code, Some(0), "{}", result.text);
+    assert!(support::cooked_mode(&result.termios));
+    assert!(result.text.contains("before"), "{}", result.text);
+    assert!(result.text.contains("the message of the panic"));
+}

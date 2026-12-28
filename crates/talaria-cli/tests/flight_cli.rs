@@ -742,6 +742,21 @@ fn read_only_commands_never_mutate_flight_store_or_record_self_flights() {
         report,
         std::time::Duration::from_secs(15),
     ));
+    let clip = output.path().join("clip.cast");
+    run(
+        root.path(),
+        &["clip", "--yes", "--out", clip.to_str().unwrap()],
+    );
+    for played in [ID, clip.to_str().unwrap()] {
+        let mut player = fork_terminal::Launch::new(output.path())
+            .args(&["flight", "replay", played])
+            .env("TALARIA_FLIGHT_DIR", root.path().to_str().unwrap())
+            .spawn();
+        assert!(player.wait_for_text("Ready", std::time::Duration::from_secs(15)));
+        player.type_keys("q");
+        let exit = player.wait_exit(std::time::Duration::from_secs(15));
+        assert_eq!(exit.code, Some(0));
+    }
     assert_eq!(before, store_snapshot(root.path()));
 }
 
@@ -5877,5 +5892,700 @@ mod eval_and_diff {
             valid_diff["first_divergence"]["b"]["message_kind"],
             "thinking.delta"
         );
+    }
+}
+
+/// Watching a recording, and cutting a part out of it.
+mod screens {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    const LIMIT: Duration = Duration::from_secs(15);
+    const STARTED: u64 = 1_700_000_000_000;
+
+    /// A recorded session of one minute: it scrolls, is hidden while something is typed, changes
+    /// its size, and has an error, an approval, a bookmark and a long pause.
+    struct Session {
+        root: TempDir,
+        out: TempDir,
+    }
+
+    fn frame(rows: &[(u16, &str)]) -> String {
+        let mut text = String::from("\x1b[2J");
+        for (row, line) in rows {
+            text.push_str(&format!("\x1b[{row};1H{line}"));
+        }
+        text
+    }
+
+    impl Session {
+        fn new() -> Self {
+            let this = Self {
+                root: TempDir::new().unwrap(),
+                out: TempDir::new().unwrap(),
+            };
+            let records = [
+                (500, "o", frame(&[(1, "Welcome"), (6, "> draft box")])),
+                (1_000, "o", frame(&[(1, "[redacted]")])),
+                (2_000, "o", frame(&[(1, "You asked"), (6, "> draft box")])),
+                (
+                    2_500,
+                    "o",
+                    "\x1b[6;1H\r\nscrolled past\r\nfinished row".to_owned()
+                        + &frame(&[
+                            (2, "scrolled past"),
+                            (3, "finished row"),
+                            (6, "> draft box"),
+                        ]),
+                ),
+                (
+                    3_000,
+                    "m",
+                    "look here, a note that is quite long and stays whole".to_owned(),
+                ),
+                (
+                    30_000,
+                    "o",
+                    frame(&[(2, "It failed: no such file"), (6, "> draft box")]),
+                ),
+                (31_000, "r", "60x10".to_owned()),
+                (
+                    31_010,
+                    "o",
+                    frame(&[(1, "May I run this?"), (10, "> a wider draft box")]),
+                ),
+                (
+                    40_000,
+                    "o",
+                    "\x1b]0;title\x07\x1b[2J\x1b[1;1H\x1b[31mGoodbye".to_owned(),
+                ),
+                (60_000, "x", "0".to_owned()),
+            ];
+            seed(this.root.path(), ID, false);
+            this.record(&records);
+            let approval = json!({"jsonrpc":"2.0","method":"event",
+                "params":{"type":"approval.request","session_id":"s","seq":4,"replay_epoch":"e"}});
+            let events = [
+                (
+                    1,
+                    2_900,
+                    "turn.started",
+                    "info",
+                    json!({"turn_id":"turn-a"}),
+                ),
+                (
+                    2,
+                    3_000,
+                    "user.mark",
+                    "info",
+                    json!({"note":"look here, a note that is quite long and stays whole"}),
+                ),
+                (
+                    3,
+                    29_990,
+                    "app.notice",
+                    "error",
+                    json!({"message":"no such file","turn_id":"turn-a"}),
+                ),
+                (
+                    4,
+                    31_005,
+                    "wire.ws.inbound",
+                    "info",
+                    json!({"frame":approval}),
+                ),
+                (
+                    5,
+                    39_990,
+                    "turn.settled",
+                    "info",
+                    json!({"turn_id":"turn-a"}),
+                ),
+            ];
+            let mut file = File::create(this.dir().join("events.jsonl")).unwrap();
+            for (seq, at, name, severity, attrs) in events {
+                let mut event = row(seq, name, None, attrs);
+                event["ts_ms"] = json!(STARTED + at);
+                event["severity"] = json!(severity);
+                writeln!(file, "{event}").unwrap();
+            }
+            this
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.root.path().join(ID)
+        }
+
+        fn record(&self, records: &[(u64, &str, String)]) {
+            let mut manifest: Value =
+                serde_json::from_reader(File::open(self.dir().join("manifest.json")).unwrap())
+                    .unwrap();
+            manifest["started_at_ms"] = json!(STARTED);
+            manifest["ended_at_ms"] = json!(STARTED + 60_000);
+            manifest["first_error_seq"] = json!(3);
+            manifest["marks"] = json!([2]);
+            manifest["terminal"] = json!({"cols":40,"rows":6});
+            fs::write(self.dir().join("manifest.json"), manifest.to_string()).unwrap();
+            let mut cast = File::create(self.dir().join("terminal.cast")).unwrap();
+            let header = json!({"version":3,"term":{"cols":40,"rows":6},"timestamp":STARTED/1000});
+            writeln!(cast, "{header}").unwrap();
+            let mut last = 0;
+            for (at, kind, data) in records {
+                writeln!(cast, "{}", json!([(at - last) as f64 / 1000.0, kind, data])).unwrap();
+                last = *at;
+            }
+        }
+
+        fn replay(&self, args: &[&str], rows: u16, cols: u16) -> fork_terminal::Terminal {
+            let mut all = vec!["flight", "replay"];
+            all.extend_from_slice(args);
+            fork_terminal::Launch::new(self.out.path())
+                .args(&all)
+                .env("TALARIA_FLIGHT_DIR", self.root.path().to_str().unwrap())
+                .size(rows, cols)
+                .spawn()
+        }
+
+        fn clip(&self, args: &[&str]) -> (Output, Vec<Value>) {
+            let path = self.out.path().join("part.cast");
+            let _ = fs::remove_file(&path);
+            let output = command(self.root.path())
+                .args(["clip", ID, "--yes", "--out"])
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            let rows = fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            (output, rows)
+        }
+    }
+
+    /// The played screen without its last line, and that line.
+    fn shown(terminal: &fork_terminal::Terminal) -> (Vec<String>, String) {
+        terminal.settle();
+        let screen = terminal.screen();
+        let (_, cols) = screen.size();
+        let mut rows: Vec<String> = screen
+            .rows(0, cols)
+            .map(|row| row.trim_end().to_owned())
+            .collect();
+        let line = rows.pop().unwrap();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        (rows, line)
+    }
+
+    fn quit(mut terminal: fork_terminal::Terminal, keys: &str, code: u32) {
+        terminal.type_keys(keys);
+        let screen = terminal.finish(LIMIT);
+        assert_eq!(screen.exit_code, Some(code), "{}", screen.text);
+        assert!(fork_terminal::cooked_mode(&screen.termios));
+    }
+
+    #[test]
+    fn replay_steps_pauses_jumps_and_says_when_there_is_nothing_more() {
+        let session = Session::new();
+        let mut terminal = session.replay(&[ID], 12, 130);
+        assert!(terminal.wait_for_text("Welcome", LIMIT));
+        terminal.type_keys(" ");
+        assert!(terminal.wait_for_text("paused", LIMIT));
+        let (rows, line) = shown(&terminal);
+        assert_eq!(rows, ["Welcome", "", "", "", "", "> draft box"]);
+        for part in ["/ 1:00.0", "1x", "space play", "step", "speed", "q quit"] {
+            assert!(line.contains(part), "{line}");
+        }
+        terminal.type_keys("\x1b[C");
+        assert!(terminal.wait_for_text("hidden while typing", LIMIT));
+        terminal.type_keys("\x1b[C\x1b[C");
+        assert!(terminal.wait_for_text("finished row", LIMIT));
+        let (rows, line) = shown(&terminal);
+        assert_eq!(
+            rows,
+            ["", "scrolled past", "finished row", "", "", "> draft box"]
+        );
+        assert!(line.contains("0:02.5"), "{line}");
+        terminal.type_keys("\x1b[D");
+        assert!(terminal.wait_for_text("You asked", LIMIT));
+        terminal.type_keys("m");
+        assert!(terminal.wait_for_text("Mark: look here", LIMIT));
+        terminal.type_keys("e");
+        assert!(terminal.wait_for_text("It failed: no such file", LIMIT));
+        let (_, line) = shown(&terminal);
+        assert!(line.contains("0:30.0") && line.contains("paused"), "{line}");
+        terminal.type_keys("a");
+        assert!(terminal.wait_for_text("May I run this?", LIMIT));
+        let (rows, _) = shown(&terminal);
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[9], "> a wider draft box");
+        for (key, says) in [
+            ("a", "There is no further approval."),
+            ("e", "There is no further error."),
+            ("m", "There is no further mark."),
+        ] {
+            terminal.type_keys(key);
+            assert!(terminal.wait_for_text(says, LIMIT), "{says}");
+        }
+        terminal.type_keys("+");
+        assert!(terminal.wait_for_text("2x", LIMIT));
+        terminal.type_keys(" ");
+        assert!(terminal.wait_for_text("A pause of 8.9 s is shortened.", LIMIT));
+        assert!(terminal.wait_for_text("Goodbye", LIMIT));
+        assert!(terminal.wait_for_text("This is the end of the recording.", LIMIT));
+        let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+        assert!(!raw.contains("title") && !raw.contains("\x1b[31m"));
+        quit(terminal, "q", 0);
+    }
+
+    #[test]
+    fn replay_starts_at_a_time_an_error_or_a_mark_with_the_whole_screen_of_then() {
+        let session = Session::new();
+        let finished = ["", "scrolled past", "finished row", "", "", "> draft box"].as_slice();
+        let failed = ["", "It failed: no such file", "", "", "", "> draft box"].as_slice();
+        for (args, wanted) in [
+            (["--at", "2.6"].as_slice(), finished),
+            (&["--at=2900ms"], finished),
+            (&["--at", "1700000002700"], finished),
+            (&["--mark"], finished),
+            (&["--around-mark=1"], finished),
+            (&["--at-seq", "1"], finished),
+            (&["--error"], failed),
+            (&["--around-error"], failed),
+            (&["--at", "0:30"], failed),
+            (&["--at-seq", "3"], failed),
+        ] {
+            let mut all = vec![ID];
+            all.extend_from_slice(args);
+            let mut terminal = session.replay(&all, 12, 100);
+            let text = wanted.iter().find(|row| !row.is_empty()).unwrap();
+            assert!(terminal.wait_for_text(text, LIMIT), "{args:?}");
+            terminal.type_keys(" ");
+            assert_eq!(shown(&terminal).0, wanted, "{args:?}");
+            quit(terminal, "\x1b", 0);
+        }
+        for (args, says) in [
+            (["--mark", "9"].as_slice(), "no mark 9"),
+            (&["--at-seq", "99"], "no event 99"),
+            (&["--at-turn", "none"], "no turn none"),
+        ] {
+            let output = command(session.root.path())
+                .args(["replay", ID])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(says));
+        }
+    }
+
+    #[test]
+    fn replay_shows_the_top_left_part_in_a_small_window_and_follows_its_size() {
+        let session = Session::new();
+        let mut terminal = session.replay(&[ID, "--error"], 4, 12);
+        assert!(terminal.wait_for_text("It failed", LIMIT));
+        terminal.type_keys(" ");
+        assert_eq!(shown(&terminal).0, ["", "It failed: n"]);
+        terminal.resize(8, 60);
+        assert!(terminal.wait_for_text("> draft box", LIMIT));
+        let (rows, line) = shown(&terminal);
+        assert_eq!(rows[1], "It failed: no such file");
+        assert!(line.contains("0:30.0") && line.contains("q quit"), "{line}");
+        terminal.resize(1, 60);
+        terminal.settle();
+        assert!(shown(&terminal).1.contains("0:30.0"));
+        quit(terminal, "q", 0);
+    }
+
+    #[test]
+    fn every_way_out_of_replay_leaves_the_terminal_as_it_was() {
+        let session = Session::new();
+        let binary = env!("CARGO_BIN_EXE_talaria");
+        for (end, status) in [
+            ("q", 0),
+            ("\x1b", 0),
+            ("\x03", 0),
+            ("-TERM", 143),
+            ("-HUP", 129),
+            ("-INT", 130),
+        ] {
+            let script = format!(
+                "for n in 1 2 3 4 5 6 7 8 9; do echo before $n; done; '{binary}' flight replay {ID}; echo status $?; sleep 1"
+            );
+            let mut terminal = fork_terminal::Launch::new(session.out.path())
+                .script(&script)
+                .env("TALARIA_FLIGHT_DIR", session.root.path().to_str().unwrap())
+                .size(6, 60)
+                .spawn();
+            assert!(terminal.wait_for_text("Welcome", LIMIT));
+            assert!(terminal.screen().alternate_screen());
+            if let Some(signal) = end.strip_prefix('-') {
+                let player = terminal.children_of(terminal.pid());
+                assert_eq!(player.len(), 1);
+                fork_terminal::signal(player[0], &format!("-{signal}"));
+            } else {
+                terminal.type_keys(end);
+            }
+            assert!(
+                terminal.wait_for_text(&format!("status {status}"), LIMIT),
+                "{end:?}: {}",
+                terminal.screen_text()
+            );
+            let screen = terminal.screen();
+            assert!(
+                !screen.alternate_screen() && !screen.hide_cursor(),
+                "{end:?}"
+            );
+            let mut wanted: Vec<String> = (1..=9).map(|n| format!("before {n}")).collect();
+            wanted.push(format!("status {status}"));
+            let mut held = terminal.history_and_screen();
+            while held.last().is_some_and(String::is_empty) {
+                held.pop();
+            }
+            assert_eq!(held, wanted, "{end:?}");
+            assert!(fork_terminal::cooked_mode(&terminal.finish(LIMIT).termios));
+        }
+    }
+
+    #[test]
+    fn replay_reports_missing_cast_for_metadata_flight_with_exit_1() {
+        let session = Session::new();
+        let refused = |args: &[&str], home: Option<&Path>| {
+            let mut cmd = command(session.root.path());
+            if let Some(home) = home {
+                cmd.env("HOME", home);
+            }
+            let output = cmd.args(args).output().unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stderr).unwrap(),
+            )
+        };
+        // A good recording, but no terminal.
+        let (code, says) = refused(&["replay", ID], None);
+        assert_eq!(code, Some(2));
+        assert_eq!(says.lines().count(), 1);
+        assert!(says.contains("needs a terminal"), "{says}");
+
+        fs::remove_file(session.dir().join("terminal.cast")).unwrap();
+        let (code, says) = refused(&["replay", ID], None);
+        assert_eq!(code, Some(1));
+        assert!(
+            says.contains("cast = false") && says.contains("older Talaria"),
+            "{says}"
+        );
+        let home = TempDir::new().unwrap();
+        write_config(home.path(), "[flight]\ncast = false\n");
+        let (code, says) = refused(&["replay", "--last"], Some(home.path()));
+        assert_eq!(code, Some(1));
+        assert!(says.contains("is turned off"), "{says}");
+
+        let path = session.dir().join("manifest.json");
+        let mut manifest: Value = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
+        manifest["mode"] = json!("metadata");
+        fs::write(&path, manifest.to_string()).unwrap();
+        let (code, says) = refused(&["replay", ID], None);
+        assert_eq!(code, Some(1));
+        assert!(says.contains("metadata only"), "{says}");
+        let clip = session.out.path().join("none.cast");
+        let (code, says) = refused(
+            &["clip", ID, "--yes", "--out", clip.to_str().unwrap()],
+            None,
+        );
+        assert_eq!(code, Some(1));
+        assert!(says.contains("metadata only") && !clip.exists(), "{says}");
+
+        fs::write(
+            session.dir().join("terminal.cast"),
+            "{\"version\":3,\"term\":{\"cols\":40,\"rows\":8}}\n[1.0,\"x\",\"0\"]\n",
+        )
+        .unwrap();
+        let (code, says) = refused(&["replay", ID], None);
+        assert_eq!(code, Some(1));
+        assert!(says.contains("holds no screens"), "{says}");
+
+        fs::remove_dir_all(session.dir()).unwrap();
+        write_config(home.path(), "[flight]\nmode = 'off'\n");
+        let (code, says) = refused(&["replay"], Some(home.path()));
+        assert_eq!(code, Some(1));
+        assert!(says.contains("turned off"), "{says}");
+        let (code, says) = refused(&["replay", "no-such-thing"], None);
+        assert_eq!(code, Some(1));
+        assert!(says.contains("no-such-thing"), "{says}");
+    }
+
+    #[test]
+    fn a_damaged_recording_plays_up_to_the_damage_and_says_so() {
+        for (damage, says) in [
+            ("[0.5,\"o\",\"half a li", "cut off here"),
+            ("}{\n[0.5,\"o\",\"never shown\"]\n", "damaged here"),
+        ] {
+            let session = Session::new();
+            session.record(&[(100, "o", frame(&[(1, "Still good")]))]);
+            fs::remove_file(session.dir().join("events.jsonl")).unwrap();
+            OpenOptions::new()
+                .append(true)
+                .open(session.dir().join("terminal.cast"))
+                .unwrap()
+                .write_all(damage.as_bytes())
+                .unwrap();
+            let mut terminal = session.replay(&[ID], 10, 100);
+            assert!(
+                terminal.wait_for_text(says, LIMIT),
+                "{}",
+                terminal.screen_text()
+            );
+            assert_eq!(shown(&terminal).0, ["Still good"]);
+            quit(terminal, "q", 0);
+            let (output, rows) = session.clip(&[]);
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains("damaged"));
+            // The header, the empty screen it began with and the one that was drawn.
+            assert_eq!(rows.len(), 3);
+        }
+    }
+
+    #[test]
+    fn an_older_recording_keeps_the_finished_rows_above_the_input_area() {
+        let session = Session::new();
+        let live = |text: &str| frame(&[(4, "\u{256d} Message"), (5, text), (6, "\u{2570}")]);
+        session.record(&[
+            (100, "o", "\x1b[6;1H\r\nfirst\r\nsecond".to_owned()),
+            (100, "o", live("> one")),
+            (5_000, "o", "\x1b[6;1H\r\nIt failed".to_owned()),
+            (30_000, "o", live("> two")),
+        ]);
+        for (at, wanted) in [
+            (
+                "0.2",
+                [
+                    "first",
+                    "second",
+                    "",
+                    "\u{256d} Message",
+                    "> one",
+                    "\u{2570}",
+                ],
+            ),
+            (
+                "6",
+                [
+                    "second",
+                    "It failed",
+                    "",
+                    "\u{256d} Message",
+                    "> one",
+                    "\u{2570}",
+                ],
+            ),
+            (
+                "30",
+                [
+                    "second",
+                    "It failed",
+                    "",
+                    "\u{256d} Message",
+                    "> two",
+                    "\u{2570}",
+                ],
+            ),
+        ] {
+            let mut terminal = session.replay(&[ID, "--at", at], 10, 60);
+            assert!(terminal.wait_for_text(wanted[4], LIMIT));
+            terminal.type_keys(" ");
+            assert!(terminal.wait_for_text("paused", LIMIT));
+            assert_eq!(shown(&terminal).0, wanted, "{at}");
+            quit(terminal, "q", 0);
+        }
+        let (output, rows) = session.clip(&["--from", "6"]);
+        let preview = String::from_utf8(output.stdout).unwrap();
+        assert!(preview.contains("  second\n  It failed\n"), "{preview}");
+        assert!(rows[1][2].as_str().unwrap().contains("It failed"));
+    }
+
+    #[test]
+    fn clip_writes_a_part_that_begins_with_the_whole_screen_and_plays_alone() {
+        let session = Session::new();
+        let (output, rows) = session.clip(&["--around-error", "--before", "2", "--after", "1.5s"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            (&rows[0]["version"], &rows[0]["width"], &rows[0]["height"]),
+            (&json!(2), &json!(40), &json!(6))
+        );
+        assert_eq!(rows[1][0], 0.0);
+        assert!(rows[1][2].as_str().unwrap().contains("scrolled past"));
+        let kinds: Vec<(f64, &str)> = rows[1..]
+            .iter()
+            .map(|row| (row[0].as_f64().unwrap(), row[1].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (0.0, "o"),
+                (2.0, "o"),
+                (3.0, "r"),
+                (3.0, "o"),
+                (3.01, "o"),
+                (3.5, "o")
+            ]
+        );
+        let path = session.out.path().join("part.cast");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // By its path, also from another folder, with the error and the approval in it.
+        let mut terminal = session.replay(&["part.cast", "--error"], 12, 100);
+        assert!(terminal.wait_for_text("It failed", LIMIT));
+        terminal.type_keys(" ");
+        assert_eq!(
+            shown(&terminal).0,
+            ["", "It failed: no such file", "", "", "", "> draft box"]
+        );
+        terminal.type_keys("a");
+        assert!(terminal.wait_for_text("May I run this?", LIMIT));
+        quit(terminal, "\x03", 0);
+    }
+
+    #[test]
+    fn clip_takes_the_selections_of_the_other_flight_commands() {
+        let session = Session::new();
+        for (args, first, last) in [
+            ([].as_slice(), 0.0, "Goodbye"),
+            (&["--turn", "turn-a"], 0.0, "Goodbye"),
+            (&["--from-seq", "2", "--to-seq", "3"], 0.0, "It failed"),
+            (&["--from", "2", "--to", "0:03"], 0.0, "finished row"),
+            (&["--to-ms", "1700000030000"], 0.0, "It failed"),
+            (
+                &["--at-mark", "--before", "1", "--after", "1"],
+                0.0,
+                "finished row",
+            ),
+        ] {
+            let (output, rows) = session.clip(args);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            assert_eq!(rows[1][0], first);
+            let end = rows.iter().rfind(|row| row[1] == "o").unwrap();
+            assert!(end[2].as_str().unwrap().contains(last), "{args:?}: {end}");
+        }
+        for (args, says) in [
+            (
+                ["--from", "50", "--to", "40"].as_slice(),
+                "begins after its end",
+            ),
+            (&["--from", "2:00"], "ends at 1:00.0"),
+            (&["--error", "--turn", "turn-a"], "either a place"),
+            (&["--before", "3"], "belong to a place"),
+            (&["--turn", "none"], "no event"),
+        ] {
+            let (output, rows) = session.clip(args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            assert!(rows.is_empty());
+            let error = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(error.contains(says), "{args:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn clip_preview_prints_lines_and_writes_nothing_without_yes() {
+        let session = Session::new();
+        let path = session.out.path().join("part.cast");
+        for (answer, code) in [("no\r", 1), ("\r", 1), ("y\r", 1), ("yes\r", 0)] {
+            let mut terminal = fork_terminal::Launch::new(session.out.path())
+                .args(&["flight", "clip", ID, "--out", "part.cast"])
+                .env("TALARIA_FLIGHT_DIR", session.root.path().to_str().unwrap())
+                .size(60, 100)
+                .spawn();
+            assert!(terminal.wait_for_text("Type yes to write this clip:", LIMIT));
+            let text = terminal.screen_text();
+            for line in [
+                "This clip lasts 1 min 0 s and has 10 frames, 40 columns by 6 rows at its start.",
+                "Hidden while typing or showing something private: 1.",
+                "  Welcome",
+                "  > draft box",
+                "  You asked",
+                "  scrolled past",
+                "  finished row",
+                "  It failed: no such file",
+                "  May I run this?",
+                "  > a wider draft box",
+                "  Goodbye",
+                "  look here, a note that is quite long and stays whole",
+                "Only credentials are removed.",
+                "Nothing is uploaded.",
+            ] {
+                assert!(text.contains(line), "{line:?} is missing in\n{text}");
+            }
+            assert!(!path.exists());
+            terminal.type_keys(answer);
+            assert_eq!(terminal.wait_exit(LIMIT).code, Some(code), "{answer:?}");
+            assert_eq!(path.exists(), code == 0);
+        }
+        // Whatever the file shows was in the preview.
+        let (output, rows) = session.clip(&[]);
+        let preview = String::from_utf8(output.stdout).unwrap();
+        for row in rows.iter().filter(|row| row[1] == "o") {
+            for piece in row[2].as_str().unwrap().split('\x1b') {
+                let text = piece.trim_start_matches(|ch: char| "[0123456789;".contains(ch));
+                for line in text.trim_start_matches(['H', 'J', 'K']).lines() {
+                    assert!(preview.contains(line.trim_end()), "{line:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clip_refuses_non_tty_without_yes_with_exit_2() {
+        let session = Session::new();
+        let path = session.out.path().join("part.cast");
+        let output = command(session.root.path())
+            .args(["clip", ID, "--out"])
+            .arg(&path)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--yes"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn clip_refuses_inside_store_and_existing_output() {
+        let session = Session::new();
+        let before = store_snapshot(session.root.path());
+        let taken = session.out.path().join("taken.cast");
+        fs::write(&taken, "keep this").unwrap();
+        let link = session.out.path().join("link.cast");
+        std::os::unix::fs::symlink(session.out.path().join("nowhere"), &link).unwrap();
+        for (path, says) in [
+            (session.dir().join("part.cast"), "outside the flight store"),
+            (
+                session.root.path().join("part.cast"),
+                "outside the flight store",
+            ),
+            (
+                session.dir().join("terminal.cast"),
+                "outside the flight store",
+            ),
+            (taken.clone(), "already exists"),
+            (link, "already exists"),
+        ] {
+            let output = command(session.root.path())
+                .args(["clip", ID, "--yes", "--out"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{path:?}");
+            let error = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(error.contains(says), "{path:?}: {error}");
+        }
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "keep this");
+        assert!(!session.out.path().join("nowhere").exists());
+        assert_eq!(before, store_snapshot(session.root.path()));
     }
 }
