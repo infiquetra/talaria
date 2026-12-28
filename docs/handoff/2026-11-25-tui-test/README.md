@@ -2,7 +2,7 @@
 
 These observations describe the build tested that morning. The work list records
 the completed fixes, how they were checked, and which findings remain open.
-[Validated terminal interface feedback](../../engineering-journal/QUEUED.md#terminal-interface-feedback-validated-on-november-25)
+[Validated terminal interface feedback](../../engineering-journal/ARCHIVE.md#terminal-interface-feedback-validated-on-november-25)
 
 ## How this was run
 
