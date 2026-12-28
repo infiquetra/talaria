@@ -251,6 +251,8 @@ mod model_browse;
 mod model_catalog;
 #[path = "integration/model_effort.rs"]
 mod model_effort;
+#[path = "integration/model_new_sessions.rs"]
+mod model_new_sessions;
 #[path = "integration/model_pick.rs"]
 mod model_pick;
 #[path = "integration/model_picker.rs"]

@@ -2838,6 +2838,8 @@ pub enum AppMessage {
         result: Result<OpenedSession, OpenError>,
     },
     Models(ModelsInput),
+    /// The file of saved choices, read for the change number it was asked for at.
+    SavedModelsRead(u64, Result<SavedModels, String>),
     /// A `model.options` reply tagged with the request and connection/session epoch that issued it.
     ModelOptions {
         token: ModelOptionsToken,
@@ -3329,6 +3331,8 @@ pub enum AppEffect {
         effect: BackgroundEffect,
     },
     Models(ModelsEffect),
+    /// Read the file of saved choices, which a new session reads again too.
+    ReadSavedModels(u64),
     /// Fetch `model.options` tagged with a monotonic request id and connection/session epoch.
     ModelOptionsLoad {
         token: ModelOptionsToken,
@@ -4291,6 +4295,8 @@ fn dispatch_models_effects(state: &mut AppState, produced: Vec<ModelsEffect>) ->
             other => effects.push(AppEffect::Models(other)),
         }
     }
+    let read = state.models.take_saved_read();
+    effects.extend(read.map(AppEffect::ReadSavedModels));
     choice::refresh_effort(state);
     effects
 }
@@ -4684,6 +4690,10 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
             }
         }
         _ => {}
+    }
+    if let Some(service) = &state.service {
+        let is_taken = service.takes_model();
+        state.models.set_model_for_new_sessions(is_taken);
     }
     let produced = state.models.update(input);
     dispatch_models_effects(state, produced)
@@ -5320,6 +5330,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
         AppMessage::FlightWhy { .. }
+        | AppMessage::SavedModelsRead(..)
         | AppMessage::Handoff(_)
         | AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
@@ -5620,6 +5631,14 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             return Vec::new();
         }
         AppMessage::Models(input) => models_input(state, input),
+        AppMessage::SavedModelsRead(version, saved) => {
+            state.models.adopt_saved(version, saved);
+            let mut effects = dispatch_models_effects(state, Vec::new());
+            if state.models.view().is_some() {
+                effects.push(AppEffect::Redraw);
+            }
+            effects
+        }
         AppMessage::ModelOptions { token, input } => {
             let Some(effects) = model_options_message(state, token, input) else {
                 return Vec::new();
@@ -22695,6 +22714,13 @@ fn apply<S: Screen>(
                         {
                             let _ = sender.send(AppMessage::ModelOptions { token, input });
                         }
+                    });
+                }
+            }
+            AppEffect::ReadSavedModels(version) => {
+                if let Some(service) = state.model_service.clone() {
+                    executor.send_later(async move {
+                        AppMessage::SavedModelsRead(version, service.read_saved().await)
                     });
                 }
             }

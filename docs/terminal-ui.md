@@ -660,7 +660,8 @@ Search and reload preserve the selected route when it remains visible. The `>` s
 `★` star and `●` current-route marker have separate meanings, including in monochrome.
 
 A model row has at most one badge, in this priority: not listed, unavailable, rate limited, needs
-setup, effort not offered, current. An ordinary row has none. Long identifiers end in an ellipsis
+setup, effort not offered, current. An ordinary row has none. There is one exception: the model that
+[new sessions start with](#the-model-of-new-sessions) says `default` too, after the badge. Long identifiers end in an ellipsis
 without splitting a visible character or losing the badge. The count line names the current route
 and its effort. `effort not offered` means the catalogue does not advertise reasoning; the details
 line then reads `Reasoning effort: not offered` and the effort line `effort: not offered`. It does
@@ -682,10 +683,28 @@ The name always wins. Each row shows as many of these cells as fit beside its fu
 them up from the right: the extra tags go first, then the effort summary, then the price. Rows
 that show the same cells line up in columns against the right edge. When the list is narrower than
 60 columns, which includes a terminal of 60 columns, a row keeps only the name and one badge or tag.
+Only `default` can stand beside a badge there, when the whole name still fits.
 A tag is dropped before a name is shortened: it shows only beside the whole name. Only a badge,
 which says what Enter will do, shortens a name that leaves it no room.
 With details beside the list the list has 60% of the width, so a long name gives up cells sooner
 there than at 100 columns.
+
+### The model of new sessions
+
+The row of the model that Talaria starts new sessions with on this profile says `default`, and its
+details begin with `New sessions start with this model.` This is the model you saved with Ctrl+G and Enter,
+not the model of the open session, which says `current`. One row can say both: `current · default`. Every row of
+that model has the mark, also under `Recent` and in the Starred tab.
+
+- The mark gives way first. When it does not fit beside the whole name and the badge, only the
+  details say it. F2 shows them in a narrow window.
+- Without a saved model for this profile no row has the mark. Hermes then chooses the model.
+- When Hermes no longer lists the saved model, or its provider is not set up, no row has the mark, and one line
+  above the details names the model.
+- The mark moves when Hermes has accepted the new choice and Talaria has saved it. Each time the picker
+  opens, Talaria reads what is saved, so it also shows a choice that you made in another window.
+
+### Recent models
 
 A `Recent` group leads the All view. It lists
 the last five models you switched to on this profile, newest first, each with its provider, and
@@ -698,8 +717,10 @@ still has its own row under its provider, and the picker still opens on the curr
 Searching from a `Recent` row keeps the same model selected on its provider's row.
 
 Each change to `~/.talaria/models.json` is applied to the file's latest contents, so two Talaria
-windows keep each other's favourites, defaults and recent models. A window shows what another
-window saved after it restarts.
+windows keep each other's favourites, defaults and recent models. A window shows the favourites and
+recent models that another window saved after it restarts.
+
+### Details, sizes and keys
 
 Details wrap and show only what Hermes reported. For the current route they show the effort Hermes
 actually sends, from `session.info`, and the context window, from `session.info`, `session.usage`

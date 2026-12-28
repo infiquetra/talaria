@@ -8,7 +8,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use talaria_core::models::{PickerRow, PickerView, RowKey};
+use talaria_core::models::{NEW_SESSIONS_MARK, PickerRow, PickerView, RowKey};
 
 use super::{cut, paint, selection, style, width};
 use crate::chrome;
@@ -31,6 +31,8 @@ struct ColumnWidths {
     effort: u16,
     /// The badge and every tag, joined, beside an effort summary.
     all_tags: u16,
+    /// The same without the mark of the model that new sessions start with.
+    unmarked_tags: u16,
     /// The one badge or tag a row keeps beside an effort summary.
     one_tag: u16,
     /// The one badge or tag a row keeps once its effort summary is dropped.
@@ -47,8 +49,11 @@ impl ColumnWidths {
                     price: widest.price.max(width(&cells.price)),
                     effort: widest.effort.max(width(&cells.effort)),
                     all_tags: widest.all_tags.max(tags_width(cells.tags(true))),
-                    one_tag: widest.one_tag.max(tags_width(first(cells.tags(true)))),
-                    lone_tag: widest.lone_tag.max(tags_width(first(cells.tags(false)))),
+                    unmarked_tags: widest.unmarked_tags.max(tags_width(cells.unmarked(true))),
+                    one_tag: widest.one_tag.max(tags_width(first(cells.unmarked(true)))),
+                    lone_tag: widest
+                        .lone_tag
+                        .max(tags_width(first(cells.unmarked(false)))),
                 }
             })
     }
@@ -60,38 +65,84 @@ struct Cells {
     effort: String,
     /// The badge when the row has one, then its tags.
     tags: Vec<String>,
-    /// Whether the first of `tags` is the row's badge.
+    /// The same without the mark of the model that new sessions start with, which gives way
+    /// before anything else. A mark that is the row's one badge stays.
+    unmarked: Vec<String>,
+    /// Whether the first of `tags` is a badge that shortens a long name.
     badge: bool,
 }
 
 impl Cells {
     fn of(row: &PickerRow) -> Self {
         let clean = |text: &String| cut(text, u16::MAX);
+        let badge = row.badges.first().filter(|badge| !badge.is_empty());
+        let badge = badge.map(String::as_str);
+        let is_mark = |tag: &str| is_route(row) && tag == NEW_SESSIONS_MARK;
+        let tags: Vec<String> = row
+            .badges
+            .first()
+            .into_iter()
+            .chain(&row.tags)
+            .filter(|tag| !tag.is_empty())
+            .map(clean)
+            .collect();
+        let mut unmarked = tags.clone();
+        if badge.is_some_and(|badge| !is_mark(badge)) {
+            unmarked.retain(|tag| !is_mark(tag));
+        }
         Self {
             price: row.price.as_ref().map(clean).unwrap_or_default(),
             effort: row.effort.as_ref().map(clean).unwrap_or_default(),
-            tags: row
-                .badges
-                .first()
-                .into_iter()
-                .chain(&row.tags)
-                .filter(|tag| !tag.is_empty())
-                .map(clean)
-                .collect(),
-            badge: row.badges.first().is_some_and(|badge| !badge.is_empty()),
+            tags,
+            unmarked,
+            badge: badge.is_some_and(|badge| !is_mark(badge)),
         }
     }
 
     /// The badge and tags to show, given whether the row shows its effort summary.
     fn tags(&self, with_effort: bool) -> &[String] {
-        match self.tags.split_first() {
+        self.beside_effort(&self.tags, with_effort)
+    }
+
+    fn unmarked(&self, with_effort: bool) -> &[String] {
+        self.beside_effort(&self.unmarked, with_effort)
+    }
+
+    fn beside_effort<'a>(&self, tags: &'a [String], with_effort: bool) -> &'a [String] {
+        match tags.split_first() {
             Some((badge, rest))
                 if with_effort && badge == EFFORT_BADGE && !self.effort.is_empty() =>
             {
                 rest
             }
-            _ => &self.tags,
+            _ => tags,
         }
+    }
+
+    /// The badge or tag, or the badge and the mark, of a row that has no columns.
+    fn narrow(&self, room: u16) -> &[String] {
+        let marked = &self.tags[..self.tags.len().min(2)];
+        if self.badge {
+            // A badge says what Enter will do, so a long name is shortened to keep it.
+            let has_mark = self.unmarked.len() < self.tags.len();
+            return if has_mark && tags_width(marked) <= room {
+                marked
+            } else {
+                first(&self.tags)
+            };
+        }
+        // A tag is extra, and so is a mark: they show only beside the whole name.
+        marked
+            .chunks(1)
+            .take(
+                1 + usize::from(
+                    self.unmarked
+                        .first()
+                        .is_some_and(|tag| tag == NEW_SESSIONS_MARK),
+                ),
+            )
+            .find(|tag| tags_width(tag) <= room)
+            .unwrap_or(&[])
     }
 }
 
@@ -123,9 +174,9 @@ fn is_route(row: &PickerRow) -> bool {
     )
 }
 
-/// The cells a row can show beside its full name. Columns go from the right: every tag but
-/// one first, then the effort summary, then the price. `None` leaves the row to the narrow
-/// layout, which keeps the name and one badge or tag.
+/// The cells a row can show beside its full name. Columns go from the right: the mark of the
+/// model for new sessions first, then every tag but one, the effort summary and the price.
+/// `None` leaves the row to the narrow layout, which keeps the name and one badge or tag.
 fn fit(cells: &Cells, widths: ColumnWidths, name_end: u16, list_width: u16) -> Option<Fit<'_>> {
     // A column with nothing to its right needs no gap after it.
     let start_before = |right: u16, column: u16| {
@@ -133,8 +184,9 @@ fn fit(cells: &Cells, widths: ColumnWidths, name_end: u16, list_width: u16) -> O
     };
     let levels = [
         (true, cells.tags(true), widths.all_tags),
-        (true, first(cells.tags(true)), widths.one_tag),
-        (false, first(cells.tags(false)), widths.lone_tag),
+        (true, cells.unmarked(true), widths.unmarked_tags),
+        (true, first(cells.unmarked(true)), widths.one_tag),
+        (false, first(cells.unmarked(false)), widths.lone_tag),
     ];
     for (with_effort, tags, tag_column) in levels {
         let Some(mut left) = list_width.checked_sub(tag_column) else {
@@ -257,12 +309,12 @@ pub(super) fn draw(
         let fitted = widths
             .filter(|_| is_route(row))
             .and_then(|widths| fit(&cells, widths, name_end, area.width));
+        let cell_style = if chosen {
+            row_style
+        } else {
+            style(views, t::PICKER_ROW_DESCRIPTION, Style::default().dim())
+        };
         if let Some(fitted) = fitted {
-            let cell_style = if chosen {
-                row_style
-            } else {
-                style(views, t::PICKER_ROW_DESCRIPTION, Style::default().dim())
-            };
             spans.push(Span::raw(name));
             let mut cursor = name_end;
             let mut place = |start: u16, cell: Vec<Span<'static>>| {
@@ -298,32 +350,29 @@ pub(super) fn draw(
                 }
                 place(area.width.saturating_sub(tags_width(fitted.tags)), tags);
             }
-        } else if let Some(badge) = cells
-            .tags
-            .first()
-            .filter(|tag| cells.badge || name_end + GAP + width(tag) <= area.width)
-        {
-            // A badge says what Enter will do, so a long name is shortened to keep it. A tag
-            // is extra, so it shows only beside the whole name.
-            let badge_text = cut(badge, area.width / 2);
-            let badge_width = width(&badge_text);
-            let label = cut(
-                label,
-                area.width.saturating_sub(width(prefix) + badge_width + 2),
-            );
+        } else {
+            let badges = cells.narrow(area.width.saturating_sub(name_end + GAP));
+            let mut tags = Vec::new();
+            for (index, tag) in badges.iter().enumerate() {
+                if index > 0 {
+                    tags.push(Span::styled(TAG_SEPARATOR, cell_style));
+                }
+                let text = cut(tag, area.width / 2);
+                tags.push(Span::styled(text, badge_style(tag)));
+            }
+            let tags_width = tags.iter().fold(0_u16, |total, tag| {
+                total.saturating_add(width(&tag.content))
+            });
+            let taken = if tags.is_empty() { 0 } else { tags_width + GAP };
+            let label = cut(label, area.width.saturating_sub(width(prefix) + taken));
             let padding = area
                 .width
-                .saturating_sub(width(prefix) + width(&label) + badge_width);
-            spans.extend([
-                Span::raw(label),
-                Span::raw(" ".repeat(usize::from(padding))),
-                Span::styled(badge_text, badge_style(badge)),
-            ]);
-        } else {
-            spans.push(Span::raw(cut(
-                label,
-                area.width.saturating_sub(width(prefix)),
-            )));
+                .saturating_sub(width(prefix) + width(&label) + tags_width);
+            spans.push(Span::raw(label));
+            if !tags.is_empty() {
+                spans.push(Span::raw(" ".repeat(usize::from(padding))));
+                spans.extend(tags);
+            }
         }
         buffer.set_line(area.x, y, &Line::from(spans).style(row_style), area.width);
         if chosen && let Some(views) = active_views {
