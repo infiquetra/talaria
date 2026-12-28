@@ -3,7 +3,7 @@
 use std::io;
 
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::Rect;
 
 use super::{ALTERNATE_ON, CLEAR_SCREEN, HIDE_CURSOR, RestoreLink};
@@ -66,7 +66,7 @@ impl<W: io::Write> FullScreen<W> {
             bytes.extend_from_slice(CLEAR_SCREEN);
             self.previous = Buffer::empty(self.area);
         }
-        CrosstermBackend::new(&mut bytes).draw(self.previous.diff(&frame).into_iter())?;
+        paint(&mut bytes, self.previous.diff(&frame))?;
         self.out.write_all(&bytes)?;
         self.out.flush()?;
         self.previous = frame;
@@ -78,6 +78,37 @@ impl<W: io::Write> FullScreen<W> {
     pub fn close(mut self) -> io::Result<()> {
         self.link.restore_into(&mut self.out).map(drop)
     }
+}
+
+/// Write the changed cells.
+///
+/// Terminals disagree on how wide a sign with a variation selector is, and some go on two
+/// columns but leave the old character in the second one. So its columns are cleared before it
+/// is written, and nothing is written behind it without moving there.
+fn paint(bytes: &mut Vec<u8>, changed: Vec<(u16, u16, &Cell)>) -> io::Result<()> {
+    let mut cleared: Vec<(u16, u16, Cell)> = Vec::new();
+    let mut cells = Vec::with_capacity(changed.len());
+    for (x, y, cell) in changed {
+        let second_column = cleared.last().is_some_and(|(last, row, _)| {
+            // The last cleared column belongs to the sign before this cell.
+            (*last, *row) == (x, y)
+        });
+        if second_column {
+            continue;
+        }
+        let width = cell.symbol().cell_width();
+        if width > 1 && cell.symbol().contains('\u{fe0f}') {
+            let mut blank = cell.clone();
+            blank.set_symbol(" ");
+            cleared.extend((x..x + width).map(|x| (x, y, blank.clone())));
+        }
+        cells.push((x, y, cell));
+    }
+    let mut backend = CrosstermBackend::new(bytes);
+    if !cleared.is_empty() {
+        backend.draw(cleared.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+    }
+    backend.draw(cells.into_iter())
 }
 
 #[cfg(test)]
@@ -138,5 +169,34 @@ mod tests {
         screen.resize(5, 2);
         screen.draw(paint).unwrap();
         assert_eq!(screen.out.len(), written);
+    }
+
+    /// Some terminals go on two columns after such a sign and leave the old character in the
+    /// second one. So the bytes must clear both columns first, and place what follows.
+    #[test]
+    fn a_sign_with_a_variation_selector_leaves_nothing_of_the_old_row() {
+        let mut out = Vec::new();
+        let mut screen = FullScreen::open(&mut out, (20, 4), RestoreLink::detached()).unwrap();
+        let mut paint = |text: &'static str| {
+            let from = screen.out.len();
+            screen
+                .draw(|_, buf| {
+                    buf.set_string(0, 1, text, ratatui::style::Style::default());
+                })
+                .unwrap();
+            String::from_utf8(screen.out[from..].to_vec()).unwrap()
+        };
+        paint("12.4567");
+        let bytes = paint("1\u{26a0}\u{fe0f}4567");
+        let cleared = bytes
+            .find("\x1b[2;2H  ")
+            .unwrap_or_else(|| panic!("{bytes:?}"));
+        let sign = bytes
+            .find("\x1b[2;2H\u{26a0}\u{fe0f}")
+            .unwrap_or_else(|| panic!("{bytes:?}"));
+        assert!(cleared < sign, "{bytes:?}");
+        assert!(!bytes.contains("\u{fe0f} "), "{bytes:?}");
+        // The next change of the same row finds the second column empty.
+        assert_eq!(paint("1\u{26a0}\u{fe0f}4568").matches('8').count(), 1);
     }
 }

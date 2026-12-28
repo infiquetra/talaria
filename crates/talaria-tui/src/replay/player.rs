@@ -442,8 +442,9 @@ impl Player {
             }
             PlayerKey::Back => {
                 self.pause();
-                if self.step == 0 {
-                    self.at_ms = 0.0;
+                // Before the first screen there is only an empty one, which never stood anywhere.
+                if self.step <= 1 {
+                    self.at_ms = self.step_at() as f64;
                     self.say("This is the start of the recording.".into(), now);
                 } else {
                     self.step -= 1;
@@ -691,7 +692,17 @@ mod tests {
         for now in 4..9 {
             player.press(PlayerKey::Back, ms(now));
         }
-        assert_eq!((player.step(), player.at_ms()), (0, 0));
+        assert_eq!((player.step(), player.at_ms()), (1, 0));
+        assert!(player.status(120).contains("the start"));
+    }
+
+    #[test]
+    fn stepping_back_ends_at_the_first_screen_and_not_at_an_empty_one() {
+        let mut player = player(timeline(&[40, 500], 600));
+        run(&mut player, 0, 100);
+        assert_eq!(player.step(), 1);
+        player.press(PlayerKey::Back, ms(100));
+        assert_eq!((player.step(), player.at_ms()), (1, 40));
         assert!(player.status(120).contains("the start"));
     }
 
