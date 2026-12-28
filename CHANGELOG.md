@@ -12,7 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
-- [Go on with an old conversation of Claude Code or Codex](docs/coming-from-other-agents.md#go-on-with-an-old-conversation): press S in the session picker to see them, read the end of one, and copy the whole conversation into a new Hermes session. Talaria asks once and shows the number of turns, the size, the folder and the profile first. No prompt is sent. When you write to a conversation that Hermes imported read-only, your message stays in the prompt box and Talaria offers the same way on. Needs a gateway with import.
+- [Go on with an old conversation of Claude Code or Codex](docs/coming-from-other-agents.md#go-on-with-an-old-conversation): press `s` in the session picker to see them, read the end of one, and copy the whole conversation into a new Hermes session. Talaria asks once and shows the number of turns, the size, the folder and the profile first. No prompt is sent. When you write to a conversation that Hermes imported read-only, your message stays in the prompt box and Talaria offers the same way on. Needs a gateway with import.
 - [Say yes to workflows and swarms once for a whole session](docs/workflows/session-yes.md): press S on the approval of a Hyper plan or a swarm, type `yes for this session` when a plan waits in the chat, or run `/session-yes on` twice. Later plans that you ask for in this window, and swarms from your `/swarm` screen, then start without a question. Each plan gets a token limit that you see and can change first. A new check command, a plan from a file, a follow-up run and everything unclear still ask, and one line says why. The status line shows `session yes` while it is on. Alt+Y or `/session-yes off` takes it back at once. It is never saved, and it ends when you close Talaria.
 - `talaria workflow result --wait <run-id>` waits until a run has ended and then prints its result. It starts nothing.
 - `/cd -` takes this session back to the folder it was in before its last move; running it again returns to the folder it just left. With no earlier folder it says so and moves nothing.
@@ -62,6 +62,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A changed line that is longer than the window keeps every letter where it wraps in the chat. Before, the last letter of each full row was missing, in the short and in the full view of an edit. `/changes` was right.
+- A provider's error with several lines keeps them apart in its card, in place of a sign for each line break. A session title that is cut in a notice ends with `…`.
 - A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
 - You always [see that Talaria records](docs/configuration.md#voice), and `Esc` ends it. Every full-screen view shows `REC` with the time and the keys in a line at the bottom; before, only the chat showed it, and the time stood still with client voice. `Esc` ends the recording first, in every view and over every question, and nothing else happens with that press. An editor does not open during a recording, and Ctrl+Z ends it first.
 - When the connection drops while Hermes records, Talaria tells Hermes to stop as soon as it is connected again. Words that still come go into your draft and are not sent by themselves.

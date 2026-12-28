@@ -18380,8 +18380,14 @@ fn commit_ready(state: &mut AppState) -> Vec<AppEffect> {
     effects
 }
 
+/// At most `limit` characters, the last of them `…` when some are left out.
 fn cut(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(limit.saturating_sub(1)).collect();
+    short.push('\u{2026}');
+    short
 }
 
 fn explicit_title(info_title: Option<&str>, list_title: Option<&str>) -> Option<String> {

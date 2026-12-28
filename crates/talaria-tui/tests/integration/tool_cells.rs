@@ -2075,6 +2075,34 @@ fn conversation(width: u16) -> ToolCellLines {
     ToolCellLines::new(Box::new(PlainCellLines), options(width)).in_conversation()
 }
 
+#[test]
+fn a_wrapped_diff_line_in_the_chat_keeps_every_letter() {
+    let old = "the applicable threshold is registered by a station and displayed on the page of the harbour master";
+    let new =
+        "一つの駅が強い風を測ると、港のページに警告が表示されます。それは一時間のあいだ残ります。";
+    let tool = edit(&format!("@@ -4,1 +4,1 @@\n-{old}\n+{new}"));
+    for width in [40, 61, 80] {
+        for detail in [Detail::Compact, Detail::Full] {
+            let mut options = options(width);
+            options.detail = detail;
+            let cells = ToolCellLines::new(Box::new(PlainCellLines), options);
+            let lines = cells
+                .in_conversation()
+                .lines(&Cell::Tool(tool.clone()), width);
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+            let letters: String = rows(&lines)
+                .concat()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            for text in [old, new] {
+                let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                assert!(letters.contains(&text), "{width}: {:#?}", rows(&lines));
+            }
+        }
+    }
+}
+
 fn refs(calls: &[ToolCell]) -> Vec<&ToolCell> {
     calls.iter().collect()
 }

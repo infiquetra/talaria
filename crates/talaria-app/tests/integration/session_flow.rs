@@ -1904,11 +1904,11 @@ async fn resume_separator_title_comes_from_the_session_then_the_list_then_the_fi
     let lines = committed_lines(&opened_effects(&mut app, opened));
     assert_eq!(lines[0], separator("From the list"));
 
-    // Then the first line of the first user message, cut at 60 characters with no ellipsis.
+    // Then the first line of the first user message. A mark says that more of it follows.
     let opened = rig.open_snapshot(snapshot).await;
     let mut app = AppState::new(LAUNCH_ID);
     let lines = committed_lines(&opened_effects(&mut app, opened));
-    assert_eq!(lines[0], separator(&"x".repeat(60)));
+    assert_eq!(lines[0], separator(&format!("{}…", "x".repeat(59))));
 
     // Then a fixed name.
     let messages = vec![json!({"role": "assistant", "text": "hello"})];

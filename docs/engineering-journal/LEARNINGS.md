@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A part of a cell that takes the width of the screen loses a letter in each row
+
+**Evidence.** In the chat, "the applicable threshold" wrapped as "the a" and "plicable threshold": one letter of each full row
+of a diff was missing, at 61 and at 80 columns, also in the full view. The review view was right.
+`a_wrapped_diff_line_in_the_chat_keeps_every_letter` in
+[`tool_cells.rs`](../../crates/talaria-tui/tests/integration/tool_cells.rs) fails without the fix.
+
+**Mechanism.** A tool cell in the chat keeps one column free on the left. Every part of the cell wrapped to the width that is left,
+except the diff, which took the width of the options. At the end each row is cut to the room of the cell, so the row that was one
+column too wide lost its last letter instead of standing out.
+
+**Generalizable rule.** Test a text that wraps by joining its rows again and comparing the letters. A test that only asks whether
+each row fits passes when a cut hides the fault.
+
 ## 2026-12-28 — A gateway of a test that is kinder than the real one hides two faults
 
 **Evidence.** With stock Hermes v1.1.1 in the lab, a conversation could not go on again after its copies had been deleted
