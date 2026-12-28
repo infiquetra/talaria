@@ -95,6 +95,7 @@ frame with `redactions` is complete. Inside a URL the marker is percent-encoded,
 | `ticket` | The string contained `hermes-gateway-ticket.`. |
 | `server-response:<method>` | The answer to a server request of that method. |
 | `server-response:unknown` | An answer whose request this recorder never saw. |
+| `other-program` | Text that another program wrote on the gateway's computer, or a whole conversation. |
 
 ## Redaction
 
@@ -144,6 +145,13 @@ forgets it when the answer is written or a `request.cancel` event names it (at m
 held; the oldest is forgotten first). An outbound answer keeps only `choice` and `all` of an
 `approval` result; every other answer's `result` is withheld whole, so a server request added by a
 later Hermes cannot leak an answer. An `error` answer is kept.
+
+**What another program wrote.** The answers of `session.foreign.list`, `session.foreign.preview`,
+`session.foreign.import` and `session.history` are withheld whole (`result`), and their errors keep
+only the `code`. The recorder knows these answers by their request, or by their shape when it never saw the
+request. Of a `session.mutate` with the operation `import`, the `payload` is withheld. A listed
+session whose `source` is `claude-code` or `codex-cli` loses `title`, `root_title`, `preview`,
+`last_reply`, `cwd`, `workspace`, `git_branch` and `excerpt`; its ids and counts are kept.
 
 **Substitutions.** After redaction the recorder replaces caller-supplied needles (longest first) in
 every string value, every object key and the header endpoint. The fixture script uses it to write

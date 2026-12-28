@@ -72,6 +72,33 @@ const DENY_SET: &[(&str, &[&str])] = &[
     ("request.answer", &["result"]),
 ];
 
+/// The calls whose answers hold what another program wrote on this computer, or a whole
+/// conversation at once. An error of these calls keeps its code only.
+const PRIVATE_ANSWERS: [&str; 4] = [
+    "session.foreign.list",
+    "session.foreign.preview",
+    "session.foreign.import",
+    "session.history",
+];
+
+/// The `source` that Hermes writes on a session it imported from another program.
+const OTHER_PROGRAMS: [&str; 2] = ["claude-code", "codex-cli"];
+
+/// The words of a listed session. Its ids and counts are kept.
+const LISTED_WORDS: [&str; 8] = [
+    "title",
+    "root_title",
+    "preview",
+    "last_reply",
+    "cwd",
+    "workspace",
+    "git_branch",
+    "excerpt",
+];
+
+/// The reason written when the text of another program was withheld.
+const OTHER_PROGRAM: &str = "other-program";
+
 /// The two keys of an `approval` answer that are kept.
 const APPROVAL_KEYS: [&str; 2] = ["choice", "all"];
 
@@ -127,6 +154,8 @@ impl OpenRequests {
 /// Redacts frames and remembers the method of each open server request.
 pub struct Redactor {
     open: OpenRequests,
+    /// The requests of Talaria whose answers are private, until they are answered.
+    private: OpenRequests,
     substitutions: Vec<(String, String)>,
 }
 
@@ -159,6 +188,7 @@ impl Redactor {
         substitutions.sort_by_key(|(needle, _)| std::cmp::Reverse(needle.chars().count()));
         Ok(Redactor {
             open: OpenRequests::default(),
+            private: OpenRequests::default(),
             substitutions,
         })
     }
@@ -221,10 +251,14 @@ impl Redactor {
         match &mut frame {
             Value::Array(items) => {
                 for (index, item) in items.iter_mut().enumerate() {
+                    walk.other_program(item, &index.to_string(), &mut self.private);
                     walk.frame(item, &index.to_string());
                 }
             }
-            other => walk.frame(other, ""),
+            other => {
+                walk.other_program(other, "", &mut self.private);
+                walk.frame(other, "");
+            }
         }
         let redactions = walk.redactions;
         let frame = self.substitute_value(frame);
@@ -346,7 +380,79 @@ struct Walk<'a> {
     json_depth: usize,
 }
 
+/// Whether this is an answer to one of the [`PRIVATE_ANSWERS`], by its shape alone. The request
+/// can be missing from a recording whose queue was full.
+fn is_private_answer(result: &Map<String, Value>) -> bool {
+    let has = |key: &str| result.contains_key(key);
+    has("sessions") && has("unreadable")
+        || has("messages") && has("already_imported")
+        || has("messages") && has("count") && !has("session_id")
+}
+
 impl Walk<'_> {
+    /// Withhold what another program wrote: in the answers of the calls that read it, in the
+    /// request that copies it, and in the listed sessions that Hermes made from it.
+    fn other_program(&mut self, value: &mut Value, path: &str, private: &mut OpenRequests) {
+        let Value::Object(frame) = value else {
+            return;
+        };
+        let id = frame.get("id").filter(|id| !id.is_null()).cloned();
+        if self.outbound {
+            let method = frame.get("method").and_then(Value::as_str);
+            if let (Some(id), Some(method)) = (&id, method) {
+                private.take(id);
+                if PRIVATE_ANSWERS.contains(&method) {
+                    private.remember(id, method);
+                }
+            }
+            let is_import = method == Some("session.mutate")
+                && frame
+                    .get("params")
+                    .and_then(|params| params.get("operation"))
+                    == Some(&Value::from("import"));
+            if is_import
+                && let Some(params) = frame.get_mut("params").and_then(Value::as_object_mut)
+                && let Some(payload) = params.get_mut("payload")
+            {
+                self.withhold(payload, &join(path, "params.payload"), OTHER_PROGRAM.into());
+            }
+            return;
+        }
+        let is_answer = frame.contains_key("result") || frame.contains_key("error");
+        let is_private = is_answer && id.is_some_and(|id| private.take(&id).is_some());
+        if let Some(result) = frame.get_mut("result") {
+            let path = join(path, "result");
+            if is_private || result.as_object().is_some_and(is_private_answer) {
+                self.withhold(result, &path, OTHER_PROGRAM.into());
+            } else if let Some(Value::Array(rows)) = result.get_mut("sessions") {
+                for (index, row) in rows.iter_mut().enumerate() {
+                    self.listed_import(row, &join(&path, &format!("sessions.{index}")));
+                }
+            }
+        }
+        if is_private && let Some(Value::Object(error)) = frame.get_mut("error") {
+            for (key, child) in error.iter_mut().filter(|(key, _)| *key != "code") {
+                let path = join(path, &format!("error.{}", escape(key)));
+                self.withhold(child, &path, OTHER_PROGRAM.into());
+            }
+        }
+    }
+
+    fn listed_import(&mut self, row: &mut Value, path: &str) {
+        let source = row.get("source").and_then(Value::as_str);
+        if !source.is_some_and(|source| OTHER_PROGRAMS.contains(&source)) {
+            return;
+        }
+        let Value::Object(row) = row else {
+            return;
+        };
+        for (key, child) in row.iter_mut() {
+            if LISTED_WORDS.contains(&key.as_str()) && !child.is_null() {
+                self.withhold(child, &join(path, key), OTHER_PROGRAM.into());
+            }
+        }
+    }
+
     /// A frame, or one element of a batch: outbound answers are handled here.
     fn frame(&mut self, value: &mut Value, path: &str) {
         if self.outbound

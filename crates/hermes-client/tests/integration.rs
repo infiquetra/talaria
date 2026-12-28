@@ -80,6 +80,8 @@ mod record_file;
 mod record_hook;
 #[path = "integration/record_redaction_disk.rs"]
 mod record_redaction_disk;
+#[path = "integration/redaction_foreign.rs"]
+mod redaction_foreign;
 #[path = "integration/redaction_frames.rs"]
 mod redaction_frames;
 #[path = "integration/redaction_names.rs"]
