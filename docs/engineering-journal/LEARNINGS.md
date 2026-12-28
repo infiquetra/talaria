@@ -26,6 +26,20 @@ state of the session.
 **Generalizable rule.** A check for "whenever this changes" belongs to every way in. Test it with the event that Hermes sends,
 not with one that the test puts in by hand.
 
+## 2026-12-28 — "Not ended" can mean "ended before"
+
+**Evidence.** A stock Hermes v1.1.1 answers `{"revoked": false}` to `POST /auth/native/logout` in four cases: the web app
+for a login that is already over and for one without an id, and `hermes dashboard` for every login, also for one that its
+own page can end. `signing_out_of_a_login_that_is_already_over_does_not_call_it_open` and
+`signing_out_of_a_dashboard_ends_the_login_there_too` in `crates/talaria-cli/tests/integration/remote_cli.rs` hold two of
+them. The page's own sign-out, `POST /auth/logout`, answers with the same redirect whether it ended a login or not.
+
+**Mechanism.** The answers say what the request did, not what is true afterwards. Talaria would have told a person whose
+sign-out was cut short that the login may stay valid, although it was over.
+
+**Generalizable rule.** When an answer does not tell two states apart, use the thing that should have stopped working and
+see whether it did.
+
 ## 2026-12-28 — What a program shows is not always what it reads back
 
 **Evidence.** On Hermes 1.1.1, a job made with `in 40m` is shown as `once in 40m`, and one for a set time as
@@ -50,6 +64,18 @@ matched, so every hint passed through unchanged. With the default keys that look
 
 **Generalizable rule.** When code replaces something by looking for its text, let the test ask for a result that differs
 from the input.
+
+## 2026-12-28 — Trying a method out is not a safe way to ask whether it exists
+
+**Evidence.** On a stock Hermes v1.1.1 gateway `groups.capabilities` names 21 methods. `groups.replica_state`, `replicate`,
+`promote` and `demote` are not among them, and reading `gateway/session_group_controls.py` suggested the answer `-32601`. They
+answered with 4117, 5116, 4118 and 5119. After the four calls the Hermes home had a second store, `shared-state.db`, with a copy
+of the profile's rooms. A name that nobody registered gives `-32601`. ([Study](../explorations/hermes-group-chats.md#refusals))
+
+**Mechanism.** The connection hands a method that its own table does not know to the older dispatcher
+(`tui_gateway/ws.py`, `_dispatch_authority`). That one still has these four and opens its own store before it refuses.
+
+**Generalizable rule.** Where Hermes lists what it can do, read the list. Use `-32601` only for a method that you would call anyway.
 
 ## 2026-12-27 — A reader that forgives cannot be the test of what it reads
 

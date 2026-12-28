@@ -16,6 +16,20 @@ async fn main() {
         expire_now: args.iter().any(|a| a == "--expire-now"),
         no_authority: args.iter().any(|a| a == "--no-authority"),
         listen_both: args.iter().any(|a| a == "--listen-both"),
+        no_logout: args.iter().any(|a| a == "--no-logout"),
+        logout: args
+            .windows(2)
+            .find(|w| w[0] == "--logout")
+            .map(|w| match w[1].as_str() {
+                "not-revoked" => mock_gated::Logout::NotRevoked,
+                "no-answer" => mock_gated::Logout::NoAnswer,
+                "dashboard" => mock_gated::Logout::Dashboard,
+                status => mock_gated::Logout::Status(status.parse().expect("--logout")),
+            }),
+        refresh_answer: args
+            .windows(2)
+            .find(|w| w[0] == "--refresh-status")
+            .and_then(|w| Some((w[1].parse().ok()?, serde_json::json!({})))),
         refuse_upgrade: args
             .windows(2)
             .find(|w| w[0] == "--refuse")

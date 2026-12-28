@@ -322,13 +322,9 @@ fn run_serve(serve_args: ServeArgs) -> u8 {
 }
 
 fn remote_auth_message(error: RemoteError, name: &str) -> String {
-    match error {
-        RemoteError::NotSignedIn { .. }
-        | RemoteError::RefusedAfterRefresh { .. }
-        | RemoteError::Refresh(hermes_client::remote::RefreshError::SessionExpired { .. }) => {
-            format!("not signed in to {name}. Run `talaria remote login {name}` first.")
-        }
-        other => other.to_string(),
+    match error.needs_sign_in(name) {
+        Some(reason) => format!("{reason} Run `talaria remote login {name}` first."),
+        None => error.to_string(),
     }
 }
 

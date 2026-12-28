@@ -106,7 +106,14 @@ impl fmt::Debug for SignInError {
 impl std::error::Error for SignInError {}
 #[derive(Clone, PartialEq, Eq)]
 pub enum RefreshError {
-    SessionExpired { endpoint: String },
+    /// The gateway refused the tokens, so the login is over. They are deleted.
+    SessionExpired {
+        endpoint: String,
+    },
+    /// The sign-in provider gave the gateway tokens of another login. Only a new sign-in helps.
+    TokenInUse {
+        endpoint: String,
+    },
     ProviderUnreachable,
     Other(String),
 }
@@ -115,7 +122,11 @@ impl fmt::Display for RefreshError {
         match self {
             Self::SessionExpired { endpoint } => write!(
                 f,
-                "sign-in expired for {endpoint}; run talaria remote login <name>"
+                "the sign-in at {endpoint} has ended; run talaria remote login <name>"
+            ),
+            Self::TokenInUse { endpoint } => write!(
+                f,
+                "the gateway at {endpoint} cannot renew the sign-in because its token is already in use; run talaria remote login <name>"
             ),
             Self::ProviderUnreachable => {
                 f.write_str("the sign-in provider is unreachable (HTTP 503)")
@@ -187,6 +198,21 @@ impl fmt::Debug for RemoteError {
     }
 }
 impl std::error::Error for RemoteError {}
+impl RemoteError {
+    /// What happened to the sign-in of `name`, when only a new sign-in helps.
+    pub fn needs_sign_in(&self, name: &str) -> Option<String> {
+        match self {
+            Self::Refresh(RefreshError::SessionExpired { endpoint }) => Some(format!(
+                "the sign-in for {name} at {endpoint} has ended (it expired or was signed out)."
+            )),
+            Self::Refresh(RefreshError::TokenInUse { endpoint }) => Some(format!(
+                "the gateway at {endpoint} cannot renew the sign-in for {name} because its token is already in use."
+            )),
+            Self::NotSignedIn { .. } | Self::RefusedAfterRefresh { .. } => Some(self.to_string()),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct Secret(String);
@@ -209,6 +235,9 @@ impl fmt::Display for Secret {
 pub struct TokenSet {
     access: Secret,
     refresh: Secret,
+    /// The gateway's name for this login, which a sign-out has to give. Only the web app of a
+    /// gateway names its logins, and one from before it did so never gets a name.
+    login_id: Option<Secret>,
     pub expires_at: i64,
     pub provider: String,
     pub user_id: String,
@@ -228,6 +257,7 @@ impl TokenSet {
         Self {
             access: Secret::for_test(access),
             refresh: Secret::for_test(refresh),
+            login_id: None,
             expires_at,
             provider: "basic".into(),
             user_id: "fixture".into(),

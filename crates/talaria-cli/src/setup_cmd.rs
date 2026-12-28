@@ -951,19 +951,22 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
             return SetupOutcome::Aborted(1);
         }
     };
-    let store = match crate::remote::commit_paired_remote(
+    let paired = match crate::remote::commit_paired_remote(
         &verified_talaria_home,
         config.clone(),
         &tokens,
         crate::remote::PairingSlot::CreateOrSameUrl,
     ) {
-        Ok(store) => store,
+        Ok(paired) => paired,
         Err(err) => {
             eprintln!("talaria setup: {err}");
             return SetupOutcome::Aborted(1);
         }
     };
     println!("Signed in to remote \"{}\".", name.as_str());
+    if let Some(sentence) = paired.previous.sentence_about_the_previous_one() {
+        println!("{sentence}");
+    }
 
     let update = HermesSectionUpdate {
         binary: None,
@@ -981,7 +984,7 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
 
     match runtime.block_on(check_remote_provider_readiness(
         &config,
-        &store,
+        &paired.store,
         requested_profile,
     )) {
         RemoteReadiness::Ready {
@@ -1703,7 +1706,8 @@ mod tests {
             &tokens,
             crate::remote::PairingSlot::CreateOrSameUrl,
         )
-        .expect("commit");
+        .expect("commit")
+        .store;
         let res = check_remote_provider_readiness(&cfg, &store1, "default").await;
         assert!(
             matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("served profiles")),
@@ -1727,7 +1731,8 @@ mod tests {
             &tokens,
             crate::remote::PairingSlot::CreateOrSameUrl,
         )
-        .expect("commit");
+        .expect("commit")
+        .store;
         let res = check_remote_provider_readiness(&cfg, &store2, "work").await;
         assert!(
             matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("not served")),
@@ -1751,7 +1756,8 @@ mod tests {
             &tokens,
             crate::remote::PairingSlot::CreateOrSameUrl,
         )
-        .expect("commit");
+        .expect("commit")
+        .store;
         let res = check_remote_provider_readiness(&cfg, &store3, "work").await;
         assert!(
             matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("authentication status")),
@@ -1775,7 +1781,8 @@ mod tests {
             &tokens,
             crate::remote::PairingSlot::CreateOrSameUrl,
         )
-        .expect("commit");
+        .expect("commit")
+        .store;
         let res = check_remote_provider_readiness(&cfg, &store4, "work").await;
         assert_eq!(
             res,
