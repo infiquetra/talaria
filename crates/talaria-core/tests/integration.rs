@@ -59,6 +59,8 @@ mod background_process;
 mod background_schedule;
 #[path = "integration/background_workflow.rs"]
 mod background_workflow;
+#[path = "integration/capabilities_manage.rs"]
+mod capabilities_manage;
 #[path = "integration/capabilities_props.rs"]
 mod capabilities_props;
 #[path = "integration/capabilities_rows.rs"]
@@ -135,6 +137,8 @@ mod context_compact;
 mod context_tracker;
 #[path = "integration/context_usage.rs"]
 mod context_usage;
+#[path = "integration/council.rs"]
+mod council;
 #[path = "integration/cron_edit.rs"]
 mod cron_edit;
 #[path = "integration/cron_form.rs"]

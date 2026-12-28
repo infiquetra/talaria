@@ -599,7 +599,12 @@ pub(crate) fn map_reply(
 ) -> Result<Vec<u8>, RestError> {
     let detail = || {
         serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
-            v.get("detail").and_then(Value::as_str).map(|text| {
+            // Most routes explain a refusal in `detail`, some in `error.message`.
+            let text = v
+                .get("detail")
+                .and_then(Value::as_str)
+                .or_else(|| v.pointer("/error/message").and_then(Value::as_str));
+            text.map(|text| {
                 let text = ticket.map_or_else(
                     || text.to_owned(),
                     |ticket| text.replace(ticket, "<redacted>"),

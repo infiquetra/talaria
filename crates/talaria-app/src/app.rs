@@ -5416,7 +5416,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if generation != state.capabilities_generation || state.capabilities.is_none() {
                 return Vec::new();
             }
-            if let Some(service) = service {
+            if input.found_no_gateway() {
+                // The next request looks for the gateway again.
+                state.capabilities_service = None;
+            } else if let Some(service) = service {
                 state.capabilities_service = Some(service);
             }
             capabilities_input(state, input)
@@ -7842,6 +7845,9 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
                     "Plugin ",
                     "Installing ",
                     "Hermes is installing ",
+                    "Removing ",
+                    "Updating ",
+                    "Updated ",
                 ]
                 .iter()
                 .any(|prefix| text.starts_with(prefix));
@@ -7972,6 +7978,22 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
         CapEffect::HubScan { .. } => CapInput::ScanDone(Err(error)),
         CapEffect::LookupPlugin { .. } => CapInput::LookupDone(Err(error)),
         CapEffect::ReloadSkills { .. } => CapInput::ReloadDone(Err(error)),
+        CapEffect::LookForUpdates {
+            tab, generation, ..
+        } => CapInput::UpdatesFound {
+            tab,
+            generation,
+            result: Err(error),
+        },
+        CapEffect::LookBack { op_id, .. } => CapInput::LookedBack {
+            op_id,
+            data: Err(error.clone()),
+            look: Err(error),
+        },
+        CapEffect::FetchSources { generation, .. } => CapInput::SourcesLoaded {
+            generation,
+            result: Err(error),
+        },
         CapEffect::FetchCatalog { generation, .. } => CapInput::CatalogLoaded {
             generation,
             result: Err(error),
@@ -7981,6 +8003,9 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
         | CapEffect::TogglePlugin { op_id, .. }
         | CapEffect::InstallSkill { op_id, .. }
         | CapEffect::InstallPlugin { op_id, .. }
+        | CapEffect::RemoveSkill { op_id, .. }
+        | CapEffect::UpdateSkill { op_id, .. }
+        | CapEffect::UpdatePlugin { op_id, .. }
         | CapEffect::RemovePlugin { op_id, .. } => CapInput::WriteDone {
             op_id,
             result: Err(error),
@@ -8017,6 +8042,42 @@ mod capabilities_wiring_tests {
         assert!(state.capabilities.is_none());
     }
 
+    #[tokio::test]
+    async fn a_gateway_that_started_again_is_looked_for_on_the_next_request() {
+        let (parts, _peer) = test_peer::Peer::pair().await;
+        let (socket, _inbound) = hermes_client::Client::start(parts);
+        let service = Arc::new(crate::capabilities::CapabilitiesService::new(
+            None,
+            vec![],
+            Arc::new(|_| unreachable!()),
+            socket,
+            String::new(),
+            String::new(),
+        ));
+        let mut state = AppState::new("capability-restart");
+        capabilities_command(&mut state, "skills");
+        let answer = |state: &AppState, result| AppMessage::Capabilities {
+            generation: state.capabilities_generation,
+            service: Some(service.clone()),
+            input: CapInput::Loaded {
+                tab: CapTab::Skills,
+                generation: 1,
+                result,
+            },
+        };
+        for error in [CapError::Connect, CapError::Ticket] {
+            let refused = CapError::Forbidden {
+                detail: "no".into(),
+            };
+            let message = answer(&state, Err(refused));
+            update(&mut state, message);
+            assert!(state.capabilities_service.is_some(), "it answered");
+            let message = answer(&state, Err(error));
+            update(&mut state, message);
+            assert!(state.capabilities_service.is_none(), "nobody answered");
+        }
+    }
+
     fn skill_change(state: &mut AppState) -> u64 {
         use talaria_core::capabilities::{CapData, KeyAction, Provenance, SkillRow};
         state.profile = "fixture".into();
@@ -8048,6 +8109,8 @@ mod capabilities_wiring_tests {
                     enabled: true,
                     usage: 0,
                     provenance: Provenance::Bundled,
+                    folder: None,
+                    path: None,
                 }])),
             },
         );
@@ -8121,6 +8184,8 @@ mod capabilities_wiring_tests {
                     enabled: false,
                     usage: 0,
                     provenance: Provenance::Bundled,
+                    folder: None,
+                    path: None,
                 }])),
             },
         );
@@ -18424,8 +18489,14 @@ fn commit_ready(state: &mut AppState) -> Vec<AppEffect> {
     effects
 }
 
+/// At most `limit` characters, the last of them `…` when some are left out.
 fn cut(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(limit.saturating_sub(1)).collect();
+    short.push('\u{2026}');
+    short
 }
 
 fn explicit_title(info_title: Option<&str>, list_title: Option<&str>) -> Option<String> {
@@ -18491,6 +18562,7 @@ fn cell_line(cell: &Cell) -> String {
             Some(prompt) => format!("bg \u{b7} {prompt}"),
             None => format!("bg \u{b7} {}", cell.task_id),
         },
+        Cell::Council(council) => council.receipt(),
     };
     plain(text.lines().next().unwrap_or_default())
 }

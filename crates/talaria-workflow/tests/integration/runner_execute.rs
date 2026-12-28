@@ -4275,12 +4275,13 @@ fn swarm_harness(body: &str) -> (Harness, RunRequest) {
     request.budget_tokens = Some(100_000);
     (h, request)
 }
+/// How many sessions Hermes made. A request that is sent again after a kill keeps its id, and Hermes
+/// answers it with the session that it has.
 fn sessions(h: &Harness) -> usize {
     let frames = h.wire.frames();
-    frames
-        .iter()
-        .filter(|f| f.method == "session.create")
-        .count()
+    let created = frames.iter().filter(|f| f.method == "session.create");
+    let ids = created.map(|frame| frame.params["request_id"].to_string());
+    ids.collect::<BTreeSet<_>>().len()
 }
 fn outcome_file(folder: &Path) -> Value {
     serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap()

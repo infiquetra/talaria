@@ -264,6 +264,8 @@ fn decode_and_group_rows() {
                             enabled: true,
                             usage: 0,
                             provenance: Provenance::Local,
+                            folder: None,
+                            path: None,
                         }])),
                     },
                     0,

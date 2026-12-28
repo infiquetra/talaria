@@ -165,6 +165,7 @@ fn cell_line(cell: &Cell) -> String {
         Cell::Side(cell) => side_line(cell),
         Cell::HermesCommand(cell) => format!("hermes-command {}", quote(&cell.typed)),
         Cell::Background(cell) => format!("background {}", quote(&cell.task_id)),
+        Cell::Council(cell) => format!("council {}", quote(&cell.receipt())),
     }
 }
 

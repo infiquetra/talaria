@@ -5,6 +5,7 @@
 //! on the normal screen; then the terminal is set up and `talaria_app::app::run` draws the first
 //! frame before anything touches the network.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, IsTerminal, Stdout};
 use std::path::PathBuf;
@@ -1983,10 +1984,10 @@ fn workspace_fold_rows(
         .collect()
 }
 
-/// The workspace's one row for each reasoning block that `display` collapses, by entry
-/// position: the committed entries, then the live cells after them. `None` leaves the entry to
-/// the transcript renderer. The workspace is redrawn every frame, so `/thinking` changes every
-/// block in it, not only the ones drawn afterwards.
+/// The workspace's one row for each reasoning block that `display` collapses and for each
+/// council, by entry position: the committed entries, then the live cells after them. `None`
+/// leaves the entry to the transcript renderer. The workspace is redrawn every frame, so
+/// `/thinking` changes every block in it, not only the ones drawn afterwards.
 fn workspace_reasoning_rows(
     history: &[WorkspaceCommit],
     live: &[Cell],
@@ -1999,6 +2000,13 @@ fn workspace_reasoning_rows(
     let row = |cell: &Cell, took: Option<Duration>| match cell {
         Cell::Reasoning(block) if reasoning_collapses(block, display) => Some(
             reasoning_summary_lines(block, theme, took, transcript_key, width),
+        ),
+        Cell::Council(_) => Some(
+            ThemedCells {
+                theme,
+                transcript_key,
+            }
+            .lines(cell, width),
         ),
         _ => None,
     };
@@ -6062,7 +6070,7 @@ impl<W: io::Write> TuiScreen<W> {
                     {
                         transcript.pager.handle_search_input(
                             SearchInput::Paste(text),
-                            &transcript_context(view),
+                            &transcript_context(view).with_cells(&transcript_cells(view)),
                             &mut transcript.index,
                         );
                     }
@@ -6116,6 +6124,28 @@ impl<W: io::Write> TuiScreen<W> {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// The cells the transcript screen draws: the session's own, and after them what the advisor
+/// models of the running turn have said. That is a cell of the session only once the turn ends,
+/// so that it never holds back finished output.
+fn transcript_cells<'a>(view: &'a View<'a>) -> Cow<'a, [Cell]> {
+    let Some(state) = view.state else {
+        return Cow::Borrowed(&[]);
+    };
+    let cells = state.cells();
+    let next = u64::try_from(cells.len()).unwrap_or(u64::MAX);
+    match state
+        .council()
+        .and_then(|council| council.so_far(CellId::new(next)))
+    {
+        Some(council) => {
+            let mut cells = cells.to_vec();
+            cells.push(Cell::Council(Box::new(council)));
+            Cow::Owned(cells)
+        }
+        None => Cow::Borrowed(cells),
     }
 }
 
@@ -6467,7 +6497,7 @@ impl<W: io::Write> TuiScreen<W> {
             );
             let outcome = transcript.pager.handle_action_with_renderer(
                 action,
-                &transcript_context(view),
+                &transcript_context(view).with_cells(&transcript_cells(view)),
                 &mut transcript.index,
                 &renderer,
             );
@@ -6511,7 +6541,8 @@ impl<W: io::Write> TuiScreen<W> {
         for action in actions {
             match action {
                 TranscriptAction::Open => {
-                    let ctx = transcript_context(view);
+                    let cells = transcript_cells(view);
+                    let ctx = transcript_context(view).with_cells(&cells);
                     let mut index = SearchIndex::new();
                     let pager = Pager::open(&ctx, width, height, &mut index);
                     self.transcript = Some(Transcript {
@@ -6546,7 +6577,8 @@ impl<W: io::Write> TuiScreen<W> {
                     let Some(transcript) = self.transcript.as_mut() else {
                         continue;
                     };
-                    let ctx = transcript_context(view);
+                    let cells = transcript_cells(view);
+                    let ctx = transcript_context(view).with_cells(&cells);
                     if transcript.pager.is_typing_search() {
                         let input = pager_search_input(key);
                         if let Some(input) = input {
@@ -6583,7 +6615,8 @@ impl<W: io::Write> TuiScreen<W> {
         let Some(transcript) = self.transcript.as_mut() else {
             return;
         };
-        let ctx = transcript_context(view);
+        let cells = transcript_cells(view);
+        let ctx = transcript_context(view).with_cells(&cells);
         if transcript.dirty {
             transcript
                 .pager
@@ -8663,6 +8696,23 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
         if view.compacting_line.is_some() {
             sections.push(&compacting);
+        }
+        // Only for reading, so on a short screen every row below it goes first.
+        let transcript_key = self.keymap.label(Action::TranscriptOpen);
+        let council = view
+            .state
+            .and_then(|state| state.council()?.current())
+            .filter(|_| prompts.is_none() && question.is_none() && view.compacting_line.is_none())
+            .map(|round| {
+                talaria_tui::council::CouncilSection::new(
+                    round,
+                    transcript_key.as_deref(),
+                    &subagent_style,
+                    self.rows,
+                )
+            });
+        if let Some(council) = &council {
+            sections.push(council);
         }
         let search = self
             .search

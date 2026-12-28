@@ -1093,7 +1093,8 @@ fn push_diff(
         let (rows, hidden) = diff_lines(
             model,
             &DiffRenderOptions {
-                width: options.width,
+                // The room of the cell, not of the screen: the chat keeps one column free.
+                width: u16::try_from(ctx.width).unwrap_or(u16::MAX),
                 indent: DIFF_INDENT,
                 max_rows: compact.then_some(COMPACT_DIFF_ROWS),
                 theme: options.theme.clone(),

@@ -2406,6 +2406,35 @@ fn failure_card_draws_title_sentence_clock_and_shortcuts_at_both_widths() {
 }
 
 #[test]
+fn a_failure_with_several_lines_keeps_them_apart() {
+    use talaria_core::session::{ErrorKind, FailureCard, FailureKey};
+    for (first, last) in [
+        ("The provider refused it.", "Ask for access first."),
+        (
+            "Der Anbieter hat es abgelehnt: ü.",
+            "Zuerst Zugang erbitten: ß.",
+        ),
+    ] {
+        let mut stack = failure_stack(Instant::now());
+        stack.set_failure(Some((
+            CellId::new(9),
+            FailureCard {
+                kind: ErrorKind::ProviderUnavailable,
+                title: "Provider error".into(),
+                detail: format!("{first}\n\n{last}"),
+                billing_url: None,
+                resets_at: None,
+                keys: vec![FailureKey::SwitchModel],
+            },
+        )));
+        let rows = draw(&stack, 80, 24);
+        assert!(!has_row_containing(&rows, "\u{240a}"), "{rows:?}");
+        let at = |text: &str| rows.iter().position(|row| row.contains(text)).unwrap();
+        assert!(at(last) > at(first), "{rows:?}");
+    }
+}
+
+#[test]
 fn failure_card_tab_requires_empty_draft_and_starts_a_fresh_key_guard() {
     let now = Instant::now();
     let mut stack = failure_stack(now);

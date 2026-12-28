@@ -174,7 +174,7 @@ backup. When you copy a text, it goes to the clipboard of your terminal.
 ### Conversations of other programs
 
 The session picker can show conversations of Claude Code and Codex. Hermes reads their logs on the
-computer where it runs, and only after you press S in the picker. Talaria itself never opens these files.
+computer where it runs, and only after you press `s` in the picker. Talaria itself never opens these files.
 
 What the list, the preview, the question and the copy show or hold is in no request log, no flight recording and no
 screen recording: the calls are recorded with their names and without their contents, and the screen is
