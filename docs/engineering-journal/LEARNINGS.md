@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A step out of a session can fail after its first half
+
+**Evidence.** Stock Hermes 1.1.1 recorded, the link was cut, and `/clear` followed before the next connection. Talaria said "Could not leave
+the current session: not connected. You are still in it." and sent no `voice.record stop` afterwards, as its frame log showed, so
+a microphone could go on with nothing on the screen. `a_session_that_could_not_be_left_gets_the_stop_of_its_recording` in
+`crates/talaria-core/tests/integration/voice_recording.rs` holds the case.
+
+**Mechanism.** The voice state heard "leaving begins" and from then on ignored the recording and its words. Nothing told it that
+leaving had failed. The four other ways to change a session open the new one first and cannot fail after that point.
+
+**Generalizable rule.** When a state is told that something begins, also tell it when that fails, and test the failure with the state in use.
+
 ## 2026-12-28 — A second round through `apply` costs most of a test's stack
 
 **Evidence.** After an effect handler in [`app.rs`](../../crates/talaria-app/src/app.rs) called `apply` again for a draft that came back,

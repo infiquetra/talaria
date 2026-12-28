@@ -1041,4 +1041,6 @@ a card for this pass. There is no deadline for answering.
 
 With client voice enabled, the configured push-to-talk key records for the selected
 fleet row. The transcript stays with that row as a draft; press Enter to send it.
+The last line of the view shows the recording with its time and the keys that end it, as in
+every other [full-screen view](configuration.md#voice).
 Speech notifications are opt-in under `[notifications] speech`.

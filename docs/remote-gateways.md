@@ -269,7 +269,7 @@ describe client behavior. The study did not test a live image or audio device.
 | Worktree name (`--name`) | Local only. A remote launch exits 2. |
 | Fleet view | Unavailable while connected to a remote. |
 | Hyper plan review | Requires a local session. |
-| Gateway voice commands and recording | Unavailable on a remote. |
+| Gateway voice commands and recording | Unavailable on a remote. The menu and the notice name `[voice] backend`, because client voice can work there. |
 | [Client voice](configuration.md#client-voice) | Records and plays on your own computer. Sends no recording to a remote unless you set `remote_audio = true` in `[voice]`. |
 | File attachments | Talaria checks the file locally and sends the path only. The gateway must see the intended file there. |
 | Image attachments | Talaria sends encoded image bytes with `image.attach_bytes`. |

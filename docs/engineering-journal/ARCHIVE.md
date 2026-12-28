@@ -9,8 +9,25 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed), for
 [the Inbox](DECISIONS.md#the-inbox-a-run-is-read-when-it-is-open-no-timer-and-a-question-before-the-first-reply), for
 [voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check), for
-[skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request) and for
-[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so).
+[skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
+[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so) and for
+[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect).
+
+### A recording is seen and can be ended in every view
+
+[Each full-screen view](../configuration.md#voice) shows `REC` with the time and its keys, and `Esc` ends the recording first. Before, no full-screen view showed it, and the time of client voice stood still.
+
+### I-043. A recipe for the helper programs, and plain notices
+
+The guide has [a recorder and a player to paste](../configuration.md#client-voice) for macOS and for Linux, and a test runs the recorder with a tone. An empty setting is named, and without a player no text goes to a speech service. Nobody has tried the commands with a real microphone or on a Mac.
+
+### I-044. The menu refuses voice on a remote gateway although it works
+
+The menu offers client voice there when `remote_audio` allows it, and names the setting when it does not.
+
+### I-046, and a part of I-071. One stop after a reconnect, and `/voice stop` for speech on the gateway
+
+Both are done. That a gateway recording goes on while the connection is down [waits for Hermes](QUEUED.md#i-046-a-recording-on-the-gateway-after-a-lost-connection).
 
 ### I-130. A skill in the middle of a prompt
 
