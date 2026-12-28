@@ -10,8 +10,8 @@ only the second one has, and `POST /api/providers/validate` with a key typed for
 leaned on it: `/providers` could no longer replace the key of a provider that is ready. Hermes names `auth_type` and `key_env`
 only for a provider that is not ready, and the page had taken both from the key list of this computer.
 `a_key_for_the_remote_is_never_checked_here` in
-[`remote_pages.rs`](../../crates/talaria-core/tests/integration/remote_pages.rs) holds it with rows of the real shape. Its first
-version had `auth_type` in every row and would have passed.
+[`remote_pages.rs`](../../crates/talaria-core/tests/integration/remote_pages.rs) holds it with rows of the real shape. With
+`auth_type` and `key_env` in every row, as a mock would have them, it passes without the repair.
 
 **Mechanism.** The two halves of a page used two connections, and only one followed the person's choice of a host.
 
