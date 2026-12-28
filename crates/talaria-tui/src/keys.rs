@@ -51,9 +51,11 @@ static CAP_BINDINGS: [(KeyAction, &str, &str); 24] = [
     (KeyAction::Cancel, "capabilities_cancel", "esc"),
 ];
 
-static CRON_BINDINGS: [(CronAction, &str, &str); 7] = [
+static CRON_BINDINGS: [(CronAction, &str, &str); 9] = [
     (CronAction::New, "cron_new", "ctrl+n"),
+    (CronAction::Edit, "cron_edit", "ctrl+g"),
     (CronAction::RunNow, "cron_run_now", "ctrl+t"),
+    (CronAction::StopRun, "cron_stop_run", "ctrl+x"),
     (CronAction::TogglePause, "cron_toggle_pause", "ctrl+e"),
     (CronAction::Remove, "cron_remove", "ctrl+d"),
     (CronAction::Reload, "cron_reload", "ctrl+r"),
@@ -278,11 +280,13 @@ fn screen_description(name: &str) -> &'static str {
         "capabilities_confirm" => "Confirm the pending install or removal.",
         "capabilities_cancel" => "Go back one step, then close the capabilities screen.",
         "cron_new" => "Open the form for a new scheduled job.",
+        "cron_edit" => "Edit the selected scheduled job.",
         "cron_run_now" => "Run the selected scheduled job now, after asking.",
+        "cron_stop_run" => "Stop the running attempt of the selected scheduled job, after asking.",
         "cron_toggle_pause" => "Pause or resume the selected scheduled job.",
         "cron_remove" => "Remove the selected scheduled job, after asking.",
         "cron_reload" => "Reload the job list and run history.",
-        "cron_save" => "Save the new scheduled job form.",
+        "cron_save" => "Save the scheduled job form.",
         "cron_open_run" => "Open the selected finished run's session from run history.",
         "connectors_next_tab" => "Switch between the Connectors and Messaging tabs.",
         "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
@@ -4472,7 +4476,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (390, 390));
+        assert_eq!((listed.len(), distinct.len()), (392, 392));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }

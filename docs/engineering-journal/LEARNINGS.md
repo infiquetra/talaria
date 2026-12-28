@@ -16,6 +16,43 @@ sign-out was cut short that the login may stay valid, although it was over.
 **Generalizable rule.** When an answer does not tell two states apart, use the thing that should have stopped working and
 see whether it did.
 
+## 2026-12-28 — What a program shows is not always what it reads back
+
+**Evidence.** On Hermes 1.1.1, a job made with `in 40m` is shown as `once in 40m`, and one for a set time as
+`once at 2027-01-05 09:00`. `hermes cron edit <id> --schedule "once at 2027-01-05 09:00"` answers "Invalid schedule". It takes
+the stored `schedule.run_at`. `schedules_come_back_in_words_that_hermes_reads` in
+`crates/talaria-app/tests/integration/cron_service.rs` holds the cases.
+
+**Mechanism.** Hermes keeps a schedule twice: as data, and as words for people. Only some of these words are also words
+that its parser knows. A form filled with the words for people would refuse every small change by the person to a
+one-time job, with a message about text that the person never wrote.
+
+**Generalizable rule.** Fill an edit form from the stored data, and check for each kind that the other side reads back
+what the form shows.
+
+## 2026-12-28 — A match on displayed text needs a test with other text
+
+**Evidence.** The footer of `/cron` always showed the default keys, also with other ones under `[keys]`.
+`cron_footer_shows_the_bound_keys` in `crates/talaria-cli/src/run.rs` fails with the old comparison.
+
+**Mechanism.** The code that puts the bound keys into the hints looked for `ctrl+n`, while the hints say `Ctrl+N`. Nothing
+matched, so every hint passed through unchanged. With the default keys that looks right.
+
+**Generalizable rule.** When code replaces something by looking for its text, let the test ask for a result that differs
+from the input.
+
+## 2026-12-28 — Trying a method out is not a safe way to ask whether it exists
+
+**Evidence.** On a stock Hermes v1.1.1 gateway `groups.capabilities` names 21 methods. `groups.replica_state`, `replicate`,
+`promote` and `demote` are not among them, and reading `gateway/session_group_controls.py` suggested the answer `-32601`. They
+answered with 4117, 5116, 4118 and 5119. After the four calls the Hermes home had a second store, `shared-state.db`, with a copy
+of the profile's rooms. A name that nobody registered gives `-32601`. ([Study](../explorations/hermes-group-chats.md#refusals))
+
+**Mechanism.** The connection hands a method that its own table does not know to the older dispatcher
+(`tui_gateway/ws.py`, `_dispatch_authority`). That one still has these four and opens its own store before it refuses.
+
+**Generalizable rule.** Where Hermes lists what it can do, read the list. Use `-32601` only for a method that you would call anyway.
+
 ## 2026-12-27 — A reader that forgives cannot be the test of what it reads
 
 **Evidence.** `AcpConfig::parse` returns `Ok` for a recipe with `id = "Two"`, with a second use of an id and with

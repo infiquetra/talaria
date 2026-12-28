@@ -86,6 +86,7 @@ fn walk(view: &CronView) -> Vec<String> {
         }
         CronBody::Form(form) => {
             texts.extend(form.status.clone());
+            texts.extend(form.head.clone());
             for (label, _) in &form.targets {
                 texts.push(label.clone());
             }
@@ -179,6 +180,7 @@ proptest! {
             model: Some(poison("minimax-m3.1-flash")),
             is_active: false,
             scheduler_owned: false,
+            outcome: None,
         };
         update(
             &mut state,
@@ -306,6 +308,14 @@ proptest! {
                         input,
                         CronInput::Key(CronKey::Char('y'))
                     )),
+                    CronEffect::Edit(_) => prop_assert!(matches!(
+                        input,
+                        CronInput::Key(CronKey::Action(CronAction::Save) | CronKey::Char('y'))
+                    )),
+                    CronEffect::StopRun { .. } => prop_assert!(matches!(
+                        input,
+                        CronInput::Key(CronKey::Char('y'))
+                    )),
                     CronEffect::OpenSession { .. } => prop_assert!(matches!(
                         input,
                         CronInput::Key(CronKey::Action(CronAction::OpenRun))
@@ -313,6 +323,8 @@ proptest! {
                     CronEffect::List { .. }
                     | CronEffect::Runs { .. }
                     | CronEffect::DeliveryTargets
+                    | CronEffect::LoadJob { .. }
+                    | CronEffect::LiveRuns { .. }
                     | CronEffect::ScheduleTick { .. }
                     | CronEffect::Notice(_)
                     | CronEffect::CloseOverlay => {}
@@ -323,7 +335,7 @@ proptest! {
 }
 
 fn input_from(byte: u8) -> CronInput {
-    match byte % 20 {
+    match byte % 24 {
         0 => CronInput::Open(CronOpen::List),
         1 => CronInput::Open(CronOpen::NewJob),
         2 => CronInput::Key(CronKey::Action(CronAction::New)),
@@ -350,6 +362,16 @@ fn input_from(byte: u8) -> CronInput {
         18 => CronInput::Triggered {
             job_id: "a1b2c3d4e5f6".into(),
             outcome: TriggerOutcome::Accepted,
+        },
+        19 => CronInput::Key(CronKey::Action(CronAction::Edit)),
+        20 => CronInput::Key(CronKey::Action(CronAction::StopRun)),
+        21 => CronInput::JobLoaded {
+            seq: u64::from(byte / 24),
+            result: Ok(Box::new(support::record("a1b2c3d4e5f6", "daily digest"))),
+        },
+        22 => CronInput::LiveLoaded {
+            seq: u64::from(byte / 24),
+            result: Ok(Some(["a1b2c3d4e5f6".to_owned()].into())),
         },
         _ => CronInput::Removed {
             job_id: "a1b2c3d4e5f6".into(),

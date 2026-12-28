@@ -105,16 +105,22 @@ look by a person. S to M.
 Zellij 0.46 and newer reads the status record (`idle`, `working`, `blocked`) that Talaria already sends, so no code is needed.
 Watch it once in a real pane, together with I-050, then close this entry.
 
+### Hermes group chats
+
+#### Read the group chats of Hermes, then post in them (`#885`)
+
+A person who uses group chats in Hermes Desktop cannot see them in Talaria. A [study](../explorations/hermes-group-chats.md) with a
+live v1.1.1 gateway found that Talaria's connections can do it as they are.
+
+1. `/rooms` lists the rooms of all profiles, opens one and follows it live, with waiting approvals and stuck turns. M.
+2. Post, stop and continue. It says how many members a message wakes before it goes out, because each one is a turn on a model. M.
+
+Retry, discard and answering approvals come after that. Part 1 depends on nobody; it is worth it only for people who use group chats.
+
 ### Scheduled jobs, tool servers, skills and settings
 
-#### I-092. Edit a scheduled job in place
+#### I-099. Show webhooks, update plugins and skills
 
-`PUT /api/cron/jobs/{job_id}`. The run history stays, and the next run moves only when the schedule changes. Send only what
-changed. M.
-
-#### I-099. Stop a running job, show webhooks, update plugins and skills
-
-- Stop a running scheduled job from `/cron` (`POST /api/cron/jobs/{job_id}/cancel`). The schedule stays. S. Together with I-092.
 - Update installed plugins and hub skills from `/capabilities`, with Hermes's question when an update wants more rights. M.
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 

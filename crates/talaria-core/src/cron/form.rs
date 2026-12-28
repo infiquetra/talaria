@@ -1,7 +1,30 @@
-use super::text::{TARGET_FAILURE, clean};
+use super::edit::Editing;
+use super::text::{EDIT_TARGET_FAILURE, TARGET_FAILURE, clean};
 use super::{
     AddForm, AddRequest, CronKey, DeliveryTarget, FieldError, FieldView, FormField, FormView,
 };
+
+const FIELDS: [FormField; 5] = [
+    FormField::Name,
+    FormField::Schedule,
+    FormField::Prompt,
+    FormField::Repeat,
+    FormField::Deliver,
+];
+
+/// The repeat count of the form: nothing for forever, else a whole number from 1 to 9999.
+pub(super) fn digits(text: &str) -> Result<Option<u32>, &'static str> {
+    let digits = text.trim();
+    if digits.is_empty() {
+        return Ok(None);
+    }
+    match digits.parse::<u32>() {
+        Ok(n) if (1..=9999).contains(&n) && digits.bytes().all(|b| b.is_ascii_digit()) => {
+            Ok(Some(n))
+        }
+        _ => Err("Repeat: empty for forever, or a whole number from 1 to 9999."),
+    }
+}
 
 pub fn validate_form(form: &AddForm) -> Result<AddRequest, Vec<FieldError>> {
     let mut errors = Vec::new();
@@ -23,23 +46,10 @@ pub fn validate_form(form: &AddForm) -> Result<AddRequest, Vec<FieldError>> {
     if form.prompt.trim().chars().count() > 16000 {
         fail(FormField::Prompt, "Prompt: at most 16,000 characters.");
     }
-    let digits = form.repeat.trim();
-    let repeat = if digits.is_empty() {
+    let repeat = digits(&form.repeat).unwrap_or_else(|text| {
+        fail(FormField::Repeat, text);
         None
-    } else {
-        match digits.parse::<u32>() {
-            Ok(n) if (1..=9999).contains(&n) && digits.bytes().all(|b| b.is_ascii_digit()) => {
-                Some(n)
-            }
-            _ => {
-                fail(
-                    FormField::Repeat,
-                    "Repeat: empty for forever, or a whole number from 1 to 9999.",
-                );
-                None
-            }
-        }
-    };
+    });
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -71,6 +81,8 @@ pub(super) struct Editor {
     pub errors: Vec<FieldError>,
     pub status: Vec<String>,
     pub locked: bool,
+    /// The stored job, when the form changes one instead of making one.
+    pub edit: Option<Box<Editing>>,
 }
 
 impl Editor {
@@ -83,10 +95,40 @@ impl Editor {
             errors: Vec::new(),
             status: Vec::new(),
             locked: false,
+            edit: None,
         }
     }
+    /// Put stored values in, each with the cursor at its end.
+    pub fn fill(&mut self, form: AddForm) {
+        self.form = form;
+        self.cursors = [
+            &self.form.name,
+            &self.form.schedule,
+            &self.form.prompt,
+            &self.form.repeat,
+        ]
+        .map(|text| text.chars().count());
+    }
     pub fn dirty(&self) -> bool {
-        self.form != default_form()
+        self.edit.as_ref().map_or_else(
+            || self.form != default_form(),
+            |edit| self.form != edit.base.form,
+        )
+    }
+    /// The focused field holds something that Talaria does not show, so it cannot be changed.
+    fn hidden(&self, field: FormField) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|edit| edit.base.hidden.contains(&field))
+    }
+    pub fn show_errors(&mut self, errors: Vec<FieldError>) {
+        if let Some(first) = errors.first() {
+            self.focus = FIELDS
+                .iter()
+                .position(|field| *field == first.field)
+                .unwrap_or(self.focus);
+        }
+        self.errors = errors;
     }
     fn field(&self) -> &String {
         match self.focus {
@@ -106,26 +148,51 @@ impl Editor {
     }
     pub fn load_targets(&mut self, result: Result<Vec<DeliveryTarget>, super::RestFailure>) {
         match result {
-            Ok(targets) => {
-                self.targets = vec![local()];
-                for target in targets {
-                    if target.id != "local" && !self.targets.iter().any(|t| t.id == target.id) {
-                        self.targets.push(target);
-                    }
-                }
-                if !self
-                    .targets
-                    .iter()
-                    .any(|t| t.id == self.form.deliver && t.home_target_set)
-                {
-                    self.form.deliver = "local".into();
-                }
-            }
+            Ok(targets) => self.set_targets(targets),
             Err(_) => {
-                self.targets = vec![local()];
-                self.form.deliver = "local".into();
-                self.status = vec![TARGET_FAILURE.into()];
+                self.set_targets(Vec::new());
+                self.status = vec![
+                    if self.edit.is_some() {
+                        EDIT_TARGET_FAILURE
+                    } else {
+                        TARGET_FAILURE
+                    }
+                    .into(),
+                ];
             }
+        }
+    }
+    /// The delivery of the stored job, which stays on offer whatever Hermes lists now.
+    fn kept(&self) -> Option<&str> {
+        self.edit
+            .as_ref()
+            .map(|edit| edit.base.form.deliver.as_str())
+    }
+    fn selectable(&self, target: &DeliveryTarget) -> bool {
+        target.home_target_set || self.kept() == Some(target.id.as_str())
+    }
+    pub fn set_targets(&mut self, targets: Vec<DeliveryTarget>) {
+        self.targets = vec![local()];
+        for target in targets {
+            if target.id != "local" && !self.targets.iter().any(|t| t.id == target.id) {
+                self.targets.push(target);
+            }
+        }
+        if let Some(kept) = self.kept().map(str::to_owned)
+            && !self.targets.iter().any(|t| t.id == kept)
+        {
+            self.targets.push(DeliveryTarget {
+                name: kept.clone(),
+                id: kept,
+                home_target_set: true,
+            });
+        }
+        if !self
+            .targets
+            .iter()
+            .any(|t| t.id == self.form.deliver && self.selectable(t))
+        {
+            self.form.deliver = self.kept().unwrap_or("local").to_owned();
         }
     }
     fn choose(&mut self, delta: isize) {
@@ -137,7 +204,7 @@ impl Editor {
         for step in 1..=self.targets.len() {
             let candidate = (index as isize + delta * step as isize)
                 .rem_euclid(self.targets.len() as isize) as usize;
-            if self.targets[candidate].home_target_set {
+            if self.selectable(&self.targets[candidate]) {
                 self.form.deliver = self.targets[candidate].id.clone();
                 break;
             }
@@ -189,6 +256,14 @@ impl Editor {
             self.focus = (self.focus + 4) % 5;
             return;
         }
+        if self.hidden(FIELDS[self.focus]) {
+            match key {
+                CronKey::Enter | CronKey::Down => self.focus = (self.focus + 1) % 5,
+                CronKey::Up => self.focus = (self.focus + 4) % 5,
+                _ => {}
+            }
+            return;
+        }
         if self.focus == 4 {
             match key {
                 CronKey::Left | CronKey::Up => self.choose(-1),
@@ -212,6 +287,8 @@ impl Editor {
             CronKey::PageDown if self.focus == 2 => self.vertical(10),
             CronKey::Left => self.cursors[self.focus] = cursor.saturating_sub(1),
             CronKey::Right => self.cursors[self.focus] = (cursor + 1).min(chars.len()),
+            CronKey::WordLeft => self.cursors[self.focus] = word_left(&chars, cursor),
+            CronKey::WordRight => self.cursors[self.focus] = word_right(&chars, cursor),
             CronKey::Home => {
                 self.cursors[self.focus] = chars[..cursor]
                     .iter()
@@ -238,40 +315,70 @@ impl Editor {
             _ => {}
         }
     }
+    /// What to say under a field.
+    fn hint(&self, field: FormField) -> Option<String> {
+        if self.hidden(field)
+            && let Some(edit) = &self.edit
+        {
+            let option = match field {
+                FormField::Name => "name",
+                FormField::Schedule => "schedule",
+                FormField::Prompt => "prompt",
+                FormField::Repeat => "repeat",
+                FormField::Deliver => "deliver",
+            };
+            return Some(format!(
+                "Can't be changed here, because it looks like it holds a credential. It stays as it is. To change it: hermes -p {} cron edit {} --{option} …",
+                clean(&edit.profile),
+                clean(&edit.base.row.job_id)
+            ));
+        }
+        let base = self.edit.as_ref().map(|edit| &edit.base);
+        match field {
+            FormField::Name | FormField::Deliver => None,
+            FormField::Schedule => Some(
+                "Examples: 30m · every 2h · in 30m (once) · every monday 9am · weekdays at 9am · 0 9 * * * · 2026-11-01T09:00".into(),
+            ),
+            FormField::Prompt => Some(
+                match base.map(|base| &base.row) {
+                    Some(row) if row.no_agent => {
+                        "This job only runs its script. It does not use a prompt."
+                    }
+                    Some(row) if row.script => {
+                        "The output of the job's script is added to the prompt at each run."
+                    }
+                    _ => {
+                        "Runs in a fresh session with no chat history. Its final answer is what gets delivered."
+                    }
+                }
+                .into(),
+            ),
+            FormField::Repeat => Some(match base.map_or(0, |base| base.runs_done) {
+                0 => "empty = forever".into(),
+                1 => "empty = forever · 1 finished run counts already".into(),
+                n => format!("empty = forever · {n} finished runs count already"),
+            }),
+        }
+    }
     pub fn view(&self) -> FormView {
         let specs = [
-            (FormField::Name, "Name", &self.form.name, None),
-            (
-                FormField::Schedule,
-                "Schedule",
-                &self.form.schedule,
-                Some(
-                    "Examples: 30m · every 2h · in 30m (once) · every monday 9am · weekdays at 9am · 0 9 * * * · 2026-11-01T09:00",
-                ),
-            ),
-            (
-                FormField::Prompt,
-                "Prompt",
-                &self.form.prompt,
-                Some(
-                    "Runs in a fresh session with no chat history. Its final answer is what gets delivered.",
-                ),
-            ),
-            (
-                FormField::Repeat,
-                "Repeat",
-                &self.form.repeat,
-                Some("empty = forever"),
-            ),
-            (FormField::Deliver, "Deliver", &self.form.deliver, None),
+            (FormField::Name, "Name", &self.form.name),
+            (FormField::Schedule, "Schedule", &self.form.schedule),
+            (FormField::Prompt, "Prompt", &self.form.prompt),
+            (FormField::Repeat, "Repeat", &self.form.repeat),
+            (FormField::Deliver, "Deliver", &self.form.deliver),
         ];
         let fields = specs
             .iter()
-            .map(|(field, label, value, hint)| FieldView {
+            .map(|(field, label, value)| FieldView {
                 field: *field,
                 label: (*label).into(),
-                value: super::split_and_sanitise(value, usize::MAX).join("\n"),
-                hint: hint.map(String::from),
+                value: if self.hidden(*field) {
+                    "[hidden: looked like a credential]".into()
+                } else {
+                    super::split_and_sanitise(value, usize::MAX).join("\n")
+                },
+                hint: self.hint(*field),
                 error: self
                     .errors
                     .iter()
@@ -279,7 +386,7 @@ impl Editor {
                     .map(|e| clean(&e.text)),
             })
             .collect();
-        let cursor = if self.focus == 4 {
+        let cursor = if self.focus == 4 || self.hidden(FIELDS[self.focus]) {
             None
         } else {
             let prefix: String = self
@@ -287,32 +394,22 @@ impl Editor {
                 .chars()
                 .take(self.cursors[self.focus])
                 .collect();
+            // Counted in the text that is drawn, where a tab takes four places.
             Some((
                 prefix.chars().filter(|c| *c == '\n').count(),
-                prefix.rsplit('\n').next().unwrap_or("").chars().count(),
+                clean(prefix.rsplit('\n').next().unwrap_or(""))
+                    .chars()
+                    .count(),
             ))
         };
         FormView {
+            head: self.head(),
             fields,
-            focus: specs[self.focus].0,
+            focus: FIELDS[self.focus],
             targets: self
                 .targets
                 .iter()
-                .map(|t| {
-                    (
-                        format!(
-                            "{} ({}){}",
-                            clean(&t.name),
-                            clean(&t.id),
-                            if t.home_target_set {
-                                ""
-                            } else {
-                                " · no home channel set"
-                            }
-                        ),
-                        t.home_target_set,
-                    )
-                })
+                .map(|t| (self.target_label(t), self.selectable(t)))
                 .collect(),
             deliver_index: self
                 .targets
@@ -328,6 +425,44 @@ impl Editor {
             cursor,
         }
     }
+    fn target_label(&self, target: &DeliveryTarget) -> String {
+        let mut label = if self.hidden(FormField::Deliver) && self.kept() == Some(&target.id) {
+            "[hidden: looked like a credential]".into()
+        } else if target.name == target.id {
+            clean(&target.id)
+        } else {
+            format!("{} ({})", clean(&target.name), clean(&target.id))
+        };
+        if !target.home_target_set {
+            label.push_str(" · no home channel set");
+        }
+        if self.kept() == Some(target.id.as_str()) {
+            label.push_str(" · as it is now");
+        }
+        label
+    }
+}
+
+fn word_left(chars: &[char], cursor: usize) -> usize {
+    let mut at = cursor;
+    while at > 0 && chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    while at > 0 && !chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    at
+}
+
+fn word_right(chars: &[char], cursor: usize) -> usize {
+    let mut at = cursor;
+    while at < chars.len() && !chars[at].is_whitespace() {
+        at += 1;
+    }
+    while at < chars.len() && chars[at].is_whitespace() {
+        at += 1;
+    }
+    at
 }
 
 fn local() -> DeliveryTarget {
