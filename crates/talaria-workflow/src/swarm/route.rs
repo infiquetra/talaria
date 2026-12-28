@@ -19,6 +19,9 @@ pub(crate) const CHECK_FAILED: &str = "check_failed";
 /// Why it goes on with other models because the person moved it.
 pub(crate) const BY_THE_PERSON: &str = "moved";
 
+/// Why a try ended although nothing was wrong with it: the final turn needs what is left.
+pub(crate) const OUT_OF_BUDGET: &str = "out_of_budget";
+
 /// What is known of a turn that ended, besides its outcome. It is recorded with that end, so a
 /// resume chooses the same routes again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -159,6 +162,7 @@ pub fn because(reason: &str) -> &str {
         OPEN_AGAIN => "the first choice is open again",
         CHECK_FAILED => "the check failed twice with its work",
         BY_THE_PERSON => "you moved it",
+        OUT_OF_BUDGET => "only the part of the budget for the final answer was left",
         other => other,
     }
 }

@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use running_out::{FinalAnswer, NOT_FINISHED};
+
 use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
     board::Post,
@@ -41,6 +43,7 @@ mod moving;
 mod noting;
 mod others;
 mod raising;
+mod running_out;
 mod stopping;
 
 pub(crate) const COORDINATOR: &str = "coordinator";
@@ -429,6 +432,9 @@ pub struct Swarm {
     pub(super) last: Option<Final>,
     /// The budget was used up. Nothing starts until it is changed.
     paused: Option<String>,
+    /// The turns that have to end because only the part for the final one is left.
+    cut_off: BTreeSet<u32>,
+    final_answer: running_out::FinalAnswer,
     /// The budget was changed and no coordinator turn has made use of that yet.
     pub(super) refilled: bool,
     /// The coordinator's current turn was told so.
@@ -527,6 +533,8 @@ impl Swarm {
             funds: funds.map(|(left, share)| Funds::new(left, share)),
             last: None,
             paused: None,
+            cut_off: BTreeSet::new(),
+            final_answer: FinalAnswer::Open,
             refilled: false,
             told: false,
             progress: Progress::new(charter.stall),
@@ -646,6 +654,7 @@ impl Swarm {
             self.progress.again();
             // Also if the turn that works now was told of an earlier change.
             (self.refilled, self.told) = (true, false);
+            self.final_answer = FinalAnswer::Open;
             if self.paused.take().is_some() {
                 self.wake = true;
             }
@@ -1023,7 +1032,9 @@ impl Swarm {
             let used = used.clone();
             actions.push(post(RUNNER, Post::Outside { piece, role, used }));
         }
-        if !self.falls_back(seat, route, outcome, &end) {
+        if self.was_cut_off(session, seat, outcome) {
+            self.puts_off(seat, route, outcome, &end);
+        } else if !self.falls_back(seat, route, outcome, &end) {
             match seat {
                 Seat::Coordinator => self.coordinator_ended(outcome, &mut actions),
                 Seat::Worker(index) => self.worker_ended(index, outcome, end, &mut actions),
@@ -1108,7 +1119,7 @@ impl Swarm {
         let here = self
             .tries(seat)
             .iter()
-            .filter(|earlier| earlier.route.step == step);
+            .filter(|earlier| earlier.route.step == step && !earlier.is_cut_off());
         let (given_back, failed) = here.partition::<Vec<_>, _>(|t| !t.failed);
         let has_room = failed.len() < MOST_TRIES && given_back.len() < MOST_GIVEN_BACK;
         // It is noted also for a role with one route, because the other role may list the same.
@@ -1288,7 +1299,8 @@ impl Swarm {
         if from == route {
             return place;
         }
-        let (reason, until_ms) = match &last {
+        // One that made room for the final answer did not leave its route for that.
+        let (reason, until_ms) = match last.as_ref().filter(|last| !last.is_cut_off()) {
             Some(last) => (last.reason.clone(), last.until_ms),
             None => match self.closures.why(&routes[from]) {
                 Some((reason, until)) => (reason.to_owned(), until),
@@ -1566,6 +1578,7 @@ impl Swarm {
     /// The final turn always counts: whatever it could not finish is still worth reading. Pieces
     /// it hands out could not start.
     fn take_final(&mut self, reply: &Reply, questions: Result<Vec<Question>, String>) -> usize {
+        self.final_answer = FinalAnswer::Given;
         self.plan = clip(reply.plan.trim(), TEXT_LIMIT);
         // An answer from before the budget was raised is better than none.
         let answered = !reply.answer.trim().is_empty();
@@ -1972,6 +1985,9 @@ impl Swarm {
             self.last = (self.charter.turns.is_some() && self.used() == most)
                 .then_some(Final::Turns)
                 .or(low.as_ref().map(|_| Final::Budget));
+            if self.last.is_some() {
+                self.final_answer = FinalAnswer::AskedFor;
+            }
             self.told = self.refilled;
             let is_there = self.pieces.iter().map(|piece| piece.result.is_some());
             self.warned = (self.progress.warning(is_there)).filter(|_| self.last.is_none());
@@ -2187,6 +2203,12 @@ impl Swarm {
             None if !piece.broke.is_empty() => {
                 "waiting: the check failed with its work, so its worker gets it back"
             }
+            None if piece.cut_off().is_some() => match self.last {
+                Some(_) => {
+                    "not finished: it was stopped so that something is left of the budget for this turn"
+                }
+                None => "waiting: it was stopped when the budget ran low, and goes on where it was",
+            },
             None => "waiting",
         }
     }
@@ -2217,11 +2239,18 @@ impl Swarm {
                     "outcome": result.map(|r| r.outcome),
                     "summary": result.map(|r| &r.summary),
                     "not_done": result.map(|r| &r.not_done),
-                    "saved_branch": result.and_then(|r| r.saved_branch.as_ref()),
+                    "saved_branch": match result {
+                        Some(result) => result.saved_branch.as_ref(),
+                        None => piece.cut_off().and_then(|last| last.saved_branch.as_ref()),
+                    },
                 });
                 let steps = self.charter.roles.worker.ladder.len();
                 if steps > 1 {
                     said["step"] = json!(piece.step + 1);
+                }
+                if let Some(last) = piece.cut_off() {
+                    said["not_finished"] = json!(NOT_FINISHED);
+                    said["branch"] = json!(last.branch);
                 }
                 // Only a swarm that changes files has something to say of them.
                 if !piece.files.is_empty() {

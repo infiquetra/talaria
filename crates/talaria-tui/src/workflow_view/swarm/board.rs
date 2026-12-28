@@ -34,6 +34,7 @@ const NAME: usize = 16;
 const WHAT: usize = 9;
 const WITHDRAWN: &str =
     "Nobody has to answer any more, because you stopped or moved the work that waited for it.";
+const CUT_OFF: &str = "Only the part of the budget for the final answer was left, so whoever still worked was stopped. What they did is kept, and it goes on when the run gets a larger budget.";
 const OUTSIDE: &str = "Hermes went on with this model by itself, by the `fallback_providers` in its own configuration. The charter does not list it for this work.";
 
 /// A row of the list.
@@ -175,6 +176,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Answer => "your answers",
             Kind::Note => "your notes",
             Kind::Stop => "what you stopped",
+            Kind::Share => "stops for the answer",
             Kind::Raise => "limits you raised",
             Kind::Shift => "steps you changed",
             Kind::End => "the end",
@@ -429,6 +431,23 @@ impl Told {
                 };
                 ("You".into(), "step", Some(tone), about)
             }
+            Post::Share {
+                spent,
+                total,
+                pieces,
+                coordinator,
+                ..
+            } => {
+                let lead = coordinator.then(|| subject(facts, None, None));
+                let who = lead.into_iter().chain(pieces.iter().map(|id| title(id)));
+                let about = format!(
+                    "{} (used {} of {} tokens; the rest is for the final answer)",
+                    who.collect::<Vec<_>>().join(", "),
+                    format_tokens(*spent),
+                    format_tokens(*total)
+                );
+                ("Talaria".into(), "stops", Some(Tone::Warning), about)
+            }
             Post::Raise {
                 raise,
                 was,
@@ -612,6 +631,23 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             )),
             Some(why) => text.plain(&format!("Nothing is moved, because {why}.")),
         },
+        Post::Share {
+            spent,
+            total,
+            kept,
+            pieces,
+            coordinator,
+        } => {
+            text.field("Used", &format!("{} of {} tokens", format_tokens(*spent), format_tokens(*total)));
+            text.field("Kept", &format!("{} for the final answer", format_tokens(*kept)));
+            text.blank();
+            text.plain(CUT_OFF);
+            let lead = coordinator.then(|| subject(facts, None, None));
+            let pieces = pieces.iter().map(|id| subject(facts, Some(id), None));
+            for who in lead.into_iter().chain(pieces) {
+                text.hang("· ", &who, text.paint.theme.normal);
+            }
+        }
         Post::Raise {
             raise,
             was,

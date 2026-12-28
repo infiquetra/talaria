@@ -100,6 +100,9 @@ pub struct Piece {
     pub next_step: Option<usize>,
     /// The person stopped it. Its turn may still have to end.
     pub is_stopped: bool,
+    /// It was stopped so that something is left of the budget for the final answer, and nobody has
+    /// gone on with it yet.
+    pub is_cut_off: bool,
     pub report: Option<Report>,
 }
 
@@ -425,6 +428,7 @@ impl Board {
                     raised: None,
                     next_step: None,
                     is_stopped: false,
+                    is_cut_off: false,
                     report: None,
                 });
             }
@@ -434,6 +438,7 @@ impl Board {
                 if let Some(piece) = self.piece_mut(piece) {
                     piece.calls.push(call.clone());
                     piece.next_step = None;
+                    piece.is_cut_off = false;
                     piece.tries.push(Try {
                         call: call.clone(),
                         step: *step,
@@ -540,6 +545,13 @@ impl Board {
                 }
                 self.stops.push((stop.clone(), refused.clone()));
             }
+            Post::Share { pieces, .. } => {
+                for id in pieces {
+                    if let Some(piece) = self.piece_mut(id) {
+                        piece.is_cut_off = true;
+                    }
+                }
+            }
             Post::Shift { shift, refused } => {
                 if let (Some(piece), None) = (self.piece_mut(&shift.piece), refused) {
                     piece.next_step = Some(shift.step);
@@ -618,6 +630,18 @@ impl Board {
         let over = self.over(agents);
         if piece.is_stopped && !over {
             return Standing::Stopping;
+        }
+        if piece.is_cut_off {
+            let call = piece.calls.last();
+            let agent = agents.zip(call).and_then(|(a, call)| a.for_call(call, 0));
+            // One that was done first is not cut off. Whoever looks back sees it when it had ended.
+            match agent.map(|agent| agent.state) {
+                Some(AgentState::Done) => {}
+                _ if over => return Standing::Stopped,
+                Some(state) if !state.terminal() => return Standing::Stopping,
+                None if agents.is_some() => return Standing::Stopping,
+                _ => return Standing::Waiting,
+            }
         }
         let Some(call) = piece.calls.last() else {
             return if over {

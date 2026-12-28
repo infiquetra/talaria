@@ -14,6 +14,9 @@ pub(super) struct Funds {
     /// What only the coordinator's final turn may use: a share of what was left when the swarm
     /// opened, or when the budget was changed. So a raised budget always leaves room for work.
     kept: (u64, f64),
+    /// What was used when turns had to end so that the rest is left for the final one. Some of it
+    /// was only streamed and may never be on record, so a reading below it says nothing new.
+    least: u64,
 }
 
 impl Funds {
@@ -23,11 +26,35 @@ impl Funds {
             now,
             opened: now,
             kept,
+            least: 0,
         }
     }
 
     pub fn read(&mut self, now: BudgetSnapshot) {
-        self.now = now;
+        self.now = BudgetSnapshot {
+            tokens_spent: now.tokens_spent.max(self.least),
+            ..now
+        };
+    }
+
+    /// How many tokens are used when only the part for the final turn is left.
+    pub fn share_begins(&self) -> Option<u64> {
+        let total = self.now.tokens_total?;
+        (self.kept.0 > 0).then(|| total.saturating_sub(self.kept.0))
+    }
+
+    /// The turns that work now have to end for the final one, whatever is read later.
+    pub fn only_the_share_is_left(&mut self, now: BudgetSnapshot) {
+        self.least = now.tokens_spent;
+        self.read(now);
+    }
+
+    pub fn kept_tokens(&self) -> u64 {
+        self.kept.0
+    }
+
+    pub fn keeps_a_share(&self) -> bool {
+        self.kept.0 > 0 || self.kept.1 > 0.0
     }
 
     pub fn limits(&self, turns: Option<u32>) -> Limits {
@@ -60,6 +87,7 @@ impl Funds {
     pub fn change(&mut self, now: BudgetSnapshot, held_back: f64) {
         self.now = now;
         self.kept = kept(&now, held_back);
+        self.least = 0;
     }
 
     /// Not even the final turn can start.

@@ -25,7 +25,7 @@ use super::{
 };
 use crate::journal::ResolutionSource;
 use crate::swarm::{
-    Decision,
+    Decision, SwarmTurn,
     charter::{Charter, by_role},
     land::Landed,
     route::TurnEnd,
@@ -285,6 +285,19 @@ struct OpenSwarm {
     /// Joining finished work failed in this execution, and is not tried again in it.
     cannot_land: bool,
 }
+/// The turn of a swarm with this number, if it starts now.
+fn start_of(session: u32, actions: &[Action]) -> Option<&AgentRequest> {
+    actions.iter().find_map(|action| match action {
+        Action::Start(request) => {
+            let turn = request.swarm.as_deref()?;
+            (turn.session == session).then_some(&**request)
+        }
+        _ => None,
+    })
+}
+/// Tokens to wait for, and how many agents had been started by then. One that started since may
+/// have to end at the same tokens.
+type Mark = (u64, u32);
 /// The agents with worktrees whose answers the script has, by their workflow and label.
 type Ended = HashMap<(Vec<String>, String), Vec<Before>>;
 
@@ -334,6 +347,10 @@ struct State<'a> {
     /// What the backend joins now, and how that ended.
     landing: Option<BoxFuture<'static, Result<Landed, String>>>,
     has_landed: Option<Result<Landed, String>>,
+    /// The tokens at which turns of the open swarm have to end for its final one, and what the
+    /// budget read when they were used.
+    share: Option<(Mark, BoxFuture<'static, BudgetSnapshot>)>,
+    has_share: Option<BudgetSnapshot>,
     /// The time that the open swarm waits for.
     clock: Option<(i64, BoxFuture<'static, i64>)>,
     /// It is this time by now.
@@ -497,7 +514,10 @@ impl<'a> State<'a> {
                 self.fatal = Some(failure("Error", message));
                 return Err(("Error", message.into()));
             }
-            if let Some(reason) = exhausted(&budget) {
+            // Hermes would go on with one that is refused here. It is stopped like any other.
+            if let Some(reason) = exhausted(&budget)
+                && !self.backend.is_under_way(&request)
+            {
                 // A refused call never starts, so it is reported here or nowhere.
                 self.emit(EngineEvent::AgentRefused {
                     label: request.label.clone(),
@@ -632,7 +652,7 @@ impl<'a> State<'a> {
                 }
             }
         }
-        actions.extend(self.told());
+        actions = self.told(actions);
         self.act(actions);
         Ok(())
     }
@@ -642,8 +662,7 @@ impl<'a> State<'a> {
     }
     /// Tell the open swarm what it was told at this place of the recorded run: another budget, or
     /// what the person decided. Past its end, this resume can have been given another budget.
-    fn told(&mut self) -> Vec<Action> {
-        let mut actions = Vec::new();
+    fn told(&mut self, mut actions: Vec<Action>) -> Vec<Action> {
         let replay = &self.config.swarm_replay;
         while let Some((swarm, place, told)) = replay.told.get(self.told_index)
             && (*swarm, *place) == (self.swarms, self.swarm_index)
@@ -655,6 +674,11 @@ impl<'a> State<'a> {
                 Told::Time(at_ms) => self.pass(*at_ms),
                 Told::Resumed => self.resume_routes(),
                 Told::Landed(landed) => self.landed(landed.clone()),
+                Told::Share(left, turns) => self.make_room(*left, turns),
+                Told::LetGo => {
+                    self.let_go(&actions);
+                    Vec::new()
+                }
                 Told::Wish(wish) => self.wished(wish.clone(), false),
             });
         }
@@ -684,7 +708,28 @@ impl<'a> State<'a> {
         {
             actions.extend(self.change_budget(left));
         }
+        // An execution that ended just before the final turn was sent leaves none to wait for.
+        let needless = self
+            .swarm
+            .as_ref()
+            .filter(|_| self.is_past_the_record())
+            .and_then(|open| open.rules.needless_turn());
+        let request = needless.and_then(|session| start_of(session, &actions));
+        if request.is_some_and(|request| !self.backend.was_asked(request)) {
+            self.let_go(&actions);
+        }
         actions
+    }
+    /// The final turn has not begun and ends without an answer, because there is room for work. It
+    /// is among what starts now.
+    fn let_go(&mut self, actions: &[Action]) {
+        let Some(open) = &mut self.swarm else { return };
+        let session = open.rules.lets_go();
+        let request = session.and_then(|session| start_of(session, actions));
+        if let Some(call) = request.map(|request| request.call_id.clone()) {
+            let swarm = open.number;
+            self.emit(EngineEvent::SwarmLetGo { swarm, call });
+        }
     }
     /// The routes of the open swarm that only a person can open are tried again.
     fn resume_routes(&mut self) -> Vec<Action> {
@@ -715,8 +760,8 @@ impl<'a> State<'a> {
         let calls = rules.routes();
         let (_, calls) = by_role(&calls).find(|(name, _)| *name == role)?;
         let end = self.backend.turn_end(request, calls)?;
-        (rules.has_fallbacks() || end.outside.is_some() || end.changed.is_some())
-            .then(|| Box::new(end))
+        let is_told = rules.has_fallbacks() || rules.is_cut_off(turn.session);
+        (is_told || end.outside.is_some() || end.changed.is_some()).then(|| Box::new(end))
     }
     fn answer(&mut self, answer: Decision, source: ResolutionSource) -> Vec<Action> {
         let Some(open) = &mut self.swarm else {
@@ -776,6 +821,53 @@ impl<'a> State<'a> {
             self.clock = at.map(|at| (at, self.backend.reach(at)));
             self.time = None;
         }
+    }
+    /// Wait until only the part of the budget for the final turn is left, once the record says
+    /// nothing more.
+    fn watch_the_share(&mut self) {
+        let open = self.swarm.as_ref().filter(|open| open.broke.is_none());
+        let at = open.and_then(|open| open.rules.stops_at());
+        let at = at.filter(|_| self.is_past_the_record());
+        let mark = at.map(|tokens| (tokens, self.count));
+        if self.share.as_ref().map(|(mark, _)| *mark) != mark {
+            self.share = mark.map(|mark| (mark, self.backend.spent(mark.0)));
+            self.has_share = None;
+        }
+    }
+    /// The budget reads this, and these turns end so that the final one has the rest.
+    fn make_room(&mut self, left: BudgetSnapshot, turns: &[u32]) -> Vec<Action> {
+        let Some(open) = &mut self.swarm else {
+            return Vec::new();
+        };
+        let swarm = open.number;
+        let actions = open.rules.only_the_share_is_left(left, turns);
+        // Without this there is nobody to stop, or nothing is left for a final turn either.
+        if !actions.is_empty() {
+            let rules = &open.rules;
+            let ends =
+                |turn: &SwarmTurn| turns.contains(&turn.session) && rules.is_cut_off(turn.session);
+            let calls = self
+                .pending
+                .iter()
+                .flatten()
+                .map(|pending| &pending.request);
+            let calls = calls.filter(|request| request.swarm.as_deref().is_some_and(ends));
+            let calls = calls.map(|request| request.call_id.clone()).collect();
+            self.emit(EngineEvent::SwarmShare {
+                swarm,
+                left,
+                turns: turns.to_vec(),
+                calls,
+            });
+        }
+        actions
+    }
+    /// The turns that still work. One that has its answer needs no more of the budget.
+    fn at_work(&self) -> Vec<u32> {
+        let requests = self.pending.iter().flatten().filter(|p| p.ready.is_none());
+        let requests = requests.filter(|p| !self.backend.has_answer(&p.request));
+        let turns = requests.filter_map(|p| p.request.swarm.as_ref());
+        turns.map(|turn| turn.session).collect()
     }
     /// Ask the person, unless the record has the answer or they were asked already.
     fn ask(&mut self) {
@@ -904,8 +996,8 @@ impl<'a> State<'a> {
                 // swarm.
                 self.resumed &= end.as_ref().is_none_or(|end| !end.earlier);
                 open.rules.read_end(end.map(|end| *end));
-                let mut actions = open.rules.update(session, outcome);
-                actions.extend(self.told());
+                let actions = open.rules.update(session, outcome);
+                let actions = self.told(actions);
                 return self.act(actions);
             }
         };
@@ -936,6 +1028,7 @@ impl<'a> State<'a> {
                     };
                     // What came too late stays where the person left it.
                     (self.wishing, self.has_wish) = (None, None);
+                    (self.share, self.has_share) = (None, None);
                     self.emit(EngineEvent::SwarmClosed {
                         swarm: open.number,
                         outcome: closed.outcome,
@@ -948,6 +1041,7 @@ impl<'a> State<'a> {
         }
         self.ask();
         self.watch();
+        self.watch_the_share();
         self.land();
         self.listen();
         // A swarm that may start nothing more rejects as soon as its running turns have ended.
@@ -971,11 +1065,20 @@ impl<'a> State<'a> {
             // A resume asks again.
             (self.asking, self.answered) = (None, None);
             (self.clock, self.time) = (None, None);
+            (self.share, self.has_share) = (None, None);
             (self.wishing, self.has_wish) = (None, None);
-            if name == "BudgetExhaustedError" {
+            let is_paused = name == "BudgetExhaustedError";
+            let is_used_up = is_paused && exhausted(&self.backend.budget()).is_some();
+            let no_answer = is_used_up.then(|| open.rules.why_no_answer()).flatten();
+            let message = match &no_answer {
+                Some(why) => format!("{message}; {why}"),
+                None => message,
+            };
+            if is_paused {
                 self.emit(EngineEvent::SwarmPaused {
                     swarm: open.number,
                     reason: message.clone(),
+                    no_answer,
                     result: open.rules.so_far(&message),
                 });
             }
@@ -1054,6 +1157,14 @@ impl<'a> State<'a> {
             (self.clock, self.time) = (None, Some(at_ms));
             progress = true;
         }
+        if let Some((_, share)) = &mut self.share
+            && let Poll::Ready(left) = share.as_mut().poll(cx)
+        {
+            // A mark is reached once.
+            *share = Box::pin(std::future::pending());
+            self.has_share = Some(left);
+            progress = true;
+        }
         progress
     }
     /// Hand out the next outcome: `Some(None)` when a swarm took it and the script gets nothing.
@@ -1065,15 +1176,15 @@ impl<'a> State<'a> {
             None => {}
             Some(Err(reason)) => return Some(Err(RunOutcome::Aborted { reason })),
             Some(Ok((answer, source))) => {
-                let mut actions = self.answer(answer, source);
-                actions.extend(self.told());
+                let actions = self.answer(answer, source);
+                let actions = self.told(actions);
                 self.act(actions);
                 return Some(Ok(None));
             }
         }
         if let Some(wish) = self.has_wish.take() {
-            let mut actions = self.wished(wish, true);
-            actions.extend(self.told());
+            let actions = self.wished(wish, true);
+            let actions = self.told(actions);
             self.act(actions);
             return Some(Ok(None));
         }
@@ -1082,7 +1193,7 @@ impl<'a> State<'a> {
             let actions = match landed {
                 Ok(landed) => {
                     let mut actions = self.landed(landed);
-                    actions.extend(self.told());
+                    actions = self.told(actions);
                     actions
                 }
                 Err(why) => {
@@ -1100,8 +1211,15 @@ impl<'a> State<'a> {
             return Some(Ok(None));
         }
         if let Some(at_ms) = self.time.take() {
-            let mut actions = self.pass(at_ms);
-            actions.extend(self.told());
+            let actions = self.pass(at_ms);
+            let actions = self.told(actions);
+            self.act(actions);
+            return Some(Ok(None));
+        }
+        if let Some(left) = self.has_share.take() {
+            let at_work = self.at_work();
+            let actions = self.make_room(left, &at_work);
+            let actions = self.told(actions);
             self.act(actions);
             return Some(Ok(None));
         }
@@ -1501,6 +1619,8 @@ pub async fn run(
         asks: None,
         landing: None,
         has_landed: None,
+        share: None,
+        has_share: None,
         clock: None,
         time: None,
         no_swarms: None,

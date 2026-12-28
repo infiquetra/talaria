@@ -60,6 +60,8 @@ mod swarm_moving;
 mod swarm_noted;
 #[path = "swarm_raising.rs"]
 mod swarm_raising;
+#[path = "swarm_running_out.rs"]
+mod swarm_running_out;
 
 /// What an agent does in its working folder before it answers.
 type Work = Arc<dyn Fn(&Path) + Send + Sync>;
@@ -105,6 +107,8 @@ struct WireState {
     works: Vec<(String, Work)>,
     /// The models whose usage limit is reached.
     limited: BTreeSet<String>,
+    /// How many tokens `session.stats` has for a session, by a part of its prompt.
+    read: Vec<(String, u64)>,
 }
 #[derive(Clone)]
 struct Session {
@@ -119,6 +123,8 @@ struct Session {
     answer: Option<String>,
     /// The provider stops it: the usage limit of its model is reached.
     limited: bool,
+    /// The tokens that a prompt naming `usage:N` streams, which are also what its turn settles with.
+    tokens: Option<u64>,
 }
 struct CountingWire {
     inner: Arc<Mutex<WireState>>,
@@ -146,6 +152,10 @@ impl CountingWireFactory {
     fn work(&self, part: &str, work: impl Fn(&Path) + Send + Sync + 'static) {
         let mut state = self.inner.lock().unwrap();
         state.works.push((part.into(), Arc::new(work)));
+    }
+    /// Asked for the tokens of the session whose prompt contains `part`, Hermes says so many.
+    fn reads(&self, part: &str, tokens: u64) {
+        self.inner.lock().unwrap().read.push((part.into(), tokens));
     }
     fn unconfirmed(&self) {
         self.inner.lock().unwrap().unconfirmed = true;
@@ -275,7 +285,8 @@ fn receipt(session_id: &str, session: &Session, status: &str, include_result: bo
         let answer = session.answer.as_deref().unwrap_or("READY");
         value["result"] = json!({"final_response":answer,"completed":!session.stopped,"failed":session.stopped,
             "turn_exit_reason":outcome,"estimated_cost_usd":0.2,"cost_status":"estimated","cost_source":"fixture"});
-        value["usage"] = json!({"input_tokens":8,"output_tokens":2,"total_tokens":10});
+        let tokens = session.tokens.unwrap_or(10);
+        value["usage"] = json!({"input_tokens":tokens - 2,"output_tokens":2,"total_tokens":tokens});
         if overflow {
             value["result"]["failure_reason"] = json!("context_overflow");
             value["result"]["completed"] = json!(false);
@@ -375,6 +386,7 @@ impl Wire for CountingWire {
                             limited: params["model"]
                                 .as_str()
                                 .is_some_and(|model| state.limited.contains(model)),
+                            tokens: None,
                         };
                         state.sessions.insert(id.clone(), session);
                         state.requests.insert(request_id, id.clone());
@@ -418,7 +430,16 @@ impl Wire for CountingWire {
                     }
                     value
                 }
-                "session.stats" => json!({"total_tokens":4321}),
+                "session.stats" => {
+                    let session = params["session_id"].as_str();
+                    let session = session.and_then(|id| state.sessions.get(id));
+                    let read = session.and_then(|session| {
+                        let is_its = |(part, _): &&(String, u64)| session.prompt.contains(part);
+                        let read = state.read.iter().rfind(is_its).map(|(_, tokens)| *tokens);
+                        read.or(session.tokens)
+                    });
+                    json!({"total_tokens":read.unwrap_or(4321)})
+                }
                 "prompt.cancel" if params["admission_id"] == "foreign-admission" => {
                     let id = params["session_id"].as_str().unwrap();
                     state.foreign_cancelled.insert(id.into());
@@ -456,6 +477,7 @@ impl Wire for CountingWire {
                         .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
                         .and_then(|digits| digits.parse::<u64>().ok())
                     {
+                        session.tokens = Some(tokens);
                         let frame = EventFrame::from_params(&json!({"type":"session.usage","session_id":id,
                             "payload":{"input_tokens":tokens - 1,"output_tokens":1,"prompt_tokens":tokens - 1,
                             "completion_tokens":1,"total_tokens":tokens,"api_calls":1}}))

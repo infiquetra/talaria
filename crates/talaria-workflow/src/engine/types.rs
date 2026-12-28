@@ -138,6 +138,11 @@ pub enum Told {
     Time(i64),
     /// How a landing ended.
     Landed(Landed),
+    /// The budget read this, so only the part for the final turn was left, and these turns had to
+    /// end. They are numbered as in [`SwarmTurn::session`].
+    Share(BudgetSnapshot, Vec<u32>),
+    /// The final turn had not begun when the budget was raised, so nobody asks for it.
+    LetGo,
     /// The person left a note, or stopped a piece.
     Wish(Wish),
 }
@@ -178,6 +183,24 @@ pub trait AgentBackend: Send + Sync + 'static {
     /// before that.
     fn waiting_raise(&self, _swarm: u32) -> Option<Wish> {
         None
+    }
+    /// Wait until the run has used so many tokens, and say what the budget reads then. A run that
+    /// counts none never says so.
+    fn spent(&self, _tokens: u64) -> BoxFuture<'static, BudgetSnapshot> {
+        Box::pin(std::future::pending())
+    }
+    /// Whether this turn was ever sent to its agent, or may have been.
+    fn was_asked(&self, _turn: &AgentRequest) -> bool {
+        true
+    }
+    /// Whether an earlier execution left this call with a turn that Hermes may still work on, or
+    /// that ended and was not read. It has to be looked after also when nothing new may start.
+    fn is_under_way(&self, _call: &AgentRequest) -> bool {
+        false
+    }
+    /// Whether this turn has its answer already, although nobody has heard of it yet.
+    fn has_answer(&self, _turn: &AgentRequest) -> bool {
+        false
     }
     /// The person gave the run more. Turns that start from now on may use it.
     fn raise_budget(&self, _tokens: Option<u64>, _usd: Option<f64>) {}
@@ -560,6 +583,22 @@ pub enum EngineEvent {
         swarm: u32,
         left: BudgetSnapshot,
     },
+    /// Only the part of the budget that is kept for the final turn of the open swarm was left, so
+    /// the turns that worked then had to end.
+    SwarmShare {
+        swarm: u32,
+        left: BudgetSnapshot,
+        /// Those turns, by their numbers in the swarm.
+        turns: Vec<u32>,
+        /// The calls that they are. They end without another try, now and on a resume.
+        calls: Vec<CallId>,
+    },
+    /// The budget was raised before the final turn that it called for was sent, so that turn ends
+    /// without having begun, and the work goes on.
+    SwarmLetGo {
+        swarm: u32,
+        call: CallId,
+    },
     /// The run was resumed while the open swarm had routes closed that only a person can open.
     SwarmResumed {
         swarm: u32,
@@ -627,6 +666,10 @@ pub enum EngineEvent {
     SwarmPaused {
         swarm: u32,
         reason: String,
+        /// Why the final answer is missing for which a part of the budget was kept. The reason
+        /// ends with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_answer: Option<String>,
         /// What it has so far, as [`EngineEvent::SwarmClosed`] would have given it to the script.
         result: Value,
     },

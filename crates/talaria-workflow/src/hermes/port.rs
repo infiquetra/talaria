@@ -8,7 +8,7 @@ use crate::journal::{
     AdmissionState, CreateSession, GatewayPort, NOT_ATTACHED, PortError, Receipt, RouteSweep,
     SeenAdmissions, SessionBound, SubmitTurn,
 };
-use crate::tokens::{SESSION_CACHE_READ_KEY, matching_cache_read};
+use crate::tokens::{Reading, SESSION_CACHE_READ_KEY, matching_cache_read};
 use futures::future::BoxFuture;
 use hermes_contract::methods::canonical::session_detach;
 use hermes_contract::schemas::{
@@ -1062,6 +1062,15 @@ impl HermesPort {
     }
 }
 impl HermesPort {
+    /// What this session has used so far, as Hermes counts it. `None` when nobody works in it any
+    /// more, or the gateway does not say.
+    pub(crate) async fn used(&self, profile: &str, session_id: &str) -> Option<Reading> {
+        let wire = self.wire(profile).await.ok()?;
+        let params = Map::from_iter([("session_id".into(), session_id.into())]);
+        let stats = self.call(&wire, "session.stats", params, self.inner.cfg.timeouts.poll);
+        let reading = Reading::from_stats(&stats.await.ok()?);
+        reading.filter(|reading| reading.total > 0)
+    }
     async fn interrupt(
         &self,
         profile: &str,
