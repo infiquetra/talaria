@@ -600,6 +600,9 @@ fn session(
             let is_open = !matches!(state.turn, TurnState::Finished(_));
             complete(state, payload, live_ms);
             if is_open {
+                state
+                    .turn_costs
+                    .turn_ended(admission.filter(|_| generation.is_some()));
                 state.author_finished(payload);
             }
         }

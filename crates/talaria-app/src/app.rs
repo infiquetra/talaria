@@ -877,6 +877,11 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn seat_reporting(&self) -> bool {
         true
     }
+    /// Whether a command of the person's own runs for the status line. The cost of a finished
+    /// turn is asked for it alone.
+    fn status_command(&self) -> bool {
+        false
+    }
     fn menu_bar(&self) -> bool {
         false
     }
@@ -1279,6 +1284,8 @@ pub struct AppState {
     attention: talaria_core::attention::AttentionTracker,
     /// Whether foreground seat changes are reported to the terminal.
     pub seat_reporting: bool,
+    /// Whether a status command runs, which is told what each finished turn cost.
+    pub status_command: bool,
     /// Last published sidecar decision snapshot key, used to rewrite whenever any publishable
     /// field or card revision changes.
     last_sidecar_report: SidecarReportKey,
@@ -1729,6 +1736,7 @@ impl AppState {
             model_notice_counter: 0,
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
+            status_command: false,
             // The first frame publishes this baseline. Only changes produce later reports.
             last_sidecar_report: SidecarReportKey {
                 state: SeatState::Idle,
@@ -2974,6 +2982,12 @@ pub enum AppMessage {
         reclaim_generation: u64,
         input: talaria_core::rewind::RewindInput,
     },
+    /// The answer about what a finished turn cost, or `None` when Hermes gave none.
+    TurnReceipt {
+        session_id: String,
+        admission_id: String,
+        receipt: Option<talaria_core::session::TurnReceipt>,
+    },
     /// A local command's answer came back.
     ContextDone {
         block: ContextBlock,
@@ -3382,6 +3396,11 @@ pub enum AppEffect {
     /// Display-only lines committed to the terminal without writing their contents to the
     /// local flight recorder (used by `/permissions log`).
     CommitUnrecordedLines(Vec<String>),
+    /// Ask once what a finished turn cost.
+    TurnReceipt {
+        session_id: String,
+        admission_id: String,
+    },
     /// Read the context or the usage of the open session.
     ContextRead {
         action: LocalAction,
@@ -6599,6 +6618,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             settings_search::arrived(state, request, index)
         }
         AppMessage::ContextDone { block } => context_done(state, block),
+        AppMessage::TurnReceipt {
+            session_id,
+            admission_id,
+            receipt,
+        } => turn_receipt(state, &session_id, &admission_id, receipt),
         AppMessage::CompactDone {
             request,
             outcome,
@@ -12182,6 +12206,35 @@ fn foreground_row(state: &AppState) -> Option<RowKey> {
     })
 }
 
+/// Hand an answer to the session it is about, which may no longer be the one in front. A session
+/// that was opened again meanwhile did not ask, so it takes nothing from it.
+fn turn_receipt(
+    state: &mut AppState,
+    session_id: &str,
+    admission_id: &str,
+    receipt: Option<talaria_core::session::TurnReceipt>,
+) -> Vec<AppEffect> {
+    let front = is_open_session(state, session_id);
+    let session = if front {
+        state.opened.as_mut()
+    } else {
+        retained_key(state, session_id).and_then(|key| state.retained_sessions.get_mut(&key))
+    };
+    let Some(session) = session else {
+        return Vec::new();
+    };
+    session
+        .state
+        .turn_costs_mut()
+        .answered(admission_id, receipt);
+    // Only the status command reads it, and a draw is what hands it over.
+    if front && session.state.turn_costs().cost().is_some() {
+        vec![AppEffect::Redraw]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(crate) fn retained_key(state: &AppState, session_id: &str) -> Option<RowKey> {
     let current = RowKey {
         profile: state.profile.clone(),
@@ -16610,6 +16663,10 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                     if is_review {
                         point_to_learned(&mut opened.state, cells_before, state.remote_gateway);
                     }
+                    if state.status_command {
+                        hub_effects
+                            .extend(crate::turn_receipt::request(&session_id, &mut opened.state));
+                    }
                     if let Some(open_before) = open_before {
                         update_replayed_prompts(
                             &mut state.replayed_prompts,
@@ -16746,6 +16803,9 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                 );
                 if type_name == "review.summary" {
                     point_to_learned(&mut opened.state, cells_before, state.remote_gateway);
+                }
+                if state.status_command {
+                    effects.extend(crate::turn_receipt::request(&session_id, &mut opened.state));
                 }
                 if let Some(open_before) = open_before {
                     update_replayed_prompts(
@@ -22866,6 +22926,17 @@ fn apply<S: Screen>(
             AppEffect::CompactRequest { request, typed } => {
                 executor.send_later(compact_task(state, request, typed));
             }
+            AppEffect::TurnReceipt {
+                session_id,
+                admission_id,
+            } => {
+                let client = state.service.as_ref().and_then(|service| service.client());
+                executor.send_later(crate::turn_receipt::ask(
+                    client.cloned(),
+                    session_id,
+                    admission_id,
+                ));
+            }
             AppEffect::CommitChecklist(commit) => screen.commit_checklist(&commit),
             AppEffect::CommitCells(range) => {
                 if let Some(opened) = &state.opened {
@@ -26582,6 +26653,7 @@ async fn run_inner<S: Screen>(
     };
     let mut state = AppState::new_boxed(setup.launch_id.clone());
     state.seat_reporting = screen.seat_reporting();
+    state.status_command = screen.status_command();
     let (sender, mut messages) = mpsc::unbounded_channel();
     let executor = Executor::new(sender);
     state.sender = Some(executor.sender.clone());
