@@ -18,9 +18,10 @@ of the terminal. It could not cut a screen that is wider than the window either.
 
 **Consequence.** Older recordings are recognised by the records that hold finished rows alone, and the player puts those
 rows back above the live ones. Where the live rows began is not in them. The player takes the first row that was drawn,
-and one row more above a box. Playback has no colours, because the recorder never kept them. When a window grows or gets
-narrower, terminals differ in which finished rows they pull back or wrap anew, and Talaria does not know. The recording
-follows the assumption of the program, so finished rows can stand higher or lower there than they did.
+and one row more above the message box and the logo. Playback has no colours, because the recorder never kept them. When
+a window grows or gets narrower, terminals differ in which finished rows they pull back or wrap anew, and Talaria does
+not know. The recording follows the assumption of the program, so finished rows can stand higher or lower there than
+they did.
 
 **Rejected.** Recording the bytes that go to the terminal: a draft and a secret would be in them, in pieces that nobody can
 find. A complete terminal emulator in the program: it would be there for the few sequences that Talaria writes.

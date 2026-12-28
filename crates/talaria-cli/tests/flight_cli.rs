@@ -6352,7 +6352,7 @@ mod screens {
     #[test]
     fn an_older_recording_keeps_the_finished_rows_above_the_input_area() {
         let session = Session::new();
-        let live = |text: &str| frame(&[(4, "\u{256d} Message"), (5, text), (6, "\u{2570}")]);
+        let live = |text: &str| frame(&[(4, " Hermes"), (5, text), (6, " ready")]);
         session.record(&[
             (100, "o", "\x1b[6;1H\r\nfirst\r\nsecond".to_owned()),
             (100, "o", live("> one")),
@@ -6360,38 +6360,14 @@ mod screens {
             (30_000, "o", live("> two")),
         ]);
         for (at, wanted) in [
-            (
-                "0.2",
-                [
-                    "first",
-                    "second",
-                    "",
-                    "\u{256d} Message",
-                    "> one",
-                    "\u{2570}",
-                ],
-            ),
+            ("0.2", ["", "first", "second", " Hermes", "> one", " ready"]),
             (
                 "6",
-                [
-                    "second",
-                    "It failed",
-                    "",
-                    "\u{256d} Message",
-                    "> one",
-                    "\u{2570}",
-                ],
+                ["first", "second", "It failed", " Hermes", "> one", " ready"],
             ),
             (
                 "30",
-                [
-                    "second",
-                    "It failed",
-                    "",
-                    "\u{256d} Message",
-                    "> two",
-                    "\u{2570}",
-                ],
+                ["first", "second", "It failed", " Hermes", "> two", " ready"],
             ),
         ] {
             let mut terminal = session.replay(&[ID, "--at", at], 10, 60);
@@ -6403,7 +6379,10 @@ mod screens {
         }
         let (output, rows) = session.clip(&["--from", "6"]);
         let preview = String::from_utf8(output.stdout).unwrap();
-        assert!(preview.contains("  second\n  It failed\n"), "{preview}");
+        assert!(
+            preview.contains("  first\n  second\n  It failed\n"),
+            "{preview}"
+        );
         assert!(rows[1][2].as_str().unwrap().contains("It failed"));
     }
 

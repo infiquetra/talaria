@@ -6,7 +6,8 @@ use std::io::Cursor;
 use flight_recorder::CastEvent;
 use ratatui::text::Line;
 use serde_json::{Value, json};
-use talaria_tui::live::{ComposerGap, LiveView, PlainTextSection};
+use talaria_tui::checklist::SHORT_TERMINAL_ROWS;
+use talaria_tui::live::{ComposerGap, LiveSection, LiveView, PlainTextSection};
 use talaria_tui::replay::{Events, Film, cut};
 use talaria_tui::terminal::{
     InlineTerminal, RestoreLink, ScreenCast, flight_cast_output, flight_cast_scrollback,
@@ -85,15 +86,15 @@ impl Session {
         let reply = PlainTextSection::new(reply);
         let draft =
             PlainTextSection::new(&format!("\u{256d}{draft}\n\u{2502} >\n\u{2570}\n ready"));
-        self.term
-            .draw_live(&LiveView {
-                sections: if is_empty {
-                    vec![&ComposerGap, &draft]
-                } else {
-                    vec![&reply, &ComposerGap, &draft]
-                },
-            })
-            .unwrap();
+        let mut sections: Vec<&dyn LiveSection> = Vec::new();
+        if !is_empty {
+            sections.push(&reply);
+        }
+        if self.size.1 >= SHORT_TERMINAL_ROWS {
+            sections.push(&ComposerGap);
+        }
+        sections.push(&draft);
+        self.term.draw_live(&LiveView { sections }).unwrap();
         let step = self.live.len();
         let old = flight_cast_output(&self.term.flight_snapshot("frame", false));
         self.old.push(row(step, "o", &text(old)));

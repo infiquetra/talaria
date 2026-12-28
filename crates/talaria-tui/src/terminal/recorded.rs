@@ -14,6 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::ESCAPE;
 use super::recording::HistoryTail;
+use crate::checklist::SHORT_TERMINAL_ROWS;
 use crate::history::wrap_lines;
 use crate::live::max_live_height;
 
@@ -27,6 +28,9 @@ const MAX_SEQUENCE: usize = 256;
 const MAX_CELL: usize = 64;
 /// The most rows kept that scrolled off since they were last taken.
 const MAX_SCROLLED: usize = 100_000;
+/// The columns before the logo and before the name in the large header.
+const LOGO_INDENT: usize = 7;
+const HEADER_INDENT: usize = 18;
 
 /// What stands for an invisible character in a recording.
 const STAND_IN: &str = "\u{fffd}";
@@ -285,19 +289,27 @@ impl RecordedScreen {
         self.draw_finished();
     }
 
-    /// See where the live rows of the screen that was just drawn begin. They start with a blank
-    /// row when the first thing in them is a box.
+    /// See where the live rows of the screen that was just drawn begin. A blank row belongs to
+    /// them above the message box and above the large header of an empty conversation.
     fn find_top(&mut self) {
         let first = self.grid.iter().position(|row| !is_blank(row)).unwrap_or(0);
-        let last = self
-            .grid
-            .iter()
-            .rposition(|row| !is_blank(row))
-            .unwrap_or(0);
+        let last = self.grid.iter().rposition(|row| !is_blank(row));
+        let last = last.unwrap_or(0);
+        let row = &self.grid[first];
+        let indent = row.iter().take_while(|cell| **cell == Cell::Blank).count();
+        let corner = matches!(
+            row.get(indent),
+            Some(Cell::Char('\u{256d}' | '\u{250c}' | '\u{2554}' | '+'))
+        );
+        let blank_above = match indent {
+            0 => corner && self.rows >= SHORT_TERMINAL_ROWS,
+            LOGO_INDENT => corner,
+            HEADER_INDENT => row_text(row).trim_start().starts_with("Talaria"),
+            _ => false,
+        };
         // The blank row is left out when the live rows need all the room they may have.
-        let boxed = self.grid[first][0] == Cell::Char('\u{256d}')
-            && last - first + 1 < usize::from(max_live_height(self.rows));
-        let top = first.saturating_sub(usize::from(boxed));
+        let room = last - first + 1 < usize::from(max_live_height(self.rows));
+        let top = first.saturating_sub(usize::from(blank_above && room));
         if let Some(finished) = &mut self.finished {
             finished.top = top as u16;
             finished.covers = first == 0;
@@ -857,12 +869,6 @@ mod tests {
             ["two", "three", "four", "five", "reply", "> draft"]
         );
         assert_eq!(screen.take_scrolled(), ["one"]);
-        // A box has a blank row above it.
-        play(&mut screen, "^[[2J^[[4;1H\u{256d}\u{2500}^[[5;1H> draft");
-        assert_eq!(
-            screen.text(),
-            ["four", "five", "", "\u{256d}\u{2500}", "> draft", ""]
-        );
         // A view over the whole screen, a hidden one and a record withheld as a whole.
         play(&mut screen, "^[[2J^[[1;1HSessions^[[2;1H> first");
         play(&mut screen, "^[[6;1H\r\nbehind it");
@@ -882,6 +888,36 @@ mod tests {
         play(&mut screen, "^[[2J^[[3;1Hreply");
         play(&mut screen, "^[[4;1H\r\none\r\ntwo");
         assert_eq!(screen.text(), ["", "one", "two", "reply"]);
+    }
+
+    #[test]
+    fn older_recordings_have_a_blank_row_above_a_box_and_the_logo() {
+        let above = |rows: u16, first: &str| {
+            let mut screen = RecordedScreen::of_talaria(30, rows);
+            play(&mut screen, &format!("^[[{rows};1H\r\none\r\ntwo"));
+            play(&mut screen, &format!("^[[2J^[[5;1H{first}^[[6;1H  more"));
+            screen.text()[2..5].to_vec()
+        };
+        for first in [
+            "\u{256d}\u{2500}",
+            "\u{250c}\u{2500}",
+            "\u{2554}\u{2550}",
+            "+-",
+            "       \u{256d}\u{2501}",
+            "       +-",
+            "                  Talaria v1",
+        ] {
+            assert_eq!(above(24, first), ["two", "", first], "{first}");
+        }
+        // The small header, running text and a box in a low window begin at once.
+        for (rows, first) in [
+            (24, " \u{2571}\u{2571} Talaria"),
+            (24, " Hermes  a reply"),
+            (24, "   + an item"),
+            (15, "\u{256d}\u{2500}"),
+        ] {
+            assert_eq!(above(rows, first), ["one", "two", first], "{first}");
+        }
     }
 
     #[test]

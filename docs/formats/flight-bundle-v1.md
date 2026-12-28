@@ -67,11 +67,11 @@ at most 64 changes, after a resize and after a record that was lost. While a dra
 record is a screen with nothing but `[redacted]` in its first row. A finished row that must not be recorded is `[redacted]`
 as well.
 
-Recordings of Talaria 0.9.8 and earlier are different. Every record that starts with `ESC [2J` holds only the input area and
-the rows near it, and the finished rows are records of their own: a move to the last row, then CR LF and the text of each row,
-and no further escape sequence. The next record clears them, although they stayed on the terminal. To show such a screen, keep
-the finished rows and put the last ones above the first row that the record draws. When that row begins with the box corner
-`╭`, one blank row lies between.
+Recordings of Talaria 0.9.8 and earlier are different. Every record that starts with `ESC [2J` holds only the input area
+and the rows near it, and the finished rows are records of their own: a move to the last row, then CR LF and the text of
+each row, and no further escape sequence. The next record clears them, although they stayed on the terminal. To show
+such a screen, keep the finished rows and put the last ones above the first row that the record draws. One blank row
+lies between when that row is the top of the message box, in a terminal with 16 rows or more, or the top of the logo.
 
 ## Capture modes and redaction
 
