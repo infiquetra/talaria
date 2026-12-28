@@ -65,6 +65,17 @@ with the usual caveat that a `0.x` line may break anything between releases.
 ### Fixed
 
 - A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
+
+- [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
+- [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.
+- Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
+
+### Fixed
+
+- Two installed skills with the same name can each be read and switched in `/capabilities`, and their rows say which is which.
+- `r` in `/capabilities` reads the lists again after the gateway was restarted. Before, only closing and opening the screen did.
+- The skill hub says how many skills Hermes has loaded, and no longer calls that number all of them. When Hermes refuses a skill and explains it, you see its reason instead of only "HTTP 422".
+
 - You always [see that Talaria records](docs/configuration.md#voice), and `Esc` ends it. Every full-screen view shows `REC` with the time and the keys in a line at the bottom; before, only the chat showed it, and the time stood still with client voice. `Esc` ends the recording first, in every view and over every question, and nothing else happens with that press. An editor does not open during a recording, and Ctrl+Z ends it first.
 - When the connection drops while Hermes records, Talaria tells Hermes to stop as soon as it is connected again. Words that still come go into your draft and are not sent by themselves.
 - Client voice sends no text to a speech service when no player is set or the player is not there. Before, it paid for speech that nobody heard. After a failed player it sends nothing more until you change the setting or type `/voice read on`.

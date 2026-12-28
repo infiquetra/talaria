@@ -59,6 +59,8 @@ mod background_process;
 mod background_schedule;
 #[path = "integration/background_workflow.rs"]
 mod background_workflow;
+#[path = "integration/capabilities_manage.rs"]
+mod capabilities_manage;
 #[path = "integration/capabilities_props.rs"]
 mod capabilities_props;
 #[path = "integration/capabilities_rows.rs"]

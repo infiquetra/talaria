@@ -13,6 +13,7 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [the final answer of a swarm](DECISIONS.md#a-swarm-stops-its-workers-when-only-the-share-for-the-final-answer-is-left), for
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
 [settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
+[removals and updates in `/capabilities`](DECISIONS.md#only-the-list-read-afterwards-says-that-something-was-removed-or-updated), for
 [councils](DECISIONS.md#a-council-leaves-one-receipt-at-the-end-of-its-turn), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy) and for
@@ -29,6 +30,23 @@ The session picker [shows them, reads the end of one and copies one into a Herme
 ### Tool servers from plugins, and the empty Catalogue tab
 
 A server that a plugin brought can be switched in `/mcp`, and its tools too. The tab for Hermes's catalogue shows only when Hermes lists something for it; v1.1 has none. In the form for a new server, Tab moves to the next field, which it did not do before.
+
+### I-085, and a part of I-099. Remove a hub skill, and update plugins and skills
+
+[`x` and `u` in `/capabilities`](../terminal-ui.md#remove-a-skill-or-a-plugin). One skill or plugin at a time, always after a question. What
+Hermes does not say about an update [waits for it](QUEUED.md#i-099-what-hermes-does-not-say-about-an-update).
+
+### I-082 and I-084, the part that Talaria can do. One source of the hub, and "loaded"
+
+`s` in the Skill hub narrows a search to a source that Hermes lists. Hermes has no list of providers, so there is no choice of
+them. A next page and the reason of a short list
+[wait for Hermes](QUEUED.md#i-082-and-i-084-a-next-page-of-a-hub-search-and-why-a-list-is-short).
+
+### Two skills with one name, and the reason of a refused hub skill
+
+From "Small gaps with Hermes 1.1". Hermes v1.1.1 lists equal names with their category, such as `alpha/twin`, and both could be
+opened before. For a gateway that lists exactly equal names Talaria now keeps the folder and sends it. A reason under
+`error.message` is shown when there is no `detail`.
 
 ### A recording is seen and can be ended in every view
 
@@ -68,7 +86,7 @@ From "Small gaps with Hermes 1.1". A [sign-out](../remote-gateways.md#what-a-sig
 
 ### I-092, and a part of I-099. Edit a scheduled job in place, and stop a running one
 
-[`/cron`](../terminal-ui.md#edit-a-job) does both. The job keeps its id and its run history. Webhooks and updates of plugins and skills stay in QUEUED.md.
+[`/cron`](../terminal-ui.md#edit-a-job) does both. The job keeps its id and its run history. Webhooks stay in QUEUED.md.
 
 ### I-041. Voice settings documented as "Deferred to a later release"
 

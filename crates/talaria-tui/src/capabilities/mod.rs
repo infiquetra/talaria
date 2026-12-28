@@ -15,6 +15,26 @@ pub fn route_capabilities_in_area(
     area: ratatui::layout::Rect,
     views: &crate::theme::surfaces::ViewStyles,
 ) -> Option<CapInput> {
+    if view.dialog
+        && let Some(
+            action @ (KeyAction::Up
+            | KeyAction::Down
+            | KeyAction::PageUp
+            | KeyAction::PageDown
+            | KeyAction::Home
+            | KeyAction::End),
+        ) = map.resolve_capabilities(KeyContext::Capabilities, key)
+        && key.kind != KeyKind::Release
+    {
+        // A question that does not fit scrolls. To answer it, a person must be able to read it.
+        let max_offset = render::message_scroll_limit(view, area);
+        if max_offset > 0 {
+            return Some(CapInput::ScrollDetail {
+                key: action,
+                max_offset,
+            });
+        }
+    }
     let input = route_capabilities(view, map, key)?;
     if view.detail_focus
         && view.skill_metadata.is_some()
@@ -52,7 +72,7 @@ pub fn route_capabilities(view: &CapView, map: &KeyMap, key: &Key) -> Option<Cap
             _ => None,
         };
     }
-    if view.hints == "y confirm  any other key cancels" {
+    if view.dialog || view.hints == "y confirm  any other key cancels" {
         return Some(CapInput::Key(
             if map.resolve_capabilities(KeyContext::Capabilities, key) == Some(KeyAction::Confirm) {
                 KeyAction::Confirm

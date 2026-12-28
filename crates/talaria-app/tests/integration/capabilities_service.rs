@@ -76,11 +76,13 @@ async fn wire_requests_are_exact() {
             profile: profile.clone(),
             tab: CapTab::Skills,
             key: "fixture-skill-a".into(),
+            path: None,
             generation: 2,
         },
         CapEffect::HubSearch {
             profile: profile.clone(),
             q: "fixture".into(),
+            source: None,
             generation: 3,
         },
         CapEffect::HubPreview {
@@ -100,12 +102,14 @@ async fn wire_requests_are_exact() {
             profile: profile.clone(),
             tab: CapTab::Toolsets,
             key: "web".into(),
+            path: None,
             generation: 5,
         },
         CapEffect::ToggleSkill {
             profile: profile.clone(),
             op_id: 1,
             name: "fixture-skill-a".into(),
+            path: None,
             enabled: false,
         },
         CapEffect::ToggleToolset {

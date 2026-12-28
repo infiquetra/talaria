@@ -305,6 +305,8 @@ capabilities_prev_page = ["p"]
 capabilities_install = ["i"]
 capabilities_catalog = ["c"]
 capabilities_remove = ["x"]
+capabilities_update = ["u"]
+capabilities_source = ["s"]
 capabilities_show_all = ["a"]
 capabilities_refresh = ["r"]
 capabilities_confirm = ["y"]
@@ -610,7 +612,8 @@ yank, and put. The optional `toggle_vim` binding above has no default chord.
 In a session, `/capabilities` also offers the skill hub.
 The `capabilities_*` bindings above apply in that overlay. Tab switches tabs, Space
 toggles the selected item, and Enter opens its detail. The hub and plugins also offer
-installation; review the displayed information and confirm with Y. While typing a filter,
+installation; review the displayed information and confirm with Y. X removes and U updates
+what you installed, after a question. While typing a filter,
 search or install input, printable keys enter text, Backspace deletes, Enter submits and
 Esc cancels. These input keys stay fixed even if overlay commands are rebound.
 
@@ -1133,8 +1136,8 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 397 action names. The default block holds 363 of them: 362 set to their default
-keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 143 names that
+`[keys]` accepts 399 action names. The default block holds 365 of them: 364 set to their default
+keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 145 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
 The block leaves out the other 34:
@@ -1143,8 +1146,8 @@ The block leaves out the other 34:
 - 25 names that only [keybindings](keybindings.md) lists.
 
 [Keybindings](keybindings.md) lists 245 names, with what each one does. It leaves out the model
-picker names and the single-screen names, except for a table of the scheduled jobs screen, so the two
-pages together cover all 397.
+picker names and the single-screen names, except for tables of the capabilities and scheduled jobs
+screens, so the two pages together cover all 399.
 
 ### `editor`
 
