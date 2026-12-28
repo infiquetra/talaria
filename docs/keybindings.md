@@ -518,6 +518,23 @@ model roles, the route picker, memory, configure and the model picker, each with
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
 
+### Scheduled jobs
+
+These keys work in the list of `/cron` and in the details of a job. In the form, Ctrl+Left and
+Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next field.
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Cron new | Ctrl+N | Open the form for a new job. | `cron_new` |
+| Cron edit | Ctrl+G | Edit the selected job. | `cron_edit` |
+| Cron run now | Ctrl+T | Run the selected job now, after asking. | `cron_run_now` |
+| Cron stop run | Ctrl+X | Stop the running attempt of the selected job, after asking. | `cron_stop_run` |
+| Cron toggle pause | Ctrl+E | Pause or resume the selected job. | `cron_toggle_pause` |
+| Cron remove | Ctrl+D | Remove the selected job, after asking. | `cron_remove` |
+| Cron reload | Ctrl+R | Reload the list and the run history. | `cron_reload` |
+| Cron save | Ctrl+S | Save the form. | `cron_save` |
+| Cron open run | O | Open the session of the selected finished run. | `cron_open_run` |
+
 ## Keys that do not reach Talaria
 
 If Option plus a letter types a character on macOS, Talaria receives that

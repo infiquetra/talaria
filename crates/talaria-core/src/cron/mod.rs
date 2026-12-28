@@ -1,15 +1,21 @@
 //! Scheduled jobs: list, form, run now, and history. Pure state, no terminal crate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+mod edit;
 mod form;
 mod history;
 mod list;
 mod run_now;
+mod stop;
 mod text;
 mod time;
 
+pub use edit::{
+    EditReply, EditRequest, FORM_PARTS, JobChanges, JobFailure, JobRecord, OTHER_PARTS,
+    PAUSED_PART, changed_fields,
+};
 pub use form::validate_form;
 pub use history::{run_status, run_status_text};
 pub use list::{job_state_label, last_run_label};
@@ -51,6 +57,16 @@ pub struct CronState {
     write: Option<Write>,
     unknown_write: bool,
     runs: BTreeMap<String, Attempt>,
+    /// The job whose form is about to open.
+    opening: Option<edit::Opening>,
+    /// The jobs that run now, wherever the run was started.
+    live: BTreeSet<String>,
+    live_in_flight: Option<u64>,
+    /// Numbers for the questions about one job and about what runs.
+    look_seq: u64,
+    /// The job to stop, if it turns out to run.
+    stop_check: Option<String>,
+    stops: BTreeMap<String, stop::Stop>,
     deadlines: Deadlines,
     timer: Option<Instant>,
 }
@@ -66,12 +82,16 @@ enum Question {
     Discard,
     Remove(JobRow),
     Run(JobRow),
+    Stop(JobRow),
+    /// Somebody else changed the job that the form edits. This is how it is now.
+    Overwrite(Box<JobRecord>),
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Write {
     Add { name: String },
     Pause(String),
     Remove(String),
+    Edit(String),
 }
 #[derive(Clone, Debug, PartialEq)]
 enum AttemptStage {
@@ -108,6 +128,7 @@ struct Deadlines {
     history_poll: Option<Instant>,
     history_backstop: Option<Instant>,
     pending_expiry: Option<Instant>,
+    live_poll: Option<Instant>,
 }
 
 impl Deadlines {
@@ -119,6 +140,7 @@ impl Deadlines {
             self.history_poll,
             self.history_backstop,
             self.pending_expiry,
+            self.live_poll,
         ]
         .into_iter()
         .flatten()
@@ -149,6 +171,12 @@ impl CronState {
             write: None,
             unknown_write: false,
             runs: BTreeMap::new(),
+            opening: None,
+            live: BTreeSet::new(),
+            live_in_flight: None,
+            look_seq: 0,
+            stop_check: None,
+            stops: BTreeMap::new(),
             deadlines: Deadlines::default(),
             timer: None,
         }
@@ -179,7 +207,9 @@ impl CronState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CronAction {
     New,
+    Edit,
     RunNow,
+    StopRun,
     TogglePause,
     Remove,
     Reload,
@@ -196,6 +226,8 @@ pub enum CronKey {
     Delete,
     Left,
     Right,
+    WordLeft,
+    WordRight,
     Up,
     Down,
     PageUp,
@@ -235,6 +267,25 @@ pub enum CronInput {
         result: Result<Vec<RunRow>, RestFailure>,
     },
     TargetsLoaded(Result<Vec<DeliveryTarget>, RestFailure>),
+    /// The whole job, for its form.
+    JobLoaded {
+        seq: u64,
+        result: Result<Box<JobRecord>, JobFailure>,
+    },
+    Edited {
+        job_id: String,
+        result: Result<EditReply, JobFailure>,
+    },
+    /// Whether a run was asked to stop, or none was under way.
+    StopAnswered {
+        job_id: String,
+        result: Result<bool, JobFailure>,
+    },
+    /// The jobs that run now, or nothing when this Hermes does not say.
+    LiveLoaded {
+        seq: u64,
+        result: Result<Option<BTreeSet<String>>, RestFailure>,
+    },
     Changed,
     Tick,
     Connection {
@@ -252,6 +303,10 @@ pub enum CronEffect {
     Trigger { job_id: String, name: String },
     Runs { job_id: String, seq: u64 },
     DeliveryTargets,
+    LoadJob { job_id: String, seq: u64 },
+    Edit(EditRequest),
+    StopRun { job_id: String },
+    LiveRuns { seq: u64 },
     OpenSession { session_id: String },
     Notice(String),
     ScheduleTick { after: Duration },
@@ -334,12 +389,15 @@ pub struct RunRow {
     pub model: Option<String>,
     pub is_active: bool,
     pub scheduler_owned: bool,
+    /// How the scheduler booked the end of this run, for example "cancelled".
+    pub outcome: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     Running,
     Finished(Option<String>),
+    Stopped,
     Unclosed,
     Output(Option<String>),
     Other(String),
@@ -495,6 +553,8 @@ pub struct RunRowView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormView {
+    /// Lines above the fields.
+    pub head: Vec<String>,
     pub fields: Vec<FieldView>,
     pub focus: FormField,
     pub targets: Vec<(String, bool)>,
@@ -526,7 +586,10 @@ pub fn update(
             state.filter.clear();
             state.question = None;
             state.notice = None;
+            state.opening = None;
+            state.stop_check = None;
             state.mode = Mode::List;
+            state.poll_live(now);
             state.deadlines.minute = Some(next_minute(now, wall_unix));
             state.deadlines.backstop = Some(now + Duration::from_secs(60));
             state.request_list(&mut effects);
@@ -683,6 +746,14 @@ pub fn update(
                 editor.load_targets(result);
             }
         }
+        CronInput::JobLoaded { seq, result } => state.job_loaded(seq, result, &mut effects),
+        CronInput::Edited { job_id, result } => {
+            state.edited(job_id, result, wall_unix, &mut effects)
+        }
+        CronInput::StopAnswered { job_id, result } => {
+            state.stop_answered(&job_id, result, now, &mut effects)
+        }
+        CronInput::LiveLoaded { seq, result } => state.live_loaded(seq, result, now, &mut effects),
     }
     let earliest = state.deadlines.earliest();
     if earliest != state.timer {
@@ -738,6 +809,10 @@ impl CronState {
         self.seq = self.seq.saturating_add(1);
         self.seq
     }
+    fn next_look(&mut self) -> u64 {
+        self.look_seq = self.look_seq.saturating_add(1);
+        self.look_seq
+    }
     fn request_list(&mut self, effects: &mut Vec<CronEffect>) -> u64 {
         if let Some(seq) = self.queued_list {
             return seq;
@@ -771,6 +846,8 @@ impl CronState {
     fn close(&mut self) {
         self.open = false;
         self.question = None;
+        self.opening = None;
+        self.stop_check = None;
         self.deadlines = Deadlines::default();
         self.timer = None;
         if self.write.is_none() {
@@ -885,6 +962,8 @@ impl CronState {
                         );
                     }
                     self.fix_selection(old);
+                    self.settle_stops(seq, effects);
+                    self.request_live(effects);
                 }
                 Err(f) => {
                     self.list_error = Some(text::call_reason(f, &self.profile));
@@ -969,11 +1048,26 @@ impl CronState {
         if matches!(&self.mode,Mode::Form(e) if e.locked) {
             return;
         }
+        if self.opening.is_some() {
+            if key == CronKey::Esc {
+                self.opening = None;
+                self.notice = None;
+            }
+            return;
+        }
+        // Whatever the person does next, a question must not come up under their hands.
+        self.stop_check = None;
         if self.question.is_some() {
             match key {
-                CronKey::Char('n') | CronKey::Esc => self.question = None,
+                CronKey::Char('n') | CronKey::Esc => {
+                    if let Some(Question::Overwrite(record)) = self.question.take() {
+                        self.keep_editing(&record);
+                    }
+                }
                 CronKey::Char('y') => match self.question.take() {
-                    Some(Question::Discard) => self.mode = Mode::List,
+                    Some(Question::Discard) => self.leave_form(effects),
+                    Some(Question::Overwrite(record)) => self.save_over(&record, effects),
+                    Some(Question::Stop(job)) => self.send_stop(job, now, effects),
                     Some(Question::Remove(job)) => {
                         if self.write.is_some() {
                             self.notify("Waiting for Hermes.".into(), effects);
@@ -1022,12 +1116,14 @@ impl CronState {
                     if matches!(&self.mode,Mode::Form(e) if e.dirty()) {
                         self.question = Some(Question::Discard);
                     } else {
-                        self.mode = Mode::List;
+                        self.leave_form(effects);
                     }
                 }
                 CronKey::Action(CronAction::Save) => {
                     if self.write.is_some() {
                         self.notify("Waiting for Hermes.".into(), effects);
+                    } else if matches!(&self.mode, Mode::Form(editor) if editor.edit.is_some()) {
+                        self.save_edit(effects);
                     } else if let Mode::Form(editor) = &mut self.mode {
                         match validate_form(&editor.form) {
                             Ok(request) => {
@@ -1055,6 +1151,8 @@ impl CronState {
             CronKey::Action(CronAction::New) if matches!(self.mode, Mode::List) => {
                 self.new_form(effects)
             }
+            CronKey::Action(CronAction::Edit) => self.open_edit(effects),
+            CronKey::Action(CronAction::StopRun) => self.ask_to_stop(effects),
             CronKey::Action(CronAction::Reload) => {
                 self.request_list(effects);
                 self.request_runs(effects);
@@ -1110,7 +1208,8 @@ impl CronState {
                     None
                 };
                 if let Some(row) = row
-                    && matches!(run_status(&row), RunStatus::Finished(_))
+                    && (matches!(run_status(&row), RunStatus::Finished(_))
+                        || (row.source == "cron" && run_status(&row) == RunStatus::Stopped))
                 {
                     effects.push(CronEffect::OpenSession { session_id: row.id });
                 } else {
@@ -1384,6 +1483,10 @@ impl CronState {
         if self.deadlines.minute.is_some_and(|d| d <= now) {
             self.deadlines.minute = Some(next_minute(now, wall));
         }
+        if self.deadlines.live_poll.is_some_and(|d| d <= now) {
+            self.request_live(effects);
+            self.poll_live(now);
+        }
         let history_due = self.deadlines.history_backstop.is_some_and(|d| d <= now)
             || self.deadlines.history_poll.is_some_and(|d| d <= now);
         if history_due {
@@ -1469,23 +1572,46 @@ impl CronState {
             Mode::List => self.list_body(wall),
         };
         let question = match &self.question {
-            Some(Question::Discard) => {
-                Some("Discard this new job?  y discard · n keep editing".into())
-            }
+            Some(Question::Discard) => Some(
+                if matches!(&self.mode, Mode::Form(editor) if editor.edit.is_some()) {
+                    "Discard your changes?  y discard · n keep editing"
+                } else {
+                    "Discard this new job?  y discard · n keep editing"
+                }
+                .into(),
+            ),
             Some(Question::Remove(job)) => Some(format!(
                 "Remove {} from profile {}? This cannot be undone.  y remove · n cancel",
                 job_name(job),
                 text::clean(&self.profile)
             )),
             Some(Question::Run(job)) => Some(run_now::confirmation(job, &self.profile)),
+            Some(Question::Stop(job)) => Some(stop::question(job)),
+            Some(Question::Overwrite(record)) => match &self.mode {
+                Mode::Form(editor) => Some(edit::overwrite_question(editor, record)),
+                _ => None,
+            },
             None => None,
         };
+        // A job runs once at a time, so the footer offers to run it or to stop it, never both.
+        let run = if self
+            .selected_job()
+            .is_some_and(|job| self.is_running(&job.job_id))
+        {
+            "Ctrl+X stop run"
+        } else {
+            "Ctrl+T run now"
+        };
         let hints = match &self.mode {
-            Mode::Form(_) => "Tab next field · Ctrl+S save · Esc cancel",
-            Mode::Detail(d) if d.run_card.is_some() => "↑↓ scroll · Esc back",
-            Mode::Detail(_) => "Tab fields/runs · Enter run details · o open run · Ctrl+T run now · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc back",
-            Mode::List => "Enter details · Ctrl+N new · Ctrl+T run now · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close",
-        }.into();
+            Mode::Form(_) => "Tab next field · Ctrl+S save · Esc cancel".into(),
+            Mode::Detail(d) if d.run_card.is_some() => "↑↓ scroll · Esc back".into(),
+            Mode::Detail(_) => format!(
+                "Tab fields/runs · Ctrl+G edit · {run} · Enter run details · o open run · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc back"
+            ),
+            Mode::List => format!(
+                "Enter details · Ctrl+N new · {run} · Ctrl+G edit · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close"
+            ),
+        };
         CronView {
             title: format!("Scheduled jobs · profile {}", text::clean(&self.profile)),
             banner: self.warning.as_ref().map(|s| text::clean(s)),
@@ -1542,8 +1668,12 @@ impl CronState {
         })
     }
     fn state_label(&self, job: &JobRow, wall: i64) -> String {
-        if self.runs.contains_key(&job.job_id) {
+        if self.is_stopping(&job.job_id) {
+            "stopping…".into()
+        } else if self.runs.contains_key(&job.job_id) {
             "running now (started here)".into()
+        } else if self.live.contains(&job.job_id) {
+            "running now".into()
         } else {
             job_state_label(job, wall)
         }
@@ -1946,6 +2076,7 @@ mod tests {
             model: None,
             is_active: true,
             scheduler_owned: true,
+            outcome: None,
         };
         send(
             &mut state,

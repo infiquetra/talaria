@@ -122,15 +122,16 @@ connecting. If you cancel or the connection fails, your current session stays op
 On success, the previous session stays on its gateway and can be resumed later.
 
 Press `n` to add a remote or `e` to edit its gateway address, optional sign-in provider or startup
-profile override. A gateway address change requires confirmation and retires the previous sign-in.
+profile override. A gateway address change requires confirmation and ends the previous sign-in.
 Switch away from a remote before changing its address or removing it with `d`.
 
 Press `l` to sign in. Talaria opens the sign-in page in your browser and waits for the browser to
 redirect to Talaria's temporary listener on your machine. If the browser cannot reach that
 listener, open the displayed sign-in address in a browser and paste the full address the browser
 was redirected to into the masked field in Talaria. Pasting submits it automatically. Press
-Esc to cancel an active sign-in. Press `L` (Shift+L) to sign out of a saved remote and delete its
-local credentials.
+Esc to cancel an active sign-in. Press `L` (Shift+L) to sign out of a saved remote: Talaria
+[ends the login on the gateway](#what-a-sign-out-ends) and deletes the local credentials. It asks
+first, because other Talaria windows that use the same sign-in lose their connection too.
 
 Press `D` (Shift+D) on a remote to save it in `[hermes]` as `default_remote` for future launches.
 Press `D` again on that remote or press `D` on `local` to clear the setting. See the
@@ -195,13 +196,38 @@ talaria remote remove work
 ```
 
 `list` reads saved state without making network requests. `status` refreshes when needed and
-shows the verified user, display name, provider and expiry. Logout deletes local credentials;
-Hermes's native routes provide no revoke endpoint. Removing a remote also deletes its tokens.
+shows the verified user, display name, provider and expiry. `logout` signs out, and `remove`
+signs out and forgets the remote.
+
+### What a sign-out ends
+
+A sign-out first asks the gateway to end the login and then deletes the local credentials. A
+login that has ended opens nothing any more, on any computer. The web app of a gateway also closes
+the connections that use it at once. So other Talaria windows with the same sign-in lose theirs.
+
+The same happens to the old login when you change a remote's address or sign in again. Talaria
+sends the tokens only to the address that gave them out, so a new address never sees the old ones.
+
+The gateway has five seconds to answer. If it does not, or does not confirm the end, the local
+credentials are deleted all the same, and Talaria says that the login may stay valid there until
+it expires. Nobody can use it without a copy of the tokens, and it can be renewed only with such a
+copy. A refresh token of the password provider in Hermes lasts 30 days. A login cannot be ended
+
+- by a gateway that you cannot reach;
+- by the web app of a gateway, if you signed in before it gave logins an id. A renewal does not
+  add the id, and a new sign-in does not end the old login. Sign in again once, so that the next
+  sign-out can end the new one, and let the old one expire;
+- by `hermes serve` or `hermes dashboard`, if the sign-in provider has no way to end one.
+
+If the login ends elsewhere, for example because you signed out in another copy of the same
+credentials, the next connection or `status` says that the sign-in has ended, deletes the local
+credentials and names `talaria remote login <name>`.
 
 If a new sign-in is saved but Talaria cannot delete the previous credentials, the command
 reports an error. The previous folder stays recorded as `pending_retirement` in `remotes.toml`.
 Correct the reported problem and retry sign-in or logout. Logout and removal also keep the
-folder name until Talaria can delete the token.
+folder name until Talaria can delete the token. If Talaria is stopped while it waits for the
+gateway, the sign-in is still whole. Run the same command again.
 
 The configuration root is a nonempty `TALARIA_CONFIG_DIR`, otherwise `~/.talaria`.
 `remotes.toml` contains the names, URLs, optional providers, and each active sign-in folder name
@@ -213,11 +239,11 @@ files from earlier releases (sign in once with `talaria remote login <name>` aft
 token file readable by other users is refused; its mode is never silently repaired. An unknown
 token file version appears signed out.
 
-Interactive attach never opens a browser. Missing credentials or an expired refresh session fail with exit
-1 and a `talaria remote login <name>` next step. A temporarily unreachable provider keeps saved
+Interactive attach never opens a browser. Missing credentials or a sign-in that has ended fail with exit
+1 and a `talaria remote login <name>` next step. A temporarily unreachable provider or gateway keeps saved
 credentials. Each reconnect refreshes if needed, mints a new single-use ticket, and checks the
-selected profile. Long-lived tokens are sent only in HTTPS bodies or the Authorization header;
-only the 30-second ticket goes in the WebSocket query.
+selected profile. Long-lived tokens are sent only in HTTPS bodies, in the Authorization header or, to
+sign out of a dashboard, in its session cookies; only the 30-second ticket goes in the WebSocket query.
 
 If the WebSocket upgrade is refused, check the tunnel target, the listener's
 public URL and whether chat is enabled. HTTP 404 means no `/api/ws` at that base.

@@ -355,6 +355,9 @@ mod queue_service;
 #[path = "integration/queue_waiting_age.rs"]
 mod queue_waiting_age;
 
+#[path = "integration/remote_sign_out.rs"]
+mod remote_sign_out;
+
 #[path = "integration/review_draft.rs"]
 mod review_draft;
 

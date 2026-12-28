@@ -73,6 +73,7 @@ pub(super) fn result_notice(name: &str, baseline: &Option<String>, row: Option<&
     }
     match row.last_status.as_deref() {
         Some("ok") => format!("Ran {name}: finished ok."),
+        Some("cancelled") => format!("The run of {name} was stopped."),
         Some("error") => format!(
             "Ran {name}: failed: {}.",
             cut(row.last_error.as_deref().unwrap_or(""), 400)

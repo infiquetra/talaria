@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use hermes_client::remote::{RefreshError, RemoteDial, RemoteError, RemoteName};
+use hermes_client::remote::{RemoteDial, RemoteName};
 use hermes_client::rest::{NativeHttpMinter, RestClient, RestError, RestOptions};
 use hermes_client::{
     CallError, CallOptions, Client, DiscoverOptions, Endpoint, EnsurePolicy, ProfileId,
@@ -340,11 +340,12 @@ async fn read_remote(name: &str) -> GatewayRead {
         Err(reason) => return unavailable(&reason),
     };
     if let Err(error) = hermes_client::remote::native_auth::ensure_signed_in(&cfg, &store).await {
-        return unavailable(&match error {
-            RemoteError::NotSignedIn { .. }
-            | RemoteError::RefusedAfterRefresh { .. }
-            | RemoteError::Refresh(RefreshError::SessionExpired { .. }) => not_signed_in(),
-            _ => format!("could not sign in to {name}"),
+        return unavailable(&match error.needs_sign_in(name) {
+            Some(reason) => format!(
+                "{}; run talaria remote login {name}",
+                reason.trim_end_matches('.')
+            ),
+            None => format!("could not check the sign-in for {name}: {error}"),
         });
     }
     let profile = "default";

@@ -41,6 +41,63 @@ and only of lines that were shown. A preview from another source than the file c
 
 **Revisit when.** Players in common use read version 3.
 
+### A sign-out asks the gateway first, and never keeps the tokens because of its answer
+
+**Decision.** Signing out of a remote gateway, removing it, changing its address and signing in again end the login on
+the gateway that gave it out ([`sign_out.rs`](../../crates/talaria-app/src/remote_store/sign_out.rs)). The gateway is
+asked under the lock that a renewal of the same tokens takes, for at most five seconds, and then the tokens are deleted,
+whatever it said. `remotes.lock`, for which every other change of a remote waits, is never held meanwhile; what was read
+under it is checked again afterwards. A sign-out or removal keeps the record of the sign-in until the tokens are gone. A
+new address or sign-in is saved first, with the old one as `pending_retirement`, and then the old one is ended.
+
+**Rationale.** Asking needs the tokens, so they cannot go first. A sign-out that is killed while it waits leaves a whole
+sign-in, and the same command works again. A replaced login must not block the new one, and its record makes the next
+change try again. Tokens are sent to the address in the `gateway` file beside them and never to the one in
+`remotes.toml`, which may have changed.
+
+**Consequence.** `POST /auth/native/logout` exists for the web app of a gateway only; `hermes serve` and `hermes
+dashboard` answer it with `revoked: false`, and so does the web app for a login that is already over or that got no id.
+So after such an answer Talaria sends the request of a dashboard page's own sign-out, `POST /auth/logout`, with the tokens
+as its cookies, whose answer says nothing, and then looks: the login has ended if the gateway refuses an access token
+that has time left, or else the refresh token. Everything else is "not confirmed". A web app puts its own name behind
+its cookies, which a client cannot know, so the second way never ends a login there. One case looks better than it is: a
+web app that ended the login but could not write that down accepts it again if it restarts before its next write.
+
+**Rejected.** Deleting first and asking from a copy in memory: a kill in between leaves a login open that nobody can end.
+Asking under `remotes.lock`: a silent gateway would stop every other window for seconds. Renewing tokens without a login
+id first, to learn the id: it makes a login live longer that should end, and one from before the ids never gets one.
+Writing version 2 of the token file for the id: an older Talaria would call the person signed out, while it skips a key
+that it does not know.
+
+**Revisit when.** Hermes ends logins in the same way on all of its servers, or tells the client why it did not end one.
+
+### An edit of a scheduled job looks at the job again and sends only what the person changed
+
+**Decision.** A save in the form reads the job once more, compares it with what the person last saw, and only then sends
+the changed fields to `PUT /api/cron/jobs/{id}` ([`cron.rs`](../../crates/talaria-app/src/cron.rs), `edit`). What is compared
+is one fingerprint for each part that a person can change, also of parts that the form does not show
+([`record.rs`](../../crates/talaria-app/src/cron/record.rs)). When one differs, nothing is sent and the person decides. When
+the job has the wanted values already, nothing is sent either, which makes a second save after a lost reply safe.
+
+**Rationale.** Hermes has no version check for a job: the last writer wins. It works out a new next run whenever the
+schedule is in the request, also when it is the same one, so an unchanged field must stay out of it. A run changes the
+job too (last run, next run, runs done), so the whole record cannot be compared, or every run would look like an edit by
+somebody else.
+
+**Consequence.** Between the second look and the write, a change of somebody else can still be overwritten. That takes
+milliseconds now, and not the minutes for which a form is open. A setting that a later Hermes adds is kept, but a change
+of it elsewhere goes unnoticed until it is on the list `OTHER_PARTS` in
+[`edit.rs`](../../crates/talaria-core/src/cron/edit.rs).
+
+**A value that looks like a credential** never reaches the form. Its field is locked and says why, so the text that is
+shown in its place cannot be saved. For the same reason such a delivery target is no longer on offer.
+
+**Rejected.** Remove the job and create it again: that loses the id, the run history and all settings that the form does
+not show, and stops a run that is under way. Asking the gateway first whether it accepts the write: the only way is a
+write.
+
+**Revisit when.** Hermes takes a version or an `If-Match` for a job, or the socket call `cron.manage` gets an edit.
+
 ### Voice: one statement, only settings that work, and no 100 ms check
 
 **Decision.** Three things, the first and the last with the owner's yes.

@@ -4,7 +4,18 @@
 
 ## Outcomes of 2026-12-28
 
-These three left QUEUED.md because they are done. The reasons are in [DECISIONS.md](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
+[sign-out](DECISIONS.md#a-sign-out-asks-the-gateway-first-and-never-keeps-the-tokens-because-of-its-answer), for
+[scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed) and for
+[voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+
+### Signing out of a remote gateway, and a sign-in that ended on the server
+
+From "Small gaps with Hermes 1.1". A [sign-out](../remote-gateways.md#what-a-sign-out-ends) ends the login on the gateway too, or says that nobody confirmed it. A sign-in that has ended says so and names the command.
+
+### I-092, and a part of I-099. Edit a scheduled job in place, and stop a running one
+
+[`/cron`](../terminal-ui.md#edit-a-job) does both. The job keeps its id and its run history. Webhooks and updates of plugins and skills stay in QUEUED.md.
 
 ### I-041. Voice settings documented as "Deferred to a later release"
 

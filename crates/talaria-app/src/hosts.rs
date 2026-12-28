@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermes_client::remote::{self, CancellationToken, RemoteConfig, RemoteName};
+use hermes_client::remote::{
+    self, CancellationToken, RefreshError, RemoteConfig, RemoteError, RemoteName,
+};
 use talaria_core::hosts::{Effect, Host, Hosts, Input, Remote};
 use talaria_core::text::sanitize;
 use tokio::sync::mpsc;
@@ -11,10 +13,18 @@ use zeroize::Zeroizing;
 
 use crate::app::AppMessage;
 use crate::connection::HostTarget;
-use crate::remote_store::{self, Remotes};
+use crate::remote_store::{self, Remotes, SignedOut};
 
 fn display(text: &str) -> String {
     sanitize(text).chars().take(512).collect()
+}
+
+/// One notice from what was done here and what the gateway said.
+fn notice(done: &str, gateway: Option<&str>) -> String {
+    match gateway {
+        Some(sentence) => format!("{done} {sentence}"),
+        None => done.into(),
+    }
 }
 
 /// The displayed revision is a precondition for writes, never their source.
@@ -132,14 +142,17 @@ impl Roster {
                 if previous_url.is_some() {
                     let changed =
                         self.remotes.get(config.name.as_str())?.base_url != config.base_url;
-                    self.remotes.edit_remote(
+                    let previous = self.remotes.edit_remote(
                         &self.dir,
                         config,
                         default_profile.as_deref(),
                         active,
                     )?;
                     if changed {
-                        return Ok("Gateway URL changed. Press l to sign in again.".into());
+                        return Ok(notice(
+                            "Gateway URL changed. Press l to sign in again.",
+                            previous.sentence_about_the_previous_one(),
+                        ));
                     }
                 } else {
                     remote_store::add_remote(&self.dir, config, default_profile.as_deref())?;
@@ -155,18 +168,19 @@ impl Roster {
                 ))
             }
             Effect::Remove(name) => {
-                self.remotes.remove_remote(&self.dir, &name, active)?;
-                Ok("Host removed.".into())
+                let outcome = self.remotes.remove_remote(&self.dir, &name, active)?;
+                Ok(notice("Host removed.", outcome.sentence()))
             }
-            Effect::Logout(name) => {
-                self.remotes.logout_remote(&self.dir, &name)?;
-                Ok("Signed out.".into())
-            }
+            Effect::Logout(name) => match self.remotes.logout_remote(&self.dir, &name)? {
+                SignedOut::NotSignedIn => Ok("Already signed out.".into()),
+                outcome => Ok(notice("Signed out.", outcome.sentence())),
+            },
             _ => Err("Choose a host action.".into()),
         }
     }
 
-    async fn status(self: Arc<Self>, name: String) -> Result<String, String> {
+    /// What the gateway says about the sign-in, and whether it has turned out to be over.
+    async fn status(self: Arc<Self>, name: String) -> Result<(String, bool), String> {
         let (cfg, store) = blocking(move || {
             let cfg = self.remotes.get(&name)?;
             let store = self.remotes.signed_in_store(&self.dir, &cfg)?;
@@ -177,18 +191,40 @@ impl Roster {
             .await
             .map_err(|_| "Gateway unreachable. Check the address and tunnel.")?;
         let Some(store) = store else {
-            return Ok("Gateway reachable. Press l to sign in.".into());
+            return Ok(("Gateway reachable. Press l to sign in.".into(), false));
         };
-        let user = remote::native_auth::identity(&cfg, &store)
-            .await
-            .map_err(|_| "Gateway reachable. Cannot verify identity. Press l to sign in again.")?;
-        Ok(format!(
+        let user = match remote::native_auth::identity(&cfg, &store).await {
+            Ok(user) => user,
+            Err(error) => {
+                let ended = matches!(
+                    error,
+                    RemoteError::NotSignedIn { .. }
+                        | RemoteError::Refresh(RefreshError::SessionExpired { .. })
+                );
+                let text = match error {
+                    _ if ended => "The sign-in has ended. Press l to sign in again.",
+                    RemoteError::Refresh(RefreshError::TokenInUse { .. }) => {
+                        "The sign-in token is already in use. Press l to sign in again."
+                    }
+                    RemoteError::Refresh(RefreshError::ProviderUnreachable) => {
+                        "The sign-in provider is unreachable. Try again later."
+                    }
+                    RemoteError::RefusedAfterRefresh { .. } => {
+                        "It refused the sign-in. Press l to sign in again."
+                    }
+                    _ => "Cannot verify identity. Try again later.",
+                };
+                return Ok((format!("Gateway reachable. {text}"), ended));
+            }
+        };
+        let text = format!(
             "{} ({}) · {} · token expiry {}",
             display(&user.display_name),
             display(&user.user_id),
             display(&user.provider),
             remote_store::expiry(user.expires_at)
-        ))
+        );
+        Ok((text, false))
     }
 }
 
@@ -349,9 +385,12 @@ impl Panel {
                 self.roster = Some(roster);
                 return self.preferences(active).map(Change::Preferences);
             }
-            Answer::Status(name, text) => {
+            Answer::Status(name, text, ended) => {
                 if let Some(overlay) = &mut self.overlay {
                     overlay.set_live(&name, display(&text));
+                    if ended {
+                        overlay.set_status(&name, "signed out".into());
+                    }
                 }
             }
             Answer::Authorize(url) => {
@@ -405,7 +444,7 @@ pub struct Reply {
 enum Answer {
     Configured(bool),
     Roster(Arc<Roster>, Option<String>),
-    Status(String, String),
+    Status(String, String, bool),
     Authorize(Zeroizing<String>),
     Destination(Destination, Arc<Roster>),
     Failed(String),
@@ -456,11 +495,11 @@ impl Job {
                 .await;
             }
             Work::Status(roster, name) => {
-                let text = roster
+                let (text, ended) = roster
                     .status(name.clone())
                     .await
-                    .unwrap_or_else(|text| text);
-                return Ok(Answer::Status(name, text));
+                    .unwrap_or_else(|text| (text, false));
+                return Ok(Answer::Status(name, text, ended));
             }
             Work::Resolve(roster, name, folder) => {
                 return blocking(move || {
@@ -500,13 +539,14 @@ impl Job {
                     }
                 }.map_err(|e| e.to_string().replace("<name>", &name))?;
                 let saved = roster.clone();
-                blocking(move || {
+                let paired = blocking(move || {
                     saved
                         .remotes
                         .commit_login(&saved.dir, &name, &tokens, || cancel.is_cancelled())
                 })
                 .await?;
-                (roster, "Signed in.".into())
+                let previous = paired.previous.sentence_about_the_previous_one();
+                (roster, notice("Signed in.", previous))
             }
         };
         blocking(move || {
@@ -563,6 +603,86 @@ mod tests {
                 .resolve(Some("lab"), Some("/work/\u{202e}"))
                 .is_err()
         );
+    }
+
+    /// The dialog's snapshot of one remote with a saved sign-in. Nothing listens at its address.
+    fn signed_in(home: &Path) -> Roster {
+        let dir = home.join(".talaria");
+        let config = RemoteConfig {
+            name: RemoteName::parse("lab").unwrap(),
+            base_url: "https://127.0.0.1:1/".parse().unwrap(),
+            provider: None,
+        };
+        let tokens = remote_store::tests::make_test_tokens("fixture", "fixture");
+        let slot = remote_store::PairingSlot::CreateOrSameUrl;
+        remote_store::commit_paired_remote(&dir, config, &tokens, slot).unwrap();
+        Roster::read(home, &dir, false).unwrap()
+    }
+
+    #[test]
+    fn a_change_that_ends_a_login_says_when_the_gateway_did_not_confirm_it() {
+        let open = "so the login may stay valid there until it expires.";
+        let old = "The previous login may stay valid on its gateway until it expires.";
+        let moved = Effect::Save {
+            remote: Remote {
+                name: "lab".into(),
+                url: "https://127.0.0.1:2".into(),
+                provider: None,
+            },
+            default_profile: None,
+            previous_url: Some("https://127.0.0.1:1".into()),
+        };
+        for (effect, expected) in [
+            (
+                Effect::Logout("lab".into()),
+                format!("Signed out. The gateway did not confirm it, {open}"),
+            ),
+            (
+                Effect::Remove("lab".into()),
+                format!("Host removed. The gateway did not confirm it, {open}"),
+            ),
+            (
+                moved,
+                format!("Gateway URL changed. Press l to sign in again. {old}"),
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let roster = signed_in(home.path());
+            assert_eq!(roster.change(effect, None).unwrap(), expected);
+        }
+        let home = tempfile::tempdir().unwrap();
+        signed_in(home.path())
+            .change(Effect::Logout("lab".into()), None)
+            .unwrap();
+        let roster = Roster::read(home.path(), &home.path().join(".talaria"), false).unwrap();
+        assert!(roster.rows(None)[1].status.contains("signed out"));
+        let again = roster.change(Effect::Logout("lab".into()), None).unwrap();
+        assert_eq!(again, "Already signed out.");
+    }
+
+    #[test]
+    fn a_check_that_finds_the_login_ended_corrects_the_row() {
+        let home = tempfile::tempdir().unwrap();
+        let mut panel = Panel::default();
+        panel.receive(
+            Reply {
+                generation: 0,
+                result: Answer::Roster(Arc::new(signed_in(home.path())), None),
+            },
+            None,
+        );
+        for (ended, status) in [(false, "signed in"), (true, "signed out")] {
+            panel.receive(
+                Reply {
+                    generation: 0,
+                    result: Answer::Status("lab".into(), "Checked.".into(), ended),
+                },
+                None,
+            );
+            let row = &panel.overlay.as_ref().unwrap().view().rows[1];
+            assert!(row.status.starts_with(status), "{}", row.status);
+            assert_eq!(row.live.as_deref(), Some("Checked."));
+        }
     }
 
     #[test]

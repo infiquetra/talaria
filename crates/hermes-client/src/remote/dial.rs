@@ -50,24 +50,16 @@ impl RemoteDial {
     }
     fn failure(&self, error: RemoteError) -> DialFailure {
         let name = self.cfg.name.as_str();
-        match error {
-            RemoteError::NotSignedIn { .. } => DialFailure::GiveUp {
-                reason: format!("not signed in to {name}."),
+        if let Some(reason) = error.needs_sign_in(name) {
+            return DialFailure::GiveUp {
+                reason,
                 next_step: format!("run talaria remote login {name}"),
-            },
-            RemoteError::Refresh(RefreshError::SessionExpired { endpoint }) => {
-                DialFailure::GiveUp {
-                    reason: format!("sign-in for {name} at {endpoint} expired."),
-                    next_step: format!("run talaria remote login {name}"),
-                }
-            }
+            };
+        }
+        match error {
             RemoteError::Refresh(RefreshError::ProviderUnreachable) => DialFailure::Retry {
                 reason: format!("the sign-in provider for {name} is unreachable (HTTP 503)."),
                 next_step: "try again later".into(),
-            },
-            RemoteError::RefusedAfterRefresh { .. } => DialFailure::GiveUp {
-                reason: error.to_string(),
-                next_step: format!("run talaria remote login {name}"),
             },
             RemoteError::Insecure { .. }
             | RemoteError::InvalidUrl

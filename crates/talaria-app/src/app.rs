@@ -1072,7 +1072,8 @@ struct CronBinding {
     profile: String,
     generation: u64,
     epoch: u64,
-    state: Option<CronState>,
+    /// On the heap: the state of the app is moved around whole.
+    state: Option<Box<CronState>>,
     service: Option<Arc<crate::cron::CronService>>,
     opening: Option<CronOpen>,
     initializing: bool,
@@ -4092,6 +4093,24 @@ fn cron_not_connected(effect: CronEffect) -> Option<CronInput> {
         CronEffect::DeliveryTargets => {
             CronInput::TargetsLoaded(Err(cron::RestFailure::NotSent(reason)))
         }
+        CronEffect::LoadJob { seq, .. } => CronInput::JobLoaded {
+            seq,
+            result: Err(cron::JobFailure::Rest(cron::RestFailure::NotSent(reason))),
+        },
+        CronEffect::Edit(request) => CronInput::Edited {
+            job_id: request.job_id,
+            result: Err(cron::JobFailure::NotChecked(cron::RestFailure::NotSent(
+                reason,
+            ))),
+        },
+        CronEffect::StopRun { job_id } => CronInput::StopAnswered {
+            job_id,
+            result: Err(cron::JobFailure::Rest(cron::RestFailure::NotSent(reason))),
+        },
+        CronEffect::LiveRuns { seq } => CronInput::LiveLoaded {
+            seq,
+            result: Err(cron::RestFailure::NotSent(reason)),
+        },
         _ => return None,
     })
 }
@@ -5286,7 +5305,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if let Some(cron) = &mut state.cron.state {
                 cron.set_rest_status(availability);
             } else {
-                state.cron.state = Some(CronState::new(profile, availability));
+                state.cron.state = Some(Box::new(CronState::new(profile, availability)));
             }
             let mut effects = cron_input(
                 state,
@@ -21081,7 +21100,7 @@ fn apply<S: Screen>(
                     .cron
                     .state
                     .as_ref()
-                    .is_some_and(CronState::history_focused);
+                    .is_some_and(|cron| cron.history_focused());
                 redraw |= screen.sync_cron(cron_view(state), focused);
             }
             AppEffect::PrepareCron {
@@ -29172,7 +29191,7 @@ mod cron_binding_tests {
         let mut state = AppState::new("cron-test");
         state.profile = "fixture".into();
         cron_sync_profile(&mut state);
-        state.cron.state = Some(CronState::new("fixture".into(), Ok(())));
+        state.cron.state = Some(Box::new(CronState::new("fixture".into(), Ok(()))));
         state
     }
 

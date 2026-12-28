@@ -2,6 +2,8 @@ use super::{CallFailure, CronOpen, RestFailure};
 
 pub(super) const NOT_CONNECTED: &str = "Not connected to Hermes. Scheduled jobs need the gateway.";
 pub(super) const TARGET_FAILURE: &str = "Could not load delivery targets; only local is offered.";
+pub(super) const EDIT_TARGET_FAILURE: &str =
+    "Could not load delivery targets; only local and the present one are offered.";
 pub(super) const UNKNOWN_WRITE: &str = "Talaria lost the reply; the change may or may not have happened. The list reloads when the connection returns.";
 
 pub(super) fn clean(text: &str) -> String {
