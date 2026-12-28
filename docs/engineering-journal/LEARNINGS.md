@@ -11215,6 +11215,10 @@ draft's first character, not the typing.
 burst window before a submit key, and do not expect typed-only behaviour (completion lists) from
 text the harness sends in one call.
 
+**Amended 2026-12-28.** A fixed pause is not enough. On a busy macOS runner Talaria read the text and the
+Enter of `reply_scrollback.rs` in one go although 250 ms lay between them, and added a line. Wait until
+the text is on the screen first, then for the pause: `Terminal::wait_for_text`.
+
 ## 2026-10-25 — Recorded screens show what hand-built ones leave out
 
 **Evidence.** `tools/smoke/tests/fixtures/screens/phase2a/` and its README; `herdr pane get` and
