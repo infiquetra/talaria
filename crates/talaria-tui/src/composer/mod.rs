@@ -1078,6 +1078,8 @@ impl Composer {
             | Action::PickerProfileNext
             | Action::PickerProfilePrev
             | Action::PickerRefresh
+            | Action::PickerSource
+            | Action::PickerOpenCopy
             | Action::PickerClose
             | Action::PickerFormatMarkdown
             | Action::PickerFormatJson

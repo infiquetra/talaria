@@ -303,9 +303,13 @@ On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, ty
 | Picker profile next | Tab | Move to the next item. | `picker_profile_next` |
 | Picker profile prev | Shift+Tab | Move to the previous item. | `picker_profile_prev` |
 | Picker refresh | Ctrl+R | Refresh the view. | `picker_refresh` |
+| Picker source | S | Switch between Hermes, Claude Code and Codex. | `picker_source` |
+| Picker open copy | O | Open the copy that exists already. | `picker_open_copy` |
 | Picker close | Q | Close this view. | `picker_close` |
 
 When Hermes supports folder filtering, Right shows all folders and Left returns to this folder. These keys are fixed in the list and search views. With paging available, Down or PageDown past the last row loads the next page.
+
+With the conversations of [Claude Code or Codex](coming-from-other-agents.md#go-on-with-an-old-conversation) in front, Enter reads the end of one, the movement keys scroll it, and Tab chooses the profile that a copy goes into. The question before a copy takes Enter or Y for yes and Esc or N for no. An Enter that is held, or that comes at once after another key, does not count. Rename, branch, export and search work on Hermes sessions only.
 
 ## Session picker export keys
 

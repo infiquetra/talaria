@@ -6,6 +6,7 @@
 //! [`AppMessage`]; the loop itself never waits on the network.
 
 pub mod choice;
+mod old_conversation;
 mod prompt_skills;
 mod session_yes;
 mod settings_search;
@@ -515,6 +516,8 @@ pub struct View<'a> {
     pub usage_limit: Option<&'a UsageLimitCard>,
     /// A message to the scheduled run in front waits for a yes, because it turns the run into a chat.
     pub first_reply: bool,
+    /// The prompt box holds words of another program's conversation: nothing records them.
+    pub private_draft: bool,
     /// Corrections in progress on the open session's approvals.
     pub corrections: Vec<CorrectionView>,
     pub menu_fleet_enabled: bool,
@@ -1165,6 +1168,8 @@ pub struct AppState {
     remote_gateway: bool,
     /// The scheduled runs that the person wrote to, and what waits for a yes.
     first_replies: crate::first_reply::FirstReplies,
+    /// Conversations of other programs that a person goes on with.
+    old_conversations: Box<old_conversation::OldConversations>,
     /// Host of that gateway, when it is not a loopback address.
     remote_host: Option<String>,
     /// The remote gateway's name and `--cwd`, for the commands printed after a quit.
@@ -1652,6 +1657,7 @@ impl AppState {
             pending_host: None,
             remote_gateway: false,
             first_replies: crate::first_reply::FirstReplies::default(),
+            old_conversations: Box::default(),
             bare_launch_uses_remote: false,
             remote_host: None,
             remote_target: None,
@@ -1962,6 +1968,7 @@ impl AppState {
             layout: &self.layout,
             usage_limit: usage_limit_in_front(self),
             first_reply: is_first_reply_waiting(self),
+            private_draft: old_conversation::has_private_draft(self),
             corrections: correction_views(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote_gateway: self.remote_gateway,
@@ -3019,6 +3026,16 @@ pub enum AppMessage {
     Cd(CdInput),
     /// One input for the session picker (#231).
     Picker(talaria_core::directory::state::PickerInput),
+    /// An answer about a conversation of another program, for the picker that asked.
+    OldConversation {
+        picker: u64,
+        input: Box<talaria_core::directory::foreign::ForeignInput>,
+    },
+    /// Which program a session came from that takes no messages. None when it is no import.
+    ReadOnlySource {
+        session: Box<RowKey>,
+        source: Option<talaria_core::directory::foreign::ForeignSource>,
+    },
     /// A host switch carries its unopened event stream until the application installs it.
     HostSwitched {
         generation: u64,
@@ -3556,6 +3573,20 @@ pub enum AppEffect {
         /// A host dial may still be waiting for the skin restore when Esc cancels it.
         host_generation: Option<u64>,
         /// `None` lets the gateway choose: a remote gateway without a reported folder.
+        cwd: Option<PathBuf>,
+    },
+    /// Read or copy a conversation of another program for this picker.
+    OldConversation {
+        picker: u64,
+        effect: Box<talaria_core::directory::foreign::ForeignEffect>,
+    },
+    /// Hermes says that this session can only be read: look for the program it came from.
+    FindSource {
+        session: RowKey,
+    },
+    /// Start a new session for text that waits, in this folder if it is there.
+    StartForText {
+        profile: String,
         cwd: Option<PathBuf>,
     },
     /// Open a new session after leaving the foreground session.
@@ -5188,6 +5219,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     crate::flight_why::clear_stale(state);
     let mut closed = close_stale_rules(state, disconnected);
     discard_stale_opinion(state, disconnected);
+    old_conversation::look_at_draft(state);
     let cards = choice::cards(state);
     let mut effects = update_message(state, message);
     crate::flight_why::clear_stale(state);
@@ -6730,6 +6762,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Cd(input) => cd_input(state, input),
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
+        AppMessage::OldConversation { picker, input } => {
+            old_conversation::answered(state, picker, *input)
+        }
+        AppMessage::ReadOnlySource { session, source } => {
+            old_conversation::source_found(state, *session, source)
+        }
         AppMessage::SessionCleared(result) => {
             state.finish_switch();
             let prefill = state.fork_prefill.take();
@@ -12411,6 +12449,7 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
         state.home.as_deref(),
     ));
     state.picker = Some(picker);
+    old_conversation::picker_opened(state);
     picker_input(
         state,
         PickerInput::Opened {
@@ -12777,6 +12816,65 @@ fn spawn_branch_child(executor: &Executor, state: &AppState, receipt: Value, nam
     });
 }
 
+#[inline(never)]
+fn spawn_text_start(executor: &Executor, state: &AppState, profile: String, cwd: Option<PathBuf>) {
+    let mut copy = state.boxed_working_copy();
+    executor.send_later(async move {
+        let outcome = crate::switch::start_for_text(&mut copy, profile, cwd).await;
+        AppMessage::Switched {
+            outcome,
+            install: copy.into_install(),
+            reason: None,
+        }
+    });
+}
+
+/// The picker is on the screen before Hermes is asked, so a long read never hides it.
+#[inline(never)]
+fn spawn_old_conversation(
+    executor: &Executor,
+    state: &AppState,
+    picker: u64,
+    effect: talaria_core::directory::foreign::ForeignEffect,
+) {
+    let link = old_conversation_link(executor, state);
+    let service = executor.old_conversations.clone();
+    let sender = executor.sender.clone();
+    executor.defer(move || {
+        tokio::spawn(async move {
+            if let Some(input) = service.run(link, picker, effect).await {
+                let _ = sender.send(AppMessage::OldConversation {
+                    picker,
+                    input: Box::new(input),
+                });
+            }
+        });
+    });
+}
+
+fn old_conversation_link(executor: &Executor, state: &AppState) -> crate::foreign_sessions::Link {
+    crate::foreign_sessions::Link {
+        side: Arc::clone(&executor.side),
+        is_open: Arc::clone(&executor.side_open),
+        home: state.hermes_home.clone(),
+        profile: state.profile.clone(),
+        host: state.host_target.clone(),
+    }
+}
+
+#[inline(never)]
+fn spawn_find_source(executor: &Executor, state: &AppState, session: RowKey) {
+    let link = old_conversation_link(executor, state);
+    let sender = executor.sender.clone();
+    tokio::spawn(async move {
+        let source = crate::foreign_sessions::source_of(&link, &session).await;
+        let _ = sender.send(AppMessage::ReadOnlySource {
+            session: Box::new(session),
+            source,
+        });
+    });
+}
+
 // Construct the switch and teardown futures only on the paths that need them.
 #[inline(never)]
 fn spawn_profile_start(
@@ -13066,6 +13164,15 @@ fn picker_input(state: &mut AppState, input: PickerInput) -> Vec<AppEffect> {
         state.picker_scope_note = scope_note.clone();
     }
     let produced = talaria_core::directory::state::update(&mut picker, input, PICKER_PAGE);
+    picker_effects(state, picker, produced)
+}
+
+/// Turn what the picker asks for into executor effects, and keep the picker unless it closes.
+fn picker_effects(
+    state: &mut AppState,
+    mut picker: PickerState,
+    produced: Vec<PickerEffect>,
+) -> Vec<AppEffect> {
     let mut effects = Vec::new();
     let mut closed = false;
     // Why a switch or branch was refused before anything was sent.
@@ -13087,10 +13194,9 @@ fn picker_input(state: &mut AppState, input: PickerInput) -> Vec<AppEffect> {
                     effects.push(AppEffect::CommitLines(vec![ALREADY_HERE_NOTICE.to_owned()]));
                     continue;
                 }
-                let title = picker
-                    .selected()
-                    .filter(|row| row.key == key)
-                    .map(|row| row.title.as_str());
+                let row = picker.selected().filter(|row| row.key == key);
+                old_conversation::remember_source(state, &key, row);
+                let title = row.map(|row| row.title.as_str());
                 effects.push(open_target(state, key, title));
             }
             PickerEffect::Rename { key, title } => {
@@ -13152,6 +13258,10 @@ fn picker_input(state: &mut AppState, input: PickerInput) -> Vec<AppEffect> {
                     target,
                 });
             }
+            PickerEffect::Foreign(effect) => match old_conversation::start(state, *effect) {
+                Ok(started) => effects.extend(started),
+                Err(text) => refused = Some(text),
+            },
             PickerEffect::Close => {
                 closed = true;
                 state.picker = None;
@@ -13215,6 +13325,7 @@ fn switched(
             vec![AppEffect::CommitLines(vec![ALREADY_HERE_NOTICE.to_owned()])]
         }
         SwitchOutcome::Failed { text } => {
+            old_conversation::not_opened(state);
             end_picker_wait(state, &text);
             let mut lines = Vec::new();
             if state.workflow_return.is_some() {
@@ -13265,6 +13376,7 @@ fn switched(
                 None => effects.push(notice_lines(&notice)),
             }
             effects.extend(close_picker(state));
+            effects.extend(old_conversation::opened(state));
             effects
         }
     };
@@ -14219,6 +14331,9 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
         }
         Slash::Nothing => return Vec::new(),
         Slash::NotSlash => {}
+    }
+    if let Some(effects) = old_conversation::offer(state, &text, false) {
+        return effects;
     }
     let ready = !turn_running(state);
     if let Some(owner) = plan_owner(state)
@@ -15500,6 +15615,9 @@ fn submit_prose_with_policy(state: &mut AppState, text: String, literal: bool) -
                 effects
             }
         };
+    }
+    if let Some(effects) = old_conversation::offer(state, &text, literal) {
+        return effects;
     }
     // A workflow agent's session is not an ordinary conversation: say so once, keep the text.
     if let Some(agent) = state.workflow_agent.as_mut()
@@ -17678,6 +17796,26 @@ fn opened_session(
     state
         .attachments
         .set_workspace(active_attachment_workspace(state));
+    if state
+        .opened
+        .as_ref()
+        .is_some_and(|opened| opened.state.imported_from().is_some())
+    {
+        // The session can only be read. What was typed before it opened goes back unsent.
+        if !state.held.is_empty() {
+            effects.push(notice_lines(old_conversation::READ_ONLY));
+        }
+        while let Some(text) = state.held.pop_back() {
+            let held = state
+                .held_attachments
+                .pop_back_if(|held| held.payload.expanded.display == text);
+            effects.extend(return_held_prompt(
+                state,
+                text,
+                held.map(|held| held.payload),
+            ));
+        }
+    }
     while let Some(text) = state.held.pop_front() {
         // The gateway's homes and the session workspace may have been unknown at submission.
         let held = state
@@ -18078,6 +18216,8 @@ fn submit_outcome(
         effects.extend(remembered.map(AppEffect::OfferDraft));
         return effects;
     }
+    let is_read_only =
+        matches!(&outcome, ExecuteOutcome::Refused { reason } if reason == "session_read_only");
     let (reason, notice) = match outcome {
         ExecuteOutcome::Sent => return attachment_notices,
         ExecuteOutcome::Refused { reason } => ("refused", failure::prompt_refused_notice(&reason)),
@@ -18133,6 +18273,9 @@ fn submit_outcome(
         });
     }
     effects.extend(remembered.or(returned).map(AppEffect::OfferDraft));
+    if is_read_only && let Some(session) = foreground_row(state) {
+        effects.push(AppEffect::FindSource { session });
+    }
     effects
 }
 
@@ -19972,6 +20115,7 @@ struct Executor {
     side: Arc<Mutex<DirectoryService>>,
     /// Whether the side connection is open.
     side_open: Arc<AtomicBool>,
+    old_conversations: crate::foreign_sessions::ForeignService,
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
@@ -20107,6 +20251,7 @@ impl Executor {
             started: Instant::now(),
             side: Arc::new(Mutex::new(DirectoryService::new())),
             side_open: Arc::new(AtomicBool::new(false)),
+            old_conversations: crate::foreign_sessions::ForeignService::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
         }
@@ -20522,7 +20667,7 @@ fn notice_texts(notices: Vec<crate::prompts::PromptNotice>) -> Vec<String> {
 }
 
 /// The side connection, opened when none is open yet. The guard is held for the call.
-async fn side_service<'a>(
+pub(crate) async fn side_service<'a>(
     side: &'a Arc<Mutex<DirectoryService>>,
     side_open: &AtomicBool,
     home: &Path,
@@ -23554,6 +23699,13 @@ fn apply<S: Screen>(
                 cwd,
                 host_generation,
             } => spawn_profile_start(executor, state, profile, cwd, host_generation),
+            AppEffect::StartForText { profile, cwd } => {
+                spawn_text_start(executor, state, profile, cwd);
+            }
+            AppEffect::OldConversation { picker, effect } => {
+                spawn_old_conversation(executor, state, picker, *effect);
+            }
+            AppEffect::FindSource { session } => spawn_find_source(executor, state, session),
             AppEffect::ClearSession {
                 skip_detach,
                 cwd,

@@ -90,6 +90,69 @@ struct Ending {
     notify: Notify,
 }
 
+/// Why a call of a [`SideCaller`] has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CallFailure {
+    Refused {
+        code: i64,
+        message: String,
+        reason: Option<String>,
+    },
+    TooLarge,
+    Dropped,
+    TimedOut,
+}
+
+/// Calls that take long, over the side connection. The service stays free for others meanwhile.
+#[derive(Clone)]
+pub(crate) struct SideCaller {
+    client: Client,
+    /// Named on every call when the connection reaches more than one profile.
+    profile: Option<String>,
+    ending: Arc<Ending>,
+}
+
+impl SideCaller {
+    /// Call a method. The words of a refusal are kept: they are Hermes's answer to the person.
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        mut params: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        if let Some(profile) = &self.profile {
+            params["profile"] = Value::from(profile.as_str());
+        }
+        let options = CallOptions {
+            timeout: Some(timeout),
+        };
+        match self.client.call_raw(method, params, options).await {
+            Ok(value) => Ok(value),
+            Err(CallError::Rpc(error)) => Err(CallFailure::Refused {
+                code: error.code,
+                message: error.message,
+                reason: error.reason,
+            }),
+            Err(CallError::TimedOut { .. }) => Err(CallFailure::TimedOut),
+            Err(_) if self.ending.was_too_large().await => Err(CallFailure::TooLarge),
+            Err(_) => Err(CallFailure::Dropped),
+        }
+    }
+}
+
+impl Ending {
+    /// The client reports a reply it could not read as a closed connection; the inbound stream
+    /// says which it was. The connection counts as ended afterwards.
+    async fn was_too_large(&self) -> bool {
+        let ended = self.notify.notified();
+        if !self.ended.load(Ordering::SeqCst) {
+            let _ = tokio::time::timeout(ENDING_WAIT, ended).await;
+        }
+        self.ended.store(true, Ordering::SeqCst);
+        self.unreadable.load(Ordering::SeqCst)
+    }
+}
+
 /// The client over one connection. No session tracking, no reconnect loop.
 pub struct SideConnection {
     client: Client,
@@ -185,7 +248,22 @@ impl SideConnection {
 
     /// True after the gateway closed it or the connection dropped.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.closed.load(Ordering::SeqCst) || self.ending.ended.load(Ordering::SeqCst)
+    }
+
+    /// Calls for this profile that do not keep the service busy. None when only another profile
+    /// can be reached.
+    pub(crate) fn caller(&self, profile: &str) -> Option<SideCaller> {
+        let profile = match &self.scope {
+            SideScope::Host { .. } => Some(profile.to_owned()),
+            SideScope::ProfileOnly { profile: only, .. } if only == profile => None,
+            SideScope::ProfileOnly { .. } => return None,
+        };
+        Some(SideCaller {
+            client: self.client.clone(),
+            profile,
+            ending: Arc::clone(&self.ending),
+        })
     }
 
     /// Call a method with a timeout.
@@ -211,13 +289,7 @@ impl SideConnection {
                 let mut error = call_error(error);
                 if matches!(error, SideCallError::Dropped) {
                     self.closed.store(true, Ordering::SeqCst);
-                    // The client reports a reply it could not read as a closed connection;
-                    // the inbound stream says which it was.
-                    let ended = self.ending.notify.notified();
-                    if !self.ending.ended.load(Ordering::SeqCst) {
-                        let _ = tokio::time::timeout(ENDING_WAIT, ended).await;
-                    }
-                    if self.ending.unreadable.load(Ordering::SeqCst) {
+                    if self.ending.was_too_large().await {
                         error = SideCallError::TooLarge;
                     }
                 }

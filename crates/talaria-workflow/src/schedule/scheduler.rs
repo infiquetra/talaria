@@ -30,6 +30,8 @@ struct Inner {
     runtime: tokio::runtime::Handle,
     state: Mutex<State>,
     wake: Notify,
+    /// Tokens were counted.
+    counted: Notify,
 }
 struct Lane {
     width: u32,
@@ -156,6 +158,7 @@ impl Scheduler {
                 journal_error: None,
             }),
             wake: Notify::new(),
+            counted: Notify::new(),
         });
         let initial = inner.clone();
         tokio::task::spawn_blocking(move || initial.fold(&mut initial.lock(), true))
@@ -296,6 +299,7 @@ impl Inner {
         }
     }
     fn budget_events(&self, s: &mut State) {
+        self.counted.notify_waiters();
         let tokens = s.accounting.current().tokens;
         for kind in [BudgetKind::Tokens, BudgetKind::Money] {
             let reached = match kind {
@@ -787,6 +791,21 @@ impl AdmissionGate for Scheduler {
     }
     fn budget(&self) -> BudgetSnapshot {
         Scheduler::budget(self)
+    }
+    fn spent(&self, tokens: u64) -> BoxFuture<'static, BudgetSnapshot> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            loop {
+                let mut counted = std::pin::pin!(inner.counted.notified());
+                // From here on nothing is missed, also what is counted before the wait.
+                counted.as_mut().enable();
+                let now = inner.snapshot(&inner.lock());
+                if now.tokens_spent >= tokens {
+                    return now;
+                }
+                counted.await;
+            }
+        })
     }
     fn raise(&self, tokens: Option<u64>, usd: Option<f64>) {
         let mut s = self.inner.lock();

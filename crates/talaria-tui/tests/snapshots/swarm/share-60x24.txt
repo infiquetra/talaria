@@ -1,0 +1,24 @@
+┌ Swarm run · no-lost-wakeups ─────────────────────────────┐
+│◐ Round 1 · 20m06s  2/4 done · 2 working       191.0k/2.0M│
+│ Swarm  Map  Team [Board]                  Round ◂ 0 [1] ▸│
+│Three places can lose a wake-up. Each gets a fix of its o…│
+│Check  ✓ passed 1m06s ago · cargo test -p queue           │
+│┌ Board ─────────────────────────────────────────────────┐│
+││   3m00s  @wren        started   Count the wake-ups     ││
+││   8m00s  Talaria      joins     Check and sleep in one…││
+││   8m00s  @heron       result    Check and sleep in one…││
+││  10m00s  Talaria      joins     Flush the log writer b…││
+││  10m00s  @plover      started   Flush the log writer b…││
+││  13m00s  Talaria      joins     Flush the log writer b…││
+││  13m00s  Talaria      moves up  Flush the log writer b…││
+││  13m00s  @plover      started   Flush the log writer b…││
+││  16m00s  Talaria      joins     Stop the retry timer f…││
+││  16m00s  @dunlin      started   Stop the retry timer f…││
+││  18m00s  Talaria      joins     Count the wake-ups: jo…││
+││  18m00s  @wren        result    Count the wake-ups: Ev…││
+││> 18m00s  Talaria      stops     Coordinator, Stop the …││
+│└────────────────────────────────────────────── 23 lines ┘│
+│                                                          │
+│↑↓ Move · Enter Open · [ Back a round · o Session         │
+│f Only this kind · Tab Swarm · Esc Close                  │
+└──────────────────────────────────────────────────────────┘

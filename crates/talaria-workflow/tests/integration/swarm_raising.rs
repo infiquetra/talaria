@@ -287,6 +287,8 @@ impl RosterSource for Meanwhile {
 fn a_raise_while_a_resume_gets_ready_counts() {
     let (h, worker, folder) = two_at_work();
     worker.kill();
+    // A resume asks what they have used by now, and that is within the 20 of the charter.
+    h.wire.reads("You are @", 1);
     let place = folder.clone();
     let source = Meanwhile(Box::new(move || {
         if raises(&place).is_empty() {

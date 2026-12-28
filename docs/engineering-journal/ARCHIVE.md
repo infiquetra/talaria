@@ -10,10 +10,16 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [the Inbox](DECISIONS.md#the-inbox-a-run-is-read-when-it-is-open-no-timer-and-a-question-before-the-first-reply), for
 [voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check), for
 [the yes for a session](DECISIONS.md#a-yes-for-the-session-starts-plans-and-swarms-from-talaria-itself), for
+[the final answer of a swarm](DECISIONS.md#a-swarm-stops-its-workers-when-only-the-share-for-the-final-answer-is-left), for
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
-[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so),
-[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect) and for
+[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
+[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
+[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy) and for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save).
+
+### #862. Old conversations of Claude Code and Codex
+
+The session picker [shows them, reads the end of one and copies one into a Hermes session](../coming-from-other-agents.md#go-on-with-an-old-conversation). Hermes imports text only, so tool results are missing. Above 10,000 turns or 5 MiB only the last turns go into the prompt box of a new session.
 
 ### I-086. Switch single tools of a tool server
 
@@ -74,6 +80,10 @@ The owner dropped the number as a release check. Talaria ends the player and sta
 ### I-160. One yes to workflows and swarms for a whole session
 
 [A person can say it once](../workflows/session-yes.md), on the approval of a plan or a swarm, in the chat or with `/session-yes on`. Talaria then starts later Hyper plans and `/swarm` charters itself and asks about everything that is unclear. Scripts, built-in workflows and remote gateways ask as before.
+
+### The final answer of a swarm when its tokens run out
+
+From "What a swarm that changes files spends for nothing". A worker could use up the share that is kept for the final turn, and then nobody said what was left to do. Now it is stopped when only the share is left, and [the coordinator answers](../workflows/swarms.md#when-the-budget-or-the-turns-run-out). The money is still looked at between turns, because Hermes names a price only when a turn has ended.
 
 ## Answers of the owner of 2026-12-28
 

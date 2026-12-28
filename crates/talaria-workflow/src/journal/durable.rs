@@ -271,6 +271,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
                 match inner.journal.turn_answered(call) {
                     Ok(true) => {}
                     Ok(false) if inner.gave_back(call).is_some() => {}
+                    // It was to end, and it had not begun.
+                    Ok(false) if matches!(inner.journal.stopped_by(call), Ok(Some(_))) => {}
                     Ok(false) => {
                         return AgentOutcome::NotStarted {
                             reason: reason.clone(),
@@ -302,6 +304,19 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
     }
     fn waiting_raise(&self, swarm: u32) -> Option<Wish> {
         self.inner.journal.waiting_raise(swarm)
+    }
+    fn spent(&self, tokens: u64) -> BoxFuture<'static, BudgetSnapshot> {
+        self.inner.gate.spent(tokens)
+    }
+    fn was_asked(&self, turn: &AgentRequest) -> bool {
+        let history = self.inner.journal.turn_history(&turn.call_id);
+        history.is_some_and(|(_, history)| history.was_asked())
+    }
+    fn is_under_way(&self, call: &AgentRequest) -> bool {
+        self.inner.journal.is_under_way(&call.call_id)
+    }
+    fn has_answer(&self, turn: &AgentRequest) -> bool {
+        self.inner.has_answer(turn)
     }
     fn raise_budget(&self, tokens: Option<u64>, usd: Option<f64>) {
         self.inner.gate.raise(tokens, usd);
@@ -365,6 +380,16 @@ impl Drop for Ends {
             let _ = work.join();
         }
     }
+}
+/// Whether the call ends with an answer now.
+fn is_answered(next: &NextStep) -> bool {
+    let answers = |outcome: &AgentOutcome| {
+        matches!(
+            outcome,
+            AgentOutcome::Completed(_) | AgentOutcome::CutShort { .. }
+        )
+    };
+    matches!(next, NextStep::Finish(outcome) if answers(outcome))
 }
 fn abort_journal(e: JournalError) -> AgentOutcome {
     AgentOutcome::Abort {
@@ -443,6 +468,21 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         self.finish_call(key, attempt, 0, AgentOutcome::Failed { reason })
             .await
     }
+    /// Whether the agent of this turn has said its last word, and all that is left is to keep it.
+    fn has_answer(&self, turn: &AgentRequest) -> bool {
+        let Some((_, history)) = self.journal.turn_history(&turn.call_id) else {
+            return false;
+        };
+        let last = history.last().map(|line| &line.record);
+        match last {
+            Some(Record::CallFinished { .. }) => true,
+            Some(Record::TurnSettled { .. }) => {
+                let turns = history.turns(self.journal.dir().path());
+                turns.is_ok_and(|turns| is_answered(&self.policy.after_turn(turn, &turns)))
+            }
+            _ => false,
+        }
+    }
     /// What a swarm goes on by after this turn, from what Hermes said about it.
     fn turn_end(&self, turn: &AgentRequest, role: &[AgentRequest]) -> Option<TurnEnd> {
         let given_back = self.gave_back(&turn.call_id);
@@ -486,13 +526,16 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         let can_be_unpaid =
             end.failure.is_some() && (turn.swarm.as_ref()).is_some_and(|turn| turn.others);
         end.unpaid = can_be_unpaid && !used.unwrap_or(was_started);
+        let stopped = self.journal.stopped_by(&turn.call_id).ok()?;
+        let made_room = matches!(stopped, Some(StopSource::Share | StopSource::Needless));
+        end.unpaid |= made_room && !history.was_asked();
         // Only what was cut off is gone on with. If there is nothing, its branch is gone by now.
         let is_there = || {
             let worktrees = self.resolver.worktrees();
             worktrees
                 .is_none_or(|worktrees| worktrees.has_branch(&crate::worktree::folder_call(turn)))
         };
-        if (end.failure.is_some() || end.changed.is_some())
+        if (end.failure.is_some() || end.changed.is_some() || made_room)
             && launch.isolation.is_some()
             && history.had_session()
             && is_there()
@@ -1043,7 +1086,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     std::task::Poll::Pending => self.unless_stopped(&request, admission).await?,
                 };
                 let Some(decision) = decision else {
-                    return self.finish_stopped((&key, attempt), 0).await;
+                    return self.finish_stopped(&request, (&key, attempt), 0).await;
                 };
                 self.queued
                     .lock()
@@ -1081,7 +1124,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             ) && self.is_stopped(&request)?
             {
                 drop(permit.take());
-                return self.finish_stopped((&key, attempt), 0).await;
+                return self.finish_stopped(&request, (&key, attempt), 0).await;
             }
             if matches!(last.record, Record::CallAttention { .. }) {
                 let parked = h.attention().ok_or_else(|| io_error("missing attention"))?;
@@ -1091,7 +1134,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 let has_ended = parked.cause == AttentionCause::Stopped;
                 if has_ended && self.is_stopped(&request)? {
                     drop(permit.take());
-                    return self.finish_stopped((&key, attempt), turns).await;
+                    return self.finish_stopped(&request, (&key, attempt), turns).await;
                 }
                 if parked.cause == AttentionCause::Stopped {
                     self.follow_session(&h, &mut runner).await;
@@ -1332,7 +1375,7 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     std::task::Poll::Pending => self.unless_stopped(&request, admission).await?,
                 };
                 let Some(decision) = decision else {
-                    return self.finish_stopped((&key, attempt), 0).await;
+                    return self.finish_stopped(&request, (&key, attempt), 0).await;
                 };
                 if reason == GateReason::Fresh {
                     self.queued
@@ -1536,16 +1579,10 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     let turns = h.turns(self.journal.dir().path())?;
                     let next = self.policy.after_turn(&request, &turns);
                     // An answer that came first counts. Nothing else goes on.
-                    if !matches!(
-                        next,
-                        NextStep::Finish(
-                            AgentOutcome::Completed(_) | AgentOutcome::CutShort { .. }
-                        )
-                    ) && self.is_stopped(&request)?
-                    {
+                    if !is_answered(&next) && self.is_stopped(&request)? {
                         drop(permit.take());
                         return self
-                            .finish_stopped((&key, attempt), turns.len() as u32)
+                            .finish_stopped(&request, (&key, attempt), turns.len() as u32)
                             .await;
                     }
                     if let Some(turn) = turns.last()
@@ -1558,12 +1595,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                             .await;
                     }
                     // A finished answer is kept; anything else would spend past the budget.
-                    if !matches!(
-                        next,
-                        NextStep::Finish(
-                            AgentOutcome::Completed(_) | AgentOutcome::CutShort { .. }
-                        )
-                    ) && let Some(reason) = self.gate.budget_stop()
+                    if !is_answered(&next)
+                        && let Some(reason) = self.gate.budget_stop()
                     {
                         drop(permit.take());
                         return self
@@ -1818,11 +1851,11 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         }
     }
 
-    /// The person stopped the piece that this call works on.
+    /// The person stopped the piece that this call works on, or it makes room for the final turn.
     fn is_stopped(&self, request: &AgentRequest) -> Result<bool, JournalError> {
-        Ok(request.swarm.is_some() && self.journal.is_stopped(&request.call_id)?)
+        Ok(request.swarm.is_some() && self.journal.stopped_by(&request.call_id)?.is_some())
     }
-    /// What `work` comes to, or `None` once the person has stopped the piece.
+    /// What `work` comes to, or `None` once the call has to end.
     async fn unless_stopped<R>(
         &self,
         request: &AgentRequest,
@@ -1834,12 +1867,13 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         tokio::select! {
             biased;
             done = work => Ok(Some(done)),
-            stopped = self.journal.until_stopped(&request.call_id) => stopped.map(|()| None),
+            stopped = self.journal.until_stopped(&request.call_id) => stopped.map(|_| None),
         }
     }
-    /// The call is over because the person stopped its piece. What is in its folder is saved.
+    /// The call is over because the person or the budget wanted that. What is in its folder is saved.
     async fn finish_stopped(
         &self,
+        request: &AgentRequest,
         (key, attempt): (&str, u32),
         turns: u32,
     ) -> Result<AgentOutcome, JournalError> {
@@ -1847,7 +1881,15 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
             .lock()
             .map_err(io_error)?
             .remove(&(key.to_owned(), attempt));
-        let reason = "the person stopped this piece".into();
+        let reason = match self.journal.stopped_by(&request.call_id)? {
+            Some(StopSource::Share) => {
+                "stopped, because only the part of the budget for the final answer was left".into()
+            }
+            Some(StopSource::Needless) => {
+                "never began, because the budget was raised and the work goes on".into()
+            }
+            _ => "the person stopped this piece".into(),
+        };
         self.finish_call(key, attempt, turns, AgentOutcome::Failed { reason })
             .await
     }

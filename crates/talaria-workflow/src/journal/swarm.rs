@@ -152,7 +152,7 @@ pub(super) fn recorded_order(executions: &[Execution]) -> Vec<CallId> {
 #[derive(Default)]
 pub(crate) struct SwarmLog {
     turns: BTreeMap<CallId, SwarmTurn>,
-    stopped: BTreeSet<CallId>,
+    stopped: BTreeMap<CallId, StopSource>,
     keys: BTreeMap<CallId, String>,
     /// The ordinary calls the script has had an outcome of in the current execution.
     handed: BTreeMap<CallId, OutcomeKind>,
@@ -225,6 +225,16 @@ impl SwarmLog {
                 swarm: *swarm,
                 told: Told::Budget(*left),
             }),
+            EngineEvent::SwarmShare {
+                swarm, left, turns, ..
+            } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Share(*left, turns.clone()),
+            }),
+            EngineEvent::SwarmLetGo { swarm, .. } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::LetGo,
+            }),
             EngineEvent::SwarmResumed { swarm } => Some(Item::Told {
                 swarm: *swarm,
                 told: Told::Resumed,
@@ -281,8 +291,8 @@ impl SwarmLog {
             matches!(told, Told::Wish(wish) if wish.id() == id)
         })
     }
-    /// The turns that end because the person stopped their piece.
-    pub fn stopped(&self) -> &BTreeSet<CallId> {
+    /// The turns that have to end before they are done, and who wants that.
+    pub fn stopped(&self) -> &BTreeMap<CallId, StopSource> {
         &self.stopped
     }
     /// Refuse an event that does not follow from what is recorded. This is asked before the line
@@ -319,7 +329,18 @@ impl SwarmLog {
             EngineEvent::SwarmStop {
                 call: Some(call), ..
             } => {
-                self.stopped.insert(call.clone());
+                let stopped = self.stopped.entry(call.clone());
+                stopped.or_insert(StopSource::Piece);
+            }
+            EngineEvent::SwarmShare { calls, .. } => {
+                for call in calls {
+                    let stopped = self.stopped.entry(call.clone());
+                    stopped.or_insert(StopSource::Share);
+                }
+            }
+            EngineEvent::SwarmLetGo { call, .. } => {
+                let stopped = self.stopped.entry(call.clone());
+                stopped.or_insert(StopSource::Needless);
             }
             EngineEvent::SwarmOpened { answers, .. } => {
                 // Also when it opens again: a script that other agents led to the same goal
@@ -629,6 +650,8 @@ impl Board {
                 Told::Time(at_ms) => self.ledger.passed(*at_ms),
                 Told::Resumed => self.ledger.resumed(),
                 Told::Landed(landed) => self.ledger.landed(landed.clone()),
+                Told::Share(left, turns) => self.ledger.share(*left, turns),
+                Told::LetGo => self.ledger.let_go(),
                 Told::Wish(wish) => self.ledger.wished(wish.clone()),
             },
             Item::Ended {
