@@ -6,6 +6,7 @@ use std::io::{self, Cursor, Read, Seek};
 use flight_recorder::CastEvent;
 use ratatui::text::Line;
 use serde_json::{Value, json};
+use talaria_core::text::sanitize;
 
 use super::film::{Film, FilmError};
 use crate::terminal::{CastScreen, RecordedScreen, ScreenCast};
@@ -108,7 +109,8 @@ impl Writer {
 /// Cut out the part between two times. It begins with the whole screen of its first moment.
 ///
 /// The records are written anew from the screens, so nothing the player would drop, such as an
-/// unknown sequence, gets into the clip.
+/// unknown sequence, gets into the clip. Control characters in a note become visible signs, so
+/// that the preview, which shows them that way, says what the file holds.
 pub fn cut<R: Read + Seek>(
     film: &mut Film<R>,
     from_ms: u64,
@@ -147,7 +149,7 @@ pub fn cut<R: Read + Seek>(
     for index in first..=last {
         while let Some(mark) = marks.next_if(|mark| mark.step <= index || index == last) {
             written_ms = mark.at_ms;
-            writer.row(mark.at_ms, "m", &mark.note);
+            writer.row(mark.at_ms, "m", &sanitize(&mark.note));
         }
         if index == last {
             break;
@@ -324,7 +326,7 @@ mod tests {
         );
         let text = std::str::from_utf8(&clip.bytes).unwrap();
         assert!(!text.contains("before") && !text.contains("\\n3"), "{text}");
-        assert_eq!(contents.notes, ["a note\u{7}"]);
+        assert_eq!(contents.notes, ["a note\u{2407}"]);
         assert_eq!((contents.frames, contents.hidden), (4, 1));
         assert_eq!(contents.duration_ms, 400);
         assert_eq!(contents.size, (20, 4));
@@ -337,6 +339,26 @@ mod tests {
 
     fn esc() -> String {
         char::from(27).to_string()
+    }
+
+    #[test]
+    fn a_note_goes_into_the_clip_without_its_control_characters() {
+        let hostile = format!("see {0}]52;c;QQ==\u{7} {0}c \u{9b}6n end", esc());
+        let mut whole = film(&[
+            json!([0.1, "o", "shown"]),
+            json!([0.1, "m", hostile]),
+            json!([0.1, "x", "0"]),
+        ]);
+        let clip = cut(&mut whole, 0, 300, &Events::default()).unwrap();
+        let notes: Vec<String> = rows(&clip)
+            .iter()
+            .filter(|row| row[1] == "m")
+            .map(|row| row[2].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].contains(char::is_control), "{notes:?}");
+        assert!(notes[0].starts_with("see ") && notes[0].ends_with(" end"));
+        assert_eq!(clip.contents().unwrap().notes, notes);
     }
 
     #[test]
