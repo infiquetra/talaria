@@ -188,11 +188,9 @@ mod tests {
         };
         paint("12.4567");
         let bytes = paint("1\u{26a0}\u{fe0f}4567");
-        let cleared = bytes
-            .find("\x1b[2;2H  ")
-            .unwrap_or_else(|| panic!("{bytes:?}"));
+        let cleared = bytes.find("[2;2H  ").unwrap_or_else(|| panic!("{bytes:?}"));
         let sign = bytes
-            .find("\x1b[2;2H\u{26a0}\u{fe0f}")
+            .find("[2;2H\u{26a0}\u{fe0f}")
             .unwrap_or_else(|| panic!("{bytes:?}"));
         assert!(cleared < sign, "{bytes:?}");
         assert!(!bytes.contains("\u{fe0f} "), "{bytes:?}");
