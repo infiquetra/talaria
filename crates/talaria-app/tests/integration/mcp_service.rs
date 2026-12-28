@@ -14,7 +14,7 @@ use mock_rest::{CountingMinter, MockRest};
 use serde_json::{Value, json};
 use talaria_app::mcp::{McpService, failure_from_rest, timeout_for};
 use talaria_core::mcp::{
-    self, Failure, McpEffect, McpInput, McpOpen, McpState, McpTab, SecretSlot,
+    self, Failure, McpEffect, McpInput, McpOpen, McpState, McpTab, SecretSlot, ToolLists,
 };
 use zeroize::Zeroizing;
 
@@ -78,6 +78,18 @@ async fn socket_params_and_timeouts_are_exact() {
         },
         WireCase {
             effect: McpEffect::LoadList,
+            method: "mcp.servers.list",
+            params: json!({}),
+            timeout: 15,
+            secret: None,
+            reply: "list",
+        },
+        WireCase {
+            effect: McpEffect::ReadTools {
+                name: "deepwiki".into(),
+                turn: 3,
+                own: false,
+            },
             method: "mcp.servers.list",
             params: json!({}),
             timeout: 15,
@@ -173,7 +185,7 @@ async fn socket_params_and_timeouts_are_exact() {
                 name: "deepwiki".into(),
             },
             method: "mcp.servers.test",
-            params: json!({"name":"deepwiki"}),
+            params: json!({"name":"deepwiki", "refresh":true}),
             timeout: 60,
             secret: None,
             reply: "test",
@@ -1093,5 +1105,145 @@ async fn closing_cancels_a_waiting_signin() {
         mock.requests("mcp.servers.oauth.cancel").len(),
         1,
         "late start and repeated close must share cancellation"
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_without_refresh_is_asked_again_without_it() {
+    let (mock, _rest, service, _inbound) = service().await;
+    let add = McpEffect::AddServer {
+        name: "remote".into(),
+        preset: None,
+        config: config(json!({"url":"https://example.invalid/mcp"})),
+        token: false,
+    };
+    service.execute(add, None).await;
+    let test = |name: &str| McpEffect::Test { name: name.into() };
+    for code in [4000, 4001, -32602] {
+        let before = mock.requests("mcp.servers.test").len();
+        mock.mcp_error(
+            "mcp.servers.test",
+            json!({"code":code,"message":"unknown parameter: refresh"}),
+        );
+        let input = service.execute(test("remote"), None).await;
+        assert!(
+            matches!(input.as_slice(), [McpInput::Tested { result: Ok(reply), .. }] if reply.ok)
+        );
+        let frames = mock.requests("mcp.servers.test");
+        assert_eq!(frames.len(), before + 2);
+        assert_eq!(frames[before].params["refresh"], true);
+        assert_eq!(frames[before + 1].params, json!({"name":"remote"}));
+    }
+    // Any other refusal is an answer, and is not asked again.
+    let before = mock.requests("mcp.servers.test").len();
+    service.execute(test("gone"), None).await;
+    assert_eq!(mock.requests("mcp.servers.test").len(), before + 1);
+}
+
+#[tokio::test]
+async fn the_filter_in_the_file_is_read_for_its_own_server_only() {
+    let (mock, client, _inbound) = MockGateway::start().await;
+    let rest = MockRest::start().await;
+    rest.merge_raw(&json!({
+        "mcp_servers": {
+            "books": {"command":"python3","tools":{"include":["find_book"]}},
+            "free": {"command":"python3","env":{"KEY":"secret-value"}},
+        },
+        "plugins": {"mcp_tools": {
+            "shelf": {"exclude":["add_book"]},
+            "quiet": {"enabled":false},
+        }},
+    }));
+    let service = McpService::new(client, rest_client(&rest), "fixture".to_owned());
+    let row = |name: &str, source: &str| {
+        json!({"name":name,"transport":"stdio","args":[],"env":[],"enabled":true,"source":source,
+            "tools":{"include":["pinned"]}})
+    };
+    let read = async |name: &str| {
+        mock.push_result(json!({"servers":[
+            row("books", "config"), row("free", "config"), row("elsewhere", "config"),
+            row("shelf", "plugin"), row("quiet", "plugin"),
+        ]}));
+        let effect = McpEffect::ReadTools {
+            name: name.into(),
+            turn: 1,
+            own: true,
+        };
+        match service.execute(effect, None).await.pop() {
+            Some(McpInput::ToolsRead { own, result, .. }) => {
+                (own, result.ok().map(|rows| rows.len()))
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    for (name, expected) in [
+        ("books", Some(json!({"include":["find_book"]}))),
+        ("free", Some(Value::Null)),
+        ("elsewhere", None),
+        ("shelf", Some(json!({"exclude":["add_book"]}))),
+        ("quiet", None),
+    ] {
+        assert_eq!(read(name).await, (expected, Some(5)), "{name}");
+    }
+    // An older gateway cannot show the file. Any other failure stops the save.
+    for (status, expected) in [(404, Some(5)), (405, Some(5)), (500, None)] {
+        rest.fail_status("GET", "/api/config?include_defaults=false", status, None)
+            .await;
+        assert_eq!(read("books").await, (None, expected), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_tool_filter_is_read_with_its_turn_and_saved_once() {
+    let path = "/api/mcp/servers/deepwiki/tools";
+    let (mock, client, _inbound) = MockGateway::start().await;
+    let rest = MockRest::start().await.with_route("PUT", path, |_| {
+        (
+            200,
+            json!({"ok":true,"name":"deepwiki","tools":{"exclude":["write"]}}),
+        )
+    });
+    let service = McpService::new(client, rest_client(&rest), "fixture".to_owned());
+    mock.push_result(fixture("list"));
+    let input = service
+        .execute(
+            McpEffect::ReadTools {
+                name: "deepwiki".into(),
+                turn: 7,
+                own: false,
+            },
+            None,
+        )
+        .await;
+    assert!(
+        matches!(input.as_slice(), [McpInput::ToolsRead { name, turn: 7, own: None, result: Ok(rows) }] if name == "deepwiki" && rows.len() == 1)
+    );
+    let save = || McpEffect::SaveTools {
+        name: "deepwiki".into(),
+        lists: ToolLists {
+            include: None,
+            exclude: Some(vec!["write".into()]),
+        },
+    };
+    let input = service.execute(save(), None).await;
+    assert!(
+        matches!(input.as_slice(), [McpInput::ToolsSaved { name, result: Ok(()) }] if name == "deepwiki")
+    );
+    let requests = rest.requests().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
+        json!({"exclude":["write"]})
+    );
+    rest.fail_status("PUT", path, 409, Some("Cannot save: managed."))
+        .await;
+    let input = service.execute(save(), None).await;
+    assert!(
+        matches!(input.as_slice(), [McpInput::ToolsSaved { result: Err(Failure::Http { status: 409, detail: Some(detail) }), .. }] if detail == "Cannot save: managed.")
+    );
+    assert_eq!(
+        rest.requests().await.len(),
+        2,
+        "a refusal is not sent again"
     );
 }

@@ -814,6 +814,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn forget_provider_secret(&mut self) {}
     fn copy_provider_text(&mut self, _text: &str) {}
     fn sync_mcp(&mut self, _view: Option<&talaria_core::mcp::McpView>) {}
+    /// The labels of the keys bound to the actions that the texts of `/mcp` name.
+    fn mcp_key_labels(&self) -> talaria_core::mcp::KeyLabels {
+        talaria_core::mcp::KeyLabels::default()
+    }
     fn take_mcp_secret(
         &mut self,
         _effect: &talaria_core::mcp::McpEffect,
@@ -3696,6 +3700,7 @@ fn model_card_blocked(state: &AppState) -> bool {
 fn sync_models<S: Screen>(state: &mut AppState, screen: &mut S) {
     let (width, _) = screen.pane_size();
     state.profiles.set_key_labels(screen.profiles_key_labels());
+    state.mcp.set_key_labels(screen.mcp_key_labels());
     state.settings.set_reload_key(screen.settings_reload_key());
     let page_size = screen.profiles_page_size(&state.profiles.view());
     state.profiles.set_layout(width, page_size);
@@ -5392,7 +5397,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if generation != state.capabilities_generation || state.capabilities.is_none() {
                 return Vec::new();
             }
-            if let Some(service) = service {
+            if input.found_no_gateway() {
+                // The next request looks for the gateway again.
+                state.capabilities_service = None;
+            } else if let Some(service) = service {
                 state.capabilities_service = Some(service);
             }
             capabilities_input(state, input)
@@ -7818,6 +7826,9 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
                     "Plugin ",
                     "Installing ",
                     "Hermes is installing ",
+                    "Removing ",
+                    "Updating ",
+                    "Updated ",
                 ]
                 .iter()
                 .any(|prefix| text.starts_with(prefix));
@@ -7948,6 +7959,22 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
         CapEffect::HubScan { .. } => CapInput::ScanDone(Err(error)),
         CapEffect::LookupPlugin { .. } => CapInput::LookupDone(Err(error)),
         CapEffect::ReloadSkills { .. } => CapInput::ReloadDone(Err(error)),
+        CapEffect::LookForUpdates {
+            tab, generation, ..
+        } => CapInput::UpdatesFound {
+            tab,
+            generation,
+            result: Err(error),
+        },
+        CapEffect::LookBack { op_id, .. } => CapInput::LookedBack {
+            op_id,
+            data: Err(error.clone()),
+            look: Err(error),
+        },
+        CapEffect::FetchSources { generation, .. } => CapInput::SourcesLoaded {
+            generation,
+            result: Err(error),
+        },
         CapEffect::FetchCatalog { generation, .. } => CapInput::CatalogLoaded {
             generation,
             result: Err(error),
@@ -7957,6 +7984,9 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
         | CapEffect::TogglePlugin { op_id, .. }
         | CapEffect::InstallSkill { op_id, .. }
         | CapEffect::InstallPlugin { op_id, .. }
+        | CapEffect::RemoveSkill { op_id, .. }
+        | CapEffect::UpdateSkill { op_id, .. }
+        | CapEffect::UpdatePlugin { op_id, .. }
         | CapEffect::RemovePlugin { op_id, .. } => CapInput::WriteDone {
             op_id,
             result: Err(error),
@@ -7993,6 +8023,42 @@ mod capabilities_wiring_tests {
         assert!(state.capabilities.is_none());
     }
 
+    #[tokio::test]
+    async fn a_gateway_that_started_again_is_looked_for_on_the_next_request() {
+        let (parts, _peer) = test_peer::Peer::pair().await;
+        let (socket, _inbound) = hermes_client::Client::start(parts);
+        let service = Arc::new(crate::capabilities::CapabilitiesService::new(
+            None,
+            vec![],
+            Arc::new(|_| unreachable!()),
+            socket,
+            String::new(),
+            String::new(),
+        ));
+        let mut state = AppState::new("capability-restart");
+        capabilities_command(&mut state, "skills");
+        let answer = |state: &AppState, result| AppMessage::Capabilities {
+            generation: state.capabilities_generation,
+            service: Some(service.clone()),
+            input: CapInput::Loaded {
+                tab: CapTab::Skills,
+                generation: 1,
+                result,
+            },
+        };
+        for error in [CapError::Connect, CapError::Ticket] {
+            let refused = CapError::Forbidden {
+                detail: "no".into(),
+            };
+            let message = answer(&state, Err(refused));
+            update(&mut state, message);
+            assert!(state.capabilities_service.is_some(), "it answered");
+            let message = answer(&state, Err(error));
+            update(&mut state, message);
+            assert!(state.capabilities_service.is_none(), "nobody answered");
+        }
+    }
+
     fn skill_change(state: &mut AppState) -> u64 {
         use talaria_core::capabilities::{CapData, KeyAction, Provenance, SkillRow};
         state.profile = "fixture".into();
@@ -8024,6 +8090,8 @@ mod capabilities_wiring_tests {
                     enabled: true,
                     usage: 0,
                     provenance: Provenance::Bundled,
+                    folder: None,
+                    path: None,
                 }])),
             },
         );
@@ -8097,6 +8165,8 @@ mod capabilities_wiring_tests {
                     enabled: false,
                     usage: 0,
                     provenance: Provenance::Bundled,
+                    folder: None,
+                    path: None,
                 }])),
             },
         );
@@ -18453,6 +18523,7 @@ fn cell_line(cell: &Cell) -> String {
             Some(prompt) => format!("bg \u{b7} {prompt}"),
             None => format!("bg \u{b7} {}", cell.task_id),
         },
+        Cell::Council(council) => council.receipt(),
     };
     plain(text.lines().next().unwrap_or_default())
 }
@@ -29743,6 +29814,7 @@ mod profiles_action_tests {
     #[derive(Default)]
     struct Rebound {
         drawn: Option<ProfilesView>,
+        mcp: Option<talaria_core::mcp::McpView>,
     }
     impl ComposerDeadline for Rebound {
         fn tick(&mut self, _: Instant) {}
@@ -29773,6 +29845,16 @@ mod profiles_action_tests {
         fn sync_profiles(&mut self, view: Option<&ProfilesView>) {
             self.drawn = view.cloned();
         }
+        fn sync_mcp(&mut self, view: Option<&talaria_core::mcp::McpView>) {
+            self.mcp = view.cloned();
+        }
+        fn mcp_key_labels(&self) -> talaria_core::mcp::KeyLabels {
+            talaria_core::mcp::KeyLabels {
+                test: Some("F8".into()),
+                apply: None,
+                ..Default::default()
+            }
+        }
         fn profiles_key_labels(&self) -> talaria_core::profiles::KeyLabels {
             talaria_core::profiles::KeyLabels {
                 models: Some("F5".into()),
@@ -29780,6 +29862,21 @@ mod profiles_action_tests {
                 ..Default::default()
             }
         }
+    }
+
+    #[test]
+    fn mcp_lines_use_the_terminal_key_labels() {
+        let mut state = AppState::new("mcp-test");
+        submit(&mut state, "/mcp".into());
+        let mut screen = Rebound::default();
+        sync_models(&mut state, &mut screen);
+        sync_picker(&state, &mut screen);
+        let footer = screen.mcp.expect("the MCP screen is drawn").footer;
+        assert!(
+            footer.starts_with("Enter tools · F8 test · Ctrl+E on/off"),
+            "{footer}"
+        );
+        assert!(!footer.contains("apply"), "{footer}");
     }
 
     #[test]

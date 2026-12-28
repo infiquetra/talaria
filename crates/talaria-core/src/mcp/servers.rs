@@ -23,14 +23,18 @@ pub fn server_state(row: &ServerRow, _test: Option<&TestOutcome>) -> StateLabel 
         }
     }
 }
-pub(super) fn label(row: &ServerRow, test: Option<&TestOutcome>, now: Instant) -> String {
+pub(super) fn label(state: &McpState, row: &ServerRow, now: Instant) -> String {
+    let test = state.tests.get(&row.summary.name);
     let mut label = match server_state(row, test) {
         StateLabel::Off => "off".into(),
         StateLabel::NeedsSignIn => "needs sign-in".into(),
         StateLabel::Connected(n) => format!("connected · {n} tools"),
         StateLabel::Lazy(n) => format!("ready · {n} tools · starts on first use"),
         StateLabel::Connecting => "connecting…".into(),
-        StateLabel::Failed => "failed to connect · ctrl+t shows why".into(),
+        StateLabel::Failed => {
+            let why = keys::with(&state.keys.small(|k| &k.test), " · ", " shows why");
+            format!("failed to connect{why}")
+        }
         StateLabel::ConfiguredNotReported => "configured · not reported running".into(),
         StateLabel::Unknown => "status unknown".into(),
     };
@@ -51,7 +55,7 @@ pub(super) fn test_suffix(test: &TestOutcome, now: Instant) -> String {
             " · testing… {}s",
             now.saturating_duration_since(*since).as_secs()
         ),
-        TestOutcome::Ok { tools, .. } => format!(" · test ok, {} tools", tools.len()),
+        TestOutcome::Ok { tools, .. } => format!(" · test ok, {tools} tools"),
         TestOutcome::NeedsSignIn => " · test: needs sign-in".into(),
         TestOutcome::Failed { .. } => " · test failed".into(),
     }
@@ -97,6 +101,25 @@ pub(super) fn visible_catalogue(state: &McpState) -> Vec<&McpCatalogEntry> {
         .filter(|r| matched(&format!("{} {}", r.name, r.description), &state.filter))
         .collect()
 }
+/// Take over a fresh list, and keep the cursor on the server it was on.
+pub(super) fn replace(state: &mut McpState, mut list: Vec<McpServerSummary>) {
+    let selected = selected_name(state);
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    state.servers = list
+        .into_iter()
+        .map(|summary| ServerRow {
+            runtime: state
+                .runtime
+                .iter()
+                .find(|r| r.name == summary.name)
+                .cloned(),
+            summary,
+        })
+        .collect();
+    state.list_loaded = true;
+    state.list_error = None;
+    select_name(state, selected.as_deref().unwrap_or_default());
+}
 pub(super) fn selected_name(state: &McpState) -> Option<String> {
     match state.tab {
         McpTab::Servers => visible_servers(state)
@@ -127,12 +150,13 @@ pub(super) fn tested(
     now: Instant,
 ) -> Vec<McpEffect> {
     let mut effects = vec![];
+    let mut listed = None;
     let (outcome, mut notice, failed) = match result {
         Ok(reply) if reply.ok => {
             let tools: Vec<_> = reply
                 .tools
                 .into_iter()
-                .map(|t| (short(&t.name), short(&t.description)))
+                .map(|t| (t.name, t.description))
                 .collect();
             let prompts = reply.prompts.unwrap_or(0).max(0) as u64;
             let resources = reply.resources.unwrap_or(0).max(0) as u64;
@@ -140,9 +164,11 @@ pub(super) fn tested(
                 "{name} works: {} tools, {prompts} prompts, {resources} resources.",
                 tools.len()
             );
+            let found = tools.len();
+            listed = Some(tools);
             (
                 TestOutcome::Ok {
-                    tools,
+                    tools: found,
                     prompts,
                     resources,
                 },
@@ -152,7 +178,10 @@ pub(super) fn tested(
         }
         Ok(reply) if reply.oauth_needed && reply.oauth_tokens_present == Some(false) => (
             TestOutcome::NeedsSignIn,
-            format!("{name} needs sign-in. ctrl+o signs in."),
+            format!(
+                "{name} needs sign-in.{}",
+                keys::with(&state.keys.small(|k| &k.sign_in), " ", " signs in.")
+            ),
             true,
         ),
         Ok(reply) => {
@@ -167,7 +196,8 @@ pub(super) fn tested(
         }
         Err(e) => {
             let notice = if unknown(&e) {
-                format!("{name} did not answer the test in 60 s. ctrl+t tries again.")
+                let again = keys::with(&state.keys.small(|k| &k.test), " ", " tries again.");
+                format!("{name} did not answer the test in 60 s.{again}")
             } else {
                 error_text(state, &name, "mcp.servers.test", &e, false)
             };
@@ -191,6 +221,9 @@ pub(super) fn tested(
     }
     if state.open && !state.preserve_notice {
         state.notice = Some(notice);
+    }
+    if let Some(tools) = listed {
+        effects.extend(tools::listed(state, &name, tools));
     }
     state.clock = Some(now);
     effects

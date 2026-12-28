@@ -418,6 +418,7 @@ fn session(
     ) {
         state.drafting = None;
     }
+    note_council(state, name, payload);
     // Count even progress, an unmatched completion and events that make no transcript cell.
     if name.starts_with("tool.") || name == "subagent.tool" {
         state.tool_events = state.tool_events.saturating_add(1);
@@ -464,6 +465,10 @@ fn session(
             } else {
                 state.turn_started_ms
             };
+            if observed {
+                // A turn whose end was never seen leaves what its advisors said.
+                state.fold_council(None);
+            }
             state.begin_turn();
             state.turn_id = nonblank(payload, "turn_id").map(str::to_owned);
             state.author_started(payload);
@@ -810,6 +815,56 @@ fn is_plain_prompt(text: &str) -> bool {
 /// The most characters a status line keeps as the step. The row cuts it to its width.
 const STEP_MAX_CHARS: usize = 200;
 
+/// Record what the advisor models of the running turn did.
+///
+/// After a stop Hermes still sends their texts and the aggregator's name, so this runs before a
+/// stopped turn's own events are dropped.
+fn note_council(state: &mut SessionState, name: &str, payload: &Value) {
+    if let "moa.progress" | "moa.reference" | "moa.phase" | "moa.aggregating" = name {
+        if state.reclaimed || matches!(state.turn, TurnState::Finished(_)) {
+            return;
+        }
+        state.turn = TurnState::Running;
+        if state.council.is_none() {
+            let mut council = super::Council::new();
+            if state.resumed_running {
+                // The first round comes before the first tool.
+                council.missed(!state.tools.is_empty() || resumed_turn_ran_tools(state));
+            }
+            state.council = Some(Box::new(council));
+        }
+    }
+    let Some(council) = &mut state.council else {
+        return;
+    };
+    match name {
+        "moa.progress" => council.progress(payload),
+        "moa.reference" => council.reference(payload),
+        "moa.phase" => council.phase(payload),
+        "moa.aggregating" => council.aggregating(payload),
+        "tool.start" | "tool.complete" => council.tool_ran(),
+        "message.delta" | "message.interim" if nonblank(payload, "text").is_some() => {
+            council.reply_streamed();
+        }
+        "status.update" if payload["kind"] == "fallback" => council.model_changed(),
+        _ => {}
+    }
+}
+
+/// Whether a completed turn ended with an answer. Hermes completes some turns with a notice of
+/// its own in place of one, and then gives a failure reason. A full disk is no such case: the
+/// answer is there and only could not be stored.
+fn ended_with_answer(state: &SessionState, payload: &Value) -> bool {
+    if nonblank(payload, "failure_reason").is_some_and(|reason| reason != "disk_full") {
+        return false;
+    }
+    let start = state.turn_start.min(state.cells.len());
+    nonblank(payload, "text").is_some()
+        || state.cells[start..]
+            .iter()
+            .any(|cell| matches!(cell, Cell::Assistant(reply) if !reply.interim && !reply.text.trim().is_empty()))
+}
+
 /// A `lifecycle` or `fallback` line names the running turn's step. A `warn` or `fallback` line is
 /// also drawn in the conversation as one notice, unless the status notice just before it has the
 /// same text: a warning and a fallback line saying the same thing read as one line.
@@ -939,6 +994,10 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
     match outcome {
         TurnOutcome::Completed => {
             complete_text(state, payload);
+            let answered = ended_with_answer(state, payload);
+            if let Some(council) = &mut state.council {
+                council.answered = answered;
+            }
             let start = state.turn_start.min(state.cells.len());
             super::cell::mark_unanswered_reasoning_except(&mut state.cells[start..], &sealed);
         }
@@ -1015,6 +1074,7 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
 fn finish_turn(state: &mut SessionState, outcome: TurnOutcome, live_ms: Option<u64>) {
     state.seal_all();
     state.seal_read_run();
+    state.fold_council(Some(outcome));
     if let Some(now) = live_ms
         && outcome != TurnOutcome::Failed
     {
@@ -1039,12 +1099,17 @@ fn finish_turn(state: &mut SessionState, outcome: TurnOutcome, live_ms: Option<u
 /// tool cell after the cell that started the turn. The live tool map starts empty after a
 /// snapshot, so it cannot say.
 fn resumed_turn_ran_tools(state: &SessionState) -> bool {
-    state.resumed_running
-        && state.cells[..state.turn_start.min(state.cells.len())]
-            .iter()
-            .rev()
-            .take_while(|cell| !cell.starts_turn())
-            .any(|cell| matches!(cell, Cell::Tool(_)))
+    state.resumed_running && turn_ran_tools(&state.cells, state.turn_start)
+}
+
+/// Whether a tool ran in the turn that ends before `end`: a tool cell after the cell that
+/// started the turn.
+pub(super) fn turn_ran_tools(cells: &[Cell], end: usize) -> bool {
+    cells[..end.min(cells.len())]
+        .iter()
+        .rev()
+        .take_while(|cell| !cell.starts_turn())
+        .any(|cell| matches!(cell, Cell::Tool(_)))
 }
 
 /// The end-of-turn reasoning without the paragraphs this turn has already shown as reply text.

@@ -88,6 +88,18 @@ impl ThemedCells<'_> {
                 );
                 return vec![turn_receipt_line(&cell.text, width, muted)];
             }
+            Cell::Council(council) => {
+                let muted = self.theme.views.inline(
+                    super::surfaces::tokens::TRANSCRIPT_NOTICE,
+                    self.theme.tool.meta,
+                );
+                return vec![crate::council::receipt_line(
+                    council,
+                    self.transcript_key,
+                    width,
+                    muted,
+                )];
+            }
             Cell::Notice(cell) => {
                 let dim = Style::default().add_modifier(Modifier::DIM);
                 let token = if cell.kind == NoticeKind::Error {

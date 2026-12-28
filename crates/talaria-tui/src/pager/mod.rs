@@ -87,7 +87,16 @@ pub struct PagerContext<'a> {
     pub history_truncated: bool,
 }
 
-impl PagerContext<'_> {
+impl<'a> PagerContext<'a> {
+    /// The same facts with other cells.
+    #[must_use]
+    pub fn with_cells<'b>(self, cells: &'b [Cell]) -> PagerContext<'b>
+    where
+        'a: 'b,
+    {
+        PagerContext { cells, ..self }
+    }
+
     /// Metadata and heartbeat events can request a refresh without adding any output.
     fn output_extent(&self) -> (usize, usize, bool) {
         let tail = self.cells.last();

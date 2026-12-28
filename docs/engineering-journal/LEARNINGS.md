@@ -16,6 +16,31 @@ column too wide lost its last letter instead of standing out.
 **Generalizable rule.** Test a text that wraps by joining its rows again and comparing the letters. A test that only asks whether
 each row fits passes when a cut hides the fault.
 
+## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
+
+**Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in
+the administrator's file. `/mcp` showed "only: add_book". Switching `delete_book` on left `include: [add_book, delete_book]` in
+`config.yaml`: two entries were gone and nobody had been asked. `a_filter_under_the_one_of_an_administrator_keeps_every_entry` in
+`crates/talaria-core/tests/integration/mcp_tools.rs` failed before the fix.
+
+**Mechanism.** `mcp.servers.list` reads the settings with the administrator's file laid over them, and `PUT …/tools` writes to the
+person's file. `GET /api/config?include_defaults=false` shows that file alone.
+
+**Generalizable rule.** Before a write that replaces a whole value, read it from the place that the write goes to.
+
+## 2026-12-28 — With an include list, Hermes ignores the exclude list
+
+**Evidence.** A tool server in stock Hermes 1.1.1 with `include: [add_book, delete_book, "find_*"]` and
+`exclude: [delete_book, "find_*"]`. The request to the model listed `add_book`, `delete_book` and `find_book`.
+`an_include_list_alone_decides_when_there_are_both` in `crates/talaria-core/src/mcp/filter.rs` holds it. Talaria had shown
+"only: …; except: …", which reads as if both counted.
+
+**Mechanism.** The filter of Hermes looks at `exclude` only when there is no `include`. An empty `include` list is one too, and
+turns everything off.
+
+**Generalizable rule.** When two settings can contradict each other, find out which one wins by looking at what is sent to
+the model, and show that one as in force.
+
 ## 2026-12-28 — A gateway of a test that is kinder than the real one hides two faults
 
 **Evidence.** With stock Hermes v1.1.1 in the lab, a conversation could not go on again after its copies had been deleted
@@ -46,6 +71,20 @@ empty. The source is in the live `session.list`, and the refusal of a prompt has
 **Generalizable rule.** Record one real reply before a mock gets a new shape, and take a refusal as the signal when it is the only
 thing that every version sends.
 
+## 2026-12-28 — A turn that Hermes calls completed can have no answer
+
+**Evidence.** Stock Hermes v1.1.1 ran a Mixture of Agents preset whose aggregator sent an empty reply. `message.complete` came with status
+`complete` and outcome `completed`, a `failure_reason` of `empty_response`, and Hermes's own notice as the text. In another recording
+`moa.aggregating` named a model that then refused, `status.update` with kind `fallback` followed, and a different model wrote the answer.
+`council_whose_aggregator_failed_says_no_final_answer` and `council_answered_by_a_backup_model_does_not_name_the_aggregator` in
+[`council.rs`](../../crates/talaria-core/tests/integration/council.rs) hold both.
+
+**Mechanism.** The status says how the loop of the agent ended, not whether a model wrote something. The name in `moa.aggregating` is the
+model that Hermes is about to ask, and it is sent after an interrupt too.
+
+**Generalizable rule.** Before a row says that somebody did something, look for the frame that says it happened. A frame that announces it is
+not enough, and `completed` has to be read together with `failure_reason`.
+
 ## 2026-12-28 — An agent that is refused at a resume goes on in Hermes
 
 **Evidence.** A runner was killed with `kill -9` while its worker used 10,000 tokens a second, and stock Hermes v1.1.1 went on with the
@@ -60,6 +99,20 @@ Asking first made the refusal come before that. A call whose last line in the jo
 
 **Generalizable rule.** Before a limit refuses something, ask whether it runs already. What runs has to be stopped, because a refusal
 only keeps new work from starting.
+
+## 2026-12-28 — A command that ends with code 0 may have changed nothing
+
+**Evidence.** In stock Hermes 1.1.1, `hermes skills update lab-other` on a skill with a line of the person in it printed "Skipping:
+lab-other — you have local edits" and ended with code 0. With the hub skill `lab-two` in one category and a self-written
+`lab-two` in another, `hermes skills uninstall lab-two` printed "Uninstalled" with code 0, and the list still had a `lab-two`.
+The same command with the name that the list shows, `mine/lab-two`, ended with code 1 and "is not a hub-installed skill".
+`a_skill_is_updated_only_when_hermes_no_longer_reports_it` and `only_the_list_decides_how_a_removal_ended` in
+`crates/talaria-core/tests/integration/capabilities_manage.rs` hold the cases.
+
+**Mechanism.** The exit code says that the command ran, not what became of the one thing that was asked for. The names of the hub
+record and of the list also differ as soon as two skills share a name.
+
+**Generalizable rule.** After a change through a command, read the state again and report that. Use the exit code and the output only for the reason.
 
 ## 2026-12-28 — A program that a test names by its path can be missing on a Mac
 

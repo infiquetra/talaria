@@ -6,6 +6,7 @@
 pub mod approval_context;
 mod author;
 pub mod cell;
+pub mod council;
 pub mod effect;
 pub mod event;
 pub mod failure_card;
@@ -31,6 +32,7 @@ pub use cell::{
     ToolProgress, ToolStatus, UserCell, assistant_reply, copy_below, is_answerable,
     recovered_limit_seconds,
 };
+pub use council::{Advice, Council, CouncilCell, Progress, Round, Verdict};
 pub use effect::Effect;
 pub use event::Event;
 pub use failure_card::{ERROR_KINDS, ErrorKind, FailedTurn, FailureCard, FailureKey, failure_card};

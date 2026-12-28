@@ -4,6 +4,38 @@
 
 ## 2026-12-28
 
+### A tool filter is read before and after each save
+
+**Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only
+remembers ([`tools.rs`](../../crates/talaria-core/src/mcp/tools.rs)). Five things hold it:
+
+1. The person's switches are kept apart from the filter, as names with on or off. Ctrl+S reads the filter of the server again and
+   puts the switches into it. When it is not the filter that the marks showed, a question shows the new one first, and the yes
+   counts for that filter only: the read is made once more after it, and another change asks again.
+2. Only the names of switched tools are added or taken out ([`filter.rs`](../../crates/talaria-core/src/mcp/filter.rs)). Patterns and
+   names that the server does not have stay word for word. A tool that a pattern decides cannot be switched. The kind of list
+   stays. The filter goes away only when every tool is on and no such entry is left.
+3. What a save cannot carry over is named in a question. That is the `exclude` list next to an `include` list, and an
+   entry that is no plain text.
+4. The list of servers shows an administrator's filter in place of the person's own, and a save replaces the own one. So the read
+   before a save also takes the filter from the profile's file (`GET /api/config?include_defaults=false`), and the switches go
+   into that one. The names of the administrator do not get into the file.
+5. After the save the filter is read once more. "Saved" is said when it shows what was sent. Another filter there is
+   said to be another filter, and the marks follow it. A save without an answer is read back too and never repeated.
+
+**Rationale.** Hermes has no revision for this route and no way to change one name. Its answer repeats what was sent, also when an
+administrator's setting for `tools` stays in force, so only the list of servers tells the truth. A pattern stands for tools that
+the server may get later: writing it out as names would change what it means.
+
+**Consequence.** Between the read and the save lies one round trip in which a change of somebody else is lost. A save is four requests.
+A gateway that cannot show the file gets the filter of the list, as if nobody had pinned one.
+The list of tools needs a test in each visit to `/mcp`, with `refresh`, because the number of tools that Hermes knows is what the filter left.
+
+**Rejected.** Editing patterns: `config.yaml` is the place where their meaning can be seen. A key that saves over a change of somebody else
+without showing it. Taking the answer of the route as the proof.
+
+**Revisit when.** Hermes gives the route a revision, or a way to switch one tool.
+
 ### An old conversation goes on in a copy, and one yes makes one copy
 
 **Decision.** "Continue in Hermes" imports a conversation of Claude Code or Codex, reads that import back, and writes the text into a
@@ -57,6 +89,65 @@ session, because a recorder cannot know from an id which session is an import. A
 text in another form. The other reader of an export, the export dialog, writes the text to the file that the person named.
 
 **Consequence.** The history of a new session is recorded once it is open, like that of any session.
+
+### A council leaves one receipt, at the end of its turn
+
+**Decision.** When Hermes asks advisor models first, their count stands on the working row, their first lines in a live block above it,
+and one receipt row is written when the turn has ended, after the reply and before the turn receipt
+([`council.rs`](../../crates/talaria-core/src/session/council.rs), [guide](../terminal-ui.md#a-turn-that-asks-advisor-models-first)).
+Five rules keep the row true:
+
+1. The working row says "finished" and the receipt "answered". Hermes counts a failed advisor as finished, so the two are different numbers.
+2. An advisor is its place in the round. Two advisors can have the same name and the same words.
+3. "Written by" needs a turn that completed with an answer. Hermes names the aggregator after an interrupt too, and it calls a turn
+   completed when the aggregator sent nothing; `failure_reason` tells the two apart.
+4. After a fallback the row says "another model", because no frame of the four names the new one.
+5. When a whole round may be missing, the row starts with "council (seen in part)".
+
+**Rationale.** A row in the scrollback cannot be changed ([ADR-0009](../../platform-specs/04-architecture/adrs/0009-finished-output-lives-in-native-scrollback.md)),
+and who wrote, how many rounds there were and whether there was an answer are known only at the end. The texts are not a cell while the turn
+runs, so they hold no finished output back. The texts of a finished turn are not carried into a session that Talaria reads again from Hermes:
+Hermes does not store them, and the place of the row in the stored conversation would be a guess.
+
+**Consequence.** The row is missing when the end of the turn was not seen: in the background, or while the connection was down.
+
+**Rejected.** A receipt per round, or one when the aggregator starts: both say who writes before anybody has. A timer or a count of our own.
+Comparing names. Storing the texts on disk.
+
+**Revisit when.** Hermes numbers the rounds, names the model that wrote, or stores what the advisors said.
+
+### Only the list read afterwards says that something was removed or updated
+
+**Decision.** `/capabilities` says "Removed" when the list that is read after the removal no longer has the skill or plugin, and "Updated"
+when the next look shows it: a plugin at another commit, a skill that Hermes no longer reports. Exit codes and answers only choose the
+sentence for the other cases. When an answer is lost, Talaria says that it is not known, sends nothing again and reads.
+
+The questions promise only what Hermes v1.1.1 does:
+
+- *Rights.* Hermes asks about more rights for plugins of its catalog that are not official. For every other plugin the first question
+  says that Hermes takes the new version as it is. The yes is not bound to what was shown, so Talaria reads the manifest before
+  and after the update and names what is more than the person saw. A manifest that it cannot read or does not understand
+  gives a sentence too.
+- *Scan.* Only a plugin from an address with the verdict "caution" gets a second question, and only that yes sends `force`. For a
+  skill the question says that Hermes does not ask.
+- *Changes of the person.* A skill that was changed is left alone: Talaria never sends `--force`. For a plugin the question says that
+  changed files are replaced.
+- *Hub skills.* "No update reported", never "up to date".
+
+One skill is updated with `cli.exec`, because the route of the dashboard updates all of them.
+
+**Rationale.** Removals and skill updates run in the background. `hermes skills uninstall` can end with 0 while a skill of that name is
+still listed, and `hermes skills update` ends with 0 when it skipped a skill that the person had changed. Both were measured with the
+stock program. A sentence such as "checked" or "safe" would claim a review that nobody made.
+
+**Consequence.** After a removal no running session loads its skills again; new sessions no longer have it. A look costs time: Hermes
+contacts every source. So it happens only with a key, and once more after an update.
+
+**Rejected.** The table of `hermes skills check`, which is made for people. "Update all" as the only offer. Free text for the source of
+a search: Hermes treats an unknown one like its official source without a word.
+
+**Revisit when.** Hermes answers with what it changed, binds the yes to a commit, or
+[asks for skills too](QUEUED.md#i-099-what-hermes-does-not-say-about-an-update).
 
 ### The recording goes first, and one stop follows a reconnect
 
@@ -3491,7 +3582,7 @@ evidence, while retaining the distinction from the generated-contract pin.
 
 `tool.output_risk` has nothing to do. It is never delivered. The page section "Tool-output risk" carries the Hermes file and line. The reducer would ignore the name if a frame arrived.
 
-The Mixture of Agents progress events are `moa.reference`, `moa.progress`, `moa.phase`, and `moa.aggregating`. Ignore them until someone asks for them. They are ignored in the reducer today.
+The Mixture of Agents progress events are `moa.reference`, `moa.progress`, `moa.phase`, and `moa.aggregating`. Ignore them until someone asks for them. They are ignored in the reducer today. (Somebody asked: since 2026-12-28 they are [handled](#a-council-leaves-one-receipt-at-the-end-of-its-turn).)
 
 `voice.interrupted` is already handled. `voice_event` maps it at `crates/talaria-app/src/voice.rs:329`, called from `voice_link` at `app.rs:16829`. It is not an ignored event.
 

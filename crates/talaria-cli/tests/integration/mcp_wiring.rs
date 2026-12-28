@@ -6,6 +6,7 @@ fn focused(slot: SecretSlot) -> McpView {
     McpView {
         title: String::new(),
         tab: McpTab::Servers,
+        catalogue: true,
         banner: None,
         filter: String::new(),
         placeholder: None,
@@ -17,6 +18,7 @@ fn focused(slot: SecretSlot) -> McpView {
         notice: None,
         footer: String::new(),
         secret_focus: Some(slot),
+        page: None,
     }
 }
 

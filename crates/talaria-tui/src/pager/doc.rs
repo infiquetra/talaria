@@ -126,6 +126,8 @@ fn cell_id(cell: &Cell) -> Option<CellId> {
         Cell::Tool(inner) => Some(inner.id),
         Cell::Notice(inner) => Some(inner.id),
         Cell::Prompt(inner) => Some(inner.id),
+        // While the turn runs its id is only the next free one, and its texts still change.
+        Cell::Council(inner) => (!inner.is_live()).then_some(inner.id),
         Cell::Shell(_) | Cell::Side(_) | Cell::HermesCommand(_) | Cell::Background(_) => None,
     }
 }

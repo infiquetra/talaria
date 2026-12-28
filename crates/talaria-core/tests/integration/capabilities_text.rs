@@ -122,7 +122,7 @@ fn texts_are_exact() {
         (CapText::InstalledPlugin, "Installed plugin guide."),
         (
             CapText::ConfirmRemove,
-            "Remove plugin guide from profile fixture? Press y to remove, any other key to cancel.",
+            "Remove plugin guide from profile fixture? Press y to remove, any other key to cancel.\nThis deletes its folder, also what you changed in it.",
         ),
         (CapText::RemovedPlugin, "Removed plugin guide."),
         (

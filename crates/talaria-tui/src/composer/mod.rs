@@ -1183,6 +1183,7 @@ impl Composer {
             | Action::McpAdd
             | Action::McpTest
             | Action::McpToggle
+            | Action::McpToolsAll
             | Action::McpSetKey
             | Action::McpSignIn
             | Action::McpRemove

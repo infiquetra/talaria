@@ -3,15 +3,40 @@ use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Widget},
 };
-use talaria_core::mcp::{CardView, McpTab, McpView, SecretSlot};
+use talaria_core::mcp::{CardView, KeyLabels, McpTab, McpView, PageView, SecretSlot, ToolMark};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::history::sanitize;
+use crate::keys::{Action, KeyChord, KeyMap};
+use crate::status::{StatusPalette, Tone};
+
+/// The labels of the keys bound to the actions that the texts of `/mcp` name. A plain letter reads
+/// as it is typed.
+#[must_use]
+pub fn key_labels(map: &KeyMap) -> KeyLabels {
+    let label = |action| map.chords(action).first().map(KeyChord::short_label);
+    KeyLabels {
+        next_tab: label(Action::McpNextTab),
+        reload: label(Action::McpReload),
+        add: label(Action::McpAdd),
+        test: label(Action::McpTest),
+        toggle: label(Action::McpToggle),
+        tools_all: label(Action::McpToolsAll),
+        set_key: label(Action::McpSetKey),
+        sign_in: label(Action::McpSignIn),
+        remove: label(Action::McpRemove),
+        apply: label(Action::McpApply),
+        save: label(Action::McpSave),
+        open_link: label(Action::McpOpenLink),
+        copy: label(Action::McpCopy),
+        paste_redirect: label(Action::McpPasteRedirect),
+    }
+}
 
 fn clipped(text: &str, width: usize) -> String {
     let text = sanitize(text);
@@ -71,45 +96,28 @@ pub fn draw_mcp_with_theme(
         return;
     }
     Clear.render(area, buf);
-    let servers = view.tab == McpTab::Servers;
-    let (server_tab, catalogue_tab) = if servers {
-        ("[Servers]", "Catalogue")
-    } else {
-        ("Servers", "[Catalogue]")
-    };
-    let tabs_width = UnicodeWidthStr::width(server_tab) + 2 + UnicodeWidthStr::width(catalogue_tab);
-    if usize::from(area.width) >= tabs_width {
-        let title = column(&view.title, usize::from(area.width) - tabs_width);
-        let mut header = chrome::header(views, &title, t::DIALOG_TITLE, Style::default());
-        header.spans.extend([
-            chrome::tab(views, server_tab, servers, Style::default()),
-            Span::raw("  "),
-            chrome::tab(views, catalogue_tab, !servers, Style::default()),
-        ]);
-        header.render(Rect { height: 1, ..area }, buf);
-    } else {
-        line(
-            buf,
-            area,
-            0,
-            &format!("{server_tab}  {catalogue_tab}"),
-            views.style(t::DIALOG_TITLE, Style::default()),
-        );
-    }
+    draw_header(view, area, buf, views);
     if area.height > 1 {
         chrome::divider(views, area.width, t::LIST_DIVIDER, Style::default())
             .render(Rect::new(area.x, area.y + 1, area.width, 1), buf);
     }
-    let filter = if view.filter.is_empty() {
-        "type to filter".to_owned()
+    // Before a test there is nothing on a server's page to filter.
+    let nothing = view
+        .page
+        .as_ref()
+        .is_some_and(|page| page.counts.is_empty());
+    let filter = if nothing {
+        "Keyboard only".to_owned()
+    } else if view.filter.is_empty() {
+        "Keyboard only · type to filter".to_owned()
     } else {
-        format!("filter: {}", view.filter)
+        format!("Keyboard only · filter: {}", view.filter)
     };
     line(
         buf,
         area,
         2,
-        &format!("Keyboard only · {filter}"),
+        &filter,
         views.style(t::PICKER_FILTER_TEXT, Style::default()),
     );
     let mut start = 3;
@@ -123,8 +131,16 @@ pub fn draw_mcp_with_theme(
         );
         start += 1;
     }
-    let end = area.height.saturating_sub(4);
-    if let Some(placeholder) = &view.placeholder {
+    let notice = notice_rows(view.notice.as_deref(), area);
+    let end = area.height.saturating_sub(3 + notice.len().max(1) as u16);
+    if let Some(page) = &view.page {
+        let body = Rect {
+            y: area.y + start.min(end),
+            height: end.saturating_sub(start),
+            ..area
+        };
+        draw_page(page, body, buf, views);
+    } else if let Some(placeholder) = &view.placeholder {
         if start < end {
             line(
                 buf,
@@ -164,14 +180,7 @@ pub fn draw_mcp_with_theme(
                 String::new()
             };
             let text = format!("{marker}{name} {kind}{label}");
-            let style = if row.dim {
-                views.style(
-                    t::LIST_DISABLED,
-                    Style::default().add_modifier(Modifier::DIM),
-                )
-            } else {
-                views.style(t::LIST_ROW, Style::default())
-            };
+            let style = views.style(t::LIST_ROW, Style::default());
             let y = start + (index - offset) as u16;
             line(buf, area, y, &text, style);
             if selected {
@@ -184,22 +193,19 @@ pub fn draw_mcp_with_theme(
             }
         }
     }
-    for (position, (text, token)) in [
+    let bottom = [
         (view.status_line.as_deref(), t::LIST_MUTED),
         (view.pending_line.as_deref(), t::DIALOG_WARNING),
-        (view.notice.as_deref(), t::DIALOG_TEXT),
     ]
     .into_iter()
-    .enumerate()
-    {
+    .chain(
+        notice
+            .iter()
+            .map(|text| (Some(text.as_str()), t::DIALOG_TEXT)),
+    );
+    for (y, (text, token)) in (end..).zip(bottom) {
         if let Some(text) = text {
-            line(
-                buf,
-                area,
-                area.height.saturating_sub(4) + position as u16,
-                text,
-                views.style(token, Style::default()),
-            );
+            line(buf, area, y, text, views.style(token, Style::default()));
         }
     }
     let footer = crate::footer::with_recovery(&view.footer, area.width);
@@ -214,6 +220,130 @@ pub fn draw_mcp_with_theme(
         draw_card(card, secret_len, area, buf, views);
     }
     views.finish(area, buf, t::DIALOG_BACKGROUND, true);
+}
+
+fn draw_header(view: &McpView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
+    let width = usize::from(area.width);
+    let title = |text: &str| chrome::header(views, text, t::DIALOG_TITLE, Style::default());
+    let top = Rect { height: 1, ..area };
+    if let Some(page) = &view.page {
+        let counts = clipped(&page.counts, width);
+        let left = width.saturating_sub(UnicodeWidthStr::width(counts.as_str()) + 2);
+        let name = column(&view.title, left);
+        title(&format!("{name}  {counts}")).render(top, buf);
+        return;
+    }
+    if !view.catalogue {
+        title(&clipped(&view.title, width)).render(top, buf);
+        return;
+    }
+    let servers = view.tab == McpTab::Servers;
+    let (server_tab, catalogue_tab) = if servers {
+        ("[Servers]", "Catalogue")
+    } else {
+        ("Servers", "[Catalogue]")
+    };
+    let tabs_width = UnicodeWidthStr::width(server_tab) + 2 + UnicodeWidthStr::width(catalogue_tab);
+    if width < tabs_width {
+        title(&clipped(&format!("{server_tab}  {catalogue_tab}"), width)).render(top, buf);
+        return;
+    }
+    let mut header = title(&column(&view.title, width - tabs_width));
+    header.spans.extend([
+        chrome::tab(views, server_tab, servers, Style::default()),
+        Span::raw("  "),
+        chrome::tab(views, catalogue_tab, !servers, Style::default()),
+    ]);
+    header.render(top, buf);
+}
+
+/// What Hermes said can take several lines. It gets at most a third of the screen.
+fn notice_rows(notice: Option<&str>, area: Rect) -> Vec<String> {
+    let Some(notice) = notice else {
+        return vec![];
+    };
+    let text = notice.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rows = crate::history::word_wrapped(&text, area.width);
+    let most = usize::from(area.height / 3).clamp(1, 8);
+    if rows.len() > most {
+        rows.truncate(most);
+        if let Some(last) = rows.last_mut() {
+            *last = clipped(&format!("{last}…"), usize::from(area.width));
+        }
+    }
+    rows
+}
+
+/// The facts of a server and below them its tools, in one list that follows the cursor.
+fn draw_page(page: &PageView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
+    if area.is_empty() {
+        return;
+    }
+    let facts: Vec<_> = page
+        .facts
+        .iter()
+        .flat_map(|fact| {
+            if fact.is_empty() {
+                vec![String::new()]
+            } else {
+                crate::history::word_wrapped(fact, area.width)
+            }
+        })
+        .collect();
+    let capacity = usize::from(area.height);
+    let offset = page
+        .selected
+        .map_or(0, |at| (facts.len() + at + 1).saturating_sub(capacity));
+    let shown = area.y..area.bottom();
+    let muted = views.style(t::LIST_MUTED, Style::default());
+    for (y, fact) in shown.clone().zip(facts.iter().skip(offset)) {
+        line(buf, area, y - area.y, fact, muted);
+    }
+    let above = facts.len().saturating_sub(offset);
+    let first = offset.saturating_sub(facts.len());
+    let width = usize::from(area.width);
+    let name_width = if width >= 100 { 32 } else { 24 };
+    let rows = page.rows.iter().enumerate().skip(first);
+    for (y, (at, row)) in shown.skip(above).zip(rows) {
+        let selected = page.selected == Some(at);
+        let marker = if selected { "› " } else { "  " };
+        let place = Rect::new(area.x, y, area.width, 1);
+        let text = format!(
+            "{marker}{} {} {}",
+            column(row.mark.text(), MARK_WIDTH),
+            column(&row.name, name_width),
+            row.note
+        );
+        line(
+            buf,
+            area,
+            y - area.y,
+            &text,
+            views.style(t::LIST_ROW, Style::default()),
+        );
+        if selected {
+            chrome::selected_row(buf, place, views, t::LIST_SELECTED);
+        }
+        let mark = Rect {
+            x: area.x.saturating_add(2),
+            width: MARK_WIDTH as u16,
+            ..place
+        };
+        let style = mark_style(row.mark, views);
+        buf.set_style(mark.intersection(place), Style { bg: None, ..style });
+    }
+}
+
+const MARK_WIDTH: usize = 10;
+
+fn mark_style(mark: ToolMark, views: &ViewStyles) -> Style {
+    let (token, tone) = match mark {
+        ToolMark::On => (t::BADGE_SUCCESS, Tone::Success),
+        ToolMark::Off | ToolMark::Unused => (t::BADGE_DISABLED, Tone::Muted),
+        ToolMark::TurnsOff | ToolMark::TurnsOn => (t::BADGE_WARNING, Tone::Warning),
+        ToolMark::Kept => (t::LIST_MUTED, Tone::Text),
+    };
+    views.style(token, StatusPalette::default().style(tone))
 }
 
 fn draw_card(

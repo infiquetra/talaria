@@ -480,20 +480,23 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Mcp next tab | Tab | Switch between the Servers and Catalogue tabs. | `mcp_next_tab` |
-| Mcp prev tab | Shift+Tab | Switch between the Catalogue and Servers tabs. | `mcp_prev_tab` |
+| Mcp next tab | Tab | Next field of a form, or the other tab when Hermes has a catalogue. | `mcp_next_tab` |
+| Mcp prev tab | Shift+Tab | Previous field of a form, or the other tab when Hermes has a catalogue. | `mcp_prev_tab` |
 | Mcp reload | Ctrl+R | Reload the server list, and the catalogue on that tab, from Hermes. | `mcp_reload` |
 | Mcp add | Ctrl+N | Open the form to add a remote or local MCP server. | `mcp_add` |
 | Mcp test | Ctrl+T | Test the selected server's connection and list its tools. | `mcp_test` |
-| Mcp toggle | Ctrl+E | Enable or disable the selected server. | `mcp_toggle` |
+| Mcp toggle | Ctrl+E | Switch the selected server on or off, or the selected tool on a server's page. | `mcp_toggle` |
+| Mcp tools all | Ctrl+A | Switch all shown tools of a server on, or all off, before a save. | `mcp_tools_all` |
 | Mcp set key | Ctrl+K | Save an API key or environment value for the selected server. | `mcp_set_key` |
 | Mcp sign in | Ctrl+O | Start browser sign-in for the selected OAuth server. | `mcp_sign_in` |
 | Mcp remove | Ctrl+D | Remove the selected server, after asking. | `mcp_remove` |
 | Mcp apply | Ctrl+Y | Apply saved MCP changes to the current session, after a warning. | `mcp_apply` |
-| Mcp save | Ctrl+S | Save the new server form, or the key being entered. | `mcp_save` |
+| Mcp save | Ctrl+S | Save the switched tools, the new server form or the key being entered. | `mcp_save` |
 | Mcp open link | O | Open the sign-in link in the browser. | `mcp_open_link` |
 | Mcp copy | C | Copy the sign-in link, login command or install command. | `mcp_copy` |
 | Mcp paste redirect | P | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
+
+On the page of a server, Space switches the selected tool too, as long as the filter is empty.
 
 ## Turn failure card
 
@@ -527,6 +530,21 @@ The key sheet also lists the keys of capabilities, scheduled jobs, connectors, s
 model roles, the route picker, memory, configure and the model picker, each with what it
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
+
+### Capabilities
+
+These keys remove and update in [`/capabilities`](terminal-ui.md#capabilities). Each of them asks before it changes
+anything, and only Y says yes.
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Capabilities remove | X | Remove the selected skill from the hub or plugin you installed, after asking. | `capabilities_remove` |
+| Capabilities update | U | Look for updates in the Skills or Plugins tab. On a row with an update: update it, after asking. | `capabilities_update` |
+| Capabilities source | S | In the Skill hub, choose the source that a search goes to. | `capabilities_source` |
+| Capabilities confirm | Y | Say yes to a question. | `capabilities_confirm` |
+
+While a question is open, the arrow and page keys scroll it when it is longer than the screen. Any other key keeps
+everything as it is.
 
 ### Scheduled jobs
 
