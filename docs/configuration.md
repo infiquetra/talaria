@@ -496,7 +496,7 @@ without starting a subprocess and points to `hc ls --json`; setting any of the f
 keys in `config.toml` emits a non-fatal notice and is ignored.
 See the [Herdr exit code](formats/exit-codes.md).
 
-`status.command` runs without a shell every `status.interval_seconds` (1 to 3600) and sees the default-deny environment described below plus `environment.allowlist`. `theme.mode` is `auto`, `light` or `dark`
+`status.command` runs without a shell every `status.interval_seconds` (1 to 3600) and sees the default-deny environment described below plus `environment.allowlist`. It gets the state of the session as [one JSON document](formats/status-line.md#what-the-command-receives), with the cost of the last turn, the plan's allowance, the cache and the context. `theme.mode` is `auto`, `light` or `dark`
 and supplies the default background. `theme.follow_hermes_skin = false` keeps Talaria's colours. `theme.colors` accepts `auto`, `truecolor`, `256`, `16` or `none`.
 `theme.file` selects `themes/<id>.toml` beside `config.toml`; `[theme.profiles."<profile-id>"] file`
 overrides it for that profile. Choosing a file with Enter or `/theme use <id>` saves an override
