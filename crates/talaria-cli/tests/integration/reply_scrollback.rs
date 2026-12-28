@@ -92,6 +92,11 @@ fn a_tall_reply_scrolls_up_into_scrollback_while_it_streams() {
         "no frame was drawn"
     );
     terminal.type_keys("Plan the work");
+    assert!(
+        terminal.wait_for_text("Plan the work", Duration::from_secs(10)),
+        "the prompt was not typed:\n{}",
+        terminal.screen_text()
+    );
     std::thread::sleep(Duration::from_millis(250));
     terminal.type_keys("\r");
     assert!(
