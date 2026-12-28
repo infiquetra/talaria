@@ -178,8 +178,8 @@ another try, `fail` ends the swarm with what it has (exit 5), `abort` stops the 
 and has no time limit. A question about one piece holds up that piece and those that need its result; the others go on. Reaching `turns` ends the swarm with its answer so far (exit 5), until step 8 can raise that number. With
 `--on-unknown fail` the swarm ends instead of asking.
 
-When only the held-back share of the budget is left, no new piece starts, and the coordinator gives its best answer in a
-final turn. The run then ends with exit 4 and shows that answer. A larger budget goes on from there. The coordinator is
+When only the held-back share of the budget is left, no new piece starts, whoever still works is stopped, and the
+coordinator gives its best answer in a final turn. The run then ends with exit 4 and shows that answer. A larger budget goes on from there. The coordinator is
 told in every turn what is left; the first real run planned past its budget because it did not know.
 
 ### What you can do while it runs

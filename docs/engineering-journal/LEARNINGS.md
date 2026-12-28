@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — An agent that is refused at a resume goes on in Hermes
+
+**Evidence.** A runner was killed with `kill -9` while its worker used 10,000 tokens a second, and stock Hermes v1.1.1 went on with the
+worker. Twelve seconds later a resume asked `session.stats`, read 131,000 of 100,000 tokens, refused the worker and ended with exit
+code 4. In the six seconds after that the worker sent six more requests. `a_resume_asks_what_was_used_in_the_meantime` and
+`an_agent_that_passed_the_limit_in_the_meantime_is_stopped` in
+[`swarm_running_out.rs`](../../crates/talaria-workflow/tests/integration/swarm_running_out.rs) fail without the fix.
+
+**Mechanism.** The engine refuses a call when the budget is used up, and a refused call never reaches the code that stops turns. That
+was harmless as long as a resume learned the tokens late: it had taken the worker up again by then, and the next reading stopped it.
+Asking first made the refusal come before that. A call whose last line in the journal is a turn is now taken up and stopped.
+
+**Generalizable rule.** Before a limit refuses something, ask whether it runs already. What runs has to be stopped, because a refusal
+only keeps new work from starting.
+
 ## 2026-12-28 — A program that a test names by its path can be missing on a Mac
 
 **Evidence.** `a_player_that_fails_costs_one_request` in

@@ -168,6 +168,20 @@ pub enum Post {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
+    /// Only the part of the budget that is kept for the final answer is left, so what still works
+    /// is stopped, by `runner`.
+    Share {
+        /// Tokens that were used by then, and what the run may use.
+        spent: u64,
+        total: u64,
+        /// How many of them are kept.
+        kept: u64,
+        /// The pieces that were at work or about to start.
+        pieces: Vec<String>,
+        /// The coordinator was at work too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        coordinator: bool,
+    },
     /// The person moved a piece to another step, by `you`.
     Shift {
         #[serde(flatten)]
@@ -318,6 +332,28 @@ impl Ledger {
         };
         let number = *number;
         self.write(number, actions)
+    }
+
+    /// Only the part of the budget for the final turn was left, and these turns had to end.
+    pub fn share(&mut self, left: BudgetSnapshot, turns: &[u32]) -> Result<Written, JournalError> {
+        let Some((number, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal ends turns of a swarm for its final one, and none is open".into(),
+            ));
+        };
+        let (number, actions) = (*number, swarm.only_the_share_is_left(left, turns));
+        self.write(number, actions)
+    }
+
+    /// The final turn had not begun when there was room for work again.
+    pub fn let_go(&mut self) -> Result<Written, JournalError> {
+        let Some((_, swarm)) = &mut self.swarm else {
+            return Err(JournalError::Swarm(
+                "the journal lets go of the final turn of a swarm, and none is open".into(),
+            ));
+        };
+        swarm.lets_go();
+        Ok(Written::default())
     }
 
     /// It was this time, and a route opened that work waited for.

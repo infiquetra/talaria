@@ -568,6 +568,21 @@ impl Teller {
         self.moment(minute, "stop");
     }
 
+    /// So many tokens are used by now that only the part for the final answer is left.
+    pub fn runs_low(&mut self, minute: f64, spent: u64) {
+        let left = BudgetSnapshot {
+            tokens_total: Some(2_000_000),
+            tokens_spent: spent,
+            money_total: Some(5.0),
+            ..BudgetSnapshot::default()
+        };
+        let turns: Vec<u32> = self.running.values().map(|turn| turn.session).collect();
+        let actions = self.swarm.only_the_share_is_left(left, &turns);
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, "share");
+    }
+
     /// The run ends before its swarm does.
     pub fn breaks_off(&mut self, minute: f64, outcome: &str) {
         self.finished(minute, outcome);

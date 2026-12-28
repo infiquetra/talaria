@@ -661,6 +661,7 @@ you give that with `--charter-revision`. If somebody else was faster, the number
 | When | What happens |
 | --- | --- |
 | The swarm works | It goes on with the new limits at once, also if the coordinator is in its final turn |
+| Only the share for the final answer is left, and the agents are being stopped for it | The new limits count at once. A stopped piece goes on as soon as its agent has ended |
 | The budget has just run out and the agents are being stopped | The new limits count from the next resume |
 | The run has ended for its tokens or its money | The same. Raising starts nothing: go on with `talaria workflow resume <run>` |
 | The swarm has ended because its turns were used up | Nothing is raised. A swarm that is over does not open again. Check out its branch and start a new run there, with more turns |
@@ -725,21 +726,38 @@ again.
 
 ## When the budget or the turns run out
 
-The coordinator then takes a **final turn**. No new piece starts. Running workers finish first, so it has read every
+The coordinator then takes a **final turn**. No new piece starts. Whoever works ends first, so it has read every
 result. It is asked for the best answer that the results allow and for what is still open. That answer reaches you
 whatever the exit code is: it is printed at the end of the run, it stands in `answer`, and the page of the goal in the
 workflow view has it. A script that catches the error and returns or throws something else decides for itself what the
 output shows; the answer is then still on [the board](#the-board).
 
-- **The last of the `turns`** always goes to the coordinator. If the work is not done, the swarm is stuck, exit 5.
+- **The last of the `turns`** always goes to the coordinator, after the running workers have finished. If the work is not
+  done, the swarm is stuck, exit 5.
 - **The held-back share of the budget** is measured when the swarm opens: with 2,000,000 tokens left and 0.15, the last
-  300,000 are kept. Once only they are left, the final turn comes. If the work is not done, the run ends with exit 4, and
+  300,000 are kept. Workers go on until only they are left. A turn that still works then is stopped, a planning turn of the
+  coordinator too, and the final turn comes. If the work is not done, the run ends with exit 4, and
   a resume with a larger budget goes on from there. The share is then taken from what the new budget has left, so any
   budget above what was spent gives room for work.
 
-The share is no guarantee. Workers that are running when it is reached go on and can use it up. When the whole budget is
-gone they are stopped, no final turn starts, and the output shows what the swarm had by then. If the last of the `turns`
-and the held-back share come together, the turns count, because no larger budget would help.
+**A piece that was stopped for the final turn is not lost.** Its folder stays as it was, and what was not committed is saved
+to a branch as well. The coordinator is told which pieces are not finished and where their work is. After a resume with a
+larger budget the piece goes on in the same folder. That is no failure: it moves to no other model because of it.
+
+**What the limits promise.** No request begins after the limit, and no worker's request begins once only the share is left.
+Hermes reports the tokens of a request only when the next one begins. So each agent at work can have one request under way
+when a limit is reached, and a run can use more than its limit by that much. Hermes names no tokens for a request that was
+cut off, so the numbers of the run leave it out, like the small request with which Hermes finds a title for a session. If
+the requests under way take the share too, there is no final answer, because your limit is never raised for one. The end of
+the run says so in one sentence, and the output shows what the swarm had by then.
+
+**A turn is stopped early only because of tokens.** Hermes says what a turn has cost only when it has ended, so the share of
+the money is looked at between turns, and one long turn can use it up. Give the run a token limit too.
+
+With `held_back: 0` nothing is kept: the work goes on until the whole budget is gone, and there is no final turn. A verifier
+that judges the finished work is not stopped for the share. Neither is an agent that your script runs beside the swarm,
+although it uses the same budget. If the last of the `turns` and the held-back share come together, the turns count,
+because no larger budget would help.
 
 ## What you get back
 
@@ -762,7 +780,9 @@ commit that has it and `outside` with the files that it may not change. `taken` 
 needed.
 
 `outcome` is `completed`, `cut_short`, `failed`, `skipped` or `stopped` (by you), and `null` for a piece that never ended. `saved_branch`
-holds the uncommitted work of a worker that failed.
+holds the uncommitted work of a worker that failed or was stopped. A piece that was stopped for the
+[final turn](#when-the-budget-or-the-turns-run-out) has two more: `not_finished` with the reason, and `branch` with what its
+worker had committed.
 
 A stuck swarm ends the run with exit 5. A failed worker does not: the coordinator has dealt with it.
 
@@ -932,6 +952,7 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
 | `shift` | `id`, `piece`, the `step` that you gave it, the `revision` that you approved, and `refused` with the reason if nothing was moved |
 | `raise` | `id`, the new limits in `to` (`tokens`, `usd`, `turns`), the `revision` that you approved, the limits before in `was`, and `refused` with the reason if nothing was raised |
+| `share` | Only the share for the final answer was left. `spent`, `total` and `kept` are tokens, `pieces` are those that were stopped, and `coordinator` is true if its turn was stopped too |
 | `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped or moved the work that waited for it |
 | `stop` | `id` and `piece` of what you stopped, and `refused` with the reason if there was nothing to stop |
 | `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |
@@ -988,5 +1009,10 @@ again. An answer that you gave in the meantime counts.
 What the budget read at the end of each turn is in the journal, and a resume tells the swarm the same numbers again. If
 you give it another budget, the coordinator hears of it after everything that was recorded. A swarm that began before
 Talaria had `turns`, `held_back` and `stall` goes on without them.
+
+When only the share for the final answer is left, that is written down before anybody is stopped, so a resume stops the same
+turns and no others. Agents go on in Hermes while nobody works on the run. A resume therefore asks Hermes first what they
+have used in the meantime, and stops them if that was too much. If you give it a larger budget, the work goes on at once. A final answer comes first only if
+the coordinator had been asked for it before.
 
 A run with a swarm cannot be read by an older Talaria.

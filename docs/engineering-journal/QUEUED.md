@@ -198,12 +198,6 @@ the bound ones. S.
 A conflict can name an agent that never touched the file, when that agent stands on Talaria's merge of others (`join/pieces.rs`,
 `own_changes`). S.
 
-#### What a swarm that changes files spends for nothing
-
-A worker can use up the share that is kept for the final turn, because it is only looked at before a turn starts. In a real run one
-worker took the last 89,000 of 500,000 tokens, so nobody said what was left to do. The design promises that final turn. Stopping a
-turn that runs costs what it has done, so ask the coordinator for its summary earlier, or stop the turn at the edge of the share. M.
-
 #### The joined work of a swarm after `git gc --prune=now`
 
 If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`

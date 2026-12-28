@@ -612,6 +612,8 @@ fn note_kind(source: super::StopSource) -> &'static str {
         super::StopSource::RunStop => "run_stop",
         super::StopSource::Budget => "budget_stop",
         super::StopSource::Piece => "piece_stop",
+        // The second one never has a turn to stop.
+        super::StopSource::Share | super::StopSource::Needless => "share_stop",
     }
 }
 fn note_source(kind: &str) -> Option<super::StopSource> {
@@ -621,11 +623,19 @@ fn note_source(kind: &str) -> Option<super::StopSource> {
         "run_stop" => Some(super::StopSource::RunStop),
         "budget_stop" => Some(super::StopSource::Budget),
         "piece_stop" => Some(super::StopSource::Piece),
+        "share_stop" => Some(super::StopSource::Share),
         _ => None,
     }
 }
 /// The kinds a stop note can have, which the control-file reader accepts.
-pub const STOP_NOTE_KINDS: [&str; 4] = ["agent_stop", "agent_restart", "run_stop", "budget_stop"];
+pub const STOP_NOTE_KINDS: [&str; 6] = [
+    "agent_stop",
+    "agent_restart",
+    "run_stop",
+    "budget_stop",
+    "piece_stop",
+    "share_stop",
+];
 /// The control file that holds the note about a stop sent to `key`'s running turn.
 pub fn agent_stop_name(key: &str) -> String {
     format!("agent-stop-{key}.json")

@@ -242,6 +242,8 @@ mod swarm_raised;
 mod swarm_random;
 #[path = "integration/swarm_rules.rs"]
 mod swarm_rules;
+#[path = "integration/swarm_share.rs"]
+mod swarm_share;
 #[path = "integration/swarm_stall.rs"]
 mod swarm_stall;
 #[path = "integration/swarm_stopped.rs"]
