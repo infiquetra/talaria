@@ -1061,6 +1061,8 @@ set to Ctrl+S, or Esc stops interrupting. The repository file `./.talaria/config
 Talaria can start configured Agent Client Protocol (ACP) agents from the fleet view. Each agent
 runs as a subprocess of Talaria; Hermes sessions continue to use the Hermes gateway. Sessions
 started elsewhere and sessions from earlier Talaria runs are not reopened.
+[Other vendors' agents](external-agents.md) has recipes for OpenCode, Claude, Codex, Antigravity,
+goose and Gemini CLI.
 
 Add one table per agent to `~/.talaria/config.toml`:
 
@@ -1082,7 +1084,8 @@ executes the configured command directly and never installs it or invokes a shel
 put credentials in this configuration. An optional `auth_method` names an agent-advertised,
 agent-mediated method; the agent manages its own credentials.
 
-Filesystem and terminal capabilities are off unless enabled for that agent. File access is confined
+Filesystem and terminal capabilities are off unless enabled for that agent. They do not limit the
+tools that an agent [brings itself](external-agents.md#read-this-first). File access is confined
 to the selected session directory. Enabled terminal commands use that directory or a directory
 inside it, inherit only `PATH`, `HOME`, `TERM`, `LANG`, `LC_ALL`, and `TMPDIR` when present, and
 are stopped when the session ends. Agent permission requests appear in the fleet needs-you queue;

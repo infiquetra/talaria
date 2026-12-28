@@ -6,7 +6,7 @@ The observations and the live session are in
 [the morning review](../2026-11-25-tui-usability/README.md) and
 [the terminal session](../2026-11-25-tui-test/README.md). What already landed, and
 how it was checked, is in
-[the November 25 validation record](../../engineering-journal/QUEUED.md#terminal-interface-feedback-validated-on-november-25).
+[the November 25 validation record](../../engineering-journal/ARCHIVE.md#terminal-interface-feedback-validated-on-november-25).
 
 ## Accepted
 
