@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — "Not ended" can mean "ended before"
+
+**Evidence.** A stock Hermes v1.1.1 answers `{"revoked": false}` to `POST /auth/native/logout` in four cases: the web app
+for a login that is already over and for one without an id, and `hermes dashboard` for every login, also for one that its
+own page can end. `signing_out_of_a_login_that_is_already_over_does_not_call_it_open` and
+`signing_out_of_a_dashboard_ends_the_login_there_too` in `crates/talaria-cli/tests/integration/remote_cli.rs` hold two of
+them. The page's own sign-out, `POST /auth/logout`, answers with the same redirect whether it ended a login or not.
+
+**Mechanism.** The answers say what the request did, not what is true afterwards. Talaria would have told a person whose
+sign-out was cut short that the login may stay valid, although it was over.
+
+**Generalizable rule.** When an answer does not tell two states apart, use the thing that should have stopped working and
+see whether it did.
+
 ## 2026-12-28 — What a program shows is not always what it reads back
 
 **Evidence.** On Hermes 1.1.1, a job made with `in 40m` is shown as `once in 40m`, and one for a set time as

@@ -147,11 +147,8 @@ For web search, images and voice. The screen says that a key is missing and offe
 
 When an administrator pinned it, Talaria says that the connection may not change settings. Hermes sends the real reason. S.
 
-#### Small gaps with Hermes 1.1 in sign-in, skills and tool servers
+#### Small gaps with Hermes 1.1 in skills and tool servers
 
-- *Signing out of a remote gateway* deletes the tokens here only. The login stays valid on the server until it expires, although a
-  person believes that it is closed. `POST /auth/native/logout` ends it. First of all entries. S to M.
-- *A sign-in that ended on the server* must say so and name the command, not "could not refresh". S.
 - *Two skills with one name*: neither can be opened. Keep the `path` that Hermes lists and send it. S.
 - *A refused hub skill*: show the reason that Hermes puts under `error.message`. S.
 - *The tool server of a plugin* can be switched since v1.1. Talaria still stops it. S.

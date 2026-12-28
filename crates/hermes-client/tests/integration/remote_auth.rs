@@ -571,6 +571,197 @@ async fn refresh_session_expired_clears_store() {
     );
 }
 
+/// What the saved token file holds, as another program would read it.
+fn saved(store: &TokenStore) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_login_id_of_a_sign_in_is_saved_beside_its_tokens() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store(home.path());
+    let g = MockGateway::start(Options {
+        auto_approve: true,
+        ..Options::default()
+    })
+    .await;
+    let code = code_for(&g).await;
+    let tokens = native_auth::exchange(&config(g.base()), &code, VERIFIER)
+        .await
+        .expect("sign-in");
+    assert!(!format!("{tokens:?} {tokens}").contains("SENTINEL-"));
+    store.save(&tokens).unwrap();
+    let file = saved(&store);
+    let id = file["login_id"].as_str().expect("the login id is saved");
+    assert!(id.starts_with("SENTINEL-login-"));
+    // A release that knows no login id reads the same file: its version and its keys stay.
+    assert!(file["version"] == 1);
+    for key in ["access_token", "refresh_token", "provider", "user_id"] {
+        assert!(file[key].is_string(), "{key}");
+    }
+    assert!(file["expires_at"].is_i64() && file["saved_at"].is_i64());
+    let mode = std::fs::metadata(store.path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(store.load().unwrap().unwrap() == tokens);
+}
+
+#[tokio::test]
+async fn a_renewal_brings_the_login_id_and_never_loses_it() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store(home.path());
+    // Written by a release that did not save the id.
+    seed(&store, now() - 1, 1, 0o600);
+    assert!(store.load().unwrap().is_some());
+    let g = MockGateway::start(Options::default()).await;
+    assert!(
+        native_auth::refresh(&config(g.base()), &store)
+            .await
+            .is_ok()
+    );
+    assert!(saved(&store)["login_id"] == mock_gated::SEEDED_LOGIN);
+    // A gateway that names no login says nothing about the one that is known.
+    let older = MockGateway::start(Options {
+        no_logout: true,
+        ..Options::default()
+    })
+    .await;
+    assert!(
+        native_auth::refresh(&config(older.base()), &store)
+            .await
+            .is_ok()
+    );
+    assert_eq!(older.counts().refresh, 1);
+    assert!(saved(&store)["login_id"] == mock_gated::SEEDED_LOGIN);
+}
+
+#[tokio::test]
+async fn every_401_at_a_renewal_says_that_the_sign_in_ended_and_clears_it() {
+    for body in [
+        serde_json::json!({"error": "session_expired"}),
+        serde_json::json!({"detail": "Native sign-in has ended"}),
+        serde_json::Value::Null,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        seed(&store, now() - 1, 1, 0o600);
+        let g = MockGateway::start(Options {
+            refresh_answer: Some((401, body.clone())),
+            ..Options::default()
+        })
+        .await;
+        let error = native_auth::refresh(&config(g.base()), &store)
+            .await
+            .err()
+            .expect("ended")
+            .to_string();
+        assert!(!store.path().exists(), "{body}");
+        assert!(
+            error.contains("has ended") && error.contains("talaria remote login"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_already_in_use_asks_for_a_new_sign_in_and_keeps_the_saved_one() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store(home.path());
+    seed(&store, now() - 1, 1, 0o600);
+    let before = std::fs::read(store.path()).unwrap();
+    let g = MockGateway::start(Options {
+        refresh_answer: Some((
+            409,
+            serde_json::json!({"detail": "Provider returned a token already in use"}),
+        )),
+        ..Options::default()
+    })
+    .await;
+    let error = native_auth::refresh(&config(g.base()), &store)
+        .await
+        .err()
+        .expect("refused")
+        .to_string();
+    assert!(error.contains("talaria remote login"), "{error}");
+    assert!(std::fs::read(store.path()).unwrap() == before);
+}
+
+#[tokio::test]
+async fn an_unreachable_gateway_keeps_the_saved_sign_in() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store(home.path());
+    seed(&store, now() - 1, 1, 0o600);
+    let before = std::fs::read(store.path()).unwrap();
+    // A port that nothing listens on any more.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let base = Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let error = native_auth::refresh(&config(base), &store)
+        .await
+        .err()
+        .expect("unreachable");
+    assert_eq!(error.to_string(), "could not refresh the sign-in");
+    assert!(std::fs::read(store.path()).unwrap() == before);
+}
+
+#[tokio::test]
+async fn an_old_refusal_never_clears_tokens_that_were_renewed_meanwhile() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store(home.path());
+    seed(&store, now() - 1, 1, 0o600);
+    let g = MockGateway::start(Options {
+        refresh_answer: Some((401, serde_json::json!({"error": "session_expired"}))),
+        refresh_delay: Some(Duration::from_millis(300)),
+        ..Options::default()
+    })
+    .await;
+    let cfg = config(g.base());
+    let refresh = tokio::spawn({
+        let store = store.clone();
+        async move { native_auth::refresh(&cfg, &store).await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !g.counts().log.iter().any(|line| line.contains("refresh")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the renewal is asked");
+    let newer = TokenSet::for_test(
+        "SENTINEL-access-newer",
+        "SENTINEL-refresh-newer",
+        now() + 1000,
+        5,
+    );
+    store.save(&newer).unwrap();
+    let found = refresh.await.unwrap().expect("the newer tokens");
+    assert!(found == newer, "the newer tokens are used");
+    assert!(store.load().unwrap().unwrap() == newer);
+}
+
+#[tokio::test]
+async fn a_login_that_ended_on_the_gateway_is_noticed_before_its_tokens_expire() {
+    let home = tempfile::tempdir().unwrap();
+    let store = store(home.path());
+    seed(&store, now() + 3600, 1, 0o600);
+    let g = MockGateway::start(Options::default()).await;
+    let cfg = config(g.base());
+    assert!(native_auth::identity(&cfg, &store).await.is_ok());
+    g.end_login();
+    let error = native_auth::identity(&cfg, &store)
+        .await
+        .err()
+        .expect("ended")
+        .to_string();
+    assert!(error.contains("has ended"), "{error}");
+    assert!(!store.path().exists());
+}
+
 #[tokio::test]
 async fn refresh_waits_on_the_token_lock() {
     use std::os::unix::fs::OpenOptionsExt;

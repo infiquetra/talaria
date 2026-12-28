@@ -40,9 +40,30 @@ pub struct Options {
     pub profiles: Vec<String>,
     pub user_id: Option<String>,
     pub log_stderr: bool,
+    /// An older gateway: it names no login and has no route that ends one.
+    pub no_logout: bool,
+    /// What the sign-out route does instead of ending the login.
+    pub logout: Option<Logout>,
+    /// What the renewal route answers instead of new tokens.
+    pub refresh_answer: Option<(u16, Value)>,
+    /// How long the renewal route waits before it answers.
+    pub refresh_delay: Option<Duration>,
     /// Play this recording back in place of the one-line answers.
     pub replay: Option<Replay>,
 }
+
+/// The ways in which a sign-out does not end the login.
+#[derive(Clone, Copy, Debug)]
+pub enum Logout {
+    Status(u16),
+    NotRevoked,
+    NoAnswer,
+    /// A dashboard: only the sign-out of its web page ends the login.
+    Dashboard,
+}
+
+/// The login of the tokens a test puts into a file itself.
+pub const SEEDED_LOGIN: &str = "SENTINEL-login";
 
 /// One recorded exchange, played back in recorded order.
 ///
@@ -150,6 +171,8 @@ pub struct Counts {
     pub log: Vec<String>,
     pub upgrade_headers: Vec<String>,
     pub protocols: Vec<String>,
+    /// What each sign-out sent.
+    pub logouts: Vec<Value>,
 }
 struct Pending {
     challenge: String,
@@ -171,6 +194,27 @@ struct Inner {
     counter: usize,
     revision: usize,
     current_access: String,
+    /// The login that the current tokens belong to, and all logins that nobody has ended.
+    login: String,
+    live: HashSet<String>,
+}
+impl Inner {
+    /// The header that names the login of the tokens in the body.
+    fn login_header(&self) -> Vec<(&'static str, String)> {
+        if self.opts.no_logout {
+            return Vec::new();
+        }
+        vec![("X-Hermes-Login-Id", self.login.clone())]
+    }
+    fn signed_in(&self) -> bool {
+        self.live.contains(&self.login)
+    }
+    fn admits(&self, headers: &HashMap<String, String>) -> bool {
+        self.signed_in()
+            && headers
+                .get("authorization")
+                .is_some_and(|h| h == &format!("Bearer {}", self.current_access))
+    }
 }
 #[derive(Clone)]
 pub struct MockGateway {
@@ -273,6 +317,8 @@ impl MockGateway {
             counter: 0,
             revision: 1,
             current_access: "SENTINEL-access".into(),
+            login: SEEDED_LOGIN.into(),
+            live: HashSet::from([SEEDED_LOGIN.into()]),
         }));
         let kick = Arc::new(tokio::sync::Notify::new());
         let mut tasks = vec![serve_listener(
@@ -326,6 +372,12 @@ impl MockGateway {
     pub fn restart(&self) {
         self.inner.lock().unwrap().revision += 1;
         self.drop_connections();
+    }
+    /// End the current login, as a sign-out somewhere else does.
+    pub fn end_login(&self) {
+        let mut state = self.inner.lock().unwrap();
+        let login = state.login.clone();
+        state.live.remove(&login);
     }
     pub fn set_refresh_expired(&self, on: bool) {
         self.inner.lock().unwrap().opts.refresh_expired = on;
@@ -791,6 +843,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         return;
     }
     let json_body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+    let delay = inner.lock().unwrap().opts.refresh_delay;
+    if let Some(delay) = delay.filter(|_| path == "/auth/native/refresh") {
+        tokio::time::sleep(delay).await;
+    }
     let (status, response_headers, content, stall, drop_connection) = {
         let mut s = inner.lock().unwrap();
         match (method.as_str(), path.as_str()) {
@@ -875,10 +931,14 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     if found.is_some_and(|c| {
                         c.expires > tokio::time::Instant::now() && c.challenge == challenge
                     }) {
+                        s.counter += 1;
+                        s.login = format!("{SEEDED_LOGIN}-{}", s.counter);
+                        let login = s.login.clone();
+                        s.live.insert(login);
                         let user_id = s.opts.user_id.as_deref().unwrap_or("fixture");
                         (
                             200,
-                            vec![],
+                            s.login_header(),
                             token_payload(s.opts.expire_now, user_id).to_string(),
                             false,
                             false,
@@ -898,7 +958,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 s.counts.refresh += 1;
                 let token = json_body["refresh_token"].as_str().unwrap_or("").to_owned();
                 let reused = s.opts.rotating && !s.refresh_seen.insert(token);
-                if s.opts.refresh_expired || reused {
+                if let Some((status, body)) = &s.opts.refresh_answer {
+                    (*status, vec![], body.to_string(), false, false)
+                } else if s.opts.refresh_expired || reused || !s.signed_in() {
                     (
                         401,
                         vec![],
@@ -918,7 +980,66 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         response["refresh_token"] =
                             json!(format!("SENTINEL-refresh-{}", s.counter));
                     }
-                    (200, vec![], response.to_string(), false, false)
+                    (200, s.login_header(), response.to_string(), false, false)
+                }
+            }
+            ("POST", "/auth/native/logout") if !s.opts.no_logout => {
+                s.counts.logouts.push(json_body.clone());
+                match s.opts.logout {
+                    Some(Logout::Status(status)) => (status, vec![], "{}".into(), false, false),
+                    Some(Logout::NoAnswer) => (0, vec![], String::new(), true, false),
+                    other => {
+                        // As Hermes does it: the login is named, and one of its tokens proves it.
+                        let revoked = other.is_none()
+                            && json_body["access_token"] == s.current_access.as_str()
+                            && s.live
+                                .remove(json_body["login_id"].as_str().unwrap_or_default());
+                        if revoked {
+                            kick.notify_waiters();
+                        }
+                        let body = json!({"revoked": revoked}).to_string();
+                        (200, vec![], body, false, false)
+                    }
+                }
+            }
+            // The sign-out of the web page. It goes by the page's cookies, and its answer is the
+            // same whether it ended a login or not. A web app puts its own name behind the names
+            // of its cookies, so it reads none that a dashboard would.
+            ("POST", "/auth/logout") if !s.opts.no_logout => {
+                let own_name = match s.opts.logout {
+                    Some(Logout::Dashboard) => "",
+                    _ => "_0123456789abcdef",
+                };
+                let secure = s.opts.tls || s.opts.tls_files.is_some();
+                let kinds: &[&str] = if secure {
+                    &["__Secure-"]
+                } else {
+                    &["__Host-", "__Secure-", ""]
+                };
+                let cookies = headers.get("cookie").cloned().unwrap_or_default();
+                let sent = kinds.iter().find_map(|kind| {
+                    let name = format!("{kind}hermes_session_at{own_name}");
+                    cookies
+                        .split("; ")
+                        .filter_map(|cookie| cookie.split_once('='))
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| value.to_owned())
+                });
+                if headers.contains_key("origin") || headers.contains_key("sec-fetch-site") {
+                    (403, vec![], "{}".into(), false, false)
+                } else {
+                    if sent.as_ref() == Some(&s.current_access) {
+                        let login = s.login.clone();
+                        s.live.remove(&login);
+                    }
+                    let mut answer = vec![("Location", "/hermes/login".to_owned())];
+                    for name in ["hermes_session_at", "hermes_session_rt"] {
+                        for kind in ["__Host-", "__Secure-", ""] {
+                            let cookie = format!("{kind}{name}{own_name}=\"\"; Max-Age=0; Path=/");
+                            answer.push(("Set-Cookie", cookie));
+                        }
+                    }
+                    (302, answer, String::new(), false, false)
                 }
             }
             ("POST", "/api/auth/ws-ticket") => {
@@ -931,10 +1052,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if s.opts.ticket_unauthorized > 0 {
                     s.opts.ticket_unauthorized -= 1;
                     (401, vec![], "{}".into(), false, false)
-                } else if !headers
-                    .get("authorization")
-                    .is_some_and(|h| h == &format!("Bearer {}", s.current_access))
-                {
+                } else if !s.admits(&headers) {
                     (401, vec![], "{}".into(), false, false)
                 } else {
                     s.counter += 1;
@@ -953,10 +1071,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 }
             }
             ("GET", "/api/auth/me") => {
-                if headers
-                    .get("authorization")
-                    .is_some_and(|h| h == &format!("Bearer {}", s.current_access))
-                {
+                if s.admits(&headers) {
                     (200,vec![],json!({"user_id":"fixture","email":null,"display_name":"fixture","org_id":null,"provider":"basic","expires_at":unix_now()+43200}).to_string(),false,false)
                 } else {
                     (401, vec![], "{}".into(), false, false)

@@ -51,6 +51,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- Signing out of a remote gateway now [ends the login on the gateway](docs/remote-gateways.md#what-a-sign-out-ends) too, with `talaria remote logout`, with `L` in `/hosts` and when you remove a remote. Before, it only deleted the tokens here, and a copy of them still worked. The old login also ends when you sign in again or change the address. If the gateway does not confirm it within five seconds, the tokens here are deleted all the same, and Talaria says that the login may stay valid there until it expires. Other Talaria windows that use the same sign-in lose their connection. Needs Hermes 1.1; a dashboard with the password provider can do it too.
+- A sign-in to a remote gateway that has ended says so and names `talaria remote login`. Before, Talaria sometimes only said that it could not refresh the sign-in. If the gateway or its sign-in provider cannot be reached, your sign-in is kept.
+
 - The footer of `/cron` shows the keys that you have bound under `[keys]`. Before, it always showed the default ones. Long hints, errors and notices on that screen are wrapped instead of cut.
 - `talaria update` no longer stops on systems whose GitHub CLI is too old to check where a build comes from, such as Ubuntu 24.04. It checks the SHA-256 checksum, says that provenance was not checked and which GitHub CLI you need, and goes on. With `--require-attestation` it still stops.
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
