@@ -134,12 +134,13 @@ agent, and not since the session began. Hermes loads a new one after a change of
 or a restart of its gateway, so these figures can go down. `input_tokens` leaves out the tokens that
 came from the cache.
 
-**Cache.** `cache_hit_pct` is `null` while nothing came from the cache. After you open an old session
-it can be there while `cache_read_tokens` is still `null`. After a change to another provider both are
-`null` until the first answer.
+**Cache.** `cache_hit_pct` can't be worked out from the other fields: it also counts the tokens that
+were written to the cache, and no field has those. It is `null` while nothing came from the cache.
+After you open an old session it can be there while `cache_read_tokens` is still `null`. After a
+change to another provider both are `null` until the first answer.
 
 **Context.** The three fields are known together or `null` together: before the first figure, and
-after a compaction until Hermes counts again. The figure can be an estimate. The built-in line then
+after a compaction until Hermes counts again. The context can be an estimate. The built-in line then
 shows `~`, and this document does not say so. It stays after a change of model, because the
 conversation is the same, until the new model has answered.
 
