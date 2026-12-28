@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::export::{ExportFormat, REDACT_BY_DEFAULT};
+use super::foreign::{ForeignEffect, ForeignInput, ForeignKey, ForeignSource, ForeignState, Next};
 use super::rows::{DirectoryRow, RowKey, RowOrigin, matches_folded, order};
 use super::title::{TitleError, clean_title};
 
@@ -186,6 +187,10 @@ pub struct PickerState {
     busy: bool,
     /// The folder the export dialog names, as the operator reads it.
     save_folder: String,
+    /// The conversations of other programs, once a person asked for them.
+    foreign: Option<Box<ForeignState>>,
+    /// Whether these are in front of the sessions of Hermes.
+    shows_foreign: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -218,7 +223,153 @@ impl PickerState {
             loads: BTreeMap::new(),
             busy: false,
             save_folder: ".".to_owned(),
+            foreign: None,
+            shows_foreign: false,
         }
+    }
+
+    /// The question for an import that is open and can only be read, with nothing behind it.
+    pub fn for_import(
+        source: ForeignSource,
+        archive: RowKey,
+        title: String,
+        has_draft: bool,
+    ) -> (Self, Vec<PickerEffect>) {
+        let mut state = Self::new();
+        state.foreground = Some(archive.clone());
+        let (foreign, next) = ForeignState::for_import(source, archive, title, has_draft);
+        state.foreign = Some(Box::new(foreign));
+        state.shows_foreign = true;
+        let effects = state.follow(next);
+        (state, effects)
+    }
+
+    /// The conversations of another program, while they are in front.
+    pub fn foreign(&self) -> Option<&ForeignState> {
+        self.foreign.as_deref().filter(|_| self.shows_foreign)
+    }
+
+    /// The profile that a copy goes into: the one of the filter, else the one in use.
+    fn copy_profile(&self) -> String {
+        match (&self.filter, &self.foreground) {
+            (ProfileFilter::One(profile), _) => profile.clone(),
+            (ProfileFilter::All, Some(foreground)) => foreground.profile.clone(),
+            (ProfileFilter::All, None) => self
+                .profiles
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "default".to_owned()),
+        }
+    }
+
+    fn follow(&mut self, next: Vec<Next>) -> Vec<PickerEffect> {
+        next.into_iter()
+            .map(|next| match next {
+                Next::Run(effect) => PickerEffect::Foreign(Box::new(effect)),
+                Next::Open(key) => {
+                    self.mode = PickerMode::Waiting(WaitingFor::Open(key.clone()));
+                    PickerEffect::Open(key)
+                }
+                Next::Close => PickerEffect::Close,
+            })
+            .collect()
+    }
+
+    /// Hermes, Claude Code, Codex, and Hermes again.
+    fn next_source(&mut self) -> Vec<PickerEffect> {
+        let source = match self.foreign().map(ForeignState::source) {
+            None => ForeignSource::Claude,
+            Some(ForeignSource::Claude) => ForeignSource::Codex,
+            Some(ForeignSource::Codex) => {
+                self.shows_foreign = false;
+                return Vec::new();
+            }
+        };
+        let profile = self.copy_profile();
+        self.shows_foreign = true;
+        let foreign = self
+            .foreign
+            .get_or_insert_with(|| Box::new(ForeignState::new(source, profile.clone())));
+        foreign.set_profile(profile);
+        let next = foreign.show(source);
+        self.follow(next)
+    }
+
+    /// The keys and answers of the conversations of other programs. Gives back what is not theirs.
+    fn foreign_input(
+        &mut self,
+        input: PickerInput,
+        page: usize,
+    ) -> Result<Vec<PickerEffect>, Box<PickerInput>> {
+        if let PickerInput::Foreign(input) = input {
+            let next = match &mut self.foreign {
+                Some(foreign) => foreign.input(*input),
+                None => Vec::new(),
+            };
+            return Ok(self.follow(next));
+        }
+        let is_waiting = matches!(self.mode, PickerMode::Waiting(_));
+        let Some(foreign) = self
+            .foreign
+            .as_deref_mut()
+            .filter(|_| self.shows_foreign && !is_waiting)
+        else {
+            return Err(Box::new(input));
+        };
+        let key = match &input {
+            PickerInput::Enter => ForeignKey::Enter,
+            PickerInput::Escape => ForeignKey::Back,
+            PickerInput::Action(action) => match action {
+                PickerAction::Up => ForeignKey::Up,
+                PickerAction::Down => ForeignKey::Down,
+                PickerAction::PageUp => ForeignKey::PageUp,
+                PickerAction::PageDown => ForeignKey::PageDown,
+                PickerAction::Top => ForeignKey::Top,
+                PickerAction::Bottom => ForeignKey::Bottom,
+                PickerAction::Open => ForeignKey::Enter,
+                PickerAction::Refresh => ForeignKey::Refresh,
+                PickerAction::Close => ForeignKey::Back,
+                PickerAction::OpenCopy => {
+                    let next = foreign.input(ForeignInput::OpenCopy);
+                    return Ok(self.follow(next));
+                }
+                PickerAction::Source if foreign.can_change_source() => {
+                    return Ok(self.next_source());
+                }
+                PickerAction::ProfileNext | PickerAction::ProfilePrev
+                    if foreign.can_change_source() =>
+                {
+                    cycle_profile(self, *action == PickerAction::ProfileNext);
+                    let profile = self.copy_profile();
+                    if let Some(foreign) = &mut self.foreign {
+                        foreign.set_profile(profile);
+                    }
+                    return Ok(Vec::new());
+                }
+                PickerAction::Rename
+                | PickerAction::Branch
+                | PickerAction::Export
+                | PickerAction::Search
+                    if foreign.can_change_source() =>
+                {
+                    foreign.say(HERMES_ONLY);
+                    return Ok(Vec::new());
+                }
+                _ => return Ok(Vec::new()),
+            },
+            PickerInput::SelectRow(_)
+            | PickerInput::Text(_)
+            | PickerInput::Paste(_)
+            | PickerInput::Backspace
+            | PickerInput::Delete
+            | PickerInput::Left
+            | PickerInput::Right
+            | PickerInput::Home
+            | PickerInput::End => return Ok(Vec::new()),
+            _ => return Err(Box::new(input)),
+        };
+        let next = foreign.key(key, page);
+        Ok(self.follow(next))
     }
 
     /// Name the folder exports from the dialog go to: the launch folder, with `~` for the home
@@ -259,7 +410,9 @@ impl PickerState {
 
     /// Preserve actionable notices when the picker closes. List hints belong to the picker.
     pub fn closing_notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.notice
+            .as_deref()
+            .or_else(|| self.foreign().and_then(ForeignState::notice))
     }
 
     /// The switch or branch the picker waited for did not happen: back to the list, with
@@ -267,6 +420,12 @@ impl PickerState {
     pub fn end_wait(&mut self, notice: impl Into<String>) {
         if matches!(self.mode, PickerMode::Waiting(_)) {
             self.mode = PickerMode::List;
+        }
+        if self.shows_foreign
+            && let Some(foreign) = &mut self.foreign
+        {
+            foreign.did_not_open(notice);
+            return;
         }
         self.notice = Some(notice.into());
     }
@@ -549,6 +708,9 @@ impl Default for PickerState {
     }
 }
 
+/// The answer to a key that has no meaning for the conversations of another program.
+const HERMES_ONLY: &str = "That works on Hermes sessions only.";
+
 /// One picker command from a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickerAction {
@@ -566,6 +728,10 @@ pub enum PickerAction {
     ProfileNext,
     ProfilePrev,
     Refresh,
+    /// The sessions of Hermes, or the conversations of another program.
+    Source,
+    /// The copy that a question before a copy names.
+    OpenCopy,
     Close,
     FormatMarkdown,
     FormatJson,
@@ -627,6 +793,8 @@ pub enum PickerInput {
         key: RowKey,
         title: String,
     },
+    /// An answer or a key for the conversations of another program.
+    Foreign(Box<ForeignInput>),
     Notice(String),
     Busy(bool),
     Resize {
@@ -654,11 +822,16 @@ pub enum PickerEffect {
         format: ExportFormat,
         redact: bool,
     },
+    Foreign(Box<ForeignEffect>),
     Close,
 }
 
 /// Apply one input. No input or output: the effects say what to do.
 pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<PickerEffect> {
+    let input = match state.foreign_input(input, page) {
+        Ok(effects) => return effects,
+        Err(input) => *input,
+    };
     match input {
         PickerInput::Capabilities {
             generation,
@@ -771,7 +944,7 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             state.busy = busy;
             Vec::new()
         }
-        PickerInput::Resize { .. } => Vec::new(),
+        PickerInput::Resize { .. } | PickerInput::Foreign(_) => Vec::new(),
         PickerInput::Action(action) => action_effect(state, action, page),
         PickerInput::SelectRow(key) => {
             if matches!(state.mode, PickerMode::List | PickerMode::Search) {
@@ -1024,6 +1197,7 @@ fn list_action(state: &mut PickerState, action: PickerAction, page: usize) -> Ve
         PickerAction::Refresh => {
             return state.begin_listing(state.generation + 1);
         }
+        PickerAction::Source => return state.next_source(),
         PickerAction::Close => {
             return vec![PickerEffect::Close];
         }

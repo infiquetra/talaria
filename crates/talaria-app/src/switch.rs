@@ -298,6 +298,25 @@ pub async fn start_in_profile(
     profile: String,
     cwd: Option<std::path::PathBuf>,
 ) -> SwitchOutcome {
+    start_session(app, profile, cwd, false).await
+}
+
+/// Start a new session for text that waits, in this folder. When Hermes does not take the folder,
+/// the session starts in the default folder of the profile.
+pub async fn start_for_text(
+    app: &mut AppState,
+    profile: String,
+    cwd: Option<std::path::PathBuf>,
+) -> SwitchOutcome {
+    start_session(app, profile, cwd, true).await
+}
+
+async fn start_session(
+    app: &mut AppState,
+    profile: String,
+    cwd: Option<std::path::PathBuf>,
+    is_for_text: bool,
+) -> SwitchOutcome {
     let failed = |reason: &str| SwitchOutcome::Failed {
         text: format!(
             "Could not start a session on profile {profile}: {reason}. Still in the old session."
@@ -340,7 +359,20 @@ pub async fn start_in_profile(
         provider: None,
         reasoning: None,
     };
-    let opened = match service.open(SessionRequest::New(request)).await {
+    let old_folder = request.cwd.clone();
+    let mut first = service.open(SessionRequest::New(request.clone())).await;
+    let is_folder_refused =
+        is_for_text && old_folder.is_some() && matches!(first, Err(OpenError::FolderRefused));
+    if is_folder_refused {
+        first = service
+            .open(SessionRequest::New(super::launch::NewSession {
+                request_id: super::launch::new_request_id(),
+                cwd: None,
+                ..request
+            }))
+            .await;
+    }
+    let opened = match first {
         Ok(opened) => opened,
         Err(error) => {
             link.close().await;
@@ -355,9 +387,28 @@ pub async fn start_in_profile(
         app.list_title.as_deref(),
         old.state.cells(),
     );
-    let notice = format!(
-        "Connected to profile {profile_name} and started a new session in this folder. Left \"{old_title}\"; it keeps running in Hermes. /resume returns to it. To start on this profile next time: talaria --profile {profile_name}"
-    );
+    let notice = if is_for_text {
+        let folder = opened.info.cwd.as_deref().map_or_else(
+            || "the default folder of the profile".to_owned(),
+            super::launch::plain,
+        );
+        let why = old_folder
+            .filter(|_| is_folder_refused)
+            .map(|old| {
+                format!(
+                    " Hermes can't work in the old folder {}.",
+                    super::launch::plain(&old.to_string_lossy())
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            "Started a new session on profile {profile_name} in {folder}.{why} Left \"{old_title}\"; it keeps running in Hermes. /resume returns to it."
+        )
+    } else {
+        format!(
+            "Connected to profile {profile_name} and started a new session in this folder. Left \"{old_title}\"; it keeps running in Hermes. /resume returns to it. To start on this profile next time: talaria --profile {profile_name}"
+        )
+    };
     app.opened = Some(opened);
     app.service = Some(service);
     app.link = Some(link);

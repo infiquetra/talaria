@@ -250,6 +250,9 @@ mod round_map;
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]
 mod session_picker_draw;
+
+#[path = "integration/session_picker_foreign.rs"]
+mod session_picker_foreign;
 #[path = "integration/settings_keys.rs"]
 mod settings_keys;
 #[path = "integration/settings_render.rs"]

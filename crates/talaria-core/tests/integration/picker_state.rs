@@ -610,3 +610,602 @@ fn branch_only_on_foreground_row() {
     assert_eq!(effects, [PickerEffect::Branch { title: None }]);
     assert_eq!(state.mode(), &PickerMode::Waiting(WaitingFor::Branch));
 }
+
+// The conversations of Claude Code and Codex.
+
+use std::sync::Arc;
+
+use talaria_core::directory::foreign::{
+    Copy, CopyEnd, Done, Facts, Failure, Folder, ForeignEffect, ForeignInput, ForeignPage,
+    ForeignPreview, ForeignRow, ForeignSource, Load, Order, Page, Size, Turn, question_lines,
+};
+
+fn act(state: &mut PickerState, action: PickerAction) -> Vec<PickerEffect> {
+    update(state, PickerInput::Action(action), PAGE)
+}
+
+fn answer(state: &mut PickerState, input: ForeignInput) -> Vec<PickerEffect> {
+    update(state, PickerInput::Foreign(Box::new(input)), PAGE)
+}
+
+/// The one request that these effects make.
+fn request(effects: Vec<PickerEffect>) -> ForeignEffect {
+    match <[PickerEffect; 1]>::try_from(effects) {
+        Ok([PickerEffect::Foreign(effect)]) => *effect,
+        other => panic!("one request was expected: {other:?}"),
+    }
+}
+
+fn found_row(id: &str) -> ForeignRow {
+    ForeignRow {
+        id: id.to_owned(),
+        title: format!("Title {id}"),
+        folder: Some("/work/app".to_owned()),
+        changed_at: Some(1_792_700_000.0),
+        turns: 312,
+    }
+}
+
+fn found_page(ids: &[&str], next_offset: Option<u64>, unreadable: u64) -> ForeignPage {
+    ForeignPage {
+        rows: ids.iter().map(|id| found_row(id)).collect(),
+        next_offset,
+        host: "workstation".to_owned(),
+        unreadable,
+    }
+}
+
+fn turns(count: usize, text: &str) -> Vec<Turn> {
+    (0..count)
+        .map(|index| Turn {
+            is_person: index % 2 == 0,
+            text: text.to_owned(),
+        })
+        .collect()
+}
+
+fn preview_of(total: u64, archive: Option<&str>) -> ForeignPreview {
+    let end = turns(usize::try_from(total.min(40)).unwrap(), &"word ".repeat(20));
+    ForeignPreview {
+        shown: end.clone(),
+        turns: Arc::new(end),
+        total,
+        archive: archive.map(str::to_owned),
+        folder: Some("/work/app".to_owned()),
+    }
+}
+
+/// A picker with a foreground session, and its first request for conversations of Claude Code.
+fn with_claude_list() -> (PickerState, u64) {
+    let mut state = PickerState::new();
+    update(&mut state, opened(1, Vec::new()), PAGE);
+    match request(act(&mut state, PickerAction::Source)) {
+        ForeignEffect::List {
+            token,
+            source: ForeignSource::Claude,
+            offset: 0,
+        } => (state, token),
+        other => panic!("the first page of Claude Code was expected: {other:?}"),
+    }
+}
+
+/// The same picker with one conversation, and its preview on the screen.
+fn with_preview(total: u64, archive: Option<&str>) -> PickerState {
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["a"], None, 0)),
+        },
+    );
+    let ForeignEffect::Preview { token, id, profile } =
+        request(act(&mut state, PickerAction::Open))
+    else {
+        panic!("a preview was expected");
+    };
+    assert_eq!((id.as_str(), profile.as_str()), ("a", "fixture"));
+    answer(
+        &mut state,
+        ForeignInput::Previewed {
+            token,
+            result: Ok(Box::new(preview_of(total, archive))),
+        },
+    );
+    state
+}
+
+fn page(state: &PickerState) -> &Page {
+    state.foreign().expect("another program is shown").page()
+}
+
+fn question_text(state: &PickerState) -> String {
+    question_lines(page(state)).join("\n")
+}
+
+fn say_yes(state: &mut PickerState) -> (u64, Order) {
+    match request(answer(state, ForeignInput::Yes)) {
+        ForeignEffect::Copy { token, order } => (token, *order),
+        other => panic!("a copy was expected: {other:?}"),
+    }
+}
+
+fn facts() -> Facts {
+    Facts {
+        archive: "20261228_101500_abcdef123456".to_owned(),
+        title: Some("Old work".to_owned()),
+        turns: 312,
+        missing: 0,
+        size: Size {
+            bytes: 204_800,
+            chars: 200_000,
+            is_exact: true,
+        },
+        folder: Folder::There("/work/app".to_owned()),
+        copies: Vec::new(),
+        number: 1,
+    }
+}
+
+#[test]
+fn no_other_program_is_asked_before_a_person_changes_to_it() {
+    let mut state = PickerState::new();
+    let mut effects = update(&mut state, opened(1, Vec::new()), PAGE);
+    for action in [
+        PickerAction::Down,
+        PickerAction::Refresh,
+        PickerAction::ProfileNext,
+        PickerAction::Bottom,
+    ] {
+        effects.extend(act(&mut state, action));
+    }
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, PickerEffect::Foreign(_))),
+        "{effects:?}"
+    );
+    assert!(state.foreign().is_none());
+    let ForeignEffect::List { source, .. } = request(act(&mut state, PickerAction::Source)) else {
+        panic!("a list was expected");
+    };
+    assert_eq!(source, ForeignSource::Claude, "and Codex is not asked");
+}
+
+#[test]
+fn the_sources_follow_each_other_and_a_list_is_asked_once() {
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["a", "b"], None, 0)),
+        },
+    );
+    let ForeignEffect::List {
+        token,
+        source: ForeignSource::Codex,
+        ..
+    } = request(act(&mut state, PickerAction::Source))
+    else {
+        panic!("Codex was expected");
+    };
+    assert_eq!(act(&mut state, PickerAction::Source), Vec::new());
+    assert!(state.foreign().is_none(), "Hermes is in front again");
+    // The answer for Codex comes while Hermes is in front, and is kept.
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["c"], None, 0)),
+        },
+    );
+    assert_eq!(act(&mut state, PickerAction::Source), Vec::new());
+    assert_eq!(state.foreign().unwrap().list().rows().len(), 2);
+    assert_eq!(act(&mut state, PickerAction::Source), Vec::new());
+    assert_eq!(state.foreign().unwrap().list().rows()[0].id, "c");
+}
+
+#[test]
+fn a_list_loads_more_when_a_person_goes_past_its_end() {
+    let (mut state, token) = with_claude_list();
+    assert_eq!(act(&mut state, PickerAction::Down), Vec::new(), "loading");
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["a", "b"], Some(10), 8)),
+        },
+    );
+    assert_eq!(act(&mut state, PickerAction::Down), Vec::new());
+    let more = request(act(&mut state, PickerAction::Down));
+    let ForeignEffect::List { token, offset, .. } = more else {
+        panic!("more was expected: {more:?}");
+    };
+    assert_eq!(offset, 10);
+    assert_eq!(act(&mut state, PickerAction::Down), Vec::new(), "loading");
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["b", "c"], None, 1)),
+        },
+    );
+    let list = state.foreign().unwrap().list();
+    let ids: Vec<_> = list.rows().iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "c"], "a row that moved is there once");
+    assert_eq!(list.cursor(), 1);
+    assert_eq!(
+        list.unreadable().as_deref(),
+        Some("9 logs could not be read.")
+    );
+    assert_eq!(
+        list.summary(ForeignSource::Claude),
+        "Claude Code conversations found on workstation: 3"
+    );
+    act(&mut state, PickerAction::Down);
+    assert_eq!(act(&mut state, PickerAction::Down), Vec::new(), "the end");
+}
+
+#[test]
+fn a_page_without_a_readable_log_can_still_load_more() {
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&[], Some(10), 10)),
+        },
+    );
+    for action in [PickerAction::Open, PickerAction::Down] {
+        let mut copy_token = 0;
+        if let ForeignEffect::List { token, offset, .. } = request(act(&mut state, action)) {
+            assert_eq!(offset, 10);
+            copy_token = token;
+        }
+        answer(
+            &mut state,
+            ForeignInput::Listed {
+                token: copy_token,
+                result: Ok(found_page(&[], Some(10), 0)),
+            },
+        );
+    }
+}
+
+#[test]
+fn an_empty_source_and_an_older_gateway_say_so() {
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&[], None, 0)),
+        },
+    );
+    assert_eq!(
+        state
+            .foreign()
+            .unwrap()
+            .list()
+            .summary(ForeignSource::Claude),
+        "No Claude Code conversations found on workstation"
+    );
+    assert_eq!(act(&mut state, PickerAction::Open), Vec::new());
+
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Err(Failure::NotOffered),
+        },
+    );
+    let Load::Failed(failure) = state.foreign().unwrap().list().load() else {
+        panic!("the list failed");
+    };
+    let text = talaria_core::directory::foreign::failure_text(failure);
+    assert!(
+        text.contains("this gateway does not offer import"),
+        "{text}"
+    );
+    // Codex says the same, and the sessions of Hermes are there as before.
+    act(&mut state, PickerAction::Source);
+    act(&mut state, PickerAction::Source);
+    assert!(state.foreign().is_none());
+    assert_eq!(state.mode(), &PickerMode::List);
+}
+
+#[test]
+fn an_answer_for_a_page_that_was_left_changes_nothing() {
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["a", "b"], None, 0)),
+        },
+    );
+    let ForeignEffect::Preview { token: old, .. } = request(act(&mut state, PickerAction::Open))
+    else {
+        panic!("a preview was expected");
+    };
+    update(&mut state, PickerInput::Escape, PAGE);
+    act(&mut state, PickerAction::Down);
+    act(&mut state, PickerAction::Open);
+    answer(
+        &mut state,
+        ForeignInput::Previewed {
+            token: old,
+            result: Ok(Box::new(preview_of(2, None))),
+        },
+    );
+    let Page::Preview(shown) = page(&state) else {
+        panic!("the second preview is in front");
+    };
+    assert_eq!(shown.row.id, "b");
+    assert!(shown.result.is_none(), "it still waits for its own answer");
+}
+
+#[test]
+fn the_question_names_turns_size_folder_and_profile_and_copies_nothing_yet() {
+    let mut state = with_preview(312, None);
+    assert_eq!(act(&mut state, PickerAction::Open), Vec::new());
+    let text = question_text(&state);
+    for part in [
+        "Continue in Hermes?",
+        "Copies the whole conversation: 312 turns, about 30.5 KiB of text (an estimate).",
+        "roughly 7,800 tokens",
+        "Folder: /work/app (when it is gone: the default folder of the profile)",
+        "Profile: fixture",
+        "No prompt is sent now, and nothing is spent.",
+    ] {
+        assert!(text.contains(part), "{part} is missing in:\n{text}");
+    }
+    assert_eq!(answer(&mut state, ForeignInput::No), Vec::new());
+    assert!(matches!(page(&state), Page::Preview(_)));
+}
+
+#[test]
+fn a_long_conversation_says_that_hermes_summarizes_it_first() {
+    let mut state = with_preview(6_000, None);
+    act(&mut state, PickerAction::Open);
+    let text = question_text(&state);
+    assert!(text.contains("6,000 turns"), "{text}");
+    assert!(text.contains("one more model request"), "{text}");
+    assert!(text.contains("not the whole history"), "{text}");
+}
+
+#[test]
+fn a_second_enter_makes_no_second_request() {
+    let mut state = with_preview(312, None);
+    act(&mut state, PickerAction::Open);
+    let (_, order) = say_yes(&mut state);
+    assert_eq!((order.turns, order.number), (312, 1));
+    assert_eq!(order.id.as_deref(), Some("a"));
+    assert_eq!(answer(&mut state, ForeignInput::Yes), Vec::new());
+    assert_eq!(act(&mut state, PickerAction::Open), Vec::new());
+    assert_eq!(update(&mut state, PickerInput::Enter, PAGE), Vec::new());
+}
+
+#[test]
+fn a_missing_answer_repeats_the_same_request() {
+    let mut state = with_preview(312, None);
+    act(&mut state, PickerAction::Open);
+    let (token, order) = say_yes(&mut state);
+    let end = CopyEnd::Unknown("The connection dropped.".to_owned());
+    answer(&mut state, ForeignInput::Copied { token, end });
+    let ForeignEffect::Copy {
+        token: again,
+        order: same,
+    } = request(act(&mut state, PickerAction::Open))
+    else {
+        panic!("the copy was expected again");
+    };
+    assert_eq!((again, *same), (token, order));
+}
+
+#[test]
+fn a_finished_copy_opens_and_stays_at_hand_when_it_does_not() {
+    let mut state = with_preview(312, None);
+    act(&mut state, PickerAction::Open);
+    let (token, _) = say_yes(&mut state);
+    let copy = key("fixture", "20261228_101500_abcdef123456-c1");
+    let done = Done {
+        key: copy.clone(),
+        title: "Title a (continued)".to_owned(),
+        source: ForeignSource::Claude,
+        turns: 312,
+        folder: Folder::There("/work/app".to_owned()),
+    };
+    let effects = answer(
+        &mut state,
+        ForeignInput::Copied {
+            token,
+            end: CopyEnd::Done(Box::new(done)),
+        },
+    );
+    assert_eq!(effects, [PickerEffect::Open(copy.clone())]);
+    state.end_wait("Could not open it.");
+    assert!(matches!(page(&state), Page::Made(_)));
+    assert_eq!(
+        state.foreign().unwrap().notice(),
+        Some("Could not open it.")
+    );
+    assert_eq!(
+        act(&mut state, PickerAction::Open),
+        [PickerEffect::Open(copy)]
+    );
+}
+
+#[test]
+fn an_import_that_is_there_is_looked_up_before_the_question() {
+    let mut state = with_preview(312, Some("20261228_101500_abcdef123456"));
+    let ForeignEffect::Find { token, order } = request(act(&mut state, PickerAction::Open)) else {
+        panic!("a look was expected");
+    };
+    assert_eq!(
+        order.archive.as_deref(),
+        Some("20261228_101500_abcdef123456")
+    );
+    assert!(question_text(&state).is_empty(), "no question yet");
+    let mut known = facts();
+    known.folder = Folder::Gone("/work/app".to_owned());
+    known.copies = vec![Copy {
+        session_id: "20261228_101500_abcdef123456-c1".to_owned(),
+        title: "Title a (continued)".to_owned(),
+    }];
+    known.number = 2;
+    answer(
+        &mut state,
+        ForeignInput::Found {
+            token,
+            result: Ok(Box::new(known)),
+        },
+    );
+    let text = question_text(&state);
+    for part in [
+        "312 turns, 200.0 KiB of text.",
+        "because /work/app is gone",
+        "A copy exists already: \"Title a (continued)\". You can open it instead.",
+        "New session: \"Title a (continued 2)\"",
+    ] {
+        assert!(text.contains(part), "{part} is missing in:\n{text}");
+    }
+    assert_eq!(
+        answer(&mut state, ForeignInput::OpenCopy),
+        [PickerEffect::Open(key(
+            "fixture",
+            "20261228_101500_abcdef123456-c1"
+        ))]
+    );
+    state.end_wait("It did not open.");
+    assert_eq!(say_yes(&mut state).1.number, 2);
+}
+
+#[test]
+fn what_differs_from_the_question_is_asked_again() {
+    let mut state = with_preview(312, None);
+    act(&mut state, PickerAction::Open);
+    let (token, _) = say_yes(&mut state);
+    let mut known = facts();
+    known.turns = 300;
+    known.missing = 12;
+    let end = CopyEnd::Ask(Box::new(known), "The import is older.".to_owned());
+    assert_eq!(
+        answer(&mut state, ForeignInput::Copied { token, end }),
+        Vec::new()
+    );
+    let text = question_text(&state);
+    assert!(text.contains("The import is older."), "{text}");
+    assert!(text.contains("Copies 300 of 312 turns"), "{text}");
+    let (_, order) = say_yes(&mut state);
+    assert_eq!((order.turns, order.missing), (300, 12));
+}
+
+#[test]
+fn escape_leaves_a_copy_that_was_not_asked_for_yet() {
+    let mut state = with_preview(312, None);
+    act(&mut state, PickerAction::Open);
+    let (token, _) = say_yes(&mut state);
+    assert_eq!(
+        request(update(&mut state, PickerInput::Escape, PAGE)),
+        ForeignEffect::Leave { token }
+    );
+    answer(
+        &mut state,
+        ForeignInput::Copied {
+            token,
+            end: CopyEnd::Stopped,
+        },
+    );
+    assert!(matches!(page(&state), Page::Preview(_)));
+    assert_eq!(
+        state.foreign().unwrap().notice(),
+        Some("Stopped. Nothing was copied.")
+    );
+}
+
+#[test]
+fn a_conversation_above_the_limits_is_never_imported() {
+    let mut state = with_preview(10_001, None);
+    assert_eq!(act(&mut state, PickerAction::Open), Vec::new());
+    let text = question_text(&state);
+    assert!(text.contains("10,001 turns"), "{text}");
+    assert!(text.contains("Nothing is copied."), "{text}");
+    let ForeignEffect::Excerpt {
+        text,
+        profile,
+        folder,
+    } = request(answer(&mut state, ForeignInput::Yes))
+    else {
+        panic!("the last turns were expected");
+    };
+    assert_eq!(profile, "fixture");
+    assert_eq!(folder.as_deref(), Some("/work/app"));
+    assert!(text.starts_with("The last 40 turns of an earlier conversation in Claude Code"));
+    assert!(text.contains("\nMe: word"));
+    assert!(text.contains("\nAssistant: word"));
+    answer(
+        &mut state,
+        ForeignInput::ExcerptFailed("No session.".to_owned()),
+    );
+    assert!(matches!(page(&state), Page::TooLarge(_)));
+}
+
+#[test]
+fn an_import_in_front_asks_with_the_draft() {
+    let archive = key("fixture", "20261228_101500_abcdef123456");
+    let (mut state, effects) =
+        PickerState::for_import(ForeignSource::Codex, archive, "Old work".to_owned(), true);
+    let ForeignEffect::Find { token, order } = request(effects) else {
+        panic!("a look was expected");
+    };
+    assert_eq!(order.id, None);
+    answer(
+        &mut state,
+        ForeignInput::Found {
+            token,
+            result: Ok(Box::new(facts())),
+        },
+    );
+    let text = question_text(&state);
+    assert!(
+        text.contains("Continue in a new session with your draft?"),
+        "{text}"
+    );
+    assert!(text.contains("It is not sent."), "{text}");
+    assert_eq!(
+        answer(&mut state, ForeignInput::No),
+        [PickerEffect::Close],
+        "back to the conversation"
+    );
+}
+
+#[test]
+fn keys_of_hermes_sessions_say_that_they_do_not_apply() {
+    let (mut state, token) = with_claude_list();
+    answer(
+        &mut state,
+        ForeignInput::Listed {
+            token,
+            result: Ok(found_page(&["a"], None, 0)),
+        },
+    );
+    for action in [
+        PickerAction::Rename,
+        PickerAction::Export,
+        PickerAction::Branch,
+        PickerAction::Search,
+    ] {
+        assert_eq!(act(&mut state, action), Vec::new());
+        assert_eq!(state.mode(), &PickerMode::List);
+        assert!(state.foreign().unwrap().notice().is_some());
+    }
+    act(&mut state, PickerAction::ProfileNext);
+    let ForeignEffect::Preview { profile, .. } = request(act(&mut state, PickerAction::Open))
+    else {
+        panic!("a preview was expected");
+    };
+    assert_eq!(profile, "default", "the copy goes into the chosen profile");
+}

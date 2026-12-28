@@ -13,6 +13,19 @@ pub enum TitleError {
 /// Apply Hermes's cleanup: remove controls and invisibles, collapse whitespace,
 /// trim. Empty and too-long titles are refused.
 pub fn clean_title(raw: &str) -> Result<String, TitleError> {
+    let cleaned = cleaned(raw);
+    if cleaned.is_empty() {
+        return Err(TitleError::Empty);
+    }
+    let chars = cleaned.chars().count();
+    if chars > MAX_TITLE_CHARS {
+        return Err(TitleError::TooLong { chars });
+    }
+    Ok(cleaned)
+}
+
+/// The title as Hermes would keep it, of any length.
+pub(super) fn cleaned(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for character in raw.chars() {
         if is_removed(character) {
@@ -27,15 +40,7 @@ pub fn clean_title(raw: &str) -> Result<String, TitleError> {
         }
         cleaned.push(character);
     }
-    let cleaned = cleaned.trim().to_owned();
-    if cleaned.is_empty() {
-        return Err(TitleError::Empty);
-    }
-    let chars = cleaned.chars().count();
-    if chars > MAX_TITLE_CHARS {
-        return Err(TitleError::TooLong { chars });
-    }
-    Ok(cleaned)
+    cleaned.trim().to_owned()
 }
 
 /// Whether Hermes's cleanup removes this character: the control ranges and the
