@@ -100,23 +100,14 @@ pub fn draw_cron_with_theme(view: &CronView, area: Rect, buf: &mut Buffer, views
         top += 1;
     }
     let question_height = view.question.as_ref().map_or(0, |text| {
-        let width = usize::from(area.width);
-        let words = crate::history::sanitize(text);
-        let mut lines = 1usize;
-        let mut used = 0usize;
-        for word in words.split_whitespace() {
-            let size = Line::raw(word).width();
-            if used > 0 && used + 1 + size > width {
-                lines += 1;
-                used = 0;
-            }
-            used += usize::from(used > 0) + size;
-        }
-        u16::try_from(lines)
-            .unwrap_or(u16::MAX)
-            .min(area.height.saturating_sub(top + 2))
+        wrapped_height(text, area.width).min(area.height.saturating_sub(top + 2))
     });
-    let bottom = area.height.saturating_sub(2 + question_height);
+    let notice_height = view.notice.as_ref().map_or(1, |text| {
+        wrapped_height(text, area.width).clamp(1, NOTICE_ROWS)
+    });
+    let bottom = area
+        .height
+        .saturating_sub(1 + notice_height + question_height);
     let body = Rect::new(area.x, area.y + top, area.width, bottom.saturating_sub(top));
     match &view.body {
         CronBody::Message(text) => put(
@@ -131,7 +122,14 @@ pub fn draw_cron_with_theme(view: &CronView, area: Rect, buf: &mut Buffer, views
         CronBody::Form(view) => form::draw(view, body, buf, views),
     }
     if let Some(notice) = &view.notice {
-        put(buf, area, bottom, notice, warning);
+        let clean = crate::history::sanitize(notice);
+        Paragraph::new(clean.as_ref())
+            .wrap(Wrap { trim: true })
+            .style(warning)
+            .render(
+                Rect::new(area.x, area.y + bottom, area.width, notice_height),
+                buf,
+            );
     }
     if let Some(question) = &view.question {
         let clean = crate::history::sanitize(question);
@@ -139,12 +137,36 @@ pub fn draw_cron_with_theme(view: &CronView, area: Rect, buf: &mut Buffer, views
             .wrap(Wrap { trim: true })
             .style(warning)
             .render(
-                Rect::new(area.x, area.y + bottom + 1, area.width, question_height),
+                Rect::new(
+                    area.x,
+                    area.y + bottom + notice_height,
+                    area.width,
+                    question_height,
+                ),
                 buf,
             );
     }
     draw_hints(&footer_hints(view, area.width), area, buf, views);
     views.finish(area, buf, t::LIST_BACKGROUND, true);
+}
+
+/// A notice longer than this is cut, so that the job stays in sight.
+const NOTICE_ROWS: u16 = 3;
+
+fn wrapped_height(text: &str, width: u16) -> u16 {
+    let width = usize::from(width);
+    let words = crate::history::sanitize(text);
+    let mut lines = 1usize;
+    let mut used = 0usize;
+    for word in words.split_whitespace() {
+        let size = Line::raw(word).width();
+        if used > 0 && used + 1 + size > width {
+            lines += 1;
+            used = 0;
+        }
+        used += usize::from(used > 0) + size;
+    }
+    u16::try_from(lines).unwrap_or(u16::MAX)
 }
 
 fn draw_hints(text: &str, area: Rect, buf: &mut Buffer, views: &ViewStyles) {

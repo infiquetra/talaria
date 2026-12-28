@@ -131,6 +131,8 @@ mod context_compact;
 mod context_tracker;
 #[path = "integration/context_usage.rs"]
 mod context_usage;
+#[path = "integration/cron_edit.rs"]
+mod cron_edit;
 #[path = "integration/cron_form.rs"]
 mod cron_form;
 #[path = "integration/cron_history.rs"]
@@ -141,6 +143,8 @@ mod cron_list;
 mod cron_props;
 #[path = "integration/cron_run_now.rs"]
 mod cron_run_now;
+#[path = "integration/cron_stop.rs"]
+mod cron_stop;
 #[path = "integration/cron_time.rs"]
 mod cron_time;
 #[path = "integration/diff_parse.rs"]

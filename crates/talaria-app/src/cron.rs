@@ -1,6 +1,9 @@
 //! Scheduled job data conversion at the gateway boundary.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
+
+mod record;
 
 use hermes_client::{
     CallError, CallOptions, Client, cron_api,
@@ -16,8 +19,9 @@ use hermes_contract::{
 };
 use serde_json::Value;
 use talaria_core::cron::{
-    AddReply, CallFailure, CronEffect, CronInput, DeliveryTarget, FireError, JobReply, JobRow,
-    ListReply, RemoveReply, RestFailure, RunRow, TriggerOutcome,
+    AddReply, CallFailure, CronEffect, CronInput, DeliveryTarget, EditReply, EditRequest,
+    FireError, JobFailure, JobReply, JobRow, ListReply, RemoveReply, RestFailure, RunRow,
+    TriggerOutcome,
 };
 
 struct CronManage;
@@ -224,10 +228,120 @@ impl CronService {
                 };
                 CronInput::TargetsLoaded(result)
             }
+            CronEffect::LoadJob { job_id, seq } => {
+                let result = match &self.rest {
+                    Some(rest) => cron_api::job(rest, &self.profile, &job_id)
+                        .await
+                        .map_err(job_failure)
+                        .and_then(|value| record::decode(&value)),
+                    None => Err(JobFailure::Rest(no_rest())),
+                };
+                CronInput::JobLoaded {
+                    seq,
+                    result: result.map(Box::new),
+                }
+            }
+            CronEffect::Edit(request) => CronInput::Edited {
+                job_id: request.job_id.clone(),
+                result: self.edit(&request).await,
+            },
+            CronEffect::StopRun { job_id } => {
+                let result = match &self.rest {
+                    Some(rest) => cron_api::cancel_run(rest, &self.profile, &job_id)
+                        .await
+                        .map_err(job_failure)
+                        .and_then(|reply| {
+                            reply
+                                .get("cancelled")
+                                .and_then(Value::as_bool)
+                                .ok_or(JobFailure::Rest(RestFailure::Unknown))
+                        })
+                        .map_err(sent_and_unread),
+                    None => Err(JobFailure::Rest(no_rest())),
+                };
+                CronInput::StopAnswered { job_id, result }
+            }
+            CronEffect::LiveRuns { seq } => {
+                let result = match &self.rest {
+                    Some(rest) => cron_api::jobs(rest, &self.profile)
+                        .await
+                        .map_err(|e| classify_rest(&e))
+                        .and_then(|value| decode_live(&value)),
+                    None => Err(no_rest()),
+                };
+                CronInput::LiveLoaded { seq, result }
+            }
             _ => return Vec::new(),
         };
         vec![input]
     }
+
+    /// Hermes keeps the last write, whoever made it. So look at the job once more, and send the
+    /// change only when nobody else changed the job since the person last saw it.
+    async fn edit(&self, request: &EditRequest) -> Result<EditReply, JobFailure> {
+        let Some(rest) = &self.rest else {
+            return Err(JobFailure::NotChecked(no_rest()));
+        };
+        let now = cron_api::job(rest, &self.profile, &request.job_id)
+            .await
+            .map_err(job_failure)
+            .and_then(|value| record::decode(&value))
+            .map_err(|failure| match failure {
+                JobFailure::Rest(failure) => JobFailure::NotChecked(failure),
+                failure => failure,
+            })?;
+        if request.changes.held_by(&now) {
+            return Ok(EditReply::AlreadyThere(Box::new(now)));
+        }
+        if now.prints != request.seen {
+            return Err(JobFailure::Changed(Box::new(now)));
+        }
+        let updates = record::updates(&request.changes);
+        let saved = cron_api::update_job(rest, &self.profile, &request.job_id, &updates)
+            .await
+            .map_err(job_failure)
+            .map_err(sent_and_unread)?;
+        Ok(EditReply::Saved(record::decode(&saved).ok().map(Box::new)))
+    }
+}
+
+fn job_failure(error: cron_api::JobError) -> JobFailure {
+    match error {
+        cron_api::JobError::Gone => JobFailure::Gone,
+        cron_api::JobError::NoRoute => JobFailure::NoRoute,
+        cron_api::JobError::Refused { status, detail } => {
+            JobFailure::Refused(if detail.trim().is_empty() {
+                format!("Hermes answered {status} without a reason")
+            } else {
+                hide_secrets(&detail)
+            })
+        }
+        cron_api::JobError::Rest(error) => JobFailure::Rest(classify_rest(&error)),
+    }
+}
+
+/// A request that went out and got an answer that cannot be read may have done its work.
+fn sent_and_unread(failure: JobFailure) -> JobFailure {
+    match failure {
+        JobFailure::Rest(RestFailure::BadBody(_)) => JobFailure::Rest(RestFailure::Unknown),
+        failure => failure,
+    }
+}
+
+/// The jobs with a run under way, or nothing when this Hermes does not say.
+fn decode_live(value: &Value) -> Result<Option<BTreeSet<String>>, RestFailure> {
+    let rows = value
+        .as_array()
+        .ok_or_else(|| RestFailure::BadBody("missing jobs array".into()))?;
+    if !rows.is_empty() && rows.iter().all(|row| row.get("live_execution").is_none()) {
+        return Ok(None);
+    }
+    Ok(Some(
+        rows.iter()
+            .filter(|row| row.get("live_execution").is_some_and(Value::is_object))
+            .filter_map(|row| text(row, "id"))
+            .collect(),
+    ))
 }
 
 fn bad_result() -> CallFailure {
@@ -368,6 +482,9 @@ fn decode_runs(value: &Value) -> Result<Vec<RunRow>, RestFailure> {
                 model: text(row, "model"),
                 is_active: flag("is_active"),
                 scheduler_owned: flag("scheduler_owned"),
+                outcome: row
+                    .get("execution_outcome")
+                    .and_then(|outcome| text(outcome, "status")),
             })
         })
         .collect())
@@ -381,7 +498,8 @@ fn decode_targets(value: &Value) -> Result<Vec<DeliveryTarget>, RestFailure> {
     Ok(rows
         .iter()
         .filter_map(|row| {
-            let id = text(row, "id")?;
+            // An address that is not shown must not be chosen: its replacement text would be sent.
+            let id = text(row, "id").filter(|id| row["id"] == **id)?;
             Some(DeliveryTarget {
                 name: text(row, "name").unwrap_or_else(|| id.clone()),
                 home_target_set: id == "local"

@@ -119,14 +119,8 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 ### Scheduled jobs, tool servers, skills and settings
 
-#### I-092. Edit a scheduled job in place
+#### I-099. Show webhooks, update plugins and skills
 
-`PUT /api/cron/jobs/{job_id}`. The run history stays, and the next run moves only when the schedule changes. Send only what
-changed. M.
-
-#### I-099. Stop a running job, show webhooks, update plugins and skills
-
-- Stop a running scheduled job from `/cron` (`POST /api/cron/jobs/{job_id}/cancel`). The schedule stays. S. Together with I-092.
 - Update installed plugins and hub skills from `/capabilities`, with Hermes's question when an update wants more rights. M.
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 

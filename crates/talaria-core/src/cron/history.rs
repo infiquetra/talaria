@@ -8,6 +8,7 @@ pub fn run_status(row: &RunRow) -> RunStatus {
             RunStatus::Running
         }
         "cron" if row.ended_at.is_none() => RunStatus::Unclosed,
+        "cron" if row.outcome.as_deref() == Some("cancelled") => RunStatus::Stopped,
         "cron" => RunStatus::Finished(row.end_reason.clone()),
         "cron_output" => {
             let prefix = row
@@ -23,6 +24,9 @@ pub fn run_status(row: &RunRow) -> RunStatus {
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b == b' ' || b == b'_'))
             .then(|| prefix.to_ascii_lowercase());
+            if word.as_deref() == Some("cancelled") {
+                return RunStatus::Stopped;
+            }
             RunStatus::Output(word)
         }
         _ => RunStatus::Other(row.source.clone()),
@@ -32,6 +36,7 @@ pub fn run_status(row: &RunRow) -> RunStatus {
 pub fn run_status_text(status: &RunStatus) -> String {
     match status {
         RunStatus::Running => "running".into(),
+        RunStatus::Stopped => "stopped".into(),
         RunStatus::Unclosed => "did not finish".into(),
         RunStatus::Finished(reason) => format!("finished{}", suffix(reason)),
         RunStatus::Output(reason) => format!("output{}", suffix(reason)),

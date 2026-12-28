@@ -746,12 +746,41 @@ input. A dropped write is read back and never automatically resent.
 arrow keys to select a job, and press Enter for its details and recent runs. Tab switches
 between details and run history; `o` opens a selected finished agent run when history has focus.
 
-The `cron_*` bindings in the [configuration reference](configuration.md) apply on this screen. Ctrl+N opens the form and Ctrl+S saves it.
+The `cron_*` bindings in the [configuration reference](configuration.md) apply on this screen
+([all keys](keybindings.md#scheduled-jobs)). Ctrl+N opens the form and Ctrl+S saves it.
 The form asks for a schedule and prompt, with an optional name and repeat count, and a delivery
 target. Ctrl+E pauses or resumes the selected job; Ctrl+D asks before removing it. Ctrl+T asks
 before running it now; running a paused job also resumes its schedule. Ctrl+R reloads. Esc
-clears the filter or goes back, and asks before discarding a changed form. Run now and history
-need Hermes's dashboard routes. The screen needs a terminal at least 60 columns by 12 rows.
+clears the filter or goes back, and asks before discarding a changed form. Run now, editing,
+stopping a run and history need Hermes's dashboard routes. The screen needs a terminal at least
+60 columns by 12 rows.
+
+### Edit a job
+
+Ctrl+G opens the selected job in the form, from the list or from its details, with the whole
+prompt. Only what you change is sent to Hermes. The job keeps its id, its run history and all
+settings that the form does not show, such as skills, model or script; a line at the top names
+those that are set. The next run moves only when you change the schedule, and a paused job stays
+paused.
+
+- **Delivery.** The present target stays on offer as "as it is now", also when Talaria does not
+  know it or Hermes cannot use it at the moment.
+- **Repeat.** Runs that have finished count towards the number. Hermes may set a new repeat when
+  a job turns from recurring to once or back, and Talaria tells you.
+- **Changed elsewhere.** Talaria looks at the job again before it saves. If somebody else changed
+  it, or removed it, you see what is different before anything is overwritten, and choose: save
+  anyway, or go back to your text. A removed job is not created again.
+- **Refused.** What Hermes says is shown under the form, and your text stays.
+- **Lost connection.** Nothing is sent a second time by itself. When you save again, Talaria first
+  looks whether the change is there already.
+- **Credentials.** A value that looks like a credential is not shown and cannot be changed here.
+  The form names the `hermes cron edit` command that does it. The other fields can be changed.
+
+### Stop a run
+
+A job that runs says "running now", wherever the run was started. Ctrl+X asks, and then Hermes
+stops the run at its next check. The list says "stopping…" until Hermes reports that the run has
+ended, and the history shows it as stopped. The schedule stays as it is.
 
 ## MCP servers
 
