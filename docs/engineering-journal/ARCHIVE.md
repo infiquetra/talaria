@@ -2,6 +2,22 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-28
+
+These three left QUEUED.md because they are done. The reasons are in [DECISIONS.md](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+
+### I-041. Voice settings documented as "Deferred to a later release"
+
+The guide lists only voice settings that work. The 13 planned ones were dropped, because the arguments of the helper commands and the other settings cover them. The two sentences that were out of date, about voice on a remote gateway, are corrected too.
+
+### I-045. No measurement that speech stops within 100 ms
+
+The owner dropped the number as a release check. Talaria ends the player and starts no recording until it is gone; the sound card can play a little longer.
+
+### I-048. No single written statement about voice safety
+
+[Privacy and data](../privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) has it, with the owner's yes. Each sentence was compared with the code first.
+
 ## Answers of the owner of 2026-12-28
 
 Questions that waited in QUEUED.md. What was approved and has to be built has an entry there now.

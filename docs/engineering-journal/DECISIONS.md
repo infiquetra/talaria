@@ -4,6 +4,30 @@
 
 ## 2026-12-28
 
+### Voice: one statement, only settings that work, and no 100 ms check
+
+**Decision.** Three things, the first and the last with the owner's yes.
+
+1. [Privacy and data](../privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) says in one place when Talaria
+   listens, where the sound goes and what a spoken word can do. A change of the voice code that makes a sentence there wrong
+   changes the sentence too.
+2. [The guide](../configuration.md#client-voice) lists only voice settings that work. The 13 planned ones are dropped:
+   `transport` and `speech_scope` in `[voice]`, and all of `[voice.audio]` and `[voice.hermes]`.
+3. "Speech stops within 100 ms" is no longer a release check. The guide says what happens: Talaria ends the player and starts
+   no recording until it is gone, and the sound card can play a little longer. The program still waits at most 100 ms for the
+   player to end, and does not record if it has not.
+
+**Rationale.** The facts about voice were spread over three guides and this file. Device, rate, channels and format are arguments
+of the two helper commands, `read_aloud = false` with `[notifications] speech` gives alerts without replies, and the relay is
+always the attached gateway with the selected profile. No measurement of the 100 ms was found, and the releases since v0.8.0
+went out without one: only a cable or a second microphone can measure what a loudspeaker plays.
+
+**Rejected.** Building the 13 settings: they would be a second way to say what the commands say. Keeping the number as a goal in
+the guide: nobody can check it there.
+
+**Revisit when.** Somebody hears speech run on after a stop. [The study of a hands-free helper](../explorations/full-duplex-voice.md)
+has a way to measure it.
+
 ### One yes can hold for a session, and `!` commands stay with Hermes
 
 **Decision.** The owner answered the questions that waited in QUEUED.md; [ARCHIVE.md](ARCHIVE.md#answers-of-the-owner-of-2026-12-28) has
@@ -1425,7 +1449,8 @@ Not promised:
   profile, and Hermes defines those keys. The `[configure]` table in `config.toml` is Talaria's
   own and is promised. It holds only the `provider` and `model` of the configuration assistant.
 - Default values, keys the guide marks "Deferred to a later release", and the retired `[herdr]`
-  polling keys.
+  polling keys. **Amended 2026-12-28:** the guide has no such marks any more. The 13 voice settings
+  that had them are [dropped](#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
 - `sign_in` and `pending_retirement` in `remotes.toml`, which Talaria writes for itself.
 - That an older release can read a newer `staffing.toml`. An unknown key there is an error, not a
   notice (`crates/talaria-workflow/src/staffing/table.rs:85`).
@@ -3416,6 +3441,11 @@ respective constants and the forty names above.
 ## 2026-11-01
 
 ### Voice architecture: workstation devices and Hermes speech services
+
+**Amended 2026-12-28.** The under-100 ms cutoff in item 2 is
+[no longer a release check](#voice-one-statement-only-settings-that-work-and-no-100-ms-check),
+and the planned `transport`, `speech_scope`, `[voice.audio]` and `[voice.hermes]` settings are dropped.
+[Client voice](../configuration.md#client-voice) has the settings that work.
 
 **Context.** The operator locked issue #425 in comment 6568007530, adopting
 the findings in comment 6502018614 with amendments. The lock was checked against

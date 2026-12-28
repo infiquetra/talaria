@@ -195,10 +195,6 @@ money, and nobody hears them. S. A built-in preset was [decided against](ARCHIVE
 Shortens the time a microphone stays open. S. A recording on the gateway after a lost connection
 [waits for Hermes](#i-046-a-recording-on-the-gateway-after-a-lost-connection).
 
-#### I-041. Thirteen voice settings in the guide that do nothing
-
-The settings that work already cover them. Remove them from the guide, with two sentences that are out of date. S.
-
 ### Workflows and swarms
 
 #### I-159. Post the findings of a review on its pull request
@@ -272,14 +268,6 @@ Five of them. With the next change beside each. S.
 
 Decided on 2026-12-28. Only somebody who manages the repository can switch it on: Settings, Branches, the rule for `main`, "Require
 status checks to pass", add `bench`. It reports on every pull request, also on one that changes only documents.
-
-### I-048. One written statement about voice safety
-
-The text is drafted from the code. It needs one yes.
-
-### I-045. Speech stops within 100 milliseconds
-
-Never measured on a real Mac. Talaria kills the player and records only after it is gone. Recommended: drop the number as a check.
 
 ### I-175. Screen readers
 

@@ -911,17 +911,21 @@ The default bindings are included in the `[keys]` table above.
 
 ## Voice
 
-Voice works with a local Hermes gateway only, for now. Capture and playback run on
-the gateway's machine, so remote gateway voice is refused. Enable
-voice for the current session with `/voice on`, then press `Alt+R` to start or stop
+Without further settings, voice uses the microphone and speaker of the machine that Hermes
+runs on. This gateway voice needs a local gateway; Talaria refuses it on a remote one.
+[Client voice](#client-voice) uses the devices of your own computer and also works with a
+remote gateway if you allow it. [Privacy and data](privacy.md#voice-when-talaria-listens-and-where-the-sound-goes)
+says when Talaria listens and where the sound goes.
+
+Enable voice for the current session with `/voice on`, then press `Alt+R` to start or stop
 push-to-talk. `/voice off` disables session capture, and `/voice status` reports the
 session mode, key binding, and gateway requirements. Configure the key with
 `[keys] voice_record`; an empty binding disables the shortcut.
 
 A transcript is sent immediately when the gateway's `voice.submit_mode` is `direct`
 and the composer is empty. Otherwise it is appended to the draft. `/voice read on`
-and `/voice read off` control spoken replies for the current session. A reply already
-being spoken cannot be stopped by changing this preference.
+and `/voice read off` control spoken replies for the current session. With gateway voice, a
+reply already being spoken cannot be stopped by changing this preference.
 
 ```text
 [voice]
@@ -951,97 +955,49 @@ client_submit_mode = "draft"
 Command settings are argument arrays, executed directly without a shell. The capture
 helper writes WAV audio to standard output, accepts `stop` followed by a newline on
 standard input, then finalizes the recording and exits. Capture ends automatically
-after 120 seconds, and audio is capped at 16 MiB. The playback helper reads the
-audio returned by Hermes on standard input and exits at end of file. Install and
-configure both helpers separately; no platform preset is supplied. Empty commands
-or failed helpers produce a notice. Playback control uses a separate process-control
-path, not the audio stream.
+after 120 seconds, and audio is capped at 16 MiB; both limits are fixed. The playback helper
+reads the audio returned by Hermes on standard input and exits at end of file. The device, sample
+rate, channels and audio format have no settings of their own: put them into these commands,
+as arguments of your helper. Install and configure both helpers separately; no platform preset is
+supplied. Empty commands or failed helpers produce a notice, and text remains usable.
 
-`remote_audio` defaults to false. Set it to true only to allow the client backend to
-send recordings to the attached remote gateway. Devices stay on the workstation.
-`client_submit_mode` defaults to `draft`; `direct` submits only when the composer is
-empty. The gateway backend retains its own submit setting. `/voice status` reports
-the selected backend, observed helper and relay status, and remote opt-in.
-
-The client path owns local microphone/player helper programs and reuses the
-selected Hermes profile's speech services. Hermes's relay endpoints
-`POST /api/audio/transcribe` and `POST /api/audio/speak` come first; Talaria
-stores no speech-provider keys. Streaming routes are
-`/api/audio/transcribe-stream` and `/api/audio/speak-stream`, enabled only after
-their authenticated capability is established. Direct provider use through
-`GET /api/audio/voice-config` is a later latency improvement. It would hand the profile's provider keys to Talaria, so it needs its own decision before it is built. That Hermes route
-is gated by `voice.client_direct` (true by default), and may return relay mode;
-it is not a new Talaria setting.
-
-The following tables also describe later planned settings. `client_submit_mode` is the
-distinct client-side name required by the lock. The empty `notifications.speech`
-list carries forward opt-in announcements without the rejected separate switch.
-
-| New `[voice]` key | Planned value / contract | Availability |
+| `[voice]` key | Default | What it does |
 |---|---|---|
-| `backend` | `hermes-gateway` when omitted; `client-bridge` uses local helpers with the Hermes relay. | Available |
-| `transport` | `subprocess` for the first client implementation. An optional bridge awaits a job-scoped output-quiet stop contract. | Deferred to a later release |
-| `client_submit_mode` | `draft` by default; `direct` submits an eligible ordinary prompt when the composer is empty. | Available |
-| `capture_command` | Argument array for the local capture helper. | Available |
-| `playback_command` | Argument array for the local playback helper. | Available |
-| `remote_audio` | Explicitly permits client audio to the attached remote relay; false by default. | Available |
-| `render_mode` | `strip` by default; `digest` gives deterministic spoken results without another model call. | Available |
-| `speech_scope` | `replies` by default; `alerts` suppresses completed-reply speech. | Deferred to a later release |
+| `backend` | `hermes-gateway` | `client-bridge` uses your own helpers and the speech services of the Hermes profile. |
+| `capture_command` | empty | The command that records, as an argument array. |
+| `playback_command` | empty | The command that plays, as an argument array. |
+| `remote_audio` | `false` | `true` lets client voice send recordings to a remote gateway. |
+| `client_submit_mode` | `draft` | `draft` puts your words into the message box. `direct` sends them at once if the box is empty. |
+| `render_mode` | `strip` | `strip` reads the text of a reply. `digest` reads a short result, without another model call. |
+| `read_aloud` | `false` | Read finished replies aloud. |
+| `speak_max_chars` | `1500` | The longest text that is read, from 100 to 10000 characters. |
 
-`read_aloud = false` and `speak_max_chars = 1500` remain existing settings, with
-the existing 100–10000 character validation. The client submit setting never
-overrides the Hermes gateway's `voice.submit_mode`; the gateway backend keeps
-its current submission and read-aloud behaviour.
+`client_submit_mode` is for client voice only. The gateway backend follows the
+`voice.submit_mode` of Hermes. `/voice status` reports the selected backend, observed helper
+and relay status, and remote opt-in.
 
-| New `[voice.audio]` key | Planned value / contract | Availability |
-|---|---|---|
-| `capture_program` | Declared capture executable, for example `ffmpeg`; no automatic installation. | Deferred to a later release |
-| `capture_preset` | Platform-specific argument preset, for example `macos-avfoundation`. | Deferred to a later release |
-| `capture_device` | Device selection, for example `default`. | Deferred to a later release |
-| `playback_program` | Declared local player, for example `ffplay`. | Deferred to a later release |
-| `playback_preset` | Player format preset, for example `pcm-stdin`. | Deferred to a later release |
-| `sample_rate` | Requested capture rate, for example 16000; actual audio rate is negotiated. | Deferred to a later release |
-| `channels` | Requested capture channels, for example 1. | Deferred to a later release |
-| `max_recording_seconds` | 120 by default; capture remains bounded. | Deferred to a later release |
+With a remote gateway, the microphone and speaker are still those of your own computer. Connecting
+to it does not allow audio by itself: set `remote_audio = true`, then use `/voice on` and
+`Alt+R`. Without that setting Talaria does not record there and reads nothing aloud. When
+something fails, Talaria does not change the backend or send the sound anywhere else.
 
-These helper names and presets are examples, not verified platform support or
-installation defaults. Presets build argument vectors without a shell. Missing
-executables, presets or devices disable voice with a diagnostic; text remains
-usable. No Rust audio crates are added.
+Talaria sends a recording to `POST /api/audio/transcribe` of Hermes and the text to read to
+`POST /api/audio/speak`. It uses no streaming routes, never calls a speech provider itself and
+stores no speech-provider keys. Choose the provider, model and voice in the Hermes profile.
 
-| New `[voice.hermes]` key | Planned value / contract | Availability |
-|---|---|---|
-| `origin` | `attached-gateway`; use the existing gateway connection and authentication context. | Deferred to a later release |
-| `profile` | `selected`; explicitly scope audio requests to the selected Hermes profile. | Deferred to a later release |
-| `audio_mode` | `batch` baseline; `stream-preferred` requires authenticated streaming capability. | Deferred to a later release |
+Client voice can also speak alerts. List the kinds in `[notifications] speech`: `needs_you`,
+`done` or `failed`. The list is empty by default. Spoken alerts need client voice switched on and
+follow the same rules and quiet windows as the other channels. To hear alerts without replies,
+keep `read_aloud = false`, or type `/voice mode alerts` for the current session.
 
-Capture and playback always stay on the workstation. Using a remote gateway's
-relay or fetching its client voice settings requires explicit opt-in to that
-audio route; merely attaching with `--remote` does not grant it. Reuse existing
-remote authentication and profile selection; do not silently change the backend
-or send audio elsewhere after a failure. The legacy `voice.record` / `voice.tts`
-path must be refused remotely, but that guard is a separate v0.7.1 correction
-(#476), not behaviour already present in v0.7.0.
+`/voice mode full` reads replies as `strip` does, and `/voice mode summary` as `digest` does.
+A mode applies to the current session and changes neither this file nor Hermes. No mode
+switches on spoken alerts or read-aloud.
 
-| New `[notifications]` key | Planned value / contract | Availability |
-|---|---|---|
-| `speech` | List of notification kinds, empty by default; opt in with `needs_you`, `done` and/or `failed`, using the existing channel filters and quiet windows. | Available |
-
-Spoken alerts require the client voice backend to be enabled. They reuse `FleetAttention`'s
-once-per-need identity and quiet windows instead of introducing a second alert
-queue. There is no `[voice] announce_needs_you` switch. Defer `[voice.stt]` and
-`[voice.tts]`, including provider, endpoint, model, voice and credential settings,
-until a needed provider cannot be supplied by Hermes. Optional external daemon
-configuration and direct-provider mode are deferred as well.
-
-The client commands `/voice stop` and `/voice mode full|summary|alerts` are available
-in v0.8.0. Full selects `strip` and
-`replies`; summary selects `digest` and `replies`; alerts keeps the renderer and
-selects `alerts`. They change per-target runtime preferences, not the persisted
-file or Hermes configuration. Neither a mode command nor read-aloud alone opts
-in to spoken notifications. Stopping cuts local output and discards pending
-synthesis before any new recording; the under-100 ms cutoff still requires a
-real macOS device measurement during release verification.
+`/voice stop`, `/voice read off`, `Esc` in the chat and the record key stop what client voice is
+reading. Talaria ends the player, drops the text that is still waiting, and starts no recording
+until the player is gone. The sound card can play a little longer. If the player does not end,
+Talaria says so and does not record.
 
 At recording start, bind the selected queue item, else the selected fleet row,
 else the foreground session. A fleet transcript becomes a draft in that row's
