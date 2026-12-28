@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ one-model                       │ Pieces  0/2 done                        │ Tokens  10.0k of 2.0M                    │
+│ ◐ Round 1                       │ ────────────────────────────            │ ──────────────────────────────────────   │
+│ Elapsed 5m00s                   │ 1 working · 1 failed                    │ $0.04 of $5.00 · 1 unpriced              │
+│[Swarm] Map  Team  Board                                                                           Round ◂ Start [1] ▸│
+│Coordinator  Look at both.                                                                                            │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                                                                            │ │ Read the log                        ││
+││                            ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                            │ │ ✗ failed · round 1                  ││
+││                           ╱                    ╲                           │ │ piece p                             ││
+││                          ╱                      ╲                          │ │                                     ││
+││                         ╱                        ╲                         │ │ Agent     @wren                     ││
+││    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    │ │ Model     minimax-m3.1-flash        ││
+││   ╱      > @wren       ╲                          ╱       @heron       ╲   │ │ Provider  ollama-cloud              ││
+││  ╱        medium        ╲                        ╱        medium        ╲  │ │ Effort    medium                    ││
+││ ╱      Read the log      ╲                      ╱   Read the settings    ╲ │ │ Spend     1.0k tokens               ││
+││╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │           cost unknown              ││
+││╲         ✗ failed         ╱    Coordinator     ╲        ◐ working         ╱│ │                                     ││
+││ ╲                        ╱   Name the cause.    ╲                        ╱ │ │ Result                              ││
+││  ╲    just reported     ╱                        ╲       new work       ╱  │ │ The worker failed: agent failed:    ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ rate_limit                          ││
+││   ╱                    ╲                          ╱                    ╲   │ │                                     ││
+││  ╱                      ╲    ────────────────    ╱                      ╲  │ │ Why it was added                    ││
+││ ╱                        ╲     0 of 2 done      ╱                        ╲ │ │ It may be it.                       ││
+││╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │                                     ││
+││╲                          ╱                    ╲                          ╱│ │                                     ││
+││ ╲                        ╱                      ╲                        ╱ │ │                                     ││
+││  ╲                      ╱                        ╲                      ╱  │ │                                     ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │                                     ││
+│┌ Add a model ───────────────────────────────────────────────────────────────────────────────────────────────────────┐│
+││   For     workers                                                                                                  ││
+││ > Model     type a part of its name                                                                                ││
+││           > gpt-6-sol on openai-codex · $1.50 in and $9.00 out for a million tokens                                ││
+││             gpt-6-luna on openai-codex · no price is listed                                                        ││
+││             qwen4-coder on nous · $0.40 in and $1.60 out for a million tokens                                      ││
+││             minimax-m3.1-flash on ollama-cloud · no price is listed                                                ││
+││   Effort  medium                                                                                                   ││
+││ It gets work when the models before it are closed. The limits stay.                                                ││
+│└ Enter See what it means · Up Down Choose · Tab Next row · Esc Close ───────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -5,7 +5,7 @@ use talaria_core::text::grouped;
 
 use super::{
     COMMAND_LIMIT, CRITERIA, CRITERION_LIMIT, GOAL_LIMIT, MOST_PATHS, MOST_ROUTES, MOST_STEPS,
-    draft::{Draft, DraftRole, DraftRoute},
+    draft::{Draft, DraftRole, DraftRoles, DraftRoute},
     rows::Setting,
 };
 use crate::{
@@ -46,6 +46,17 @@ impl Gateway {
         let is_set = !model.is_empty() && !provider.is_empty();
         let roster = self.roster.as_ref().filter(|_| is_set)?;
         unusable(&roster.availability(provider, model, roster.taken_at()))
+    }
+
+    /// What the models of these roles do not have although a swarm needs it, each model once.
+    pub fn misfits(&self, roles: &DraftRoles) -> Vec<String> {
+        let all = [&roles.coordinator, &roles.worker].into_iter();
+        let all = all.chain(&roles.verifier);
+        let routes = all.flat_map(|role| role.ladder.iter().flatten());
+        let routes =
+            routes.filter_map(|route| Some(((&*route.provider, &*route.model), route.effort?)));
+        let roster = self.roster.as_ref();
+        roster.map_or_else(Vec::new, |roster| roster.all_misfits(routes))
     }
 }
 

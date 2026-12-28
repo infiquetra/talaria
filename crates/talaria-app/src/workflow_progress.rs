@@ -242,6 +242,12 @@ async fn perform(
                     Ok(RunControl::raise(&dir, to, &revision))
                 }
                 ControlRequest::StopPiece { piece } => Ok(RunControl::stop_piece(&dir, &piece)),
+                request @ (ControlRequest::ListModels
+                | ControlRequest::OfferModel(_)
+                | ControlRequest::AddModel { .. }) => {
+                    let asks = RunControl::models(&dir, &request);
+                    Ok(tokio::runtime::Handle::current().block_on(asks))
+                }
                 ControlRequest::AgentStop { key, restart } => {
                     RunControl::note_agent_stop(&dir, &key, restart, at_ms)
                 }

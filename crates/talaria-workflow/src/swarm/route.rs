@@ -124,8 +124,14 @@ enum Closes {
 }
 
 /// Whether a turn failed because of its route, so that it says nothing about the work.
-pub(super) fn is_the_routes_fault(failure: Option<&str>) -> bool {
+pub(crate) fn is_the_routes_fault(failure: Option<&str>) -> bool {
     failure.is_some_and(|failure| closes(failure).is_some())
+}
+
+/// Whether such a failure closes the model for a while, so that the same one need not be asked.
+pub(crate) fn closes_the_model(failure: Option<&str>) -> bool {
+    let closes = failure.and_then(closes);
+    closes.is_some_and(|closes| !matches!(closes, Closes::Nothing))
 }
 
 /// `None` for a failure that another route would not help with.
@@ -211,7 +217,7 @@ pub(super) enum Next {
 const SOON_MS: i64 = 5 * 60_000;
 
 /// A time for a person. Whoever reads a board may be anywhere, so it names its zone.
-pub(super) fn utc(at_ms: i64) -> Option<String> {
+pub(crate) fn utc(at_ms: i64) -> Option<String> {
     let at = time::OffsetDateTime::from_unix_timestamp(at_ms.div_euclid(1_000)).ok()?;
     Some(format!(
         "{} {:02}:{:02} UTC",

@@ -1,5 +1,6 @@
 //! Headless workflow lifecycle, discovery, and durable run controls.
 
+mod additions;
 pub mod agents;
 pub mod control;
 pub mod evidence;
@@ -23,6 +24,10 @@ pub(crate) mod swarm_checks;
 pub(crate) mod swarm_work;
 pub mod worktrees;
 
+pub use additions::{
+    KnownModel, ModelLeft, ModelOffer, add_model, closed_role, list_models, offer_model,
+    services_for,
+};
 pub use control::{
     AnswerError, ControlWrite, PausingGate, StopExit, answer_parked, request_stop, write_control,
 };

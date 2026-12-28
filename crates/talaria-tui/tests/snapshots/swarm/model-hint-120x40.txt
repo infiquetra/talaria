@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ one-model                       │ Pieces  0/2 done                        │ Tokens  10.0k of 2.0M                    │
+│ ◐ Round 1                       │ ────────────────────────────            │ ──────────────────────────────────────   │
+│ Elapsed 5m00s                   │ 1 working · 1 failed                    │ $0.04 of $5.00 · 1 unpriced              │
+│[Swarm] Map  Team  Board                                                                           Round ◂ Start [1] ▸│
+│Coordinator  Look at both.                                                                                            │
+│┌ Swarm ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││                                                                            │ │ Read the log                        ││
+││                            ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                            │ │ ✗ failed · round 1                  ││
+││                           ╱                    ╲                           │ │ piece p                             ││
+││                          ╱                      ╲                          │ │                                     ││
+││                         ╱                        ╲                         │ │ Agent     @wren                     ││
+││    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    │ │ Model     minimax-m3.1-flash        ││
+││   ╱      > @wren       ╲                          ╱       @heron       ╲   │ │ Provider  ollama-cloud              ││
+││  ╱        medium        ╲                        ╱        medium        ╲  │ │ Effort    medium                    ││
+││ ╱      Read the log      ╲                      ╱   Read the settings    ╲ │ │ Spend     1.0k tokens               ││
+││╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │           cost unknown              ││
+││╲         ✗ failed         ╱    Coordinator     ╲        ◐ working         ╱│ │                                     ││
+││ ╲                        ╱   Name the cause.    ╲                        ╱ │ │ Result                              ││
+││  ╲    just reported     ╱                        ╲       new work       ╱  │ │ The worker failed: agent failed:    ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │ rate_limit                          ││
+││   ╱                    ╲                          ╱                    ╲   │ │                                     ││
+││  ╱                      ╲    ────────────────    ╱                      ╲  │ │ Why it was added                    ││
+││ ╱                        ╲     0 of 2 done      ╱                        ╲ │ │ It may be it.                       ││
+││╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲│ │                                     ││
+││╲                          ╱                    ╲                          ╱│ │                                     ││
+││ ╲                        ╱                      ╲                        ╱ │ │                                     ││
+││  ╲                      ╱                        ╲                      ╱  │ │                                     ││
+││   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                          ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱   │ │                                     ││
+││                        ╲                          ╱                        │ │                                     ││
+││                         ╲                        ╱                         │ │                                     ││
+││                          ╲                      ╱                          │ │                                     ││
+││                           ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                           │ │                                     ││
+││                                                                            │ │                                     ││
+││@wren  The worker failed: agent failed: rate_limit                          │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│The only model of the workers is closed · u adds another                                                              │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
+│p Pause · X Stop · n Note · b Limits · u Model · i Hide inspector · r Replay · Tab Map · Esc Close                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

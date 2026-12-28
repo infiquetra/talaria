@@ -1,7 +1,8 @@
 //! A create-new, durable channel from viewers to the detached runner.
 
 use crate::journal::{JournalReader, Kept, RunDir, kept_keys};
-use crate::swarm::{limits::Limits, notes::Reader};
+use crate::runner::RunnerServices;
+use crate::swarm::{added::NewModel, limits::Limits, notes::Reader};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -41,6 +42,15 @@ pub enum ControlRequest {
         step: usize,
         revision: String,
     },
+    /// Say which models there are. It writes nothing.
+    ListModels,
+    /// Say what it would mean to let a role use this model. It writes nothing.
+    OfferModel(NewModel),
+    /// Let a role use this model, as it was approved.
+    AddModel {
+        new: NewModel,
+        revision: String,
+    },
     /// End this piece of the swarm of the run.
     StopPiece {
         piece: String,
@@ -58,6 +68,10 @@ pub struct ControlId(pub u64);
 pub enum ControlOutcome {
     /// What the person is asked before it is done.
     Offered(Box<crate::runner::ShiftOffer>),
+    /// The models that Hermes offers.
+    Models(Vec<crate::runner::KnownModel>),
+    /// What the person is asked before a role gets a model.
+    ModelOffered(Box<crate::runner::ModelOffer>),
     Published,
     AlreadyRequested,
     Removed,
@@ -167,6 +181,38 @@ impl RunControl {
                 reason: error.to_string(),
             },
         }
+    }
+    /// What is about the models of the swarm of the run. All of it asks Hermes first, so it takes
+    /// longer than the others.
+    pub async fn models(dir: &RunDir, request: &ControlRequest) -> ControlOutcome {
+        match crate::runner::services_for(dir.path()) {
+            Ok(services) => Self::models_with(&services, dir, request).await,
+            Err(error) => ControlOutcome::Refused {
+                reason: error.to_string(),
+            },
+        }
+    }
+    pub async fn models_with(
+        services: &RunnerServices,
+        dir: &RunDir,
+        request: &ControlRequest,
+    ) -> ControlOutcome {
+        use crate::runner::{add_model, list_models, offer_model};
+        let run = dir.path();
+        let done = match request {
+            ControlRequest::OfferModel(new) => (offer_model(services, run, new).await)
+                .map(|offer| ControlOutcome::ModelOffered(Box::new(offer))),
+            ControlRequest::AddModel { new, revision } => {
+                let left = add_model(services, run, new, revision).await;
+                left.map(|left| ControlOutcome::Left {
+                    id: left.id().to_owned(),
+                })
+            }
+            _ => list_models(services, run).await.map(ControlOutcome::Models),
+        };
+        done.unwrap_or_else(|error| ControlOutcome::Refused {
+            reason: error.to_string(),
+        })
     }
     /// Stop a piece of the swarm of the run.
     pub fn stop_piece(dir: &RunDir, piece: &str) -> ControlOutcome {

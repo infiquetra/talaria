@@ -1,4 +1,5 @@
-use super::{Price, RunBudget, StaffingTable, parse_price};
+use super::{Price, RunBudget, StaffingTable, fit, parse_price};
+use crate::engine::Effort;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,9 @@ pub struct ProviderEntry {
     pub prices: BTreeMap<String, Price>,
     pub pricing_pending: bool,
     pub warning: Option<String>,
+    /// The levels of thinking of the models of which Hermes says some.
+    #[serde(skip)]
+    efforts: BTreeMap<String, Vec<Effort>>,
     #[serde(skip)]
     price_strings: BTreeMap<String, (String, String)>,
     #[serde(skip)]
@@ -52,6 +56,8 @@ pub struct Roster {
     current_provider: String,
     current_from_session: bool,
     providers: Vec<ProviderEntry>,
+    /// What the configuration of Hermes says of single models, if it was read.
+    pub(super) overrides: Value,
     taken_at: OffsetDateTime,
 }
 #[derive(Debug, thiserror::Error)]
@@ -156,12 +162,17 @@ impl Roster {
                     price_strings.insert(model.clone(), (input.to_owned(), output.to_owned()));
                 }
             }
+            let capabilities = row["capabilities"].as_object().into_iter().flatten();
+            let efforts = capabilities
+                .filter_map(|(model, said)| Some((model.clone(), fit::efforts(said)?)))
+                .collect();
             providers.push(ProviderEntry {
                 slug: row["slug"].as_str().unwrap_or_default().into(),
                 name: row["name"].as_str().unwrap_or_default().into(),
                 authenticated: row["authenticated"].as_bool().unwrap_or(true),
                 models: strings(&row["models"]).collect(),
                 unavailable: strings(&row["unavailable_models"]).collect(),
+                efforts,
                 prices, price_strings,
                 pricing_pending: row["pricing_pending"] == true,
                 warning: row["warning"].as_str().map(str::to_owned),
@@ -175,6 +186,7 @@ impl Roster {
             current_provider: result["provider"].as_str().unwrap_or_default().into(),
             current_from_session: false,
             providers,
+            overrides: Value::Null,
             taken_at: now,
         })
     }
@@ -317,6 +329,12 @@ impl Roster {
             .flat_map(|p| p.prices.values())
             .filter(|price| price.known())
             .count()
+    }
+    /// The levels that Hermes says a model has. `None` when it says nothing, and an empty list for
+    /// one that takes no effort.
+    pub(super) fn known_efforts(&self, provider: &str, model: &str) -> Option<&[Effort]> {
+        let row = self.providers.iter().find(|row| row.slug == provider)?;
+        row.efforts.get(model).map(Vec::as_slice)
     }
     pub fn price(&self, provider: &str, model: &str) -> Option<&Price> {
         self.providers

@@ -36,5 +36,5 @@
 │└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
 │● @godwit needs you on “Check part 12 of the parser” · a goes there                                                   │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
-│p Pause · X Stop · n Note · b Limits · i Hide inspector · r Replay · Tab Map · Esc Close                              │
+│p Pause · X Stop · n Note · b Limits · u Model · i Hide inspector · r Replay · Tab Map · Esc Close                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

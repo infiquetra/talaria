@@ -352,7 +352,8 @@ seen.
 ### When no model is open
 
 If every model that a role lists is closed, its work waits, and nothing of it fails. This is for roles with more than one
-model; a role with one goes on as before.
+model. A role with one asks its provider once more after a minute, and then the piece has failed and the coordinator
+decides. From the moment at which you [add a second model](#add-a-model), the role is one with several.
 
 1. A limit that ends within five minutes is waited for without a word to anybody. The piece shows as waiting, and other
    work can take its place. It starts when the limit ends, whatever else runs.
@@ -366,13 +367,13 @@ itself then, and the journal says `reopened` and not that you answered. Otherwis
 
 | What you do | Effect |
 | --- | --- |
+| [Add a model](#add-a-model) that is open | The work goes on with it at once, and the question goes away |
 | Sign in, then answer `rerun` | Every model is tried again, the best one first |
 | Add credit, or sign in to a provider that was signed out when the run started. Then stop the run and resume it | The resume reads the accounts again and goes on without an answer |
 | `fail` | The swarm is stuck, exit 5. You get every result so far |
 | `abort` | The run ends, exit 3. A resume asks again |
 
-You cannot add a model to a swarm that is open, because its charter is fixed. For that, start a new run. With
-`--on-unknown fail` the swarm waits for a limit with a known end, and otherwise ends as with `fail`.
+With `--on-unknown fail` the swarm waits for a limit with a known end, and otherwise ends as with `fail`.
 
 ## Stronger models for harder work
 
@@ -689,9 +690,9 @@ done first, nothing changes. When a piece waits because no model of its step is 
 answer, and the question to you goes away.
 
 From there on it is like any other piece on that step. If the check fails twice with it there, it moves up by itself. Only
-the steps of the charter can be chosen, because you approved those. For a stronger model than the last step has, start a
-new run with a charter that has another step. A step whose models are all limited or closed at the moment can be chosen,
-and the question says so.
+the steps of the charter can be chosen, because you approved those. You can [add a model](#add-a-model) to a step, but not
+a step to the charter: for a stronger model than the last step has, start a new run with a charter that has another step.
+A step whose models are all limited or closed at the moment can be chosen, and the question says so.
 
 Without a terminal the command prints a **revision** and moves the piece when you give that with `--charter-revision`. If
 the piece has moved in the meantime, nothing happens and the command says why. `--json` prints `piece`, `now`, `to`,
@@ -759,6 +760,49 @@ that judges the finished work is not stopped for the share. Neither is an agent 
 although it uses the same budget. If the last of the `turns` and the held-back share come together, the turns count,
 because no larger budget would help.
 
+## Add a model
+
+```bash
+talaria workflow add-model <run> --model '<model>' --provider '<provider>' --effort high
+```
+
+You can let a role use one more model while the swarm works, for example when every model that it has is at its limit.
+Only you can do that: nothing that the coordinator plans or a worker writes adds one.
+
+On the screen, `u` opens a field with the models that Hermes offers now. Type a part of a name and choose with the arrow
+keys. Tab goes to the effort and to whom the model is for: the workers, the coordinator or the verifier, and which step if
+there are [several](#stronger-models-for-harder-work). When the only model of a role is closed, or the swarm asks because
+none is open, the screen says so and names the key.
+
+Nothing is added by one key: Enter asks Hermes about the model, and then comes a question. It shows for whom the model is
+and which ones come before it, each with its price, about what the tokens that are left can cost with it and without it,
+and the limits. **The limits stay as they are.** If the model is closed as well, the question says why and until when that is
+known. `y` adds it. In a terminal the command asks the same; `--role` and `--step` say for whom. Without a terminal it prints a
+**revision**, which names the charter, the limits, the model and its price, and adds the model when you give that with
+`--charter-revision`. If any of it has changed since, nothing is added and you see how it stands now.
+
+The new model is the last of its step. It gets work when no model before it is open, by [the same
+rules](#when-a-model-cannot-go-on) as every other.
+
+| When | What happens |
+| --- | --- |
+| A piece waits because its models are closed | It goes on with the new one at once. A question about that goes away by itself |
+| The swarm works, and a model of the role is open | Nothing changes now. The new one gets work when it is needed |
+| Nobody works on the run | The new model counts from the next resume, and you are told so |
+| The swarm is over | Nothing is added. A swarm that is over does not open again |
+
+Talaria checks the model twice, before the question and after your answer. It is refused if nobody is signed in to the
+provider, if Hermes does not offer the model there, if the role has it already, if Hermes says that it does not have this
+effort, and if your configuration of Hermes marks it as having no tools. What Hermes does not say is not checked. The limit
+of agents at once that [`staffing.toml`](staffing.md) has for the provider counts for the new model too.
+
+The charter that you approved stays as it is, in its file and on the board. What you added stands beside it with the time
+and the price: on the page of the goal, on the board and in the result. A resume has it too, and after that you can add
+another. An older Talaria cannot read a run in which you added a model.
+
+**An agent with a terminal can run this command like any other of yours.** The question protects you from a model that you
+did not mean, not from an agent that wants to pass it.
+
 ## What you get back
 
 `swarm()` returns an object:
@@ -771,6 +815,7 @@ because no larger budget would help.
 | `plan`, `questions` | The last plan, and each question with `open` true or false |
 | `pieces` | For each piece: `piece`, `worker`, `title`, `outcome`, `summary`, `not_done` and `saved_branch` |
 | `verdict` | Only with a verifier. `criteria` has for each `criterion` what it `says`, `looked_at` and `missing`; `not_judged` if nobody has judged this very work. `accepted_by_you` is true after `accept` |
+| `added_models` | Only if there are any: the models that [you added](#add-a-model), each with `by`, `at_ms`, `role`, `step`, `model`, `provider` and `effort`, and its `price` if one was listed |
 | `notes_not_read` | Only if there are any: what you told the swarm and nobody has read, with `id`, `to` and `text` |
 
 A swarm that changes files has three more: `branch` and `commit`, which hold all its joined work, and `checks`: `passed`,
@@ -902,6 +947,7 @@ below the honeycomb says that the goal has the answer.
 | `x` | [Stop the selected piece](#stop-one-piece), or the turn of the coordinator or the verifier | The same | The same |
 | `m` | [Move the selected piece to another step](#move-a-piece-to-another-step), if there are several | The same | The same |
 | `b` | [Raise the limits](#raise-its-limits) | The same | The same |
+| `u` | [Add a model](#add-a-model) | The same | The same |
 | `n` | [Write a note](#tell-it-something-while-it-runs) to the selected member | The same | The same |
 | `r` | On the honeycomb: replay the rounds from the start, one every 1.5 seconds. Any key stops it and returns to where you were | | From the honeycomb: the same |
 | `a` | Go to who needs you now, one after another. When nobody else does, go to what failed or was stopped. From an earlier round this leads back to the present, and for an agent without a card to the list of agents | The same | The same |
@@ -952,8 +998,9 @@ as `call_id.digest` in the journal, or `null`), `by` (`runner`, `you` or a membe
 | `answered` | `key`, `answer` (`rerun`, `accept` or `fail`). `by` is `you`, or `runner` for `--on-unknown fail` and when a model has opened |
 | `shift` | `id`, `piece`, the `step` that you gave it, the `revision` that you approved, and `refused` with the reason if nothing was moved |
 | `raise` | `id`, the new limits in `to` (`tokens`, `usd`, `turns`), the `revision` that you approved, the limits before in `was`, and `refused` with the reason if nothing was raised |
+| `addition` | `id`, the `role`, its `step`, the `model`, `provider` and `effort` that you added, `at_ms` when you said yes, its `price` if one was listed, `provider_at_once` if there is such a limit, the `revision` that you approved, and `refused` with the reason if nothing was added |
 | `share` | Only the share for the final answer was left. `spent`, `total` and `kept` are tokens, `pieces` are those that were stopped, and `coordinator` is true if its turn was stopped too |
-| `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped or moved the work that waited for it |
+| `withdrawn` | `key` of the question that nobody has to answer any more, because you stopped or moved the work that waited for it, or added a model |
 | `stop` | `id` and `piece` of what you stopped, and `refused` with the reason if there was nothing to stop |
 | `note` | `id`, `to` and `text` of what you told it, and `refused` with the reason if nobody can read it |
 | `read` | `notes`: the ids of the notes that the member in `by` has in the turn that starts now |

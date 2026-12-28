@@ -18,11 +18,18 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
+[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person) and for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
 
 ### #854. See, correct and remove what Hermes has learned
 
 The [tab "Learned" of `/memory-settings`](../terminal-ui.md#what-hermes-has-learned) lists the skills and memories of a profile. One can be read in full, corrected in the person's editor, removed or archived. No text of it is recorded. What Hermes cannot do yet is in [QUEUED.md](QUEUED.md#854-a-skill-that-changes-between-the-last-look-and-the-write).
+
+### Another model for a swarm that works
+
+[`u` on the screen of a swarm, or `talaria workflow add-model`](../workflows/swarms.md#add-a-model), lets a role use one more
+model after a question. It was written down as "add a route" in the design. More turns for a swarm that is over were declined
+on the same day.
 
 ### #862. Old conversations of Claude Code and Codex
 

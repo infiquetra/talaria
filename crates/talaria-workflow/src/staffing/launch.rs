@@ -4,6 +4,7 @@ use crate::{
     hermes::{ExplicitLaunch, HermesPort, SchemaTurnPolicy, WorktreeProvider},
     journal::{JournaledBackend, LaunchResolver, ResolvedLaunch, RetryPolicy, RunJournal},
     schedule::Scheduler,
+    swarm::added::Addition,
 };
 use futures::future::BoxFuture;
 use std::{
@@ -30,6 +31,9 @@ impl LaunchResolver for StaffedLaunch {
     }
     fn prepare(&self, request: &AgentRequest) -> BoxFuture<'static, Result<(), String>> {
         self.explicit.prepare(request)
+    }
+    fn add_model(&self, addition: &Addition) {
+        self.resolver.add_model(addition);
     }
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String> {
         let r = self.resolver.route(request).map_err(|e| e.0)?;

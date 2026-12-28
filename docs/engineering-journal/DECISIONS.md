@@ -43,6 +43,37 @@ same place in the list. Keeping an unsent text in a recovery file, as for other 
 
 **Revisit when.** Hermes takes the expected text or a revision with a write, or gives a memory an id that outlives its text.
 
+### A model is added to a swarm beside its charter, and only by a person
+
+**Decision.** A person can let one role of a working swarm use one more model. This replaces the part of [the decision about a
+swarm without an open model](#a-swarm-without-an-open-model-asks-its-coordinator-first-then-the-person) that rejected it.
+
+1. The approved charter is never changed, in its file, in the journal or in the first line of the board. An addition is an
+   event of its own (`swarm_addition`), and the charter of now is the approved one with the additions applied in order.
+2. The yes is a file in the folder of the run, like a raise. The rules take it at one place between two deliveries, and a
+   resume applies it there again. Its id makes it count once, whoever reads it and however often.
+3. The approval is a hash of the whole charter of now, the limits, the model, its price and the provider's limit of agents. So
+   a raise makes an open question about a model old, and the other way round.
+4. The model comes last in its step. It gets work only by the rules for several models, and no limit goes up.
+5. One event does all that follows from it, in this order: the route is there, an open `no_route` question about that step is
+   withdrawn, and a turn that waits in the queue of a closed provider is given back.
+
+**Rationale.** The charter was fixed because it is what a person approved. That is kept: the person approves the addition in
+the same way, and both stay readable. A changed charter file could not say which part was approved when. The queue has to be
+told, because a role with one model has no turn that is given back: the piece would wait a minute, ask the closed provider
+again and fail beside a model that is open.
+
+**Consequence.** Catalogue, sign-in, price and effort are looked up twice, before the question and after the yes. Hermes calls
+a provider signed out for a moment while it opens a session, so that is asked again before a refusal. The catalogue of Hermes
+1.1 does not say whether a model takes tools; only a mark in the person's own configuration does, so only that is refused. At
+the start the same two findings are a line in the question and refuse nothing.
+
+**Rejected.** A yes that starts a runner when there is none: nothing else that a person leaves for a run does that. Letting
+the coordinator ask for a model: its texts can come from what a worker read. A new step: the ladder decides when work moves
+up, and that is another approval.
+
+**Revisit when.** People want to take a model away again, or change the order.
+
 ### A tool filter is read before and after each save
 
 **Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only
@@ -954,9 +985,10 @@ limit that ends at night needs nobody. The end of the limit is part of the quest
 at once, and the journal never says that a person decided.
 
 **Rejected.** Asking for every limit: many end within a minute, so five minutes are waited for in silence. Adding a model
-to an open swarm: its charter is what was approved.
+to an open swarm was rejected here too. Since 2026-12-28 [a person can add
+one](#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person).
 
-**Revisit when.** People ask to change the models of a swarm that is open.
+**Revisit when.** People wait for a limit although another model could do the work.
 
 ### A swarm with an approved charter stays on the commit of its start
 

@@ -15,13 +15,14 @@ use serde_json::{Map, Value, json};
 
 use super::{
     TURNS,
+    added::Addition,
     files::{self, Files},
     land::Checks,
     route::same_model,
 };
 use crate::{
     engine::{AgentRequest, CallId, Effort},
-    staffing::{StaffingTable, TierSpec},
+    staffing::{Roster, StaffingTable, TierSpec},
 };
 
 const AT_ONCE: u32 = 4;
@@ -76,20 +77,36 @@ pub struct Roles {
 }
 
 /// Whose ladder it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Who {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Who {
     Worker,
     Coordinator,
     Verifier,
 }
+impl Who {
+    /// For a sentence.
+    pub fn named(self) -> &'static str {
+        match self {
+            Self::Worker => "workers",
+            Self::Coordinator => "coordinator",
+            Self::Verifier => "verifier",
+        }
+    }
+}
 impl Roles {
-    /// The routes that work on this step can take, best first.
-    pub(crate) fn of(&self, step: Step) -> &[Route] {
-        let role = match step.who {
+    /// Only the verifier can be missing.
+    pub fn role(&self, who: Who) -> Option<&Role> {
+        match who {
             Who::Coordinator => Some(&self.coordinator),
             Who::Worker => Some(&self.worker),
             Who::Verifier => self.verifier.as_ref(),
-        };
+        }
+    }
+
+    /// The routes that work on this step can take, best first.
+    pub(crate) fn of(&self, step: Step) -> &[Route] {
+        let role = self.role(step.who);
         role.map_or(&[], |role| role.step(step.step))
     }
 
@@ -143,13 +160,7 @@ impl Route {
                 model,
                 provider,
                 effort,
-            } => {
-                let effort = json!(effort);
-                format!(
-                    "{model} on {provider}, effort {}",
-                    effort.as_str().unwrap_or_default()
-                )
-            }
+            } => format!("{model} on {provider}, effort {}", effort.word()),
         }
     }
 }
@@ -243,6 +254,19 @@ impl Charter {
         charter
     }
 
+    /// Let a role use this model too, after the others of its step.
+    pub(crate) fn add(&mut self, addition: &Addition) {
+        let role = match addition.role {
+            Who::Coordinator => Some(&mut self.roles.coordinator),
+            Who::Worker => Some(&mut self.roles.worker),
+            Who::Verifier => self.roles.verifier.as_mut(),
+        };
+        let routes = role.and_then(|role| role.ladder.get_mut(addition.place().step));
+        if let Some(routes) = routes {
+            routes.push(addition.route());
+        }
+    }
+
     /// The options of `swarm()` that [`Charter::parse`] reads as this charter.
     fn options(&self) -> Value {
         let mut charter = json!({"goal": self.goal, "criteria": self.criteria});
@@ -334,6 +358,15 @@ pub(crate) fn priced(roles: &[AgentRequest], table: &StaffingTable) -> StaffingT
         tiers: tiers.collect(),
         ..table.clone()
     }
+}
+
+/// What the models of these roles do not have although a swarm needs it, each model once. It is only
+/// said: Hermes goes on without it.
+pub(crate) fn misfits(roles: &[AgentRequest], roster: &Roster) -> Vec<String> {
+    roster.all_misfits(roles.iter().filter_map(|call| {
+        let route = (call.provider.as_deref()?, call.model.as_deref()?);
+        Some((route, call.effort?))
+    }))
 }
 
 /// Reads settings and keeps every problem it finds, in the order of the settings.

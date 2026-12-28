@@ -212,6 +212,10 @@ impl OpenQuestion {
                         | EngineEvent::SwarmShift {
                             withdraws: Some(key),
                             ..
+                        }
+                        | EngineEvent::SwarmAddition {
+                            withdraws: Some(key),
+                            ..
                         },
                     ),
                 ..
@@ -692,6 +696,10 @@ impl Index {
                 ..
             }
             | EngineEvent::SwarmShift {
+                withdraws: Some(key),
+                ..
+            }
+            | EngineEvent::SwarmAddition {
                 withdraws: Some(key),
                 ..
             } = &event
