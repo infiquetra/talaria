@@ -1,5 +1,6 @@
 use talaria_app::app::FLEET_DISABLED;
 use talaria_core::commands::LocalCommandTable;
+use talaria_core::this_computer::Remote;
 use talaria_core::voice::{REMOTE_VOICE, VoiceCommand, parse_voice_args};
 use talaria_tui::keys::Action;
 use talaria_tui::workspace::menu::{MenuBinding, MenuItem, MenuKey, MenuState};
@@ -224,6 +225,49 @@ fn disabled_items_give_a_reason() {
         .expect("Voice read-aloud");
     assert!(!read.enabled);
     assert_eq!(read.reason, REMOTE_VOICE);
+}
+
+#[test]
+fn a_page_for_this_computer_is_off_on_a_remote_and_says_why() {
+    let pages = [
+        ("Session", "Fleet"),
+        ("Session", "Next waiting request"),
+        ("Settings", "Talaria settings"),
+        ("Help", "Gateway health check"),
+    ];
+    let mut state = MenuState::shown();
+    state.fleet_enabled = true;
+    let here = state.items();
+    for (menu, label) in pages {
+        assert!(find(&here, menu, label).enabled, "{label}");
+    }
+
+    // The fleet switch in the configuration is not the reason there, whatever it says.
+    for fleet in [true, false] {
+        state.fleet_enabled = fleet;
+        state.remote_gateway = true;
+        state.remote = Some(Remote::new(Some("work"), true));
+        let items = state.items();
+        assert_eq!(items.len(), here.len(), "no item leaves the menu");
+        for (menu, label) in pages {
+            let item = find(&items, menu, label);
+            assert!(!item.enabled, "{label}");
+            assert!(
+                item.reason.contains("on this computer only"),
+                "{label}: {}",
+                item.reason
+            );
+            assert!(item.reason.contains("work"), "{label}: {}", item.reason);
+            assert!(!item.reason.contains("[fleet]"), "{label}: {}", item.reason);
+        }
+        for (menu, label) in [
+            ("Settings", "Providers"),
+            ("Settings", "MCP servers"),
+            ("Settings", "Profiles"),
+        ] {
+            assert!(find(&items, menu, label).enabled, "{label} works there");
+        }
+    }
 }
 
 #[test]

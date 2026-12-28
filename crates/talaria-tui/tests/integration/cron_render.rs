@@ -198,6 +198,38 @@ fn run_details_show_later_metadata_and_multiline_preview_when_scrolled() {
 }
 
 #[test]
+fn the_reason_for_a_missing_history_is_wrapped_and_not_cut() {
+    let shown = CronView {
+        title: "Scheduled jobs".into(),
+        banner: None,
+        body: CronBody::Detail(DetailView {
+            fields: vec![("Name".into(), vec!["digest".into()])],
+            fields_scroll: 0,
+            runs: RunsView::Unavailable(
+                "The run history works with the Hermes on this computer only. You are connected \
+                 to work. On that computer, start `talaria` and give /cron."
+                    .into(),
+            ),
+            focus: CardFocus::Fields,
+            run_card: None,
+            run_scroll: 0,
+        }),
+        notice: None,
+        question: None,
+        hints: "Esc back".into(),
+    };
+    for cols in [120, 60] {
+        let screen = paint(&shown, cols, 24);
+        let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("start `talaria` and give /cron."),
+            "{screen}"
+        );
+        assert!(words.contains("Esc back"), "{screen}");
+    }
+}
+
+#[test]
 fn list_snapshots() {
     let loading = CronView {
         title: "Scheduled jobs · profile fixture".into(),

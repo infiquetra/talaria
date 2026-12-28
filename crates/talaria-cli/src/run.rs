@@ -5410,6 +5410,7 @@ impl<W: io::Write> TuiScreen<W> {
                     self.menu.transient = view.layout.menu_transient;
                     self.menu.dropdown_open = view.layout.menu_dropdown;
                     self.menu.fleet_enabled = view.menu_fleet_enabled;
+                    self.menu.remote.clone_from(&view.menu_remote);
                     self.menu.remote_gateway = view.menu_remote_gateway;
                     self.menu.client_voice = view.client_voice;
                     self.menu.panel_on = view.layout.preferences.work_panel;
@@ -8860,6 +8861,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     dropdown_open: view.layout.menu_dropdown,
                     transient: view.layout.menu_transient,
                     fleet_enabled: view.menu_fleet_enabled,
+                    remote: view.menu_remote.clone(),
                     remote_gateway: view.menu_remote_gateway,
                     client_voice: view.client_voice,
                     panel_on: view.layout.preferences.work_panel,

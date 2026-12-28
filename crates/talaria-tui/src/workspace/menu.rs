@@ -10,6 +10,7 @@ use ratatui::{
     widgets::{Clear, Widget},
 };
 
+use talaria_core::this_computer::{OnlyHere, Remote};
 use talaria_core::voice::{REMOTE_AUDIO_OFF, REMOTE_VOICE};
 
 const HEADINGS: [&str; 6] = ["Session", "Model", "View", "Voice", "Settings", "Help"];
@@ -91,6 +92,8 @@ pub struct MenuState {
     pub fleet_enabled: bool,
     /// The gateway is remote, so it can't record or speak for this computer.
     pub remote_gateway: bool,
+    /// The remote Hermes that is the target. Pages for the Hermes on this computer are off.
+    pub remote: Option<Remote>,
     /// Client voice is the backend, and whether its sound may go to a remote gateway.
     pub client_voice: Option<bool>,
     /// The work panel preference is on, so its menu item is checked.
@@ -117,6 +120,7 @@ impl Default for MenuState {
             color: true,
             fleet_enabled: true,
             remote_gateway: false,
+            remote: None,
             client_voice: None,
             panel_on: false,
             bar_on: false,
@@ -172,26 +176,35 @@ impl MenuState {
         entries
             .into_iter()
             .map(|(menu, label, binding)| {
-                let reason = if !self.fleet_enabled
+                let only_here = match binding {
+                    Key("fleet_view_open") | Key("attention_next") => Some(OnlyHere::Fleet),
+                    Command("config") => Some(OnlyHere::Settings),
+                    Command("doctor") => Some(OnlyHere::HealthCheck),
+                    _ => None,
+                };
+                let reason = if let (Some(page), Some(remote)) = (only_here, &self.remote) {
+                    page.sentence(remote)
+                } else if !self.fleet_enabled
                     && matches!(binding, Key("fleet_view_open") | Key("attention_next"))
                 {
-                    FLEET_OFF
+                    FLEET_OFF.into()
                 } else if self.remote_gateway && matches!(binding, Key("voice_record") | VoiceRead)
                 {
-                    match self.client_voice {
+                    let reason = match self.client_voice {
                         None => REMOTE_VOICE,
                         Some(false) => REMOTE_AUDIO_OFF,
                         Some(true) => "",
-                    }
+                    };
+                    reason.into()
                 } else {
-                    ""
+                    String::new()
                 };
                 MenuItem {
                     menu,
                     label,
                     binding,
                     enabled: reason.is_empty(),
-                    reason: reason.into(),
+                    reason,
                     checked: (label == "Right work panel" && self.panel_on)
                         || (label == "Top bar" && self.bar_on),
                 }

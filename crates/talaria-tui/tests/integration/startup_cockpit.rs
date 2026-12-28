@@ -257,6 +257,10 @@ fn two_zone_content_covers_local_remote_zero_providers_fleet_and_sanitization() 
     assert!(text.contains("remote:work"), "{text}");
     assert!(text.contains("gateway.example.invalid:8443"), "{text}");
     assert!(text.contains("(ops)"), "{text}");
+    assert!(
+        text.contains("/hosts") && !text.contains("/doctor"),
+        "the health check works with the Hermes on this computer only:\n{text}"
+    );
 
     // 3. Zero authenticated providers -> `/providers` primary callout with warning token.
     let no_providers_cockpit = StartupCockpit {
