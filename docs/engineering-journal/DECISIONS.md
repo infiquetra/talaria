@@ -4,6 +4,38 @@
 
 ## 2026-12-28
 
+### A tool filter is read before and after each save
+
+**Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only
+remembers ([`tools.rs`](../../crates/talaria-core/src/mcp/tools.rs)). Five things hold it:
+
+1. The person's switches are kept apart from the filter, as names with on or off. Ctrl+S reads the filter of the server again and
+   puts the switches into it. When it is not the filter that the marks showed, a question shows the new one first, and the yes
+   counts for that filter only: the read is made once more after it, and another change asks again.
+2. Only the names of switched tools are added or taken out ([`filter.rs`](../../crates/talaria-core/src/mcp/filter.rs)). Patterns and
+   names that the server does not have stay word for word. A tool that a pattern decides cannot be switched. The kind of list
+   stays. The filter goes away only when every tool is on and no such entry is left.
+3. What a save cannot carry over is named in a question. That is the `exclude` list next to an `include` list, and an
+   entry that is no plain text.
+4. The list of servers shows an administrator's filter in place of the person's own, and a save replaces the own one. So the read
+   before a save also takes the filter from the profile's file (`GET /api/config?include_defaults=false`), and the switches go
+   into that one. The names of the administrator do not get into the file.
+5. After the save the filter is read once more. "Saved" is said when it shows what was sent. Another filter there is
+   said to be another filter, and the marks follow it. A save without an answer is read back too and never repeated.
+
+**Rationale.** Hermes has no revision for this route and no way to change one name. Its answer repeats what was sent, also when an
+administrator's setting for `tools` stays in force, so only the list of servers tells the truth. A pattern stands for tools that
+the server may get later: writing it out as names would change what it means.
+
+**Consequence.** Between the read and the save lies one round trip in which a change of somebody else is lost. A save is four requests.
+A gateway that cannot show the file gets the filter of the list, as if nobody had pinned one.
+The list of tools needs a test in each visit to `/mcp`, with `refresh`, because the number of tools that Hermes knows is what the filter left.
+
+**Rejected.** Editing patterns: `config.yaml` is the place where their meaning can be seen. A key that saves over a change of somebody else
+without showing it. Taking the answer of the route as the proof.
+
+**Revisit when.** Hermes gives the route a revision, or a way to switch one tool.
+
 ### An old conversation goes on in a copy, and one yes makes one copy
 
 **Decision.** "Continue in Hermes" imports a conversation of Claude Code or Codex, reads that import back, and writes the text into a

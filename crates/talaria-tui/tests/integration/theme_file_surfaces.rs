@@ -1372,6 +1372,7 @@ fn dracula_mcp_highlights_the_selected_server_and_wrapped_form_field() {
     let mut view = McpView {
         title: "MCP servers".into(),
         tab: McpTab::Servers,
+        catalogue: true,
         banner: None,
         filter: String::new(),
         placeholder: None,
@@ -1380,7 +1381,6 @@ fn dracula_mcp_highlights_the_selected_server_and_wrapped_form_field() {
                 name: name.into(),
                 kind: "stdio".into(),
                 label: "connected".into(),
-                dim: false,
             })
             .into(),
         selected: Some(1),
@@ -1390,6 +1390,7 @@ fn dracula_mcp_highlights_the_selected_server_and_wrapped_form_field() {
         notice: None,
         footer: "Esc close".into(),
         secret_focus: None,
+        page: None,
     };
     assert_dracula_overlay_selection("/mcp", "Calendar", "Files", |area, buffer, views| {
         draw_mcp_with_theme(&view, &|_| 0, area, buffer, views);

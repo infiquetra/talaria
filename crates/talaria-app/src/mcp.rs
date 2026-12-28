@@ -6,8 +6,8 @@ use std::{
 };
 
 use hermes_client::{
-    CallError, CallOptions, Client,
-    mcp_api::set_server_enabled,
+    CallError, CallOptions, Client, config_read,
+    mcp_api::{set_server_enabled, set_server_tools},
     rest::{RestClient, RestError},
 };
 use hermes_contract::{
@@ -118,14 +118,26 @@ impl McpService {
             sign_ins.generation
         };
         let input = match effect {
-            McpEffect::LoadList => McpInput::ListLoaded(
-                self.call::<legacy::mcp_servers_list::Marker>(
-                    schemas::ProfileParams { profile: None },
-                    options,
-                )
-                .await
-                .map(|reply| reply.servers),
-            ),
+            McpEffect::LoadList => McpInput::ListLoaded(self.servers(options).await),
+            McpEffect::ReadTools { name, turn, own } => {
+                let mut result = self.servers(options).await;
+                let mut filter = None;
+                if let (true, Ok(rows)) = (own, &result) {
+                    let plugin = rows.iter().any(|row| {
+                        row.name == name && row.source == schemas::McpServerSource::Plugin
+                    });
+                    match self.own_filter(&name, plugin).await {
+                        Ok(own) => filter = own,
+                        Err(failure) => result = Err(failure),
+                    }
+                }
+                McpInput::ToolsRead {
+                    name,
+                    turn,
+                    own: filter,
+                    result,
+                }
+            }
             McpEffect::LoadStatus => McpInput::StatusLoaded(
                 self.call::<ServerStatus>(schemas::ProfileParams { profile: None }, options)
                     .await
@@ -223,17 +235,19 @@ impl McpService {
                 }
             }
             McpEffect::Test { name } => {
-                let result = self
-                    .call::<legacy::mcp_servers_test::Marker>(
-                        schemas::McpServersTestParams {
-                            name: name.clone(),
-                            profile: None,
-                            refresh: false,
-                        },
-                        options,
-                    )
-                    .await;
+                let result = self.test(&name, options).await;
                 McpInput::Tested { name, result }
+            }
+            McpEffect::SaveTools { name, lists } => {
+                let result = set_server_tools(
+                    &self.rest,
+                    &name,
+                    lists.include.as_deref(),
+                    lists.exclude.as_deref(),
+                )
+                .await
+                .map_err(|error| failure_from_rest(&error));
+                McpInput::ToolsSaved { name, result }
             }
             McpEffect::SetEnabled { name, enabled } => {
                 let result = set_server_enabled(&self.rest, &name, enabled)
@@ -362,6 +376,70 @@ impl McpService {
             | McpEffect::Close => return Vec::new(),
         };
         vec![input]
+    }
+
+    async fn servers(
+        &self,
+        options: CallOptions,
+    ) -> Result<Vec<schemas::McpServerSummary>, Failure> {
+        let params = schemas::ProfileParams { profile: None };
+        self.call::<legacy::mcp_servers_list::Marker>(params, options)
+            .await
+            .map(|reply| reply.servers)
+    }
+
+    /// The filter of a server as the profile's file has it. The list of servers shows it with an
+    /// administrator's settings laid over it, and a save replaces the one in the file. `None` when
+    /// the file has none for this server, or when an older gateway cannot show the file.
+    async fn own_filter(&self, name: &str, plugin: bool) -> Result<Option<Value>, Failure> {
+        let config = match config_read(&self.rest, false).await {
+            Ok(config) => config,
+            Err(
+                RestError::NotFound { .. }
+                | RestError::Refused {
+                    status: 404 | 405, ..
+                },
+            ) => return Ok(None),
+            Err(error) => return Err(failure_from_rest(&error)),
+        };
+        let entry = |section: Option<&Value>| section?.get(name)?.as_object().cloned();
+        Ok(if plugin {
+            let tools = config.get("plugins").and_then(|p| p.get("mcp_tools"));
+            entry(tools)
+                .filter(|own| own.contains_key("include") || own.contains_key("exclude"))
+                .map(Value::Object)
+        } else {
+            entry(config.get("mcp_servers"))
+                .map(|server| server.get("tools").cloned().unwrap_or_default())
+        })
+    }
+
+    /// Ask the server itself. Without `refresh` Hermes answers from memory, and a tool that the
+    /// server gained since is missing. A gateway from before that parameter refuses it, and always
+    /// asks the server.
+    async fn test(
+        &self,
+        name: &str,
+        options: CallOptions,
+    ) -> Result<schemas::McpServersTestResult, Failure> {
+        let params = |refresh| schemas::McpServersTestParams {
+            name: name.to_owned(),
+            profile: None,
+            refresh,
+        };
+        let result = self
+            .call::<legacy::mcp_servers_test::Marker>(params(true), options)
+            .await;
+        match result {
+            Err(Failure::Rpc {
+                code: 4000 | 4001 | -32602,
+                ..
+            }) => {
+                self.call::<legacy::mcp_servers_test::Marker>(params(false), options)
+                    .await
+            }
+            result => result,
+        }
     }
 
     async fn relay_callback(
@@ -512,6 +590,16 @@ fn not_sent_reply(effect: McpEffect) -> Vec<McpInput> {
             name,
             result: Err(failure()),
         },
+        McpEffect::ReadTools { name, turn, .. } => McpInput::ToolsRead {
+            name,
+            turn,
+            own: None,
+            result: Err(failure()),
+        },
+        McpEffect::SaveTools { name, .. } => McpInput::ToolsSaved {
+            name,
+            result: Err(failure()),
+        },
         McpEffect::SetEnabled { name, .. } => McpInput::Toggled {
             name,
             result: Err(failure()),
@@ -597,7 +685,10 @@ fn decode_component(input: &str) -> Result<String, Failure> {
 
 pub fn timeout_for(effect: &McpEffect) -> Option<Duration> {
     let seconds = match effect {
-        McpEffect::LoadList | McpEffect::LoadStatus | McpEffect::LoadCatalog => 15,
+        McpEffect::LoadList
+        | McpEffect::ReadTools { .. }
+        | McpEffect::LoadStatus
+        | McpEffect::LoadCatalog => 15,
         McpEffect::AddServer { .. } | McpEffect::SetKey { .. } | McpEffect::Remove { .. } => 30,
         McpEffect::Test { .. } => 60,
         McpEffect::StartSignIn { .. } => 45,
@@ -605,6 +696,7 @@ pub fn timeout_for(effect: &McpEffect) -> Option<Duration> {
         McpEffect::CancelSignIn { .. } => 5,
         McpEffect::Reload { .. } => 120,
         McpEffect::SetEnabled { .. }
+        | McpEffect::SaveTools { .. }
         | McpEffect::ForgetSecrets
         | McpEffect::OpenUrl(_)
         | McpEffect::CopyText(_)

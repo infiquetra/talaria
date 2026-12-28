@@ -5,10 +5,13 @@ use hermes_contract::schemas::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use std::time::Instant;
+mod filter;
 mod form;
+mod keys;
 mod servers;
 mod signin;
 mod text;
+mod tools;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum McpTab {
     #[default]
@@ -35,6 +38,7 @@ pub enum McpAction {
     Add,
     Test,
     Toggle,
+    ToggleAll,
     SetKey,
     SignIn,
     Remove,
@@ -80,7 +84,7 @@ pub enum TestOutcome {
         since: Instant,
     },
     Ok {
-        tools: Vec<(String, String)>,
+        tools: usize,
         prompts: u64,
         resources: u64,
     },
@@ -183,6 +187,19 @@ pub enum McpInput {
         name: String,
         result: Result<bool, Failure>,
     },
+    /// The configured servers, read for the filter of `name`. `turn` is the one of the request.
+    /// `own` is the filter as the profile's file has it, when it was asked for and is there: an
+    /// administrator's filter can lie over it, and `result` shows only that one.
+    ToolsRead {
+        name: String,
+        turn: u64,
+        own: Option<serde_json::Value>,
+        result: Result<Vec<McpServerSummary>, Failure>,
+    },
+    ToolsSaved {
+        name: String,
+        result: Result<(), Failure>,
+    },
     Removed {
         name: String,
         result: Result<(), Failure>,
@@ -223,6 +240,18 @@ pub enum McpEffect {
     SetEnabled {
         name: String,
         enabled: bool,
+    },
+    /// Reads the configured servers, and with `own` the filter in the profile's file too. The
+    /// answer goes to `ToolsRead` with the same `turn`.
+    ReadTools {
+        name: String,
+        turn: u64,
+        own: bool,
+    },
+    /// Replaces the whole tool filter of one server.
+    SaveTools {
+        name: String,
+        lists: ToolLists,
     },
     Remove {
         name: String,
@@ -285,6 +314,13 @@ pub struct McpState {
     pending: bool,
     write: Option<Write>,
     card: Option<Card>,
+    /// The page of one server. Cards can lie over it.
+    page: Option<Box<tools::Page>>,
+    keys: Box<KeyLabels>,
+    /// The tools of each server that was tested in this visit.
+    listed: BTreeMap<String, Vec<tools::Tool>>,
+    /// The number of the last read of a filter. Older answers are not used.
+    turn: u64,
     tests: BTreeMap<String, TestOutcome>,
     secrets: BTreeSet<SecretSlot>,
     after_add: Option<AfterAdd>,
@@ -305,12 +341,17 @@ impl McpState {
     pub fn pending_changes(&self) -> bool {
         self.pending
     }
+    /// Set the labels of the bound keys that the texts name. No key map enters the core.
+    pub fn set_key_labels(&mut self, keys: KeyLabels) {
+        *self.keys = keys;
+    }
 }
 #[derive(Debug)]
 enum Write {
     Add { name: String, catalogue: bool },
     Key { name: String },
     Toggle { name: String },
+    Tools { name: String },
     Remove { name: String },
     SignIn { name: String },
     Reload,
@@ -323,7 +364,6 @@ struct AfterAdd {
 }
 #[derive(Debug)]
 enum Card {
-    Detail(String),
     Form(form::Form),
     Key {
         name: String,
@@ -350,10 +390,12 @@ enum ApplyStage {
     Confirm,
     Applying,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct McpView {
     pub title: String,
     pub tab: McpTab,
+    /// This Hermes has a catalogue, so there are two tabs.
+    pub catalogue: bool,
     pub banner: Option<String>,
     pub filter: String,
     pub placeholder: Option<String>,
@@ -365,13 +407,52 @@ pub struct McpView {
     pub notice: Option<String>,
     pub footer: String,
     pub secret_focus: Option<SecretSlot>,
+    /// The page of one server, in the place of the rows.
+    pub page: Option<PageView>,
 }
 #[derive(Clone, Debug)]
 pub struct RowView {
     pub name: String,
     pub kind: String,
     pub label: String,
-    pub dim: bool,
+}
+/// One server and its tools. The facts stand above the rows and scroll with them.
+#[derive(Clone, Debug, Default)]
+pub struct PageView {
+    pub counts: String,
+    pub facts: Vec<String>,
+    pub rows: Vec<ToolRowView>,
+    pub selected: Option<usize>,
+}
+#[derive(Clone, Debug)]
+pub struct ToolRowView {
+    pub mark: ToolMark,
+    pub name: String,
+    pub note: String,
+}
+/// What is in force for a tool, and what a save would make of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolMark {
+    On,
+    Off,
+    TurnsOff,
+    TurnsOn,
+    /// An entry of the filter that stays as it is.
+    Kept,
+    /// An entry that Hermes does not use.
+    Unused,
+}
+impl ToolMark {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::On => "● on",
+            Self::Off => "○ off",
+            Self::TurnsOff => "● on → off",
+            Self::TurnsOn => "○ off → on",
+            Self::Kept => "· kept",
+            Self::Unused => "· unused",
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct CardView {
@@ -391,14 +472,16 @@ pub struct FieldView {
 }
 impl McpView {
     pub fn text_lines(&self) -> Vec<String> {
-        let mut lines = vec![
-            self.title.clone(),
-            match self.tab {
-                McpTab::Servers => "[Servers]  Catalogue",
-                McpTab::Catalogue => "Servers  [Catalogue]",
-            }
-            .into(),
-        ];
+        let mut lines = vec![self.title.clone()];
+        if self.catalogue {
+            lines.push(
+                match self.tab {
+                    McpTab::Servers => "[Servers]  Catalogue",
+                    McpTab::Catalogue => "Servers  [Catalogue]",
+                }
+                .into(),
+            );
+        }
         if let Some(banner) = &self.banner {
             lines.push(banner.clone());
         }
@@ -415,6 +498,15 @@ impl McpView {
                 .iter()
                 .map(|r| format!("{} {} {}", r.name, r.kind, r.label)),
         );
+        if let Some(page) = &self.page {
+            lines.push(page.counts.clone());
+            lines.extend(page.facts.iter().cloned());
+            lines.extend(
+                page.rows
+                    .iter()
+                    .map(|r| format!("{} {} {}", r.mark.text(), r.name, r.note)),
+            );
+        }
         if let Some(value) = &self.status_line {
             lines.push(value.clone());
         }
@@ -442,7 +534,9 @@ impl McpView {
         lines
     }
 }
+pub use filter::ToolLists;
 pub use form::{env_key_for_server, validate_server_name};
+pub use keys::KeyLabels;
 pub use servers::server_state;
 pub use signin::{over_ssh, parse_redirect};
 pub use text::view;
@@ -584,6 +678,7 @@ fn close(state: &mut McpState) -> Vec<McpEffect> {
     let mut effects = signin::cancel(state);
     state.open = false;
     state.card = None;
+    state.page = None;
     state.filter.clear();
     state.preserve_notice = false;
     state.notice = state
@@ -646,19 +741,25 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
             };
             state.filter.clear();
             state.card = None;
+            state.page = None;
+            state.listed.clear();
             state.notice = None;
             state.preserve_notice = false;
             state.hint_command = None;
             effects.push(forget(state));
             if connected {
                 effects.extend(refresh());
-                if state.tab == McpTab::Catalogue {
-                    effects.push(McpEffect::LoadCatalog);
-                }
+                // Only its answer tells whether there is a second tab.
+                effects.push(McpEffect::LoadCatalog);
                 if open == McpOpen::Apply && state.write.is_none() {
                     effects.extend(begin_apply(state));
                 }
             }
+            effects
+        }
+        McpInput::Close if tools::holds_close(state) => {
+            let effects = signin::cancel(state);
+            state.card = None;
             effects
         }
         McpInput::Close => close(state),
@@ -681,9 +782,10 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
             if connected && (!was_connected || state.reconnect_refresh) {
                 state.reconnect_refresh = false;
                 let mut effects = refresh();
-                if state.tab == McpTab::Catalogue {
+                if state.open {
                     effects.push(McpEffect::LoadCatalog);
                 }
+                effects.extend(tools::reconnected(state));
                 if state.open && state.apply_on_connect && state.write.is_none() {
                     state.apply_on_connect = false;
                     effects.extend(begin_apply(state));
@@ -717,28 +819,10 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
         }
         McpInput::SecretSubmitted { slot } => submit_secret(state, slot, now),
         McpInput::ListLoaded(result) => {
-            let selected = servers::selected_name(state);
             state.list_loaded = true;
             match result {
-                Ok(mut list) => {
-                    list.sort_by(|a, b| a.name.cmp(&b.name));
-                    state.servers = list
-                        .into_iter()
-                        .map(|summary| ServerRow {
-                            runtime: state
-                                .runtime
-                                .iter()
-                                .find(|r| r.name == summary.name)
-                                .cloned(),
-                            summary,
-                        })
-                        .collect();
-                    state.list_error = None;
-                    if let Some(name) = selected {
-                        servers::select_name(state, &name);
-                    } else {
-                        servers::select_name(state, "");
-                    }
+                Ok(list) => {
+                    servers::replace(state, list);
                     if let Some(name) = state.toggle_missing.take() {
                         state.notice = Some(
                             if state.servers.iter().any(|r| r.summary.name == name) {
@@ -766,8 +850,9 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
                             }
                         } else if state.open {
                             state.notice = Some(format!(
-                                "{} is installed but not listed yet. ctrl+r reloads.",
-                                short(&after.name)
+                                "{} is installed but not listed yet.{}",
+                                short(&after.name),
+                                keys::with(&state.keys.small(|k| &k.reload), " ", " reloads.")
                             ));
                         }
                     }
@@ -810,6 +895,11 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
                     state.catalogue = catalogue;
                     state.catalog_error = None;
                     state.catalog_stale = false;
+                    if state.catalogue.is_empty() && state.tab == McpTab::Catalogue {
+                        state.tab = McpTab::Servers;
+                        state.filter.clear();
+                        state.notice = Some("This Hermes has no catalogue of MCP servers.".into());
+                    }
                 }
                 Err(e) => {
                     state.catalog_error = Some(error_text(state, "", "mcp.catalog", &e, false));
@@ -854,6 +944,13 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
                 Err(e) => failure(state, &name, "enabled", &e, true),
             }
         }
+        McpInput::ToolsRead {
+            name,
+            turn,
+            own,
+            result,
+        } => tools::was_read(state, &name, turn, own.as_ref(), result),
+        McpInput::ToolsSaved { name, result } => tools::was_saved(state, &name, result),
         McpInput::Removed { name, result } => {
             if !matches!(&state.write,Some(Write::Remove { name: target }) if target == &name) {
                 return vec![];
@@ -862,6 +959,7 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
             match result {
                 Ok(()) => {
                     changed(state);
+                    state.listed.remove(&name);
                     state.notice = state.open.then(|| format!("Removed {}.", short(&name)));
                     refresh()
                 }
@@ -976,8 +1074,13 @@ fn added(
                     format!("Hermes refused {}: its command looks unsafe.", short(&name))
                 }
                 Failure::Rpc { code: 4063, .. } if catalogue => format!(
-                    "Hermes no longer offers {}. ctrl+r reloads the catalogue.",
-                    short(&name)
+                    "Hermes no longer offers {}.{}",
+                    short(&name),
+                    keys::with(
+                        &state.keys.small(|k| &k.reload),
+                        " ",
+                        " reloads the catalogue."
+                    )
                 ),
                 Failure::Rpc { code: 4063, .. } => "Hermes needs a URL or a command.".into(),
                 Failure::Rpc {
@@ -1038,11 +1141,16 @@ fn key_saved(
                 state.env_queue.clear();
                 state.notice = state.open.then(|| {
                     format!(
-                        "Added {}, but saving {} failed: {}. ctrl+k on the server sets it.",
+                        "Added {}, but saving {} failed: {}.{}",
                         short(&name),
                         short(&env),
                         error_text(state, &name, "mcp.servers.set_api_key", &e, true)
-                            .trim_end_matches('.')
+                            .trim_end_matches('.'),
+                        keys::with(
+                            &state.keys.small(|k| &k.set_key),
+                            " ",
+                            " on the server sets it."
+                        )
                     )
                 });
                 state.preserve_notice = true;
@@ -1108,12 +1216,33 @@ fn reloaded(state: &mut McpState, result: Result<ReloadMcpResult, Failure>) -> V
         Err(e) => {
             state.write = None;
             state.card = None;
-            state.notice = state.open.then(||match &e {
-                Failure::Unknown | Failure::BadReply => "Hermes did not confirm the reload; it may or may not have run. ctrl+y asks again.".into(),
-                Failure::Rpc { reason:Some(reason),detail,.. } if reason == "mcp_servers_unavailable" => format!("Nothing changed: {}.",short(detail.as_deref().unwrap_or("MCP servers unavailable")).trim_end_matches('.')),
-                Failure::Rpc { reason:Some(reason),.. } if reason == "permission_denied" => "This connection may not reload MCP servers.".into(),
-                Failure::Rpc { reason:Some(reason),.. } if reason == "invalid_params" => "Hermes refused Talaria's reload request (invalid_params).".into(),
-                _ => error_text(state,"","reload.mcp",&e,true),
+            state.notice = state.open.then(|| match &e {
+                Failure::Unknown | Failure::BadReply => {
+                    "Hermes did not confirm the reload; it may or may not have run.".to_owned()
+                        + &keys::with(&state.keys.small(|k| &k.apply), " ", " asks again.")
+                }
+                Failure::Rpc {
+                    reason: Some(reason),
+                    detail,
+                    ..
+                } if reason == "mcp_servers_unavailable" => format!(
+                    "Nothing changed: {}.",
+                    short(detail.as_deref().unwrap_or("MCP servers unavailable"))
+                        .trim_end_matches('.')
+                ),
+                Failure::Rpc {
+                    reason: Some(reason),
+                    ..
+                } if reason == "permission_denied" => {
+                    "This connection may not reload MCP servers.".into()
+                }
+                Failure::Rpc {
+                    reason: Some(reason),
+                    ..
+                } if reason == "invalid_params" => {
+                    "Hermes refused Talaria's reload request (invalid_params).".into()
+                }
+                _ => error_text(state, "", "reload.mcp", &e, true),
             });
             if unknown(&e) {
                 state.reconnect_refresh = true;
@@ -1186,6 +1315,7 @@ fn save_key(state: &mut McpState) -> Vec<McpEffect> {
     }]
 }
 fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect> {
+    let fields = matches!(&state.card, Some(Card::Form(_) | Card::Key { .. }));
     let key = match key {
         McpKey::Action(McpAction::OpenLink) if !matches!(&state.card,Some(Card::SignIn(s)) if s.flow.is_some()) => {
             McpKey::Char('o')
@@ -1196,13 +1326,6 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
         McpKey::Action(McpAction::Copy) => {
             let command = match &state.card {
                 Some(Card::SignIn(signin)) if signin.flow.is_some() => Some(signin.url.clone()),
-                Some(Card::Detail(name))
-                    if state.servers.iter().any(|r| {
-                        r.summary.name == *name && r.summary.auth.as_deref() == Some("oauth")
-                    }) =>
-                {
-                    Some(text::login_command(state, name))
-                }
                 Some(Card::Install(entry)) if !entry.requires.is_empty() => {
                     Some(text::install_command(state, &entry.name))
                 }
@@ -1217,6 +1340,7 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                 {
                     state.hint_command.clone()
                 }
+                None => tools::copies_login(state).map(|name| text::login_command(state, name)),
                 _ => None,
             };
             if let Some(command) = command {
@@ -1225,6 +1349,9 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
             }
             McpKey::Char('c')
         }
+        // The same keys move between the fields of a card.
+        McpKey::Action(McpAction::NextTab) if fields => McpKey::Tab,
+        McpKey::Action(McpAction::PrevTab) if fields => McpKey::BackTab,
         key => key,
     };
     if let Some(card) = state.card.take() {
@@ -1311,7 +1438,10 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                     if form::address_parts(&url).is_some_and(|p| p.scheme == "https") {
                         return vec![McpEffect::OpenUrl(url)];
                     }
-                    state.notice = Some("Could not open a browser. Copy the link with c.".into());
+                    state.notice = Some(format!(
+                        "Could not open a browser.{}",
+                        keys::with(&state.keys.copy, " Copy the link with ", ".")
+                    ));
                     return vec![];
                 }
                 McpKey::Action(McpAction::PasteRedirect) if signin.flow.is_some() => {
@@ -1390,12 +1520,6 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                     return vec![];
                 }
             },
-            Card::Detail(name) => {
-                if !matches!(key, McpKey::Esc) {
-                    state.card = Some(Card::Detail(name));
-                }
-                return vec![];
-            }
             Card::Done { title, message } => {
                 if matches!(
                     key,
@@ -1409,6 +1533,9 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
             }
         }
     }
+    if state.page.is_some() {
+        return tools::key(state, key, now);
+    }
     match key {
         McpKey::Esc => {
             if state.filter.is_empty() {
@@ -1419,7 +1546,9 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                 vec![]
             }
         }
-        McpKey::Tab | McpKey::BackTab | McpKey::Action(McpAction::NextTab | McpAction::PrevTab) => {
+        McpKey::Tab | McpKey::BackTab | McpKey::Action(McpAction::NextTab | McpAction::PrevTab)
+            if text::has_catalogue(state) =>
+        {
             state.tab = match state.tab {
                 McpTab::Servers => McpTab::Catalogue,
                 McpTab::Catalogue => McpTab::Servers,
@@ -1491,7 +1620,7 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                 return vec![];
             };
             if state.tab == McpTab::Servers {
-                state.card = Some(Card::Detail(name));
+                return tools::open(state, name);
             } else if let Some(entry) = state.catalogue.iter().find(|r| r.name == name).cloned() {
                 if entry.installed {
                     state.tab = McpTab::Servers;
@@ -1499,8 +1628,9 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                     servers::select_name(state, &name);
                     if !state.servers.iter().any(|r| r.summary.name == name) {
                         state.notice = Some(format!(
-                            "{} is installed but not listed yet. ctrl+r reloads.",
-                            short(&name)
+                            "{} is installed but not listed yet.{}",
+                            short(&name),
+                            keys::with(&state.keys.small(|k| &k.reload), " ", " reloads.")
                         ));
                     }
                 } else {
@@ -1549,7 +1679,7 @@ fn list_action(state: &mut McpState, action: McpAction, now: Instant) -> Vec<Mcp
     }
     if matches!(
         action,
-        McpAction::Toggle | McpAction::SetKey | McpAction::SignIn | McpAction::Remove
+        McpAction::SetKey | McpAction::SignIn | McpAction::Remove
     ) && server.source == hermes_contract::schemas::McpServerSource::Plugin
     {
         state.notice = Some(plugin_text(state, &name));
@@ -1570,7 +1700,8 @@ fn list_action(state: &mut McpState, action: McpAction, now: Instant) -> Vec<Mcp
         }
         McpAction::SetKey => {
             if server.auth.as_deref() == Some("oauth") {
-                state.notice = Some(format!("{} signs in with OAuth: ctrl+o.", short(&name)));
+                let key = keys::with(&state.keys.small(|k| &k.sign_in), ": ", "");
+                state.notice = Some(format!("{} signs in with OAuth{key}.", short(&name)));
                 return vec![];
             }
             let variable = server.url.is_none().then(|| env_key_for_server(&name));
@@ -1585,12 +1716,15 @@ fn list_action(state: &mut McpState, action: McpAction, now: Instant) -> Vec<Mcp
         }
         McpAction::SignIn => {
             if server.url.is_none() {
-                state.notice =
-                    Some("Local servers take keys as environment variables: ctrl+k.".into());
+                let key = keys::with(&state.keys.small(|k| &k.set_key), ": ", "");
+                state.notice = Some(format!(
+                    "Local servers take keys as environment variables{key}."
+                ));
             } else if server.auth.as_deref() == Some("header") {
                 state.notice = Some(format!(
-                    "{} uses an API key header: ctrl+k replaces it.",
-                    short(&name)
+                    "{} uses an API key header{}.",
+                    short(&name),
+                    keys::with(&state.keys.small(|k| &k.set_key), ": ", " replaces it")
                 ));
             } else if server.auth.as_deref() != Some("oauth") {
                 state.notice = Some(format!("{} does not ask for sign-in.", short(&name)));

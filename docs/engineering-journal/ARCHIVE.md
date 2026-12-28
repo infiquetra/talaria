@@ -13,12 +13,21 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [the final answer of a swarm](DECISIONS.md#a-swarm-stops-its-workers-when-only-the-share-for-the-final-answer-is-left), for
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
 [settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
-[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect) and for
-[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy).
+[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
+[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy) and for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save).
 
 ### #862. Old conversations of Claude Code and Codex
 
 The session picker [shows them, reads the end of one and copies one into a Hermes session](../coming-from-other-agents.md#go-on-with-an-old-conversation). Hermes imports text only, so tool results are missing. Above 10,000 turns or 5 MiB only the last turns go into the prompt box of a new session.
+
+### I-086. Switch single tools of a tool server
+
+[Enter on a server in `/mcp`](../terminal-ui.md#switch-single-tools-of-a-server) shows all its tools with a mark. Space switches one, Ctrl+S saves, and nothing is sent before. A pattern in the filter is kept and decides its tools alone: Talaria shows it and can't edit it.
+
+### Tool servers from plugins, and the empty Catalogue tab
+
+A server that a plugin brought can be switched in `/mcp`, and its tools too. The tab for Hermes's catalogue shows only when Hermes lists something for it; v1.1 has none. In the form for a new server, Tab moves to the next field, which it did not do before.
 
 ### A recording is seen and can be ended in every view
 

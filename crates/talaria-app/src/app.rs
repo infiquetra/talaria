@@ -814,6 +814,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn forget_provider_secret(&mut self) {}
     fn copy_provider_text(&mut self, _text: &str) {}
     fn sync_mcp(&mut self, _view: Option<&talaria_core::mcp::McpView>) {}
+    /// The labels of the keys bound to the actions that the texts of `/mcp` name.
+    fn mcp_key_labels(&self) -> talaria_core::mcp::KeyLabels {
+        talaria_core::mcp::KeyLabels::default()
+    }
     fn take_mcp_secret(
         &mut self,
         _effect: &talaria_core::mcp::McpEffect,
@@ -3696,6 +3700,7 @@ fn model_card_blocked(state: &AppState) -> bool {
 fn sync_models<S: Screen>(state: &mut AppState, screen: &mut S) {
     let (width, _) = screen.pane_size();
     state.profiles.set_key_labels(screen.profiles_key_labels());
+    state.mcp.set_key_labels(screen.mcp_key_labels());
     state.settings.set_reload_key(screen.settings_reload_key());
     let page_size = screen.profiles_page_size(&state.profiles.view());
     state.profiles.set_layout(width, page_size);
@@ -29737,6 +29742,7 @@ mod profiles_action_tests {
     #[derive(Default)]
     struct Rebound {
         drawn: Option<ProfilesView>,
+        mcp: Option<talaria_core::mcp::McpView>,
     }
     impl ComposerDeadline for Rebound {
         fn tick(&mut self, _: Instant) {}
@@ -29767,6 +29773,16 @@ mod profiles_action_tests {
         fn sync_profiles(&mut self, view: Option<&ProfilesView>) {
             self.drawn = view.cloned();
         }
+        fn sync_mcp(&mut self, view: Option<&talaria_core::mcp::McpView>) {
+            self.mcp = view.cloned();
+        }
+        fn mcp_key_labels(&self) -> talaria_core::mcp::KeyLabels {
+            talaria_core::mcp::KeyLabels {
+                test: Some("F8".into()),
+                apply: None,
+                ..Default::default()
+            }
+        }
         fn profiles_key_labels(&self) -> talaria_core::profiles::KeyLabels {
             talaria_core::profiles::KeyLabels {
                 models: Some("F5".into()),
@@ -29774,6 +29790,21 @@ mod profiles_action_tests {
                 ..Default::default()
             }
         }
+    }
+
+    #[test]
+    fn mcp_lines_use_the_terminal_key_labels() {
+        let mut state = AppState::new("mcp-test");
+        submit(&mut state, "/mcp".into());
+        let mut screen = Rebound::default();
+        sync_models(&mut state, &mut screen);
+        sync_picker(&state, &mut screen);
+        let footer = screen.mcp.expect("the MCP screen is drawn").footer;
+        assert!(
+            footer.starts_with("Enter tools · F8 test · Ctrl+E on/off"),
+            "{footer}"
+        );
+        assert!(!footer.contains("apply"), "{footer}");
     }
 
     #[test]

@@ -2,6 +2,31 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
+
+**Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in
+the administrator's file. `/mcp` showed "only: add_book". Switching `delete_book` on left `include: [add_book, delete_book]` in
+`config.yaml`: two entries were gone and nobody had been asked. `a_filter_under_the_one_of_an_administrator_keeps_every_entry` in
+`crates/talaria-core/tests/integration/mcp_tools.rs` failed before the fix.
+
+**Mechanism.** `mcp.servers.list` reads the settings with the administrator's file laid over them, and `PUT …/tools` writes to the
+person's file. `GET /api/config?include_defaults=false` shows that file alone.
+
+**Generalizable rule.** Before a write that replaces a whole value, read it from the place that the write goes to.
+
+## 2026-12-28 — With an include list, Hermes ignores the exclude list
+
+**Evidence.** A tool server in stock Hermes 1.1.1 with `include: [add_book, delete_book, "find_*"]` and
+`exclude: [delete_book, "find_*"]`. The request to the model listed `add_book`, `delete_book` and `find_book`.
+`an_include_list_alone_decides_when_there_are_both` in `crates/talaria-core/src/mcp/filter.rs` holds it. Talaria had shown
+"only: …; except: …", which reads as if both counted.
+
+**Mechanism.** The filter of Hermes looks at `exclude` only when there is no `include`. An empty `include` list is one too, and
+turns everything off.
+
+**Generalizable rule.** When two settings can contradict each other, find out which one wins by looking at what is sent to
+the model, and show that one as in force.
+
 ## 2026-12-28 — A gateway of a test that is kinder than the real one hides two faults
 
 **Evidence.** With stock Hermes v1.1.1 in the lab, a conversation could not go on again after its copies had been deleted
