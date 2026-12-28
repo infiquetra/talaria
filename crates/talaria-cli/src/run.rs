@@ -765,10 +765,42 @@ fn cron_key(
     {
         return Some(CronKey::Action(action));
     }
+    let by_word = key.mods.ctrl != key.mods.alt && !key.mods.super_key && !key.mods.other;
     match key.code {
         KeyCode::Char(c) if plain && !c.is_control() => Some(CronKey::Char(c)),
+        KeyCode::Left if by_word => Some(CronKey::WordLeft),
+        KeyCode::Right if by_word => Some(CronKey::WordRight),
         _ => None,
     }
+}
+
+/// The footer of the scheduled jobs with the keys that the person has bound.
+fn cron_hints(keymap: &KeyMap, hints: &str) -> String {
+    use talaria_core::cron::CronAction;
+    hints
+        .split(" · ")
+        .map(|hint| {
+            let Some((key, description)) = hint.split_once(' ') else {
+                return hint.to_owned();
+            };
+            let action = match key {
+                "Ctrl+N" => CronAction::New,
+                "Ctrl+G" => CronAction::Edit,
+                "Ctrl+T" => CronAction::RunNow,
+                "Ctrl+X" => CronAction::StopRun,
+                "Ctrl+E" => CronAction::TogglePause,
+                "Ctrl+D" => CronAction::Remove,
+                "Ctrl+R" => CronAction::Reload,
+                "Ctrl+S" => CronAction::Save,
+                "o" => CronAction::OpenRun,
+                _ => return hint.to_owned(),
+            };
+            let label = keymap.cron_labels(action);
+            let label = if label.is_empty() { "unbound" } else { &label };
+            format!("{label} {description}")
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn picker_key(keymap: &KeyMap, key: Key) -> Option<PickerKey> {
@@ -6607,35 +6639,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         mut view: Option<talaria_core::cron::CronView>,
         history_focused: bool,
     ) -> bool {
-        use talaria_core::cron::CronAction;
         if let Some(view) = &mut view {
-            view.hints = view
-                .hints
-                .split(" · ")
-                .map(|hint| {
-                    let Some((key, description)) = hint.split_once(' ') else {
-                        return hint.to_owned();
-                    };
-                    let action = match key {
-                        "ctrl+n" => CronAction::New,
-                        "ctrl+t" => CronAction::RunNow,
-                        "ctrl+e" => CronAction::TogglePause,
-                        "ctrl+d" => CronAction::Remove,
-                        "ctrl+r" => CronAction::Reload,
-                        "ctrl+s" => CronAction::Save,
-                        "o" => CronAction::OpenRun,
-                        _ => return hint.to_owned(),
-                    };
-                    let label = self.keymap.cron_labels(action);
-                    let label = if label.is_empty() {
-                        "unbound".into()
-                    } else {
-                        label
-                    };
-                    format!("{label} {description}")
-                })
-                .collect::<Vec<_>>()
-                .join(" · ");
+            view.hints = cron_hints(&self.keymap, &view.hints);
         }
         self.cron_history_focused = history_focused;
         let changed = match &view {
@@ -10941,6 +10946,50 @@ mod tests {
         let entries = BTreeMap::from([("cron_reload".into(), vec!["esc".into()])]);
         let (_, notices) = KeyMap::from_entries(&entries);
         assert!(!notices.is_empty());
+    }
+
+    #[test]
+    fn cron_footer_shows_the_bound_keys() {
+        use talaria_core::cron::{CronAction, CronKey};
+        let hints =
+            "Enter details · Ctrl+N new · Ctrl+G edit · Ctrl+X stop run · Ctrl+S save · Esc close";
+        assert_eq!(super::cron_hints(&KeyMap::defaults(), hints), hints);
+        let entries = BTreeMap::from([
+            ("cron_edit".into(), vec!["f6".into()]),
+            ("cron_stop_run".into(), vec!["f7".into()]),
+            ("cron_new".into(), vec![]),
+        ]);
+        let (map, notices) = KeyMap::from_entries(&entries);
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(
+            super::cron_hints(&map, hints),
+            "Enter details · unbound new · F6 edit · F7 stop run · Ctrl+S save · Esc close"
+        );
+        for (code, action) in [
+            (KeyCode::F(6), CronAction::Edit),
+            (KeyCode::F(7), CronAction::StopRun),
+        ] {
+            let key = Key::from(KeyEvent::new(code, KeyModifiers::NONE));
+            assert_eq!(
+                super::cron_key(&map, key, false, false),
+                Some(CronKey::Action(action))
+            );
+        }
+    }
+
+    #[test]
+    fn cron_form_moves_by_words() {
+        use talaria_core::cron::CronKey;
+        let map = KeyMap::defaults();
+        for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            for (code, expected) in [
+                (KeyCode::Left, CronKey::WordLeft),
+                (KeyCode::Right, CronKey::WordRight),
+            ] {
+                let key = Key::from(KeyEvent::new(code, modifier));
+                assert_eq!(super::cron_key(&map, key, false, false), Some(expected));
+            }
+        }
     }
 
     #[test]
