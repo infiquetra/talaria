@@ -97,6 +97,8 @@ mod commands_outcome;
 mod commands_palette;
 #[path = "integration/commands_parse.rs"]
 mod commands_parse;
+#[path = "integration/commands_prompt_skills.rs"]
+mod commands_prompt_skills;
 #[path = "integration/commands_state.rs"]
 mod commands_state;
 #[path = "integration/composer_chips.rs"]
@@ -301,6 +303,8 @@ mod queue_intents;
 mod queue_reorder;
 #[path = "integration/queue_rules.rs"]
 mod queue_rules;
+#[path = "integration/queue_skills.rs"]
+mod queue_skills;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
 #[path = "integration/review_parse.rs"]

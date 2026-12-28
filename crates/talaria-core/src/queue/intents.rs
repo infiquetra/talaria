@@ -182,11 +182,13 @@ fn save_edit(state: &mut SessionState, text: &str, ids: &mut dyn IdSource) -> Ve
         note(state, NoticeKind::System, notices::EMPTY_EDIT.to_string());
         return Vec::new();
     }
-    if state
+    // A row that loads a skill is unchanged only with its skill: its words alone take it out.
+    let same_words = state
         .queue
         .edit
         .as_ref()
-        .is_some_and(|edit| edit.original_text == text)
+        .is_some_and(|edit| edit.original_text == text);
+    if row.text == text || (same_words && crate::commands::skill_message::read(&row.text).is_none())
     {
         state.queue.edit = None;
         return Vec::new();

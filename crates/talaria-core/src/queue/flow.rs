@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::notices::{self, preview, refusal_notice};
 use super::{
     AdmissionId, InFlight, LedgerEntry, MovePlan, QueueAction, QueuedRow, RowStatus, SubmissionId,
+    skills,
 };
 use crate::session::{Effect, ErrorKind, Event, NoticeKind, SessionState, TurnState};
 
@@ -35,13 +36,15 @@ pub(crate) fn interrupt_now(state: &mut SessionState) -> Vec<Effect> {
     crate::session::reducer::interrupt(state, false)
 }
 
-/// Submit text exactly as [`Event::Submit`] does.
+/// Submit text exactly as [`Event::Submit`] does. A message that carries a skill is drawn as
+/// what the person typed.
 pub(crate) fn submit_text(
     state: &mut SessionState,
     text: &str,
     submission_id: &str,
 ) -> Vec<Effect> {
-    crate::session::reducer::submit(state, text, text, submission_id, &[])
+    let shown = crate::hivecode::shown_text(text);
+    crate::session::reducer::submit(state, text, shown, submission_id, &[])
 }
 
 /// Record a submit of this client. `placed` is true when the idle rule drew its cell already.
@@ -57,10 +60,12 @@ pub(crate) fn note_submit(state: &mut SessionState, text: &str, submission_id: &
             retried: false,
         },
     );
+    skills::sent(state, text, &SubmissionId(submission_id.to_string()));
 }
 
 /// A submit will start no turn: forget it.
 pub(crate) fn submit_failed(state: &mut SessionState, submission_id: &str) {
+    skills::not_sent(state, submission_id);
     if let Some(entry) = state
         .queue
         .ledger
@@ -147,6 +152,7 @@ pub(crate) fn session_info(
     }
     for row in &delta.started {
         draw_started_row(state, row);
+        skills::row_started(state, row);
     }
     for _ in &delta.returned_from_steer {
         note(
@@ -276,7 +282,16 @@ fn undo_start_guess(state: &mut SessionState, start: &AdmissionId, key: &Submiss
 /// start is another viewer's prompt, and its started row draws it. A turn Hermes started itself
 /// (`injected`) already has its notice: it draws nothing here and takes no waiting submit, and
 /// its admission counts as drawn so the fanout that names it later draws nothing either.
+///
+/// A prompt that loads a skill says so below its cell, once its turn has started.
 pub(crate) fn start_cell(state: &mut SessionState, admission: Option<&str>, injected: bool) {
+    draw_start(state, admission, injected);
+    if let Some(id) = admission.filter(|id| !injected && !id.is_empty()) {
+        skills::started(state, &AdmissionId(id.to_string()));
+    }
+}
+
+fn draw_start(state: &mut SessionState, admission: Option<&str>, injected: bool) {
     state.queue.unmatched_start = None;
     let admission = admission.filter(|admission| !admission.is_empty());
     if injected {
@@ -376,9 +391,12 @@ fn start_from_waiting(state: &mut SessionState, admission: Option<AdmissionId>) 
         .queue
         .fifo_of
         .retain(|_, waiting| *waiting != entry.id);
-    if let Some(admission) = admission {
-        state.queue.unmatched_start = Some((admission.clone(), Some(key)));
-        state.queue.drawn.insert(admission);
+    match admission {
+        Some(admission) => {
+            state.queue.unmatched_start = Some((admission.clone(), Some(key)));
+            state.queue.drawn.insert(admission);
+        }
+        None => skills::started_unnamed(state, &entry.id),
     }
 }
 
@@ -488,7 +506,14 @@ fn on_result(
 ) -> Vec<Effect> {
     let receipt = AdmissionId(result.admission_id.clone());
     match action {
-        QueueAction::Submit => on_submit_receipt(state, submission_id.as_ref(), receipt, result),
+        QueueAction::Submit => {
+            let id = receipt.clone();
+            let effects = on_submit_receipt(state, submission_id.as_ref(), receipt, result);
+            if let Some(key) = submission_id {
+                skills::admitted(state, key, &id);
+            }
+            effects
+        }
         QueueAction::Edit | QueueAction::Move | QueueAction::SendNow => replaced(
             state,
             action,
@@ -661,6 +686,7 @@ fn replaced(
 ) -> Vec<Effect> {
     let text = submission_id.as_ref().and_then(|key| sent_text(state, key));
     if let Some(old) = old {
+        skills::gone(state, &old);
         state.queue.id_map.insert(old.clone(), receipt.clone());
         state.queue.known.remove(&old);
         drop_entries_of(state, &old);
@@ -670,6 +696,8 @@ fn replaced(
     }
     state.queue.known.insert(receipt.clone());
     if let (Some(key), Some(text)) = (submission_id.clone(), text) {
+        skills::sent(state, &text, &key);
+        skills::admitted(state, &key, &receipt);
         state.queue.ledger.insert(
             key,
             LedgerEntry {
@@ -774,6 +802,7 @@ fn take_row(state: &mut SessionState, id: &AdmissionId) -> Option<String> {
     state.queue.rows.retain(|row| row.admission_id != *id);
     state.queue.sync_waiting(false);
     state.queue.known.remove(id);
+    skills::gone(state, id);
     drop_entries_of(state, id);
     state.queue.fix_selection(&counted_before);
     let text = from_row.or(from_ledger);

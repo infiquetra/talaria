@@ -8,6 +8,8 @@ pub mod local;
 pub mod outcome;
 pub mod palette;
 pub mod parse;
+pub mod prompt_skills;
+pub mod skill_message;
 pub mod state;
 
 pub use catalog::{
@@ -21,6 +23,7 @@ pub use palette::{
     PaletteState, RowKind, update as palette_update,
 };
 pub use parse::{SlashLine, looks_like_slash_command, parse_slash_line};
+pub use prompt_skills::{BoundSkill, PromptSkills};
 pub use state::{
     CatalogStatus, CommandsEffect, CommandsInput, CommandsState, update as state_update,
 };
