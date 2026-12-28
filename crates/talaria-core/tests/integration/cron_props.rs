@@ -3,7 +3,8 @@ use crate::cron_support as support;
 use proptest::prelude::*;
 use talaria_core::cron::{
     CallFailure, CronAction, CronBody, CronEffect, CronInput, CronKey, CronOpen, CronState,
-    CronView, DeliveryTarget, JobRow, ListReply, RunRow, RunsView, TriggerOutcome, update, view,
+    CronView, DeliveryTarget, InboxItem, InboxReply, JobRow, ListReply, RunRow, RunsView,
+    TriggerOutcome, update, view,
 };
 
 fn poison(text: &str) -> String {
@@ -37,6 +38,12 @@ fn walk(view: &CronView) -> Vec<String> {
     }
     match &view.body {
         CronBody::Message(text) => texts.push(text.clone()),
+        CronBody::Inbox(inbox) => {
+            texts.extend(inbox.status.clone());
+            for row in &inbox.rows {
+                texts.extend([row.name.clone(), row.when.clone(), row.preview.clone()]);
+            }
+        }
         CronBody::List(list) => {
             if let Some(filter) = &list.filter {
                 texts.push(filter.clone());
@@ -318,13 +325,23 @@ proptest! {
                     )),
                     CronEffect::OpenSession { .. } => prop_assert!(matches!(
                         input,
-                        CronInput::Key(CronKey::Action(CronAction::OpenRun))
+                        CronInput::Key(CronKey::Action(CronAction::OpenRun) | CronKey::Enter)
                     )),
+                    CronEffect::InboxRead { .. } => {
+                        let asked = matches!(
+                            input,
+                            CronInput::Key(CronKey::Action(CronAction::MarkUnread))
+                                | CronInput::RunOpened { .. }
+                                | CronInput::InboxMarked { .. }
+                        );
+                        prop_assert!(asked);
+                    }
                     CronEffect::List { .. }
                     | CronEffect::Runs { .. }
                     | CronEffect::DeliveryTargets
                     | CronEffect::LoadJob { .. }
                     | CronEffect::LiveRuns { .. }
+                    | CronEffect::InboxList { .. }
                     | CronEffect::ScheduleTick { .. }
                     | CronEffect::Notice(_)
                     | CronEffect::CloseOverlay => {}
@@ -335,7 +352,7 @@ proptest! {
 }
 
 fn input_from(byte: u8) -> CronInput {
-    match byte % 24 {
+    match byte % 32 {
         0 => CronInput::Open(CronOpen::List),
         1 => CronInput::Open(CronOpen::NewJob),
         2 => CronInput::Key(CronKey::Action(CronAction::New)),
@@ -366,12 +383,39 @@ fn input_from(byte: u8) -> CronInput {
         19 => CronInput::Key(CronKey::Action(CronAction::Edit)),
         20 => CronInput::Key(CronKey::Action(CronAction::StopRun)),
         21 => CronInput::JobLoaded {
-            seq: u64::from(byte / 24),
+            seq: u64::from(byte / 32),
             result: Ok(Box::new(support::record("a1b2c3d4e5f6", "daily digest"))),
         },
         22 => CronInput::LiveLoaded {
-            seq: u64::from(byte / 24),
+            seq: u64::from(byte / 32),
             result: Ok(Some(["a1b2c3d4e5f6".to_owned()].into())),
+        },
+        23 => CronInput::Key(CronKey::Tab),
+        24 => CronInput::Key(CronKey::Enter),
+        25 => CronInput::Key(CronKey::Action(CronAction::MarkUnread)),
+        26 => CronInput::SessionsChanged,
+        27 => CronInput::InboxListed {
+            seq: u64::from(byte / 32) + 1,
+            result: Ok(InboxReply {
+                items: vec![InboxItem {
+                    session_id: "cron_1".into(),
+                    job_id: "a1b2c3d4e5f6".into(),
+                    job_name: "daily digest".into(),
+                    delivered_at: 0.0,
+                    preview: "done".into(),
+                    unread: true,
+                    running: false,
+                }],
+                unread_count: 1,
+            }),
+        },
+        28 => CronInput::InboxMarked {
+            session_id: "cron_1".into(),
+            read: byte >= 128,
+            result: Ok(()),
+        },
+        29 => CronInput::RunOpened {
+            session_id: "cron_1".into(),
         },
         _ => CronInput::Removed {
             job_id: "a1b2c3d4e5f6".into(),

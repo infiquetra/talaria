@@ -1,5 +1,7 @@
 use super::edit::Editing;
-use super::text::{EDIT_TARGET_FAILURE, TARGET_FAILURE, clean};
+use super::text::{
+    EDIT_TARGET_FAILURE, INBOX_EDIT_TARGET_FAILURE, INBOX_TARGET_FAILURE, TARGET_FAILURE, clean,
+};
 use super::{
     AddForm, AddRequest, CronKey, DeliveryTarget, FieldError, FieldView, FormField, FormView,
 };
@@ -83,6 +85,8 @@ pub(super) struct Editor {
     pub locked: bool,
     /// The stored job, when the form changes one instead of making one.
     pub edit: Option<Box<Editing>>,
+    /// This Hermes has an Inbox. Its list of delivery targets does not name it.
+    inbox: bool,
 }
 
 impl Editor {
@@ -96,6 +100,7 @@ impl Editor {
             status: Vec::new(),
             locked: false,
             edit: None,
+            inbox: false,
         }
     }
     /// Put stored values in, each with the cursor at its end.
@@ -151,16 +156,30 @@ impl Editor {
             Ok(targets) => self.set_targets(targets),
             Err(_) => {
                 self.set_targets(Vec::new());
-                self.status = vec![
-                    if self.edit.is_some() {
-                        EDIT_TARGET_FAILURE
-                    } else {
-                        TARGET_FAILURE
-                    }
-                    .into(),
-                ];
+                self.status = vec![self.target_failure().into()];
             }
         }
+    }
+    fn target_failure(&self) -> &'static str {
+        match (self.edit.is_some(), self.inbox) {
+            (true, true) => INBOX_EDIT_TARGET_FAILURE,
+            (true, false) => EDIT_TARGET_FAILURE,
+            (false, true) => INBOX_TARGET_FAILURE,
+            (false, false) => TARGET_FAILURE,
+        }
+    }
+    /// Offer the Inbox from now on, right after local.
+    pub fn offer_inbox(&mut self) {
+        if self.inbox {
+            return;
+        }
+        let failed = self.status == [self.target_failure()];
+        self.inbox = true;
+        if failed {
+            self.status = vec![self.target_failure().into()];
+        }
+        self.targets.retain(|target| target.id != INBOX);
+        self.targets.insert(1, inbox());
     }
     /// The delivery of the stored job, which stays on offer whatever Hermes lists now.
     fn kept(&self) -> Option<&str> {
@@ -173,6 +192,9 @@ impl Editor {
     }
     pub fn set_targets(&mut self, targets: Vec<DeliveryTarget>) {
         self.targets = vec![local()];
+        if self.inbox {
+            self.targets.push(inbox());
+        }
         for target in targets {
             if target.id != "local" && !self.targets.iter().any(|t| t.id == target.id) {
                 self.targets.push(target);
@@ -181,10 +203,14 @@ impl Editor {
         if let Some(kept) = self.kept().map(str::to_owned)
             && !self.targets.iter().any(|t| t.id == kept)
         {
-            self.targets.push(DeliveryTarget {
-                name: kept.clone(),
-                id: kept,
-                home_target_set: true,
+            self.targets.push(if kept == INBOX {
+                inbox()
+            } else {
+                DeliveryTarget {
+                    name: kept.clone(),
+                    id: kept,
+                    home_target_set: true,
+                }
             });
         }
         if !self
@@ -428,8 +454,8 @@ impl Editor {
     fn target_label(&self, target: &DeliveryTarget) -> String {
         let mut label = if self.hidden(FormField::Deliver) && self.kept() == Some(&target.id) {
             "[hidden: looked like a credential]".into()
-        } else if target.name == target.id {
-            clean(&target.id)
+        } else if target.name == target.id || target.id == INBOX {
+            clean(&target.name)
         } else {
             format!("{} ({})", clean(&target.name), clean(&target.id))
         };
@@ -469,6 +495,16 @@ fn local() -> DeliveryTarget {
     DeliveryTarget {
         id: "local".into(),
         name: "Local (save only)".into(),
+        home_target_set: true,
+    }
+}
+
+const INBOX: &str = "inbox";
+
+fn inbox() -> DeliveryTarget {
+    DeliveryTarget {
+        id: INBOX.into(),
+        name: "Inbox".into(),
         home_target_set: true,
     }
 }

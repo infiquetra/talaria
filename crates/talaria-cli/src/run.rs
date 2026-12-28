@@ -792,6 +792,7 @@ fn cron_hints(keymap: &KeyMap, hints: &str) -> String {
                 "Ctrl+D" => CronAction::Remove,
                 "Ctrl+R" => CronAction::Reload,
                 "Ctrl+S" => CronAction::Save,
+                "Ctrl+U" => CronAction::MarkUnread,
                 "o" => CronAction::OpenRun,
                 _ => return hint.to_owned(),
             };
@@ -10951,23 +10952,24 @@ mod tests {
     #[test]
     fn cron_footer_shows_the_bound_keys() {
         use talaria_core::cron::{CronAction, CronKey};
-        let hints =
-            "Enter details · Ctrl+N new · Ctrl+G edit · Ctrl+X stop run · Ctrl+S save · Esc close";
+        let hints = "Enter details · Ctrl+N new · Ctrl+G edit · Ctrl+X stop run · Ctrl+S save · Ctrl+U mark unread · Esc close";
         assert_eq!(super::cron_hints(&KeyMap::defaults(), hints), hints);
         let entries = BTreeMap::from([
             ("cron_edit".into(), vec!["f6".into()]),
             ("cron_stop_run".into(), vec!["f7".into()]),
+            ("cron_mark_unread".into(), vec!["f8".into()]),
             ("cron_new".into(), vec![]),
         ]);
         let (map, notices) = KeyMap::from_entries(&entries);
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(
             super::cron_hints(&map, hints),
-            "Enter details · unbound new · F6 edit · F7 stop run · Ctrl+S save · Esc close"
+            "Enter details · unbound new · F6 edit · F7 stop run · Ctrl+S save · F8 mark unread · Esc close"
         );
         for (code, action) in [
             (KeyCode::F(6), CronAction::Edit),
             (KeyCode::F(7), CronAction::StopRun),
+            (KeyCode::F(8), CronAction::MarkUnread),
         ] {
             let key = Key::from(KeyEvent::new(code, KeyModifiers::NONE));
             assert_eq!(

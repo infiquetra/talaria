@@ -137,6 +137,8 @@ mod cron_edit;
 mod cron_form;
 #[path = "integration/cron_history.rs"]
 mod cron_history;
+#[path = "integration/cron_inbox.rs"]
+mod cron_inbox;
 #[path = "integration/cron_list.rs"]
 mod cron_list;
 #[path = "integration/cron_props.rs"]

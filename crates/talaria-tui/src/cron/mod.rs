@@ -39,6 +39,7 @@ pub fn new_action_hit(view: &CronView, area: Rect, x: u16, y: u16) -> bool {
 
 mod detail;
 mod form;
+mod inbox;
 mod list;
 
 #[derive(Default)]
@@ -118,6 +119,7 @@ pub fn draw_cron_with_theme(view: &CronView, area: Rect, buf: &mut Buffer, views
             views.style(t::LIST_EMPTY, Style::default()),
         ),
         CronBody::List(view) => list::draw(view, body, buf, views),
+        CronBody::Inbox(view) => inbox::draw(view, body, buf, views),
         CronBody::Detail(view) => detail::draw(view, body, buf, views),
         CronBody::Form(view) => form::draw(view, body, buf, views),
     }

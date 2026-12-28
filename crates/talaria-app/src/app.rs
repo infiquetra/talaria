@@ -4111,6 +4111,15 @@ fn cron_not_connected(effect: CronEffect) -> Option<CronInput> {
             seq,
             result: Err(cron::RestFailure::NotSent(reason)),
         },
+        CronEffect::InboxList { seq } => CronInput::InboxListed {
+            seq,
+            result: Err(cron::InboxFailure::Call(cron::CallFailure::NotSent(reason))),
+        },
+        CronEffect::InboxRead { session_id, read } => CronInput::InboxMarked {
+            session_id,
+            read,
+            result: Err(cron::InboxFailure::Call(cron::CallFailure::NotSent(reason))),
+        },
         _ => return None,
     })
 }
@@ -5984,6 +5993,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 return cron_input(state, CronInput::Changed);
             }
             let mut effects = voice_link(state, &event);
+            if matches!(&event, LinkEvent::Inbound { item: Inbound::Event(event), .. }
+                if event.frame.type_name() == Some("sessions.changed"))
+                && state.cron.state.as_ref().is_some_and(|cron| cron.is_open())
+            {
+                effects.extend(cron_input(state, CronInput::SessionsChanged));
+            }
             effects.extend(workflow_link(state, &event));
             effects.extend(skin_changed(state, &event));
             if is_session_less_skin(&event) {
@@ -6683,9 +6698,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             install,
             reason,
         } => {
-            if std::mem::take(&mut state.cron.switching_run)
-                && let SwitchOutcome::Failed { text } = &outcome
-            {
+            let opens_run = std::mem::take(&mut state.cron.switching_run);
+            if opens_run && let SwitchOutcome::Failed { text } = &outcome {
                 state.finish_switch();
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
@@ -6698,7 +6712,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 }
                 return effects;
             }
-            switched(state, outcome, install, reason)
+            let mut effects = switched(state, outcome, install, reason);
+            if opens_run && let Some(opened) = &state.opened {
+                let session_id = opened.session_id.clone();
+                effects.extend(cron_input(state, CronInput::RunOpened { session_id }));
+            }
+            effects
         }
         AppMessage::BranchSent { request, outcome } => branch_sent(state, request, outcome),
         AppMessage::Branched { outcome, install } => branched(state, outcome, install),

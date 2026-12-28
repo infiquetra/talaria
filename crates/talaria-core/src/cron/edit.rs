@@ -360,7 +360,11 @@ impl CronState {
                 self.close_detail();
                 self.selected = Some(opening.job_id);
                 self.notice = None;
-                self.mode = Mode::Form(Editor::of_job(*record, self.profile.clone(), back));
+                let mut editor = Editor::of_job(*record, self.profile.clone(), back);
+                if self.inbox.worked {
+                    editor.offer_inbox();
+                }
+                self.mode = Mode::Form(editor);
                 effects.push(CronEffect::DeliveryTargets);
                 return;
             }
