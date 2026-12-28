@@ -11,8 +11,17 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check), for
 [the yes for a session](DECISIONS.md#a-yes-for-the-session-starts-plans-and-swarms-from-talaria-itself), for
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
-[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so) and for
-[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect).
+[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so),
+[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect) and for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save).
+
+### I-086. Switch single tools of a tool server
+
+[Enter on a server in `/mcp`](../terminal-ui.md#switch-single-tools-of-a-server) shows all its tools with a mark. Space switches one, Ctrl+S saves, and nothing is sent before. A pattern in the filter is kept and decides its tools alone: Talaria shows it and can't edit it.
+
+### Tool servers from plugins, and the empty Catalogue tab
+
+A server that a plugin brought can be switched in `/mcp`, and its tools too. The tab for Hermes's catalogue shows only when Hermes lists something for it; v1.1 has none. In the form for a new server, Tab moves to the next field, which it did not do before.
 
 ### A recording is seen and can be ended in every view
 

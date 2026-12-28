@@ -57,6 +57,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Setup recipes](docs/external-agents.md) for coding agents of other vendors in the fleet view: OpenCode, Claude, Codex, Antigravity, goose and Gemini CLI. The page says how to sign in, what each agent does without asking you, and what it cannot do in Talaria. Talaria started each of the six programs on Linux and got its name. It did not sign in or open a session with them: what the page says about that comes from the vendors' own pages.
 - Paste a [recorder and a player](docs/configuration.md#client-voice) for client voice from the guide, one of each for macOS and for Linux, with a sentence on what was tried. Without a recorder or a player, Talaria names the setting that is empty, and `/voice status` tells "not set" from "failed".
 - `/voice stop` ends the reply that Hermes is reading aloud, and read-aloud stays on. `/voice read off` and `/voice off` end it too. Before, a reply could not be stopped once it had started. A Hermes that cannot do it gets you one plain sentence.
+- [Switch single tools of a tool server](docs/terminal-ui.md#switch-single-tools-of-a-server) on and off in `/mcp`. Enter opens a server with all its tools, also those that are off. Space switches one, Ctrl+A all of them, and Ctrl+S saves; before that nothing is sent. Patterns in the filter stay as they are, and when somebody else changed it meanwhile, you see how before anything is saved. A server that a plugin brought can be switched too, and so can its tools.
 
 ### Fixed
 
@@ -104,6 +105,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - When an agent has switched its folder to another branch, or to none, a resumed workflow run says so, and gives the command that goes back. Before, it said only that the folder was not the run's. A run that waits for your answer is now described that way by `talaria workflow join` and `talaria workflow worktrees remove`, with what to do.
 - A workflow run that is killed at the moment it ends keeps its result. Before, in rare cases, the run counted as finished and `talaria workflow result` had nothing to show. Now `talaria workflow resume` finishes it, and no agent is asked again.
 - The session you have in front stays in the fleet list while it works and when it comes to rest, also when no session list from Hermes has named it yet. Before, it could disappear until a list named it.
+
+- In the form for a new tool server, Tab and Shift+Tab move between the fields, as the line below it says. Before, they did nothing.
+- `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
+- For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
 
 ### Changed
 

@@ -118,10 +118,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 - Update installed plugins and hub skills from `/capabilities`, with Hermes's question when an update wants more rights. M.
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 
-#### I-086. Switch single tools of a tool server
-
-`PUT /api/mcp/servers/{name}/tools`, for the servers of plugins too. M.
-
 #### I-085. Uninstall a hub skill
 
 `POST /api/skills/hub/uninstall`, from `/capabilities` with the key that removes a plugin. S to M.
@@ -141,12 +137,10 @@ For web search, images and voice. The screen says that a key is missing and offe
 
 When an administrator pinned it, Talaria says that the connection may not change settings. Hermes sends the real reason. S.
 
-#### Small gaps with Hermes 1.1 in skills and tool servers
+#### Small gaps with Hermes 1.1 in skills
 
 - *Two skills with one name*: neither can be opened. Keep the `path` that Hermes lists and send it. S.
 - *A refused hub skill*: show the reason that Hermes puts under `error.message`. S.
-- *The tool server of a plugin* can be switched since v1.1. Talaria still stops it. S.
-- *The Catalogue tab of `/mcp`* is always empty, because Hermes removed its catalogue. Hide it. S.
 
 #### A screen for shell hooks (#217)
 

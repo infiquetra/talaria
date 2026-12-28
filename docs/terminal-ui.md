@@ -860,28 +860,66 @@ the run opens:
 
 ## MCP servers
 
-`/mcp` opens the connected profile's Model Context Protocol servers. `/mcp catalogue` browses
-Hermes's catalogue; `/mcp apply` asks Hermes to apply saved changes. Tab switches lists, typing
-filters, Enter opens details or an install confirmation, and Esc clears the filter before closing.
+`/mcp` opens the connected profile's Model Context Protocol servers. `/mcp apply` asks Hermes to
+apply saved changes. Typing filters, Enter opens a server with
+[its tools](#switch-single-tools-of-a-server), and Esc clears the filter before closing.
 
-On Servers, Ctrl+T tests, Ctrl+E enables or disables, Ctrl+K saves a key, Ctrl+O starts browser
-sign-in, Ctrl+D asks before removal, and Ctrl+N adds a remote or local server. Plugin servers are
-read-only here. A local server runs a program on the gateway machine: add only programs you trust.
-Keys and environment values are masked and saved through Hermes's key API, outside server config.
+Ctrl+T tests, Ctrl+E switches a server on or off, Ctrl+K saves a key, Ctrl+O starts browser
+sign-in, Ctrl+D asks before removal, and Ctrl+N adds a remote or local server. A server that a
+plugin brought can be switched and tested like the others; its key, sign-in and removal stay in the
+plugin's settings. A local server runs a program on the gateway machine: add only programs you
+trust. Keys and environment values are masked and saved through Hermes's key API, outside server
+config.
 
 Saving affects new sessions. Ctrl+Y shows Hermes's warning before applying changes to the current
 session; a busy session may need another apply after its turn ends. Ctrl+R refreshes the list
 without applying anything. Removing a server keeps its saved key and sign-in in the profile.
 
 Browser sign-in opens a link only when you press O; C copies it. Over SSH, P accepts the browser's
-loopback callback address when the redirect cannot reach the gateway machine. The detail card
-also gives the command for device sign-in. Talaria shows and copies these commands; it never
-runs them. Catalogue entries that need extra values provide a terminal install command.
+loopback callback address when the redirect cannot reach the gateway machine. The page of the
+server also gives the command for device sign-in. Talaria shows and copies these commands; it never
+runs them.
+
+Hermes 1.1 has no catalogue of servers any more. With an older Hermes that has one, Tab opens it as
+a second list, as `/mcp catalogue` does, and Enter there asks before it installs. Entries that need
+extra values provide a terminal install command.
 
 The `mcp_*` actions can be rebound under `[keys]`: `mcp_next_tab`, `mcp_prev_tab`, `mcp_reload`,
-`mcp_add`, `mcp_test`, `mcp_toggle`, `mcp_set_key`, `mcp_sign_in`, `mcp_remove`, `mcp_apply`,
-`mcp_save`, `mcp_open_link`, `mcp_copy`, and `mcp_paste_redirect`. These bindings apply only
-inside the MCP screen.
+`mcp_add`, `mcp_test`, `mcp_toggle`, `mcp_tools_all`, `mcp_set_key`, `mcp_sign_in`, `mcp_remove`,
+`mcp_apply`, `mcp_save`, `mcp_open_link`, `mcp_copy`, and `mcp_paste_redirect`. These bindings apply
+only inside the MCP screen.
+
+### Switch single tools of a server
+
+Every tool that is on takes room in each request, and is one more thing the agent may do. To keep
+five of forty:
+
+1. Press Enter on the server in `/mcp`, then Ctrl+T. Hermes asks the server itself for all its
+   tools, also those that are off.
+2. Press Space on a tool to switch it. Type to filter the list; while there is text in the filter,
+   Ctrl+E switches, because a space belongs to the filter. Ctrl+A switches all tools that are shown.
+3. Press Ctrl+S. Until then nothing is sent, and leaving asks first.
+4. Press Ctrl+Y to use the change in this session. New sessions get it by themselves, at the latest
+   after 30 seconds.
+
+`● on` and `○ off` are what Hermes uses now. `● on → off` is a change that waits for the save.
+
+Hermes keeps a list of names for each server: of the tools that are off, or, with `include`, of the
+only ones that are on. Talaria keeps the kind of list that is there, and never drops an entry of it
+silently:
+
+- A **pattern** such as `delete_*` stays as it is and has its own row. It decides its tools alone, so
+  they say so and can't be switched here. Change it in Hermes's `config.yaml`.
+- A **name that the server does not have** stays too. The tool may come back.
+- Talaria reads the list again before it saves. **If somebody else changed it**, you see how it is
+  now, and only your switches go into it, after a yes.
+- When a server has **both lists**, Hermes uses `include` alone. A save leaves the other one out, and
+  asks first with the entries that would go.
+- **All tools off** is asked too, because tools that the server gets later stay off with it.
+
+"Saved" means that Hermes was asked again and shows the change. An administrator can pin a filter:
+then Hermes takes the save and goes on with the pinned one, and Talaria says so and shows the marks
+in force. Your switches are in your own filter then, and nothing else in it changed. When Hermes refuses a save, its sentence is shown and your switches are still there.
 
 ## Connectors and messaging
 
