@@ -428,6 +428,8 @@ pub fn prompt_refused_notice(reason: &str) -> String {
             "Hermes refused the prompt ({reason}). The connection is not attached to this \
              session; it will reconnect."
         )
+    } else if reason == "session_read_only" {
+        format!("Hermes refused the prompt ({reason}). This conversation can only be read.")
     } else {
         format!("Hermes refused the prompt ({reason}).")
     }

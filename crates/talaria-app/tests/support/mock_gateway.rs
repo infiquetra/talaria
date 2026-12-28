@@ -442,6 +442,8 @@ struct State {
     sess: SessionSide,
     /// Checkpoint, diff and rewind answers. Issue #233.
     rewind: RewindSide,
+    /// Conversations of other programs. Without one their requests are unknown.
+    foreign: ForeignSide,
     /// Opt-in replies. Empty keeps the mock's ordinary answers.
     scripted_results: VecDeque<(Option<Duration>, Value)>,
     /// One-shot errors, consumed in order when the method and profile match.
@@ -739,6 +741,7 @@ fn new_shared(
             turn_running: false,
             sess: SessionSide::new(),
             rewind: RewindSide::default(),
+            foreign: ForeignSide::default(),
             scripted_results: VecDeque::new(),
             scripted_errors: Vec::new(),
             silent_profiles: HashSet::new(),
@@ -2202,6 +2205,9 @@ fn plan_request(
         outgoing.push((delay, text, reply_meta(id, method)));
         return;
     }
+    if plan_foreign(state, method, id, params, outgoing) {
+        return;
+    }
     if plan_mcp(state, method, id, params, outgoing) {
         return;
     }
@@ -3068,6 +3074,7 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
                 "workspace",
                 "query",
                 "cursor",
+                "include_hidden",
             ],
         ),
         // Hermes: gateway/session_mutations.py L142-L148. The workspace move always carries a
@@ -4893,13 +4900,14 @@ fn handle_list(state: &State, params: &Value) -> Result<Value, String> {
         let picker = params["picker"].as_bool().unwrap_or(false);
         return Ok(json!({"sessions": fleet_live_rows(table, limit, picker), "scope": scope}));
     }
-    let rows: Vec<Value> = state
+    let mut rows: Vec<Value> = state
         .sess
         .list_profile_rows
         .get(&(profile, scope.to_owned()))
         .or_else(|| state.sess.list_rows.get(scope))
         .map(|rows| rows.iter().take(limit).cloned().collect())
         .unwrap_or_default();
+    rows.extend(foreign_rows(state, params));
     let mut result = json!({"sessions": rows, "scope": scope});
     if scope == "stored"
         && state
@@ -6945,6 +6953,7 @@ impl Deref for MockServer {
 // Model catalogue, effort and fenced mutate handlers. Issue 230.
 include!("mock_model.rs");
 include!("mock_rewind.rs");
+include!("mock_foreign.rs");
 
 // ---------------------------------------------------------------------------------------------
 // The fleet reads: per-profile session tables

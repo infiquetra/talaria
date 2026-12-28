@@ -4,6 +4,60 @@
 
 ## 2026-12-28
 
+### An old conversation goes on in a copy, and one yes makes one copy
+
+**Decision.** "Continue in Hermes" imports a conversation of Claude Code or Codex, reads that import back, and writes the text into a
+new session with `session.mutate` and the operation `import`
+([`foreign_sessions.rs`](../../crates/talaria-app/src/foreign_sessions.rs),
+[guide](../coming-from-other-agents.md#go-on-with-an-old-conversation)). The owner approved on 2026-12-28 that this copies the whole
+conversation and that the size is shown first. Five rules hold it:
+
+1. Nothing of another program is asked for before the person changes to that source, and nothing is imported before the yes.
+2. The import is read with `session.history`, and every row is checked before it is copied: the count, the order of the speakers, the
+   last turns against the preview, and the marks of a text that Hermes shows in another form. When a check fails, the raw text
+   comes from `session.export` if it surely fits into one message. Otherwise nothing is copied.
+3. The id of the copy is made from the id of the import, `<import>-c1`, then `-c2`. So any Talaria on any computer finds the copies of a
+   conversation, without a file of its own. Hermes never gives out the id of a deleted session again. It answers `storage_unavailable`
+   for one, the same as for a store that fails: then the same request goes once more, and after that the next id is tried. The title
+   stays the one of the question.
+4. The request is written once for each yes, with its request id, and sent unchanged until Hermes answers. After three lost
+   answers the person decides, and Enter sends the same request again.
+5. When the import, the size or the number of copies is not what the question said, nothing is copied and the question comes again.
+
+**Rationale.** Hermes keeps an import read-only: every prompt in it is refused with `session_read_only`, and there is no call that
+changes this. A copy is the only way that works with stock Hermes 1.1.1. An export adds about 1 KB to each message, so 8,000 short turns
+do not fit into the 8 MiB that Talaria takes at once; the same history is about 1.3 MB. Hermes keeps a receipt for the pair of
+session id and request id. The same pair gives the first answer again. The same session id with another request id is refused with
+`revision_conflict`, and that refusal is the last guard when two windows copy at the same time.
+
+**Consequence.** Hermes holds the text twice. The copy has the text as it was written, also what looks like a credential: it stays in the
+person's own Hermes, and a text with holes would be a different conversation. A title can be used once, and the import has the
+plain one, so the copy is called "… (continued)". The size in the first question is an estimate from the last 40 turns,
+and the question says "or more" when one of them is longer than a preview holds. Hermes decides whether the old folder is there, because
+it can run in a container. Its answer is only in the live list, and only while somebody has the import open, so Talaria opens
+the import for a moment, without its messages. For an older import on this computer Talaria looks for the folder itself as well: it can
+be gone since, and Hermes refuses every prompt in a session whose folder is gone.
+
+**Rejected.** A question that asks for the size after an import, because then something was copied before the yes. A file of
+Talaria that remembers the copies: it would know nothing about another computer. Sending the old conversation as a prompt: it costs a
+turn at once. Offering an import above 10,000 turns or 5 MiB: Hermes refuses it.
+
+**Revisit when.** Hermes can continue an import itself, tells the size of a conversation before the import, or updates an import whose
+log has grown.
+
+### Text of another program is in no recording
+
+**Decision.** The request log withholds the answers of the three `session.foreign` calls, of `session.history` and of
+`session.export`, the payload of an import, and the words of listed imports ([format](../formats/frame-log.md#redaction)). While a page of another program is in front, and
+while its last turns wait unsent in the prompt box, the screen is not recorded.
+
+**Rationale.** A flight recording is on by default and holds what a person does in Hermes. What another program wrote before was never
+said to Hermes, and a look at a list is no reason to keep it. `session.history` and `session.export` are withheld for every
+session, because a recorder cannot know from an id which session is an import. A copy reads the export when the history shows a
+text in another form. The other reader of an export, the export dialog, writes the text to the file that the person named.
+
+**Consequence.** The history of a new session is recorded once it is open, like that of any session.
+
 ### The recording goes first, and one stop follows a reconnect
 
 **Decision.** While the microphone is open, `Esc` ends the recording and nothing else, in the chat, in every view and over a question of

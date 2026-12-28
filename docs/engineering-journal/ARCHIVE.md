@@ -12,8 +12,13 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [the yes for a session](DECISIONS.md#a-yes-for-the-session-starts-plans-and-swarms-from-talaria-itself), for
 [the final answer of a swarm](DECISIONS.md#a-swarm-stops-its-workers-when-only-the-share-for-the-final-answer-is-left), for
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
-[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so) and for
-[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect).
+[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
+[recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect) and for
+[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy).
+
+### #862. Old conversations of Claude Code and Codex
+
+The session picker [shows them, reads the end of one and copies one into a Hermes session](../coming-from-other-agents.md#go-on-with-an-old-conversation). Hermes imports text only, so tool results are missing. Above 10,000 turns or 5 MiB only the last turns go into the prompt box of a new session.
 
 ### A recording is seen and can be ended in every view
 
