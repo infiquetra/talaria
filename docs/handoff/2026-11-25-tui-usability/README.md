@@ -2,7 +2,7 @@
 
 These observations describe the source reviewed that morning. The work list records
 the completed fixes, how they were checked, and the remaining design questions.
-[Validated terminal interface feedback](../../engineering-journal/QUEUED.md#terminal-interface-feedback-validated-on-november-25)
+[Validated terminal interface feedback](../../engineering-journal/ARCHIVE.md#terminal-interface-feedback-validated-on-november-25)
 
 Reviewed from the input router, the draw paths, and the existing tests on 2026-11-25.
 A live terminal session was not driven. Line numbers below are from that tree; if they

@@ -2,7 +2,7 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
-## 2026-12-27
+## 2026-12-28
 
 ### A sign-out asks the gateway first, and never keeps the tokens because of its answer
 
@@ -33,6 +33,83 @@ Writing version 2 of the token file for the id: an older Talaria would call the 
 that it does not know.
 
 **Revisit when.** Hermes ends logins in the same way on all of its servers, or tells the client why it did not end one.
+
+### Voice: one statement, only settings that work, and no 100 ms check
+
+**Decision.** Three things, the first and the last with the owner's yes.
+
+1. [Privacy and data](../privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) says in one place when Talaria
+   listens, where the sound goes and what a spoken word can do. A change of the voice code that makes a sentence there wrong
+   changes the sentence too.
+2. [The guide](../configuration.md#client-voice) lists only voice settings that work. The 13 planned ones are dropped:
+   `transport` and `speech_scope` in `[voice]`, and all of `[voice.audio]` and `[voice.hermes]`.
+3. "Speech stops within 100 ms" is no longer a release check. The guide says what happens: Talaria ends the player and starts
+   no recording until it is gone, and the sound card can play a little longer. The program still waits at most 100 ms for the
+   player to end, and does not record if it has not.
+
+**Rationale.** The facts about voice were spread over three guides and this file. Device, rate, channels and format are arguments
+of the two helper commands, `read_aloud = false` with `[notifications] speech` gives alerts without replies, and the relay is
+always the attached gateway with the selected profile. No measurement of the 100 ms was found, and the releases since v0.8.0
+went out without one: only a cable or a second microphone can measure what a loudspeaker plays.
+
+**Rejected.** Building the 13 settings: they would be a second way to say what the commands say. Keeping the number as a goal in
+the guide: nobody can check it there.
+
+**Revisit when.** Somebody hears speech run on after a stop. [The study of a hands-free helper](../explorations/full-duplex-voice.md)
+has a way to measure it.
+
+### One yes can hold for a session, and `!` commands stay with Hermes
+
+**Decision.** The owner answered the questions that waited in QUEUED.md; [ARCHIVE.md](ARCHIVE.md#answers-of-the-owner-of-2026-12-28) has
+each answer. Two of them set a direction. A person may say once that workflows and swarms start without a question for the rest of the
+session. `!` commands stay with Hermes, with its limit of 30 seconds. Two more belong to work on GitHub: going on with a conversation of
+Claude Code or Codex copies all of it into Hermes, after the size was shown (#862), and a reply that would turn the stored result of a
+scheduled job on a remote gateway into an ordinary chat asks first (#888).
+
+**Rationale.** The yes for a session takes away a question that a person answers the same way each time, and leaves the limits of
+each run. A `!` command that Talaria ran itself would skip a refusal of dangerous commands, and nobody would miss it until it mattered.
+
+**Consequence.** Decision 6 of #272, "There is no session-wide waiver", ends with the change that builds this. Until then each run asks.
+
+**Rejected.** A setting that gives the yes beforehand: then a session that nobody watches could start runs.
+
+**Revisit when.** Hermes runs a command without its limit, or with a question instead of a refusal.
+
+## 2026-12-27
+
+### A recipe for another vendor's agent says who checked it
+
+**Decision.** Every recipe in [`external-agents.md`](../external-agents.md) stands under one of two sentences: from the
+vendor's documentation and not checked by Talaria, with the page and the date, or checked with
+`talaria acp agents --probe`, with the date and the version. `external_agent_recipes_parse` in
+[`docs.rs`](../../crates/talaria-cli/tests/docs.rs) refuses a recipe without one, and one that gives the agent Talaria's
+files or terminal. An install command is there only when the vendor's page has it.
+
+**Rationale.** The page was written from the vendors' pages, without starting one of the programs, and these change often.
+A recipe that looks tested and is not costs a person more than one that says so.
+
+**Consequence.** Each recipe also says what the agent does without a question. Four of the six change files without one
+by default, and `allow_fs = false` does not prevent it, because these agents bring their own tools.
+
+**Revisit when.** Somebody runs the probe against the real programs. Then the sentence above a recipe changes, not the test.
+
+**Amended 2026-12-28.** The probe ran against the six real programs on Linux, without an account, and all six answered. Their
+recipes now stand under the second sentence. It covers only that the program starts and gives its name, so the page still
+says that signing in, sessions and prompts are from the vendors' pages.
+
+### The queue is sorted by what each entry waits for
+
+**Decision.** [QUEUED.md](QUEUED.md) has four parts: can be built now, waits for the owner, waits for Hermes, deliberately not built. An
+entry that waits for Hermes names the field, method or route to look for. One that waits for the owner has the question and a
+recommended answer. What leaves goes to [ARCHIVE.md](ARCHIVE.md) with its reason.
+
+**Rationale.** 58 of the 81 entries said only "no release owns it" or "it needs a Hermes change that has not shipped". Of the ten that
+were called blocked, one still is as a whole. Two readers tried to disprove the first result and changed 13 of its 104 verdicts, so
+each entry names what a reader can check.
+
+**Rejected.** Priorities P1 to P3: they were given at different times and nobody used them to choose.
+
+**Revisit when.** A part grows so long that nobody reads it to the end.
 
 ### Ten agents at once by default, and at most 20 in a swarm
 
@@ -114,7 +191,7 @@ raise again, and the number that a person typed for this resume has to stay.
 **Rejected.** Opening a swarm again that ended for its turns: the script has had its result. A key that raises by a
 fixed step: it spends money without a question.
 
-**Revisit when.** See the entry on a swarm that is over in [QUEUED.md](QUEUED.md).
+**Revisit when.** See the entry on another model and more turns in [QUEUED.md](QUEUED.md).
 
 ### A stopped piece has ended, and it has not failed
 
@@ -1422,7 +1499,8 @@ Not promised:
   profile, and Hermes defines those keys. The `[configure]` table in `config.toml` is Talaria's
   own and is promised. It holds only the `provider` and `model` of the configuration assistant.
 - Default values, keys the guide marks "Deferred to a later release", and the retired `[herdr]`
-  polling keys.
+  polling keys. **Amended 2026-12-28:** the guide has no such marks any more. The 13 voice settings
+  that had them are [dropped](#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
 - `sign_in` and `pending_retirement` in `remotes.toml`, which Talaria writes for itself.
 - That an older release can read a newer `staffing.toml`. An unknown key there is an error, not a
   notice (`crates/talaria-workflow/src/staffing/table.rs:85`).
@@ -2141,14 +2219,14 @@ that now record identically. Revisit the stop rule if a cooperative command demo
 more than 100 ms to finish cleanup, or if the grace period causes either existing test to miss
 its return or helper-removal bound.
 
-## 2026-11-28 — Keep `file.attach` for PDF attachments (pending operator confirmation)
+## 2026-11-28 — Keep `file.attach` for PDF attachments (confirmed by the owner on 2026-12-28)
 
 **Context.** Talaria does not sniff PDFs as images (`crates/talaria-core/src/attachments/sniff.rs:16-28,33-43`) and instead sends a dropped PDF through `file.attach` (`crates/talaria-app/src/attachments.rs:836,906,1177`; tested in `crates/talaria-app/tests/integration/attachments_service.rs:908`, while `pdf.attach` is generated at `crates/hermes-contract/src/generated/methods.rs:1323` and `generated/native.rs:160`). Inspected against the pinned Hermes tag `v0.23.1` (`3b421578588243f920886e6fe79a6faa87ea026e` in `crates/hermes-contract/PINNED`):
 (1) `file.attach` on a Talaria session runs the session-authority handler `attach_file` (`gateway/session_ancillary.py:137-180`, registered at `:32`, not the legacy handler at `tui_gateway/methods_prompt.py:1117-1137`). `_stage_session_file_attachment` (`tui_gateway/prompt_attachments.py:278-355`) stages the path without PDF conversion and returns `ref_text: "@file:<path>"`. On the next turn, `gateway/session_context_refs.py:18-31` and `agent/context_references.py:511,541,593-598,683-691` expand that reference to a binary-file pointer on disk, and the model reads the PDF text layer with `read_file` via `_read_extracted_document` (`tools/file_tools.py:427-470,1162`) and `tools/read_extract.py:31-36` (`anydoc` converter, 50 MiB cap, bundled via `firecrawl-anydoc==0.2.4` on Python 3.14+ in `pyproject.toml:69`).
 (2) `pdf.attach` (`tui_gateway/methods_prompt.py:1059-1114`) renders pages to PNG images via `pdftoppm -png -r 150` (120 s limit) and queues them as image attachments. It requires a session in the legacy gateway table `_sess_building`/`_sessions` (`methods_prompt.py:1066`, error 4001 `session not found`), `pdftoppm` (`poppler-utils`) on `PATH` (`:1069-1070`, error 5028), a `path` or `content_base64` (`:1073-1074`, error 4015), `%PDF-` bytes (`:1366-1367`, error 4017) or an existing `.pdf` path (`:1376-1379`, error 4016), at most 50 MiB (`prompt_attachments.py:22`, `methods_prompt.py:1380-1382`, error 4018), at most 25 pages per call (`prompt_attachments.py:23`, `:1399-1401`, error 4019), and a non-empty render (`:1093-1100`, error 5028); verified in `tests/tui_gateway/test_tui_gateway_server.py:18696-18744` (`test_pdf_attach_requires_poppler`, `test_pdf_attach_rejects_non_pdf_bytes`, `test_pdf_attach_requires_path_or_bytes`). A session Talaria creates cannot be served by `pdf.attach` at Hermes `v0.23.1`: `gateway/session_controls.py:221-288` registers `file.attach` and `image.attach_bytes` (`:265`) but not `pdf.attach` (`-32601`), WebSocket fallback (`tui_gateway/ws.py:401-409`, `tui_gateway/ws_legacy_fallback.py:53-62`) routes to `_sess_nowait` (`tui_gateway/session_registry.py:304-320`), and every authority session fails with `4001 session not found` before checking poppler (`tests/hermes_cli/serve_handler_ledger.json:509` marks `pdf.attach` as legacy fallback / undecided, whereas `file.attach` at `:440` is authority).
 (3) Searching Hermes `v0.23.1` across `ui-tui/` (663 files: one test match at `ui-tui/src/__tests__/useComposerState.test.ts:32`, zero calls to `pdf.attach` or `file.attach`), `cli.py` (no matches), and `hermes_cli/**/*.py` (seven non-attachment matches in `config.py`, `config_defaults.py`, `env_loader.py`, `kanban_db.py`) shows Hermes's own clients have no PDF attachment path: the Ink client (`ui-tui/src/app/submissionCore.ts:536-562`) only stages PNG/JPEG/GIF/WebP as images and submits a PDF path as ordinary prompt text on session-authority connections, and legacy Ink (`:564-573`, `tui_gateway/methods_prompt.py:1155-1178`) plus the classic CLI (`hermes_cli/cli_tui_runtime_mixin.py:124-134`, `hermes_cli/cli_terminal_input.py:33-36`) rewrite non-image drops to `[User attached file: <path>]`.
 
-**Decision.** Recommendation (for operator confirmation): keep today's `file.attach` behaviour for dropped PDFs; no follow-up issue. Rejected option 1 — send PDFs with `pdf.attach`: every Talaria session fails with `4001 session not found` at Hermes `v0.23.1`, and even on legacy sessions it requires `pdftoppm` on the gateway host, an image-capable model, and a 25-page cap. Rejected option 2 — refuse PDFs: that would remove a working path by which the model reads PDF text through `read_file`, and Hermes's own terminal clients do not refuse PDFs either.
+**Decision.** Keep today's `file.attach` behaviour for dropped PDFs; no follow-up issue. Rejected option 1 — send PDFs with `pdf.attach`: every Talaria session fails with `4001 session not found` at Hermes `v0.23.1`, and even on legacy sessions it requires `pdftoppm` on the gateway host, an image-capable model, and a 25-page cap. Rejected option 2 — refuse PDFs: that would remove a working path by which the model reads PDF text through `read_file`, and Hermes's own terminal clients do not refuse PDFs either.
 
 **Costs and revisit conditions.** The model reads the PDF text layer only (not scanned pages or figures without OCR), pays one `read_file` tool call, and depends on `firecrawl-anydoc` being installed (bundled on Python 3.14+; otherwise `tools/read_extract.py:137-150` returns a repair hint). Because Talaria sends a file path with `data_url: None` (`crates/talaria-app/src/attachments.rs:919-923`), a remote gateway cannot read a local-only PDF (`tui_gateway/prompt_attachments.py:311-312`). Revisit when Hermes promotes `pdf.attach` to a session-authority handler or when Talaria adds attachment byte upload for remote gateways.
 
@@ -3413,6 +3491,11 @@ respective constants and the forty names above.
 ## 2026-11-01
 
 ### Voice architecture: workstation devices and Hermes speech services
+
+**Amended 2026-12-28.** The under-100 ms cutoff in item 2 is
+[no longer a release check](#voice-one-statement-only-settings-that-work-and-no-100-ms-check),
+and the planned `transport`, `speech_scope`, `[voice.audio]` and `[voice.hermes]` settings are dropped.
+[Client voice](../configuration.md#client-voice) has the settings that work.
 
 **Context.** The operator locked issue #425 in comment 6568007530, adopting
 the findings in comment 6502018614 with amendments. The lock was checked against

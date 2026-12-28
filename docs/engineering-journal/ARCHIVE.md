@@ -2,6 +2,312 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-28
+
+These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
+[sign-out](DECISIONS.md#a-sign-out-asks-the-gateway-first-and-never-keeps-the-tokens-because-of-its-answer) and for
+[voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+
+### Signing out of a remote gateway, and a sign-in that ended on the server
+
+From "Small gaps with Hermes 1.1". A [sign-out](../remote-gateways.md#what-a-sign-out-ends) ends the login on the gateway too, or says that nobody confirmed it. A sign-in that has ended says so and names the command.
+
+### I-041. Voice settings documented as "Deferred to a later release"
+
+The guide lists only voice settings that work. The 13 planned ones were dropped, because the arguments of the helper commands and the other settings cover them. The two sentences that were out of date, about voice on a remote gateway, are corrected too.
+
+### I-045. No measurement that speech stops within 100 ms
+
+The owner dropped the number as a release check. Talaria ends the player and starts no recording until it is gone; the sound card can play a little longer.
+
+### I-048. No single written statement about voice safety
+
+[Privacy and data](../privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) has it, with the owner's yes. Each sentence was compared with the code first.
+
+## Answers of the owner of 2026-12-28
+
+Questions that waited in QUEUED.md. What was approved and has to be built has an entry there now.
+
+### I-028. A dropped PDF stays an ordinary file
+
+Yes. The model reads its text, and nothing changes.
+
+### I-144. `!` commands longer than 30 seconds, with live output and a way to stop them
+
+No. Hermes refuses dangerous commands before it runs them. Talaria would skip that refusal for every command that it runs itself, not only for the long ones, because nobody knows beforehand how long one takes. Ctrl+Z leads to the person's own shell, which has no limit.
+
+### I-056. Background requests in Herdr's pane state
+
+No. `blocked` would make a free seat look taken, and `hc send` would refuse it.
+
+### I-110. The theme screens were never approved in writing
+
+Closed without that approval, which #487 had asked for. The screens of that time were replaced, all 15 themes were reviewed again on 2026-11-24, and tests check their contrast.
+
+### I-158. Four choices of #278, and a dropped connection in `talaria -p`
+
+The four stay as they are shipped: Hermes's names for the records with fields of Talaria's own; the first failed turn ends the run; a closed output ends the turn with 141; reasoning is left out. A turn ends when its connection drops, because one that went on would also outlive a stopped script and go on spending.
+
+### I-043. A built-in recorder and player
+
+No. The guide gets a recipe instead, which has an entry. Talaria adds no library for sound.
+
+### I-093. Sign-in for a memory provider
+
+No, until somebody uses a provider that has one. Keys can be entered in `/memory-settings`.
+
+### I-099. Telegram and WhatsApp set up by scanning a code
+
+No. Both ways exist outside Talaria, and a person does it once.
+
+### I-130. Sign-in tokens in the keychain of the system
+
+No. The file is readable for its owner only, a keychain works differently on each system, and servers often have none.
+
+### More turns for a swarm that is over
+
+No. It would open again what is closed. A new run can start from the swarm's branch.
+
+## Outcomes of the sort of 2026-12-27
+
+Each entry of QUEUED.md was compared with `main` at faae74d3 and with stock Hermes v1.1.1. These left, whole or in part.
+
+### I-011. Restyle the session picker and command palette on the shared frame
+
+The session picker has the look of the others since #940 and #1006, except for the marks of hidden rows, which have an entry. The command palette stays a list under the composer, because it completes the line you type and a frame would hide the conversation.
+
+### I-131. Transcript and checklist extras left out of v0.7.0: message timestamps and model name, regular-expression and cross-session search, collapsing repeated Model Context Protocol (MCP) tool calls, tool-preview sizes, checklist editing and checklists for background sessions
+
+Three of its eight parts end here. *Regular expressions in the search:* plain text with smart case is enough for a conversation, and nobody asked for patterns. *Sizes of tool previews:* `/verbose` has four levels and Ctrl+O opens the full transcript. *The rest* has an entry in QUEUED.md.
+
+### I-141. The model picker has word search and grouping but no fuzzy ranking, no featured-model ordering and no aliases
+
+Decided on #474: Hermes's order and the filter by words stay. `/model <alias>` works, because Hermes resolves the name.
+
+### I-024. Command completion and unread catalogue fields
+
+The completion, the skills and the warnings are there; the entry described the old Python client. What is left has an entry.
+
+### I-029. Hunk-level edit, revert or apply in the review view
+
+Opening the file at the changed line is there (`e`, #1037). Single hunks have an entry.
+
+### I-144. Shell passthrough and side-question limits left out by #225 (! shell commands and /btw side questions): ! output not sent to the agent, no interactive shell, nothing over 30 seconds, unavailable headless
+
+The output of `!` commands never reaches the agent: ruling D-3 of #213. A script that calls `talaria -p` already has a shell. Longer commands and a shell on a remote gateway have an entry.
+
+### I-149. Talaria retries Hermes's restart refusal (runtime_draining) automatically only inside the workflow journal; prompts and slash commands show a message and wait
+
+Slash commands are not repeated by themselves, because that is not safe. Prompts have an entry.
+
+### I-056. Ruling D-8 (a numbered ruling in issue #215) says five gaps were queued; they are not
+
+The entry only said that five gaps were missing from this list. They have entries now.
+
+### I-058. Phase 3 non-goals: focus tracking, OSC 777 (a terminal notification escape sequence), sound effects, notification buttons, pull-request merge, close and comment, GitLab, two sessions per process, other multiplexers
+
+*OSC 777, sounds, buttons in notifications, merging and commenting on pull requests, GitLab:* the bell, OSC 9, speech, the open-in-browser key and `! gh …` cover them. *Two sessions side by side in one process:* ruled out by [ADR-0009](../../platform-specs/04-architecture/adrs/0009-finished-output-lives-in-native-scrollback.md). *WezTerm and kitty panes:* nobody asked. The other two parts have an entry.
+
+### I-152. A queued item's "waiting 27m" age is Talaria's own observation, with no clock time, no origin label and no memory across restarts
+
+Remembering across restarts since when a row waits: possible, but Talaria would only remember when it saw the row first, and that is not when it was queued. The sender and the time have entries.
+
+### I-059. A counter of background alerts skipped by the "watched" rule
+
+The counters of done and failed sessions in the status line already include those whose alert was skipped.
+
+### I-105. Linux is shipped and merge-blocking in CI but never driven interactively
+
+A person used the shipped x86_64 archive on Linux on 2026-12-24, recorded on #615. The ARM archive and the Homebrew package on Linux were not part of it.
+
+### I-043. Client-side voice needs installed helper programs; no platform preset
+
+Talaria records no sound itself (DECISIONS.md, voice helpers). Installing the helpers for you is not worth its risk: it would change your system, and the guide names one command for each. The recipe and the notices have an entry.
+
+### I-044. Remote audio is opt-in, and one documentation sentence reads stale
+
+Remote audio stays off until you allow it: that is the decision, with a test. The refused menu entries have an entry.
+
+### I-046. Gateway audio capture can outlive a client detach
+
+A recording ends when Talaria quits, changes the session or gets a signal, with tests. The other parts have entries.
+
+### I-062. Live acceptance of runner pause, resume, stop and restart
+
+The live run of pause, resume, stop and restart is in [the probe record](../explorations/workflow-runner-live-probe.md) (#795).
+
+### I-063. Kanban adapter partly built; live compile probe outstanding
+
+The adapter ships, and its live compile check passed on 2026-10-29 (#441).
+
+### I-065. A workflow script can catch stack or memory exhaustion
+
+The limits hold: a script that catches its own overflow affects only itself. [The script guide](../workflows/script-api.md) says so.
+
+### I-158. Headless stream-json output (talaria -p) omits several record kinds, and four operator rulings from #278 have no recorded answer
+
+Other kinds of records: Talaria writes more than Hermes's own stream, and nobody has named a need. The four choices, records of the reasoning among them, have an entry.
+
+### I-159. The built-in review workflow cannot post findings to GitHub or apply fixes
+
+`/second-opinion` puts the summary of its review into the composer. An ordinary review run leaves its findings on the screen, and a person can paste what they want to have fixed; one more way is not worth it. Posting findings has an entry.
+
+### I-160. Ultracode toggle is not saved across restarts; no session-wide waiver; no /effort ultracode
+
+Hyper is restored after a restart, and Tab in the `/effort` selector switches it. The yes for a whole session has an entry.
+
+### I-073. Hermes-side requests drafted but never filed
+
+No contributions to Hermes (DECISIONS.md, decision 6). What Talaria misses there is under "Waits for Hermes" in QUEUED.md.
+
+### I-078. Temporary client-side workarounds waiting on Hermes
+
+The workarounds stay (decision 6). The generator of the contract stops when Hermes declares one of the parts written by hand, so each goes at that update.
+
+### I-166. Managed-key and recalled-plugin refusals are not named
+
+All cases name their reason, except one that has an entry.
+
+### I-088. Interactive tools.configure form
+
+Space in Toolsets switches a toolset. Its provider and key have an entry.
+
+### I-099. Phase 4 configuration non-goals (raw YAML, key delete, autosave, undo, profile rename and delete, cron cancel, QR, webhooks and others)
+
+*Renaming and deleting a profile* are there (`N` and `d` in `/profiles`). *Raw YAML* and *taking a line out:* `hermes config edit` and `hermes config unset` do it, and a write of the whole file has no check for changes made meanwhile. *Autosave:* decided against in #216. *Undo:* `u` drops a staged change, and the review comes before saving. The other parts have entries.
+
+### I-101. Status section in --bench-replay
+
+The replay benchmark draws sections of its own, so a status line there would measure an imitation. The release gate with 1,000 turns runs the real client with its status line. This also closes "Include the status section in `--bench-replay`".
+
+### I-102. Show which reasoning effort reached the provider
+
+The status line and the `/effort` selector show the level that Hermes sends (#502).
+
+### I-104. Apple notarization of macOS archives
+
+The owner decided on 2026-12-24 to leave the archives without notarization (#615). Homebrew and downloads on the command line are not affected.
+
+### I-108. Which CI checks are required on main is not recorded
+
+`ci.yml` and DECISIONS.md name the two required checks, and GitHub's setting matches.
+
+### I-109. Performance claims and v0.8.0 acceptance evidence
+
+CI measures the speed limits. The receipt of v0.8.0 on #484 covers its automatic gates; no result was written down for its eight live gates and the one by a person. Later releases replaced v0.8.0, so running them for it now would prove nothing. The gates themselves are in `tools/release/gates.tsv`.
+
+### I-172. Deferred repository tooling (Cargo dependabot, branch coverage, review_tools, micro benchmarks, required benchmark check)
+
+Cargo is in Dependabot and the small benchmarks run in CI. No branch coverage: DECISIONS.md, "80% of lines". `review_tools` helps nobody who uses Talaria. The required check has an entry.
+
+### I-115. Open items in the context library's own queue
+
+That list belongs to another repository and is kept there.
+
+### I-119. DECISIONS gaps and fired revisit triggers
+
+All 368 decisions were read again on 2026-12-27. One condition had come true without an entry: the older part of a long session can be loaded now. It has one. The others are answered by a later entry or had an entry already.
+
+### I-120. Handoff operator decisions 4 to 8
+
+All five are answered in DECISIONS.md, and two have been built since.
+
+### I-125. Bound transcript growth
+
+1,000 turns take about 40 MB, and a tested budget guards that. Nobody asked for a limit.
+
+### I-130. Phase 2 and 6 non-goals and stale stub comments
+
+The other non-goals were the limits of finished work, were built since, or were never asked for. Three ideas and the comments have entries.
+
+### Dedicated sandboxed terminal backend screen (#217)
+
+`/config` lists the terminal backends of the gateway and says for each whether it is ready or what it lacks.
+
+### The honeycomb in a terminal of less than 22 columns
+
+It says that it is too narrow, and the list of agents works there.
+
+### The board of a swarm has no times of its own
+
+The journal beside the board has them, and nobody reads one without the other.
+
+### What a swarm that changes files spends for nothing
+
+The extra runs of a check keep one that fails by chance from blaming good work. The share for the final turn has an entry.
+
+### Six smaller gaps in the work an assignment starts from
+
+*Commits under the agent that stands on them* after a cleanup are marked `maker unknown`, and your checkout has them already. *A commit in a submodule:* Talaria runs no Git in a submodule that an agent worked in, and says that it did not look. *A join that an older version left half done* starts afresh once after an update and loses nothing. *Work on the stash* is named at the end of the run; Git does not say whose entry it is. *Small gaps in what a start says* each need a rare order of steps, and none loses work. *A long chain* takes about a second for each start, and both ways to save it give up a check; the trials are below.
+
+### A join that was killed and then met `git gc --prune=now`
+
+It needs a kill and a cleanup by hand. No work is lost, and the message says how to start over.
+
+The trials with 30 assignments one after the other, from before a start asked less for each of the others:
+
+| Change | Processes | Time |
+| --- | --- | --- |
+| none | 14,052 | 68 s |
+| `git config` read again only after 2 s | 7,775 | 45 s |
+| the folder of each finished agent read once in a run | 7,962 | 44 s |
+| both | 4,165 | 30 s |
+
+### Terminal interface feedback validated on November 25
+
+All nine items were implemented and checked in the local release build. The project
+check passed 5,646 tests with 83.70% line coverage. The previously recorded
+status-command shutdown warning recurred. The numbers in parentheses refer to the
+original observations.
+[Terminal test](../handoff/2026-11-25-tui-test/README.md) ·
+[Usability review](../handoff/2026-11-25-tui-usability/README.md)
+
+| Order | Completed change | Verification |
+| --- | --- | --- |
+| 1 | Slash command search and paging (1, 2, 4) | After connecting to Hermes, `/j` showed `/journey` and `/p5js` once each. Home, End, Page Up and Page Down moved the selection. The name collision hint appears when entering the affected `/plan` command. |
+| 2 | Clean menu bar and dropdowns (9) | Switched to the menu layout over a populated transcript, opened a dropdown and closed it. The first frame and subsequent menu paints cleared the underlying cells. |
+| 3 | Kanban keyboard and mouse controls (10) | Ctrl+Z suspended Talaria from the board and the shell's `fg` resumed it. Ctrl+C reaches the interrupt action in board, filter and comment focus. The close hint responds to a click. The stream status uses words. |
+| 4 | Readable capability errors and model-switch confirmations | Refusals survive unbound keys and remain in session history after closing the overlay. Input and rendering tests cover both sides of the 250-millisecond confirmation guard, including when the instructions appear. |
+| 5 | Quiet theme and session pickers (5, 6) | `/theme` opens the picker. `/theme report` prints the full diagnostic. The 100-session limit appears inside `/resume` and disappears when the picker closes. |
+| 6 | Readable compact layouts (11, 12, 17) | At 40×16 the chat status showed the abbreviated active model and approvals, slash matches kept descriptions, and the review size warning showed how to exit. Rendering tests cover word wrapping and exit hints in the other affected views. |
+| 7 | Plain-language session names, settings and account notices (13–16) | The subagents view used a renamed conversation's title. Backup settings recognized saved booleans, and settings help named the gateway when a restart might be required. Empty `/copy` explained that there was no finished reply. Connector consent reflected the signed-in profile. Tests cover guest, signed-out and unknown states. |
+| 8 | Discoverable keyboard help and mouse support | F3 opened help and Escape restored a composer draft containing `?`. A terminal regression test also opened help on a selected multiple-choice answer, returned to that answer and submitted it. Clicking New on the scheduled jobs screen opened the form. Keyboard-only views identify their input method. |
+| 9 | OpenRouter credential setup and removal | Hermes 0.23.4 rejected `openrouter` in `model.save_key`. In a disposable profile, a saved test key survived reopening and a refused replacement. After confirmed removal, the environment file had no OpenRouter entry and reopening Providers showed “no key”. |
+
+**Behaviors to preserve and questions still open**
+
+- **OpenRouter in the default profile.** The operator saw “Hermes does not know
+  the provider openrouter” after pasting a key on step 1 of Providers. This is
+  the error from the key-saving operation described in item 9. The disposable
+  profile check covered saving, reopening, a refused replacement and removal.
+  The pictured form says “Saved to profile” before confirmation. The updated
+  form says “Destination” and identifies the profile and environment variable.
+  The outcome of the pictured attempt in the default profile is unverified.
+- **Slash drafts and thinking display (3, 8).** Esc clears a lone slash and preserves
+  a longer draft. The bare `/thinking` command toggles the display by design. Both have
+  regression tests. The command hint now describes the toggle.
+  [Slash draft test](../../crates/talaria-core/tests/integration/commands_palette.rs) ·
+  [Thinking command test](../../crates/talaria-core/tests/integration/commands_local_layout.rs)
+- **Workflow picker (7).** The installed build displayed saved runs in the normal
+  folder. With an explicitly empty runs folder it displayed “no runs yet”, instructions
+  for starting a run and an Esc hint. The earlier blank frame lacks a reproduction.
+- **Interrupt and focus.** Ctrl+C interrupts the turn while an overlay keeps its
+  selection or text field. Ctrl+T on a prompt card preserves card focus.
+- **Timed notices.** Hermes warnings and errors already reach the transcript when
+  their text changes. Talaria retains keyed notices separately and keeps up to 50
+  changes to session status. The capabilities overlay now also records refusals in session
+  history. [Capabilities dismissal and refusal tests](../../crates/talaria-core/src/capabilities/state.rs) ·
+  [Session reducer](../../crates/talaria-core/src/session/reducer.rs)
+- **Accessibility.** Reduced motion already has tests for a stationary workflow glyph
+  and the activity line. Retain that acceptance check for future motion. Print mode
+  handles a single prompt. Screen-reader behavior in an interactive conversation still
+  needs an assistive-technology session before defining a defect or choosing a linear
+  interaction mode.
+
+The afternoon review also changed how a command collision reaches the transcript,
+which Kanban keys respond to a click, and what stays visible on narrow screens.
+[Accepted recommendations and regression coverage](../handoff/2026-11-25-tui-recommendations-accepted/README.md)
+
 ## Outcomes for the deferred inventory of 2026-11-11
 
 ### I-003. Resizing the inline view can leave stale rows or push live rows into scrollback

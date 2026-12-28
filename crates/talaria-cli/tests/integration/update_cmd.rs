@@ -143,7 +143,7 @@ fn update_dependency_versions_stay_with_the_existing_network_stack() {
     ] {
         assert_eq!(versions(name), [version], "{name}");
     }
-    assert_eq!(versions("sha2"), ["0.10.9", "0.11.0"]);
+    assert_eq!(versions("sha2"), ["0.10.9", "0.11.3"]);
     for name in [
         "aws-lc-rs",
         "aws-lc-sys",

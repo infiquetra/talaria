@@ -56,6 +56,51 @@ Other destinations depend on what you choose to do.
   uses local audio helpers and the selected Hermes speech service. Keep
   `remote_audio = false` to prevent sending recordings to a remote gateway.
 
+### Voice: when Talaria listens and where the sound goes
+
+Voice and read-aloud are off until you turn them on.
+
+**When it listens.** Talaria starts a recording only when you press the record
+key (`Alt+R`) or choose "Record or stop" in the menu, with voice on. It never
+starts one by itself, also not after a reconnect. A wake word is a separate
+Hermes setting; Talaria does not turn it on. While it records, the status line
+in the chat shows `REC`, with gateway voice also the time. The fleet view does
+not show it.
+
+**When it stops.** Press the key again. With client voice, `Esc` in the chat,
+`/voice stop`, `/voice off`, a session switch, a lost connection and quitting
+also end the recording and throw it away. It stops after 120 seconds at the
+latest. Gateway voice also stops on silence and at the limit set in Hermes,
+normally 120 seconds. When you quit or switch, Talaria asks Hermes to stop and
+warns you if Hermes does not confirm. If the connection drops or Talaria is
+killed, a gateway recording can go on until silence or the limit.
+
+**Where the sound goes.** Gateway voice records on the gateway's machine, so
+Talaria allows it only with a local gateway. Client voice records on your
+computer with the helper program you chose. Talaria keeps that recording in
+memory, writes no file and does not put the sound into flight recordings. It
+sends the recording to your Hermes gateway. Hermes keeps a temporary file while
+it works and passes the sound to the speech service of your profile, which can
+be a cloud service. Read-aloud sends the text of replies to a speech service in
+the same way. Talaria stores no keys for speech services.
+
+**Remote gateways.** Talaria sends no recording to a remote gateway unless you
+set `remote_audio = true`. If something fails, it does not send the sound
+anywhere else.
+
+**What your words can do.** With client voice your words go into the message box
+and wait for Enter, unless you set `client_submit_mode = "direct"`. With gateway
+voice, Hermes's `voice.submit_mode` decides, and its default is to send at once
+when the box is empty. Words sent at once go as an ordinary message: Talaria
+does not run them as one of its own commands or as a shell command.
+
+**Approvals.** A spoken word alone never approves anything in Talaria. In the
+fleet view you can answer an approval by voice only if you say exactly one of
+the shown options and then press Enter.
+
+**Spoken alerts.** Client voice speaks alerts only for the kinds you list in
+`[notifications] speech`.
+
 ## What stays on disk
 
 **Flight recordings.** The default folder is `~/.talaria/flights/`. With

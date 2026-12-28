@@ -1,496 +1,311 @@
 # Queued Work - talaria
 
-> Future work with priority, rough effort, and worth-it-when triggers.
+> Future work, sorted by what it waits for.
 
-### I-131. Transcript and checklist extras left out of v0.7.0: message timestamps and model name, regular-expression and cross-session search, collapsing repeated Model Context Protocol (MCP) tool calls, tool-preview sizes, checklist editing and checklists for background sessions
+Every entry was compared with `main` and with stock Hermes v1.1.1 on 2026-12-27. Entries that left are in
+[ARCHIVE.md](ARCHIVE.md#outcomes-of-the-sort-of-2026-12-27), each with its reason. Paths of Hermes are those of v1.1.1.
+Sizes: S is less than half a day for a person, M a few days, L more.
 
-kept: no release owns it
+## Can be built now
 
-### I-011. Restyle the session picker and command palette on the shared frame
+### Conversations and their transcript
 
-kept: no release owns it
+#### I-131. Time of each message, search in the text of all sessions, one line for repeated tool calls, task lists in the background
 
-### I-013. Reload theme files automatically when they change
+- **Time of a message** in the transcript view. Hermes sends `timestamp` with each stored message; Talaria drops it. M.
+- **Find a session by words in its messages**, from `/resume`. Hermes has `GET /api/sessions/search`; Talaria looks at titles
+  and ids only. M.
+- **One receipt for several calls of one tool of a tool server**, with a count. Today only Hermes's own read-only tools fold. S to M.
+- **Task progress of a session in the fleet view's peek.** The data is there and nothing draws it. S.
 
-kept: no release owns it
+The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
-### I-022. The model picker does not label the saved profile default apart from the session model
+#### Load the older part of a long session
 
-kept: no release owns it
+The transcript of a long session begins with "Older summarized history was left out by Hermes". `session.transcript` gives it back in
+pages, both ways, without attaching (at most 500 rows and 2 MiB each). Talaria uses it for subagents already. M.
 
-### I-141. The model picker has word search and grouping but no fuzzy ranking, no featured-model ordering and no aliases
+#### I-024. Mark the commands that the shared gateway refuses
 
-kept: no release owns it
+Hermes says which ones in `slash_exec` of `commands.catalog`. Talaria does not read it, so a person learns it from the refusal. S.
 
-### I-024. Command completion and unread catalogue fields
+#### I-029. Stage or discard one hunk in `/changes`
 
-kept: no release owns it
+Staging first; discarding second, because it can lose work. Opening the file at the changed line (`e`) is there. L.
 
-### I-028. PDF attachments are sent to file.attach although the recorded decision is to refuse them
+#### I-143. Folder names after `/cd`
 
-kept: defect or security item, not on main
+Tab completes a folder. S to M.
 
-### I-029. Hunk-level edit, revert or apply in the review view
+#### I-130. A skill in the middle of a prompt, and settings in the command palette
 
-kept: no release owns it
+The names of skills complete only when `/` is the first character. The search of the palette finds commands, not settings: a word such as
+"theme" should lead to that row of `/config`. S each.
 
-### I-143. /cd has no tab completion and no "/cd -", and there is no /add-dir
+#### I-091. Open the instruction files of a session in your editor
 
-kept: no release owns it
+Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
 
-### I-144. Shell passthrough and side-question limits left out by #225 (! shell commands and /btw side questions): ! output not sent to the agent, no interactive shell, nothing over 30 seconds, unavailable headless
+#### I-150. Close a session, and archive a conversation with undo
 
-kept: no release owns it
+From the session picker and the fleet view, through `session.mutate` with the operation `archive`. M. Rulings D-2 and D-8 of #215 ask
+for closing a session too, and an archived conversation also leaves `/resume`. Hermes 1.1 ends a session five minutes after the
+connection of its last viewer has closed; a session that Talaria only left by a switch stays live. So offer both: close, which ends the
+work and keeps the conversation in the list, and archive.
 
-### I-036. Remember across restarts which sessions finished while Talaria was closed
+#### I-149. Send a prompt again when Hermes was restarting
 
-kept: no release owns it
+When Hermes refuses a prompt because it restarts (`runtime_draining`), keep it and send it once when Hermes is back. Such a prompt
+was never admitted, so this can't send it twice. Slash commands are not repeated; their text goes back into the composer. M.
 
-### I-149. Talaria retries Hermes's restart refusal (runtime_draining) automatically only inside the workflow journal; prompts and slash commands show a message and wait
+#### I-036. Mark what finished while Talaria was closed
 
-kept: no release owns it
+Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.
 
-### I-150. No way to end a Hermes session for good (an end_reason)
+#### I-077. Attach without loading the whole history
 
-kept: no release owns it
+Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
+where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
 
-### I-151. Worktree launch options left out by #241 (background launch in a fresh git worktree): other base branch, pull-request base, submodules, remote-backend isolation
+#### I-071. The approval mode changed somewhere else, stopping what is read aloud, models of delegated tasks
 
-kept: no release owns it
+- Hermes publishes a changed approval mode. Talaria can go on showing `manual` while it is `off`. S.
+- `voice.tts` with `{"stop": true}` ends speech on the gateway. Talaria never sends it. S. Together with I-046.
+- With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
+  routes, and Talaria shows none of them. M.
 
-### I-152. A queued item's "waiting 27m" age is Talaria's own observation, with no clock time, no origin label and no memory across restarts
+### Fleet, alerts and worktrees
 
-kept: it needs a Hermes change that has not shipped
+#### I-056. Cost of other sessions, steering from the fleet view, alerts for background work
 
-### I-043. Client-side voice needs installed helper programs; no platform preset
+- Cost of sessions that this Talaria did not open (`GET /api/sessions`). S.
+- Steer a running session from the fleet view. A reply only queues today. S.
+- An alert when a background process or a `/bg` task ends. The signal exists and is dropped. S.
 
-kept: no release owns it
+#### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
 
-### I-044. Remote audio is opt-in, and one documentation sentence reads stale
+Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
 
-kept: no release owns it
+#### I-151. Worktrees from another branch or a pull request
 
-### I-045. The under-100-millisecond stop-to-silence target has no recorded device measurement
+`--base`, a notice when submodule folders are empty, and a warning when the terminal backend can't work in the worktree. S each.
+Isolation inside a remote backend [waits for Hermes](#i-151-a-worktree-inside-a-remote-backend).
 
-kept: no release owns it
+#### I-152. Which program queued a row
 
-### I-046. Gateway audio capture can outlive a client detach
+`client` is on the row since Hermes 1.1. S. The time [waits for Hermes](#i-152-when-a-row-was-queued).
 
-kept: defect or security item, not on main
+#### I-050. Zellij: an automatic test of the full-screen workspace
 
-### I-048. No single written voice safety stance
+The inline mode was used by a person in Zellij 0.46.2 with v0.9.9-rc.3. The workspace was never opened there. After the test, one
+look by a person. S to M.
 
-kept: no release owns it
+#### Add Zellij pane-attention reporting alongside Herdr (`#213` / `#228`)
 
-### I-041. Voice settings documented as "Deferred to a later release"
+Zellij 0.46 and newer reads the status record (`idle`, `working`, `blocked`) that Talaria already sends, so no code is needed.
+Watch it once in a real pane, together with I-050, then close this entry.
 
-kept: no release owns it
+### Scheduled jobs, tool servers, skills and settings
 
-### I-056. Ruling D-8 (a numbered ruling in issue #215) says five gaps were queued; they are not
+#### I-092. Edit a scheduled job in place
 
-kept: no release owns it
+`PUT /api/cron/jobs/{job_id}`. The run history stays, and the next run moves only when the schedule changes. Send only what
+changed. M.
 
-### I-058. Phase 3 non-goals: focus tracking, OSC 777 (a terminal notification escape sequence), sound effects, notification buttons, pull-request merge, close and comment, GitLab, two sessions per process, other multiplexers
+#### I-099. Stop a running job, show webhooks, update plugins and skills
 
-kept: no release owns it
+- Stop a running scheduled job from `/cron` (`POST /api/cron/jobs/{job_id}/cancel`). The schedule stays. S. Together with I-092.
+- Update installed plugins and hub skills from `/capabilities`, with Hermes's question when an update wants more rights. M.
+- Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 
-### I-059. A counter of background alerts skipped by the "watched" rule
+#### I-086. Switch single tools of a tool server
 
-kept: no release owns it
+`PUT /api/mcp/servers/{name}/tools`, for the servers of plugins too. M.
 
-### I-050. Inline and workspace modes never run in Zellij despite ADR requirements
+#### I-085. Uninstall a hub skill
 
-kept: no release owns it
+`POST /api/skills/hub/uninstall`, from `/capabilities` with the key that removes a plugin. S to M.
 
-### I-062. Live acceptance of runner pause, resume, stop and restart
+#### I-082 and I-084. Narrow a hub search, and call the total what it is
 
-kept: no release owns it
+- Hermes returns at most 50 results for each search, and a search can name a source or a provider. Talaria always asks for all. S.
+- "T skills" in the browse list is the number that Hermes loaded, not the number that exists. Say "loaded". S.
 
-### I-063. Kanban adapter partly built; live compile probe outstanding
+A next page and the reason of a short list [wait for Hermes](#i-082-and-i-084-a-next-page-of-a-hub-search-and-why-a-list-is-short).
 
-kept: no release owns it
+#### I-088. Choose the provider of a toolset and enter its key
 
-### I-065. A workflow script can catch stack or memory exhaustion
+For web search, images and voice. The screen says that a key is missing and offers no way to enter it. M.
 
-kept: no release owns it
+#### I-166. Why `/permissions` can't change the approval mode
 
-### I-158. Headless stream-json output (talaria -p) omits several record kinds, and four operator rulings from #278 have no recorded answer
+When an administrator pinned it, Talaria says that the connection may not change settings. Hermes sends the real reason. S.
 
-kept: no release owns it
+#### Small gaps with Hermes 1.1 in skills and tool servers
 
-### I-159. The built-in review workflow cannot post findings to GitHub or apply fixes
+- *Two skills with one name*: neither can be opened. Keep the `path` that Hermes lists and send it. S.
+- *A refused hub skill*: show the reason that Hermes puts under `error.message`. S.
+- *The tool server of a plugin* can be switched since v1.1. Talaria still stops it. S.
+- *The Catalogue tab of `/mcp`* is always empty, because Hermes removed its catalogue. Hide it. S.
 
-kept: no release owns it
+#### A screen for shell hooks (#217)
 
-### I-160. Ultracode toggle is not saved across restarts; no session-wide waiver; no /effort ultracode
+Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
+hooks. M.
 
-kept: no release owns it
+### Pickers and themes
 
-### I-071. Features blocked on Hermes
+#### I-011. "More above" and "more below" in the session picker
 
-kept: it needs a Hermes change that has not shipped
+The other pickers with the shared frame say when rows are hidden. The session picker does not. S.
 
-### I-073. Hermes-side requests drafted but never filed
+#### I-022. Mark the saved default in the model picker
 
-kept: it needs a Hermes change that has not shipped
+Apart from the model of the session. The data is there; the list does not show it. S.
 
-### I-077. DECISIONS.md says Hermes ignores omit_messages
+#### I-013. Reload the selected theme file when it changes
 
-kept: no release owns it
+Watch only while a theme file is selected, keep the last good theme when the file is broken, and draw nothing when nothing changed.
+`/theme reload` does it by hand. S.
 
-### I-078. Temporary client-side workarounds waiting on Hermes
+#### Restyle the model-roles route picker with the shared frame
 
-kept: it needs a Hermes change that has not shipped
+It is the last model picker with a plain look of its own. Its steps, warnings and saving stay as they are. M.
 
-### I-166. Managed-key and recalled-plugin refusals are not named
+### Voice
 
-kept: defect or security item, not on main
+#### I-043. A recipe for the helper programs, and plain notices
 
-### I-082. Hub search cannot go past 50 results
+`ffmpeg` ignores the `stop` line that Talaria sends. Without a player, replies still go to the speech service, which can cost
+money, and nobody hears them. S. A built-in preset was [decided against](ARCHIVE.md#answers-of-the-owner-of-2026-12-28).
 
-kept: it needs a Hermes change that has not shipped
+#### I-044. The menu refuses voice on a remote gateway although it works
 
-### I-084. Hub browse total is capped with no truncation flag
+`workspace/menu.rs` blocks both entries on every remote gateway. Alt+R works there. S.
 
-kept: it needs a Hermes change that has not shipped
+#### I-046. One stop after a reconnect, and `/voice stop` for speech on the gateway
 
-### I-085. Uninstall a skill from /capabilities
+Shortens the time a microphone stays open. S. A recording on the gateway after a lost connection
+[waits for Hermes](#i-046-a-recording-on-the-gateway-after-a-lost-connection).
 
-kept: no release owns it
+### Workflows and swarms
 
-### I-086. Toggle individual MCP server tools
+#### I-159. Post the findings of a review on its pull request
 
-kept: it needs a Hermes change that has not shipped
+One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-### I-087. Device-code sign-in for MCP servers
+#### I-160. One yes to workflows and swarms for a whole session
 
-kept: it needs a Hermes change that has not shipped
+Today each run asks. The question gets a second answer that holds until the session ends. Only a person can give it, never a model, a
+plan or a file. The limits of each run stay, and a check command that the person has not seen yet still asks, because Talaria runs it
+itself. It changes "A previous yes never authorizes another run" in [Hyper workflows](../workflows/hyper.md). M.
 
-### I-088. Interactive tools.configure form
+#### Another model for a swarm that works
 
-kept: no release owns it
+The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was
+never built. It needs the checks that a start makes for each model, and then the same question as a raise. M.
 
-### I-091. Editor for instruction files (AGENTS.md, .hermes.md)
+#### The view of a swarm
 
-kept: no release owns it
+In the list of agents, and in runs without a swarm, the question "stop run?" and the hints at the bottom name the default keys, not
+the bound ones. S.
 
-### I-092. Edit an existing cron job in place
+#### Folders of a swarm with uncommitted files that have landed
 
-kept: it needs a Hermes change that has not shipped
+`worktrees prune` keeps such a folder, although it knows that all files in it have landed. It could remove it once that commit is in
+`HEAD`. It deletes files, so the last look has to be right before that. S.
 
-### I-093. OAuth (sign-in standard) for memory providers
+#### The work an assignment starts from
 
-kept: no release owns it
+A conflict can name an agent that never touched the file, when that agent stands on Talaria's merge of others (`join/pieces.rs`,
+`own_changes`). S.
 
-### I-099. Phase 4 configuration non-goals (raw YAML, key delete, autosave, undo, profile rename and delete, cron cancel, QR, webhooks and others)
+#### What a swarm that changes files spends for nothing
 
-kept: no release owns it
+A worker can use up the share that is kept for the final turn, because it is only looked at before a turn starts. In a real run one
+worker took the last 89,000 of 500,000 tokens, so nobody said what was left to do. The design promises that final turn. Stopping a
+turn that runs costs what it has done, so ask the coordinator for its summary earlier, or stop the turn at the edge of the share. M.
 
-### I-101. Status section in --bench-replay
+#### The joined work of a swarm after `git gc --prune=now`
 
-kept: no release owns it
+If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`
+could hold the newest joined commit. S, last in the order.
 
-### I-102. Show which reasoning effort reached the provider
+### Records and tests
 
-kept: it needs a Hermes change that has not shipped
+#### I-169. Status command input: cache and context, version 3
 
-### I-169. Status command input lacks usage fields (context window, rate limit, spend, cache hit, latency)
+The [decision](DECISIONS.md) names five fields. The first two steps are on `main`, the document is still version 2. Best before
+1.0.0, because a command that checks for an exact version breaks at each later one. S. Cost, plan allowance
+and latency belong into the same version: allowance and latency are there already, and cost needs one request after each finished turn
+(`prompt.receipt`, as `talaria -p` does it).
 
-kept: the operator asked for it, and it is not on main
+#### Record a `session.resume` fixture after the tool-diff turn
 
-### I-104. Apple notarization of macOS archives
+I-106. No recording shows how Hermes answers `session.resume` after a turn that edited a file. The test uses a reply written by
+hand. Record it with a scripted model and compare it with `fixtures/frames/tool-diff.jsonl`. S.
 
-kept: no release owns it
+#### A resize that comes together with a key can be lost
 
-### I-105. Linux is shipped and merge-blocking in CI but never driven interactively
+`crossterm` 0.29.0, still so on its main branch: one poll can report the terminal and the signal of a changed window size, and the
+signal is dropped. Compare the size in the reader of keys and send the resize ourselves. In the other order a key can wait for the
+next one. S.
 
-kept: no release owns it
+#### I-130. Comments that call finished code a stub
 
-### I-106. A session.resume recording after the tool-diff turn
+Five of them. With the next change beside each. S.
 
-kept: no release owns it
+## Waits for the owner
 
-### I-108. Which CI checks are required on main is not recorded
+### Require the benchmark check on `main`
 
-kept: no release owns it
+Decided on 2026-12-28. Only somebody who manages the repository can switch it on: Settings, Branches, the rule for `main`, "Require
+status checks to pass", add `bench`. It reports on every pull request, also on one that changes only documents.
 
-### I-109. Performance claims and v0.8.0 acceptance evidence
+### I-175. Screen readers
 
-kept: no release owns it
+Moved to #896. A person must try Talaria with VoiceOver before anything is built.
 
-### I-110. Operator visual sign-off on theme screens not recorded
+## Waits for Hermes
 
-kept: no release owns it
+Each entry names what to look for in a new version.
 
-### I-172. Deferred repository tooling (Cargo dependabot, branch coverage, review_tools, micro benchmarks, required benchmark check)
+### I-131. The model beside each reply, and editing the task list
 
-kept: no release owns it
+Messages of `session.resume` and `session.history` have no `model`. No method writes the tasks; look for one that takes `todos`.
 
-### I-115. Open items in the context library's own queue
+### I-143. `/add-dir`
 
-kept: no release owns it
+A session has exactly one folder. Look for a session setting with more than one.
 
-### I-119. DECISIONS gaps and fired revisit triggers
+### I-151. A worktree inside a remote backend
 
-kept: no release owns it
+`session.create` has no option that brings the folder to an ssh, modal or unmounted docker backend.
 
-### I-120. Handoff operator decisions 4 to 8
+### I-152. When a row was queued
 
-kept: no release owns it
+Look for `created_at` or `queued_at` on `CanonicalPendingAdmission`.
 
-### I-125. Bound transcript growth
+### I-046. A recording on the gateway after a lost connection
 
-kept: no release owns it
+It goes on until there is silence, or 120 seconds by default. `tui_gateway/ws.py` stops nothing when a connection closes.
 
-### I-130. Phase 2 and 6 non-goals and stale stub comments
+### I-071. Six more
 
-kept: no release owns it
+Approval mode for one session; a question before each edit in an ordinary session (only one that is created as `acp` asks); an event when
+the bypass of a session changes; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway.
 
-### I-175. Screen-reader accessibility never revisited
+### I-082 and I-084. A next page of a hub search, and why a list is short
 
-kept: no release owns it
+Look for an `offset` or `cursor` on `/api/skills/hub/search`, or a higher limit, with a true total. Hermes cuts each source and skips slow
+ones: look for `truncated`, `timed_out` or counts for each source in the answer.
 
-### Terminal interface feedback validated on November 25
+### I-087. Device-code sign-in for tool servers
 
-All nine items were implemented and checked in the local release build. The project
-check passed 5,646 tests with 83.70% line coverage. The previously recorded
-status-command shutdown warning recurred. The numbers in parentheses refer to the
-original observations.
-[Terminal test](../handoff/2026-11-25-tui-test/README.md) ·
-[Usability review](../handoff/2026-11-25-tui-usability/README.md)
+Hermes offers it only as a command; Talaria shows and copies it. Look for a choice in `mcp.servers.oauth.start`, or for `user_code` and
+`verification_url` in its answer.
 
-| Order | Completed change | Verification |
-| --- | --- | --- |
-| 1 | Slash command search and paging (1, 2, 4) | After connecting to Hermes, `/j` showed `/journey` and `/p5js` once each. Home, End, Page Up and Page Down moved the selection. The name collision hint appears when entering the affected `/plan` command. |
-| 2 | Clean menu bar and dropdowns (9) | Switched to the menu layout over a populated transcript, opened a dropdown and closed it. The first frame and subsequent menu paints cleared the underlying cells. |
-| 3 | Kanban keyboard and mouse controls (10) | Ctrl+Z suspended Talaria from the board and the shell's `fg` resumed it. Ctrl+C reaches the interrupt action in board, filter and comment focus. The close hint responds to a click. The stream status uses words. |
-| 4 | Readable capability errors and model-switch confirmations | Refusals survive unbound keys and remain in session history after closing the overlay. Input and rendering tests cover both sides of the 250-millisecond confirmation guard, including when the instructions appear. |
-| 5 | Quiet theme and session pickers (5, 6) | `/theme` opens the picker. `/theme report` prints the full diagnostic. The 100-session limit appears inside `/resume` and disappears when the picker closes. |
-| 6 | Readable compact layouts (11, 12, 17) | At 40×16 the chat status showed the abbreviated active model and approvals, slash matches kept descriptions, and the review size warning showed how to exit. Rendering tests cover word wrapping and exit hints in the other affected views. |
-| 7 | Plain-language session names, settings and account notices (13–16) | The subagents view used a renamed conversation's title. Backup settings recognized saved booleans, and settings help named the gateway when a restart might be required. Empty `/copy` explained that there was no finished reply. Connector consent reflected the signed-in profile. Tests cover guest, signed-out and unknown states. |
-| 8 | Discoverable keyboard help and mouse support | F3 opened help and Escape restored a composer draft containing `?`. A terminal regression test also opened help on a selected multiple-choice answer, returned to that answer and submitted it. Clicking New on the scheduled jobs screen opened the form. Keyboard-only views identify their input method. |
-| 9 | OpenRouter credential setup and removal | Hermes 0.23.4 rejected `openrouter` in `model.save_key`. In a disposable profile, a saved test key survived reopening and a refused replacement. After confirmed removal, the environment file had no OpenRouter entry and reopening Providers showed “no key”. |
-
-**Behaviors to preserve and questions still open**
-
-- **OpenRouter in the default profile.** The operator saw “Hermes does not know
-  the provider openrouter” after pasting a key on step 1 of Providers. This is
-  the error from the key-saving operation described in item 9. The disposable
-  profile check covered saving, reopening, a refused replacement and removal.
-  The pictured form says “Saved to profile” before confirmation. The updated
-  form says “Destination” and identifies the profile and environment variable.
-  The outcome of the pictured attempt in the default profile is unverified.
-- **Slash drafts and thinking display (3, 8).** Esc clears a lone slash and preserves
-  a longer draft. The bare `/thinking` command toggles the display by design. Both have
-  regression tests. The command hint now describes the toggle.
-  [Slash draft test](../../crates/talaria-core/tests/integration/commands_palette.rs) ·
-  [Thinking command test](../../crates/talaria-core/tests/integration/commands_local_layout.rs)
-- **Workflow picker (7).** The installed build displayed saved runs in the normal
-  folder. With an explicitly empty runs folder it displayed “no runs yet”, instructions
-  for starting a run and an Esc hint. The earlier blank frame lacks a reproduction.
-- **Interrupt and focus.** Ctrl+C interrupts the turn while an overlay keeps its
-  selection or text field. Ctrl+T on a prompt card preserves card focus.
-- **Timed notices.** Hermes warnings and errors already reach the transcript when
-  their text changes. Talaria retains keyed notices separately and keeps up to 50
-  changes to session status. The capabilities overlay now also records refusals in session
-  history. [Capabilities dismissal and refusal tests](../../crates/talaria-core/src/capabilities/state.rs) ·
-  [Session reducer](../../crates/talaria-core/src/session/reducer.rs)
-- **Accessibility.** Reduced motion already has tests for a stationary workflow glyph
-  and the activity line. Retain that acceptance check for future motion. Print mode
-  handles a single prompt. Screen-reader behavior in an interactive conversation still
-  needs an assistive-technology session before defining a defect or choosing a linear
-  interaction mode.
-
-The afternoon review also changed how a command collision reaches the transcript,
-which Kanban keys respond to a click, and what stays visible on narrow screens.
-[Accepted recommendations and regression coverage](../handoff/2026-11-25-tui-recommendations-accepted/README.md)
-
-### Restyle the model-roles route picker with the shared frame
-
-**Priority.** Later; not part of the session model picker (#488).
-**Evidence.** Accepted picker study #474 distinguishes the model-roles route picker from a
-session switch. A future restyle must retain its role-editing purpose, provider-then-model steps,
-exclusion of the virtual Mixture of Agents route, and the parent editor's review and save.
-**Worth it when.** The shared frame is established in both the model and Providers dialogs and
-the operator requests the role editor's presentation update. Do not change its save semantics.
-
-### Watch selected theme files for changes
-
-**Priority.** P3. **Effort.** Small.
-
-Theme files reload manually with `/theme reload`. A future watcher must debounce filesystem
-events, validate the whole candidate before application, keep the last good theme on failure,
-and deliver changes through the existing application channel without idle repaints.
-
-**Worth it when.** Manual reload becomes a measured obstacle while authoring themes.
-
-### Add Zellij pane-attention reporting alongside Herdr (`#213` / `#228`)
-
-**Priority.** P3.
-
-**Evidence.** Parent issue 213 (`AC-13`) and issue 228 (`crates/talaria-app/src/attention.rs`). Phase 2a implements multiplexer pane-attention reporting (`idle`, `working`, `blocked`) for Herdr (`herdr pane report-agent`) plus standard terminal `BEL` and `OSC 9` notifications, leaving Zellij plugin/pipe state reporting for a future multiplexer adapter.
-
-**Worth it when.** Operators run Talaria sessions inside Zellij panes and want tab/pane status badges driven by the same `AttentionEvent` transitions.
-
-### Include the status section in `--bench-replay` (`#193` C-2)
-
-**Priority.** P2.
-
-**Evidence.** Parent issue 193 (`Settled C-2`), `crates/talaria-cli/src/bench_replay.rs`, and issue 208 (`REQ-14`). In Phase 1, `--bench-replay` deliberately omits the status line (`no status line`) so the replay harness measures markdown streaming and composer rendering deterministically without an external status subprocess.
-
-**Worth it when.** Phase 2 (`#213` / `#214`) or a later performance pass wants `--bench-replay` to measure status-segment formatting cost alongside the markdown tail and composer.
-
-### Record a `session.resume` fixture after the tool-diff turn
-
-**Priority.** P1. P1-05 test 10 compares a resume snapshot with the tool-diff recording. The
-recording does not exist yet, and P1-04's seven scenarios include no `session.resume`.
-
-**Evidence.** Parent issue 192, contradiction C-4. P1-05 section 11.
-`crates/talaria-core/tests/data/resume_snapshot.jsonl` is a contract-built stand-in (see
-`DECISIONS.md`, 2026-10-23). `fixtures/frames/` holds recordings, including `tool-diff.jsonl`, and `tool-diff.jsonl` has no `session.resume` frame. Issue 201 is open.
-
-**Worth it when.** Issue 201 records `fixtures/frames/tool-diff.jsonl`. Add an eighth scenario:
-`session.resume` with `display_projection: true` after that turn. Test 10 then uses the recording.
-Keep the hand-built file for the other snapshot tests until those expectations move onto the
-recording too.
-
-### Dedicated hook configuration screen (#217)
-
-**Priority.** P3 — hooks remain configurable through the schema-driven `/config` editor and
-`config.yaml`, while no dedicated hook editor was assigned in Phase 4b.
-
-**Evidence.** Phase 4b (#217) parity row "MCP servers, plugins, hooks, sandboxed terminal
-backends" had no child owner for a standalone hook screen; accepted as later work under
-Ruling D-7.
-
-**Worth it when.** Hermes exposes structured hook-management routes beyond raw `config.yaml`
-keys or operators need interactive hook validation inside Talaria.
-
-### Dedicated sandboxed terminal backend screen (#217)
-
-**Priority.** P3 — terminal backend selection (`terminal.backend` and container/SSH settings)
-is already editable in `/config`, and no separate backend wizard was owned in Phase 4b.
-
-**Evidence.** Phase 4b (#217) parity row "MCP servers, plugins, hooks, sandboxed terminal
-backends" left a dedicated backend screen unowned; accepted as later work under Ruling D-7.
-
-**Worth it when.** Hermes adds a backend health/provisioning API or `/config` proves
-insufficient for switching terminal backends.
-
-### Small gaps with Hermes 1.1 in skills and tool servers
-
-**Priority.** P3. Found by comparing the sources of Hermes v1.0.0 and v1.1.1. None was seen live.
-
-**Evidence.**
-
-- *A skill whose name is not unique.* `/api/skills/content` answers 409 and asks for the `path` that `/api/skills`
-  lists. Talaria (`capabilities_api.rs`, `skill_content`) neither keeps nor sends it, so the skill cannot be opened.
-- *Preview of a catalogue skill.* A plugin can add skills to the hub search. Their preview has another shape, and a
-  scan is refused with 422 and its reason under `error.message`. Talaria (`HubPreviewDto`, `map_reply`) shows "unreadable
-  reply" and a bare "HTTP 422".
-- *Switching a plugin's tool server.* v1.1.1 saves this switch. Talaria stops it before it calls Hermes and names the
-  plugin's settings (`mcp/mod.rs`).
-
-**Worth it when.** Someone meets one of them.
-
-### A resize that comes together with a key can be lost
-
-**Priority.** P3. Found by reading, not seen live.
-
-**Evidence.** `crossterm` 0.29.0, `src/event/source/unix/mio.rs`, `UnixInternalEventSource::try_read`. One poll can
-report both the terminal and the signal of a changed window size. The loop returns with the first key it reads and
-does not look at the signal. The next call polls again, and `mio` reports a signal only when a new one comes. The
-size is then wrong until the window changes once more, and a part of the screen can stay cut off or empty.
-
-**Worth it when.** Someone sees a screen drawn for an old size, or `crossterm` is updated: look there first whether it
-is fixed. On our side it would be enough to compare the size of the terminal with the drawn one after a key.
-
-### The view of a swarm
-
-- In the list of agents, and in runs without a swarm, the question "stop run?" names the default keys, not the bound ones.
-- The honeycomb needs a terminal of at least 22 columns. A narrower one says that it is too small.
-
-### The board of a swarm has no times of its own
-
-**Evidence.** A line of the board happened when the call in its `after` ended. A view knows when a check ran only from the
-journal, so a page made of the board alone cannot say it.
-
-**Worth it when.** Somebody reads boards without their journals.
-
-### What a swarm that changes files spends for nothing
-
-- **Finding who broke the check** costs four or five runs of it, also if only one piece was joined. In a real run each took
-  25 to 85 seconds. With one piece, the pass of the same files before it could count as the run without it.
-- **A worker can use up the share that is kept for the final turn.** It is only looked at before a turn starts. In that run
-  one worker took the last 89,000 of 500,000 tokens, so nobody said what was left to do.
-- **Worth it when:** a check takes minutes, or a second run ends without an answer.
-
-### Folders of a swarm with uncommitted files that have landed
-
-- `worktrees prune` keeps such a folder and says that `--force` loses nothing. It could remove the folder by itself.
-- **Worth it when:** workers often leave work uncommitted and the folders pile up.
-
-### The joined work of a swarm after `git gc --prune=now`
-
-- If somebody deletes the branch of a swarm, and its reflog expires and Git's store is cleaned up while an older piece
-  works, every landing fails. A ref outside `refs/heads` could hold the newest joined commit.
-- **Worth it when:** somebody meets it.
-
-### The work an assignment starts from
-
-- A conflict can name an agent that never touched the file, beside those that did. The agent stands on Talaria's merge
-  of their changes, so its commit differs from the commit of each (`join/pieces.rs`, `own_changes`).
-- After `talaria workflow worktrees remove` took the merged worktrees of prerequisites, `workflow join` lists their commits under
-  the agent that stands on them, as made by nobody known. The start in the record of that agent has their names.
-- A commit that a prerequisite made in a submodule is only in its folder. The next agent reads that the submodule was
-  not examined, and cannot fetch the commit.
-- A `workflow join` that an older version left half done starts afresh when the order of the agents is now another one.
-- Work that a prerequisite put on the stash is named at the end of the run and not to the next agent. The repository
-  has one stash for all worktrees, and only the message of an entry tells whose it is.
-- Small gaps in what a start says. When a cleanup of Git's removes the joined commit twice, the error has only Git's
-  words and not that a resume tries again. With `core.autocrlf=true` a file with CRLF that an agent took in stays named.
-  A file under `git update-index --assume-unchanged` is not named. With `--from-node`, neither is unmerged work whose
-  worktree `talaria workflow worktrees remove --force` took, because its record is gone too.
-- A long chain takes its time, because each start reads everybody it stands on again. A run of n assignments one after
-  the other took 13·n² + 77·n + 42 Git processes: 2,112 for 10, 6,782 for 20, 14,052 for 30 and 36,392 for 50. It takes
-  9·n² + 73·n + 42 since a start asks less for each of the others: 1,672, 5,102, 10,332 (35 s) and 26,192 (80 s).
-  Half of them are `git config`, the look for filters and hooks before each other command. Trials with 30 assignments,
-  before that change:
-
-  | Change | Processes | Time |
-  | --- | --- | --- |
-  | none | 14,052 | 68 s |
-  | `git config` read again only after 2 s | 7,775 | 45 s |
-  | the folder of each finished agent read once in a run | 7,962 | 44 s |
-  | both | 4,165 | 30 s |
-
-  The first would see a filter up to 2 s late that an agent writes into the configuration. The second must not miss a
-  commit that a person makes in a finished folder.
-
-### A join that was killed and then met `git gc --prune=now`
-
-**Priority.** P3. No work is lost: every commit of an agent is on its branch.
-
-**Evidence.** While a search checks a part of the join, only the record names the merge commits behind that part, and
-Git does not know the record. An ordinary `git gc` keeps new objects for two weeks. `git gc --prune=now` between a kill
-and the next start removes them. The same command then refuses and says to remove the join's folder, so the checks that
-have run are lost (`join/pieces.rs`, `run`).
-
-**Worth it when.** Somebody meets it. The merges are dated by the record and come out with the same ids, so the next
-start could make them again from the record. The other way is a ref of the join's own while it works.
-
-### More turns for a swarm that is over, and another model for one that works
-
-**Priority.** P3. A person can raise the turns before they run out, and the screen says in time that few are left.
-Afterwards a new run can start from the swarm's branch.
-
-**What.** The [design](../explorations/blackboard-swarms.md) names two more changes of a running charter: more turns
-after the swarm has ended for them, and a model that a role may use besides the approved ones. The first one opens a
-closed swarm again, and only if the script has started nothing since it had the result. The second one needs the checks
-that a start makes for each model, and then the same question as a raise.
-
-**Worth it when.** People start new runs only because the turns were used up, or wait for a limit to end although they
-have another model.
+## Deliberately not built
 
 ### Members of a swarm that write to each other, and notes about changed interfaces
 
