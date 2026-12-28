@@ -17,7 +17,7 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [councils](DECISIONS.md#a-council-leaves-one-receipt-at-the-end-of-its-turn), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
-[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
 [another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person) and for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
 
