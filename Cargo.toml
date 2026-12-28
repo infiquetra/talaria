@@ -47,12 +47,12 @@ signal-hook = "=0.4.5"
 # of them come back one step off. `jsonschema` asks for it too, but that can change.
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 similar = "=2.7.0"
-regress = "=0.10.3"
+regress = "=0.12.0"
 proptest = "=1.11.0"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 zeroize = "=1.9.1"
 rustix = { version = "=1.1.6", features = ["fs", "process", "termios"] }
-shell-words = "=1.1.0"
+shell-words = "=1.1.1"
 unicode-general-category = "=1.1.0"
 unicode-segmentation = "=1.13.3"
 unicode-width = "=0.2.2"
@@ -61,7 +61,7 @@ vt100 = "=0.16.2"
 alacritty_terminal = "=0.26.0"
 vte = { version = "=0.15.0", features = ["ansi"] }
 shlex = "=2.0.1"
-sha2 = "=0.11.0"
+sha2 = "=0.11.3"
 static_assertions = "=1.1.0"
 syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 tempfile = "=3.27.0"
@@ -85,7 +85,7 @@ clap = { version = "=4.6.7", features = ["derive"] }
 clap_complete = "=4.6.12"
 clap_mangen = "=0.3.4"
 roff = "=1.1.1"
-rand = "=0.10.3"
+rand = "=0.10.5"
 portable-pty = "=0.9.0"
 toml = "=1.1.8+spec-1.1.0"
 hermes-contract = { path = "crates/hermes-contract" }

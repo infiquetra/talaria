@@ -13,6 +13,8 @@ talaria-cli::docs corrected_records_match_the_code
 talaria-cli::docs docs_site_comparison_is_dated_sourced_and_indexed
 talaria-cli::docs docs_site_summary_orders_public_tasks
 talaria-cli::docs every_format_identifier_has_one_page
+talaria-cli::docs external_agent_recipes_parse
+talaria-cli::docs external_agents_page_is_linked_from_the_guides_and_indexes
 talaria-cli::docs failure_inspection_docs_cover_the_local_slice_and_disabled_recording
 talaria-cli::docs hyper_is_linked_from_current_guides_and_the_historical_page
 talaria-cli::docs interactive_host_management_is_documented

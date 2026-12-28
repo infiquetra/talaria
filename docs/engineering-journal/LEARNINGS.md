@@ -27,6 +27,30 @@ matched, so every hint passed through unchanged. With the default keys that look
 **Generalizable rule.** When code replaces something by looking for its text, let the test ask for a result that differs
 from the input.
 
+## 2026-12-27 — A reader that forgives cannot be the test of what it reads
+
+**Evidence.** `AcpConfig::parse` returns `Ok` for a recipe with `id = "Two"`, with a second use of an id and with
+`comand` for `command`, and the agent is missing from what it returns. The public function drops the notices that say
+so ([`config.rs`](../../crates/talaria-app/src/acp/config.rs)). `a_broken_recipe_is_reported_and_not_left_out` in
+[`docs.rs`](../../crates/talaria-cli/tests/docs.rs) breaks a page in 16 ways.
+
+**Mechanism.** Settings are read so that one bad entry does not take the others with it. A test that only asks whether
+the page can be read therefore passes with no recipe left.
+
+**Generalizable rule.** When the reader leaves out what it cannot read, count what went in and compare it with what came
+out, and look at its notices.
+
+## 2026-12-27 — "Blocked" goes out of date without anybody noticing
+
+**Evidence.** QUEUED.md said of ten entries that they need a change in Hermes that has not shipped. Compared with stock Hermes
+v1.1.1, six of them can be built, at least in part: editing a scheduled job (`PUT /api/cron/jobs/{job_id}`) and switching single
+tools of a tool server (`PUT /api/mcp/servers/{name}/tools`) among them. One was done, two had no purpose any more, and one still waits
+as a whole. Nobody had looked, because the entries did not say where to look.
+
+**Mechanism.** A check of a new Hermes version compares what Talaria uses. It does not search for what Talaria was waiting for.
+
+**Generalizable rule.** Write down the field, method or route that you wait for, and search for it in each new version.
+
 ## 2026-12-27 — Whoever loses a race has to look at what won it
 
 **Evidence.** `a_stop_is_the_same_wherever_the_run_is_killed` in
@@ -11216,6 +11240,10 @@ draft's first character, not the typing.
 burst window before a submit key, and do not expect typed-only behaviour (completion lists) from
 text the harness sends in one call.
 
+**Amended 2026-12-28.** A fixed pause is not enough. On a busy macOS runner Talaria read the text and the
+Enter of `reply_scrollback.rs` in one go although 250 ms lay between them, and added a line. Wait until
+the text is on the screen first, then for the pause: `Terminal::wait_for_text`.
+
 ## 2026-10-25 — Recorded screens show what hand-built ones leave out
 
 **Evidence.** `tools/smoke/tests/fixtures/screens/phase2a/` and its README; `herdr pane get` and
@@ -12212,6 +12240,10 @@ Rule: give audio requests separate bounded sizes and deadlines without widening 
 limits of unrelated requests.
 
 ## Client speech cutoff release check
+
+**Amended 2026-12-28.** This is
+[no longer a release check](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+What it says about measuring still holds.
 
 Measure the interval from the stop key event to quiet output on a real macOS device.
 Record the measured value and device in the release evidence. The target is under
