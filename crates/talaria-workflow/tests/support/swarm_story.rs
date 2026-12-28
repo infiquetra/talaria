@@ -6,12 +6,13 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use talaria_workflow::{
-    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CutShort},
+    engine::{AgentOutcome, AgentRequest, BudgetSnapshot, CutShort, Effort},
     journal::{Manifest, RecordLine, ResolutionSource},
     swarm::{
         Decision,
+        added::{self, Addition, ListedPrice, NewModel},
         board::{Line, Post},
-        charter::Charter,
+        charter::{Charter, Who},
         files::Changed,
         land::{Answer, Checked, End, Failure, Landed, Says},
         limits::{Limits, Raise, revision},
@@ -104,6 +105,8 @@ pub struct Teller {
     running: BTreeMap<String, Turn>,
     stopped: BTreeMap<String, Turn>,
     held_up: Option<String>,
+    /// Hermes' code for the turn that fails next.
+    failure: Option<String>,
     sessions: u32,
     /// The first turn, as a pattern for the agents beside the swarm, and how many of those.
     first: Option<AgentRequest>,
@@ -129,6 +132,7 @@ impl Teller {
             running: BTreeMap::new(),
             stopped: BTreeMap::new(),
             held_up: None,
+            failure: None,
             sessions: 0,
             first: None,
             lone: 0,
@@ -311,7 +315,29 @@ impl Teller {
             ..TurnEnd::default()
         }));
         let reason = format!("agent failed: {failure}");
+        self.failure = Some(failure.into());
         self.end(minute, label, 1_000, AgentOutcome::Failed { reason });
+    }
+
+    /// The turn called `label` was stopped by its model, and the runner asks the same one again
+    /// later.
+    pub fn waits_again(&mut self, minute: f64, label: &str, failure: &str) {
+        let mut turn = self.running.remove(label).unwrap();
+        let (key, attempt) = (key(&turn.request), turn.attempt);
+        self.record(
+            minute,
+            json!({"t": "turn_settled", "key": key, "attempt": attempt, "turn": 0, "admission_id": format!("settled-{key}"),
+                "outcome": "failed", "result_meta": {"failure_reason": failure}, "usage": {}}),
+        );
+        self.record(
+            minute,
+            json!({"t": "call_finished", "key": key, "attempt": attempt, "outcome": {"kind": "failed", "reason": failure}, "turns": 1}),
+        );
+        turn.attempt += 1;
+        self.held_up = Some(label.into());
+        self.launch(minute, turn);
+        self.held_up = None;
+        self.moment(minute, "waits again");
     }
 
     /// A model opened that the swarm waited for.
@@ -431,10 +457,14 @@ impl Teller {
             usage["session_cost"] =
                 json!({"cost_status": "estimated", "estimated_cost_usd": tokens as f64 * 4.5e-6});
         }
+        let meta = match self.failure.take() {
+            Some(failure) => json!({"failure_reason": failure}),
+            None => json!({}),
+        };
         self.record(
             minute,
             json!({"t": "turn_settled", "key": key, "attempt": attempt, "turn": 0, "admission_id": format!("settled-{key}"),
-                "outcome": "completed", "result_meta": {}, "usage": usage}),
+                "outcome": "completed", "result_meta": meta, "usage": usage}),
         );
         let ended = match &outcome {
             AgentOutcome::Completed(value) => json!({"kind": "completed", "value": value}),
@@ -556,6 +586,33 @@ impl Teller {
         let last = self.last.clone();
         self.follow(minute, last.as_deref(), actions);
         self.moment(minute, "step");
+    }
+
+    /// The person lets a role use one more model.
+    pub fn adds_model(&mut self, minute: f64, role: Who, model: &str, provider: &str) {
+        let new = NewModel {
+            role,
+            step: None,
+            model: model.into(),
+            provider: provider.into(),
+            effort: Effort::Medium,
+        };
+        let price = ListedPrice {
+            input: "$0.40".into(),
+            output: "$1.60".into(),
+        };
+        let charter = self.swarm.charter();
+        let addition = new.for_charter(charter, Some(price), None).unwrap();
+        let addition = Addition {
+            id: format!("model-{}", self.lines),
+            at_ms: START_MS + (minute * MINUTE) as i64,
+            revision: added::revision(charter, self.swarm.limits().as_ref(), &addition),
+            ..addition
+        };
+        let actions = self.swarm.added(addition);
+        let last = self.last.clone();
+        self.follow(minute, last.as_deref(), actions);
+        self.moment(minute, "model");
     }
 
     /// The person stops a piece.
@@ -1124,6 +1181,32 @@ pub fn few_turns(turns: u32) -> Teller {
         9_000,
         plans("Look at once.", json!([]), pieces),
     );
+    told
+}
+
+/// The workers have one model, and `p` and `q` are at work with it.
+pub fn one_model() -> Teller {
+    let route = |model: &str, provider: &str| json!([[{"model": model, "provider": provider, "effort": "medium"}]]);
+    let charter = Charter::parse(&json!({
+        "charter": {"goal": "Name the cause.", "criteria": ["It is named."]},
+        "roles": {
+            "coordinator": {"tools": ["file"], "ladder": route("gpt-6-sol", "openai-codex")},
+            "worker": {"tools": ["file", "terminal"], "ladder": route("minimax-m3.1-flash", "ollama-cloud")},
+        },
+        "budget": {"at_once": 3},
+    }))
+    .unwrap();
+    let mut told = Teller::open("one-model", charter);
+    let piece = |id: &str, worker: &str, title: &str| {
+        json!({"piece": id, "worker": worker, "title": title, "why": "It may be it.",
+            "from": "goal", "needs": [], "brief": "Look.", "done_when": "You know it."})
+    };
+    let pieces = json!([
+        piece("p", "@wren", "Read the log"),
+        piece("q", "@heron", "Read the settings")
+    ]);
+    let plan = plans("Look at both.", json!([]), pieces);
+    told.end(3.0, "coordinator #1", 9_000, plan);
     told
 }
 

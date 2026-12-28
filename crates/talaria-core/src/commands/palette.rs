@@ -125,6 +125,9 @@ pub struct PaletteState {
     pub usage: Arc<CommandUsage>,
     /// The settings the search looks through. Closing the palette keeps them.
     pub settings: SettingsSearch,
+    /// Talaria's own commands that can't work now, each with the reason its row shows. While
+    /// `/config` is one of them the list neither asks for the settings nor offers them.
+    pub closed_commands: BTreeMap<String, String>,
     /// The slash of a word in the prompt whose list the person closed. The list stays closed
     /// for that word.
     pub closed_word: Option<usize>,
@@ -170,6 +173,7 @@ impl PaletteState {
             completion_failure: None,
             usage: Arc::default(),
             settings: SettingsSearch::Unread,
+            closed_commands: BTreeMap::new(),
             closed_word: None,
         }
     }
@@ -293,6 +297,8 @@ const SKILLS_GROUP: &str = "Skills";
 const OTHER_GROUP: &str = "Other commands";
 /// Heading of the settings below the commands.
 const SETTINGS_GROUP: &str = "Hermes settings, in /config";
+/// The command whose page shows the settings.
+const SETTINGS_COMMAND: &str = "config";
 /// Shown where nothing else matched and the settings could not be read.
 const NO_SETTINGS: &str = "Hermes settings are missing here: they could not be read.";
 const META_GLYPHS: [&str; 3] = ["\u{26a1} ", "\u{25a3} ", "\u{1f50c} "];
@@ -789,7 +795,17 @@ fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
                     None => search_rows(&typed, ctx, &runs),
                 }
             };
-            push_settings(&mut state.rows, &typed, &state.settings);
+            if !state.closed_commands.contains_key(SETTINGS_COMMAND) {
+                push_settings(&mut state.rows, &typed, &state.settings);
+            }
+            for row in &mut state.rows {
+                if row.source == Some(CommandSource::Talaria)
+                    && let Some(reason) = state.closed_commands.get(bare(&row.name))
+                {
+                    row.description.clone_from(reason);
+                    row.refused = true;
+                }
+            }
             state.total = browse_total(ctx);
         }
         PaletteStage::Argument { replace_from_bytes } => {
@@ -885,6 +901,7 @@ fn request(state: &mut PaletteState) -> PaletteEffect {
 /// Whether the settings are needed for what is typed now, and nobody asked for them yet.
 fn wants_settings(state: &PaletteState) -> bool {
     state.settings == SettingsSearch::Unread
+        && !state.closed_commands.contains_key(SETTINGS_COMMAND)
         && state.stage == PaletteStage::Command
         && typed_name(&state.draft).chars().count() >= SEARCH_CHARS
 }
@@ -1215,13 +1232,15 @@ fn run(line: String) -> Vec<PaletteEffect> {
 }
 
 /// Choose a row by Enter: a command that takes no argument is completed and run; one that
-/// takes an argument is completed to `/name ` and waits for it.
+/// takes an argument is completed to `/name ` and waits for it. A command of Talaria that can't
+/// work now runs at once, because its answer is the reason and no argument helps.
 fn choose(row: &PaletteRow) -> Vec<PaletteEffect> {
+    let closed = row.refused && row.source == Some(CommandSource::Talaria);
     if row.kind == RowKind::Setting {
         vec![PaletteEffect::OpenSetting {
             key: row.name.clone(),
         }]
-    } else if row.takes_argument {
+    } else if row.takes_argument && !closed {
         vec![PaletteEffect::ReplaceDraft {
             text: completed_name(row),
         }]

@@ -1,5 +1,6 @@
 //! Windowed alternate-screen progress presentation. Untrusted content stays literal.
 mod map;
+mod model;
 mod note;
 mod overview;
 mod raise;
@@ -440,6 +441,7 @@ impl WorkflowView {
         note::draw(area, keys, theme, styles, buf);
         raise::draw(area, keys, theme, styles, buf);
         step::draw(area, keys, theme, styles, buf);
+        model::draw(area, keys, theme, styles, buf);
     }
     fn render_run(
         area: Rect,
@@ -1526,7 +1528,11 @@ pub fn key_input(
             _ => None,
         };
     }
-    if state.note().is_some() || state.raise().is_some() || state.step_field().is_some() {
+    if state.note().is_some()
+        || state.raise().is_some()
+        || state.step_field().is_some()
+        || state.model_field().is_some()
+    {
         let is_letter = !key.mods.ctrl && !key.mods.alt && !key.mods.super_key;
         return Some(K::Type(match key.code {
             KeyCode::Char(letter) if is_letter => TypeKey::Char(letter),
@@ -1575,6 +1581,7 @@ pub fn key_input(
             Action::ProgressNote => K::Note,
             Action::ProgressRaise => K::Raise,
             Action::ProgressStep => K::Step,
+            Action::ProgressModel => K::Model,
             Action::StopAgent => K::StopAgent,
             Action::RestartAgent => K::RestartAgent,
             Action::PauseRun => K::PauseRun,

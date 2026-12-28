@@ -590,19 +590,6 @@ fn interactive_worktree(home: &Path, repo: &GitRepo, extra: &[&str]) -> Terminal
         .spawn()
 }
 
-/// Type a line and press Enter. The text must be on the screen first: a program that reads both
-/// at once takes them for a paste, and Enter then adds a line instead of sending.
-fn type_line(terminal: &mut Terminal, text: &str) {
-    terminal.type_keys(text);
-    assert!(
-        terminal.wait_for_text(text, Duration::from_secs(10)),
-        "{text:?} was not drawn:\n{}",
-        terminal.screen_text()
-    );
-    std::thread::sleep(Duration::from_millis(250));
-    terminal.type_keys("\r");
-}
-
 #[test]
 fn bg_worktree_is_unchanged() {
     let home = tempfile::tempdir().expect("home");
@@ -694,7 +681,7 @@ fn worktree_alone_opens_an_interactive_session_in_a_new_tree() {
         .unwrap_or_else(|| panic!("no session was created:\n{}", terminal.screen_text()));
     assert_eq!(create.params["cwd"], shown.as_str());
 
-    type_line(&mut terminal, "What files are in this directory?");
+    terminal.type_line("What files are in this directory?");
     assert!(
         terminal.wait_for_text("pong", Duration::from_secs(5)),
         "the answer never reached the screen:\n{}",
@@ -702,7 +689,7 @@ fn worktree_alone_opens_an_interactive_session_in_a_new_tree() {
     );
     // Work the session left behind: the quit has to say so, and must not remove it.
     std::fs::write(tree.join("notes.txt"), "kept").expect("a file in the tree");
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(10));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
     let lines: Vec<&str> = screen
@@ -896,7 +883,7 @@ fn refused_outside_the_worktree(reports_main_checkout: bool) {
         "{}",
         terminal.screen_text()
     );
-    type_line(&mut terminal, "change the files");
+    terminal.type_line("change the files");
     gateway.release("session.create");
     let exit = terminal.wait_exit(Duration::from_secs(15));
     terminal.settle();

@@ -1,15 +1,14 @@
 //! Runs profile effects against Hermes and keeps only the fields the screen needs.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_client::control_verbs::{
-    ControlVerbError, RESCAN_TIMEOUT, rescan_profiles, scrub_reason, served_and_parked,
+    ControlVerbError, RESCAN_TIMEOUT, scrub_reason, served_and_parked,
 };
-use hermes_client::profiles_api::{self, ProfileRegistryMinter, RegistryError};
-use hermes_client::rest::{NativeHttpMinter, RestClient, RestError, RestOptions};
-use hermes_client::{CallError, CallOptions, Client, DiscoverOptions, EnsurePolicy, discover_with};
+use hermes_client::profiles_api::{self, RegistryError};
+use hermes_client::rest::{RestClient, RestError};
+use hermes_client::{CallError, CallOptions, Client};
 use hermes_contract::{method::Method, native::NativeMethod, schemas};
 use serde_json::{Value, json};
 use talaria_core::profiles::names::is_profile_slug;
@@ -18,6 +17,8 @@ use talaria_core::profiles::{
     GatewayView, HostTopology, ProfilesEffect, ProfilesInput, RegistryFailure, RescanFailure,
     RescanSummary, RosterEntry, Section,
 };
+
+use crate::local_hermes::LocalHermes;
 
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -55,6 +56,7 @@ profile_method!(
 pub struct ProfilesService {
     client: Client,
     home: PathBuf,
+    local: LocalHermes,
     profile: String,
 }
 
@@ -67,9 +69,16 @@ impl std::fmt::Debug for ProfilesService {
 impl ProfilesService {
     #[must_use]
     pub fn new(client: Client, home: PathBuf, profile: String) -> Self {
+        Self::through(client, LocalHermes::of_this_computer(home), profile)
+    }
+
+    /// For a page of the interface: what goes past the connection goes through `local`.
+    #[must_use]
+    pub(crate) fn through(client: Client, local: LocalHermes, profile: String) -> Self {
         Self {
             client,
-            home,
+            home: local.home().to_owned(),
+            local,
             profile,
         }
     }
@@ -91,20 +100,13 @@ impl ProfilesService {
     pub async fn execute(&self, effect: ProfilesEffect) -> Option<ProfilesInput> {
         Some(match effect {
             ProfilesEffect::Discover { generation } => {
-                let result = discover_with(&self.home, &discovery_options())
-                    .await
-                    .map(|endpoint| gateway_view(&endpoint, &self.home))
-                    .map_err(|error| DiscoveryFailure {
-                        message: error.to_string(),
-                        next_step: error.next_step().to_owned(),
-                    });
-                ProfilesInput::Discovered(generation, result)
+                ProfilesInput::Discovered(generation, discover(&self.local).await)
             }
             ProfilesEffect::List { generation } => {
                 ProfilesInput::Listed(generation, self.list().await)
             }
             ProfilesEffect::Topology { generation } => {
-                ProfilesInput::Topology(generation, load_topology(&self.home, &self.profile).await)
+                ProfilesInput::Topology(generation, topology(&self.local, &self.profile).await)
             }
             ProfilesEffect::Describe { generation, name } => {
                 let result = self
@@ -147,11 +149,11 @@ impl ProfilesService {
                 ProfilesInput::CreateAnswered(result)
             }
             ProfilesEffect::Delete { name } => {
-                let result = delete_profile(&self.home, &name).await;
+                let result = delete(&self.local, &name).await;
                 ProfilesInput::DeleteAnswered(name, result)
             }
             ProfilesEffect::Rename { name, new_name } => {
-                let result = rename_profile(&self.home, &name, &new_name).await;
+                let result = rename(&self.local, &name, &new_name).await;
                 ProfilesInput::RenameAnswered(name, result)
             }
             ProfilesEffect::Configure {
@@ -180,7 +182,9 @@ impl ProfilesService {
                 ProfilesInput::ConfigureAnswered(name, section, result)
             }
             ProfilesEffect::Rescan => {
-                let result = rescan_profiles(&self.home, RESCAN_TIMEOUT)
+                let result = self
+                    .local
+                    .rescan(RESCAN_TIMEOUT)
                     .await
                     .map(|reply| {
                         if !reply.multiplex {
@@ -211,30 +215,50 @@ impl ProfilesService {
     }
 }
 
+/// Which profiles the gateway on this computer serves.
+pub(crate) async fn discover(local: &LocalHermes) -> Result<GatewayView, DiscoveryFailure> {
+    local
+        .discover()
+        .await
+        .map(|gateway| gateway_view(gateway.endpoint(), local.home()))
+        .map_err(|error| DiscoveryFailure {
+            message: error.to_string(),
+            next_step: error.next_step().to_owned(),
+        })
+}
+
 /// Read optional host topology independently of the foreground socket connection.
 pub async fn load_topology(home: &Path, profile: &str) -> Result<HostTopology, String> {
-    let endpoint = discover_with(home, &discovery_options())
-        .await
+    topology(&LocalHermes::of_this_computer(home.to_owned()), profile).await
+}
+
+/// As [`load_topology`], for a page of the interface.
+pub(crate) async fn topology(local: &LocalHermes, profile: &str) -> Result<HostTopology, String> {
+    let gateway = local.discover().await.map_err(|_| "no ticket")?;
+    let profile = gateway
+        .endpoint()
+        .resolve_profile(profile)
         .map_err(|_| "no ticket")?;
-    let profile = endpoint.resolve_profile(profile).map_err(|_| "no ticket")?;
-    let origin = endpoint.api_origin().to_owned();
-    let minter = Arc::new(NativeHttpMinter::new(
-        home.to_path_buf(),
-        Arc::new(endpoint),
-        profile,
-    ));
-    let rest = RestClient::new(&origin, minter, RestOptions::default())
-        .map_err(|error| rest_failure(&error))?;
-    let reply = hermes_client::gateway_api::gateway_status(&rest)
+    let reply = gateway
+        .status(profile)
         .await
         .map_err(|error| rest_failure(&error))?;
-    parse_topology(&reply, home)
+    parse_topology(&reply, local.home())
 }
 
 /// Delete one served profile over Hermes's profile route, on a ticket bound to that profile.
 /// It needs no session socket, so it runs whether or not Talaria is connected.
 pub async fn delete_profile(home: &Path, name: &str) -> Result<DeleteOutcome, RegistryFailure> {
-    let rest = registry_client(home, name).await?;
+    delete(&LocalHermes::of_this_computer(home.to_owned()), name).await
+}
+
+/// As [`delete_profile`], for a page of the interface.
+pub(crate) async fn delete(
+    local: &LocalHermes,
+    name: &str,
+) -> Result<DeleteOutcome, RegistryFailure> {
+    let home = local.home();
+    let rest = registry_client(local, name).await?;
     match profiles_api::delete_profile(&rest, name).await {
         Ok(profiles_api::DeleteReply::Deleted) => Ok(DeleteOutcome::Deleted),
         Ok(profiles_api::DeleteReply::SettlementPending { retry_command }) => {
@@ -252,7 +276,18 @@ pub async fn rename_profile(
     name: &str,
     new_name: &str,
 ) -> Result<String, RegistryFailure> {
-    let rest = registry_client(home, name).await?;
+    let local = LocalHermes::of_this_computer(home.to_owned());
+    rename(&local, name, new_name).await
+}
+
+/// As [`rename_profile`], for a page of the interface.
+pub(crate) async fn rename(
+    local: &LocalHermes,
+    name: &str,
+    new_name: &str,
+) -> Result<String, RegistryFailure> {
+    let home = local.home();
+    let rest = registry_client(local, name).await?;
     let result = profiles_api::rename_profile(&rest, name, new_name).await;
     if name == "default" {
         result
@@ -314,20 +349,16 @@ pub(crate) fn custom_label(display_name: &str, profile: &str) -> Option<String> 
 
 /// A REST client whose tickets carry Hermes's registry grant for this one served profile.
 /// The ticket comes from the local control socket, so only a gateway on this machine gives one.
-async fn registry_client(home: &Path, name: &str) -> Result<RestClient, RegistryFailure> {
-    let endpoint = discover_with(home, &discovery_options())
+async fn registry_client(local: &LocalHermes, name: &str) -> Result<RestClient, RegistryFailure> {
+    let gateway = local
+        .discover()
         .await
         .map_err(|error| RegistryFailure::NotSent(sentence(&error.to_string())))?;
-    let profile = endpoint
+    let profile = gateway
+        .endpoint()
         .resolve_profile(name)
         .map_err(|_| RegistryFailure::Gone("the gateway no longer serves it".into()))?;
-    let origin = endpoint.api_origin().to_owned();
-    let minter = Arc::new(ProfileRegistryMinter::new(
-        home.to_path_buf(),
-        Arc::new(endpoint),
-        profile,
-    ));
-    RestClient::new(&origin, minter, RestOptions::default()).map_err(|_| {
+    gateway.registry(profile).map_err(|_| {
         RegistryFailure::NotSent("the gateway's address is not on this machine".into())
     })
 }
@@ -380,13 +411,6 @@ fn registry_failure(error: RegistryError, home: &Path) -> RegistryFailure {
         RegistryError::Rest(_) => {
             RegistryFailure::NotSent("the gateway did not take the request".into())
         }
-    }
-}
-
-fn discovery_options() -> DiscoverOptions {
-    DiscoverOptions {
-        ensure: EnsurePolicy::Never,
-        ..DiscoverOptions::default()
     }
 }
 

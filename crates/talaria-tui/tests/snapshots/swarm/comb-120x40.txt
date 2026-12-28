@@ -36,5 +36,5 @@
 │└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
 │● @dunlin needs you on “Check the retry timer” · o opens its session                                                  │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session · x Stop piece                                                    │
-│p Pause · X Stop · n Note · b Limits · i Hide inspector · r Replay · Tab Map · Esc Close                              │
+│p Pause · X Stop · n Note · b Limits · u Model · i Hide inspector · r Replay · Tab Map · Esc Close                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

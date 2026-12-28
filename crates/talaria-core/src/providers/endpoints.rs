@@ -1,3 +1,5 @@
+use crate::this_computer::OnlyHere;
+
 use super::{allowed, load, model::*, open_card, text};
 
 const MODES: [&str; 4] = [
@@ -11,6 +13,9 @@ pub(crate) fn open(
     endpoint: Option<Endpoint>,
     effects: &mut Vec<ProvidersEffect>,
 ) {
+    if state.only_here(OnlyHere::Endpoints) {
+        return;
+    }
     if endpoint
         .as_ref()
         .is_some_and(|e| e.source == "direct-config")

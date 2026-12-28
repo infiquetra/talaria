@@ -130,35 +130,11 @@ When an administrator pinned it, Talaria says that the connection may not change
 Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
 hooks. M.
 
-### Pickers and themes
-
-#### I-011. "More above" and "more below" in the session picker
-
-The other pickers with the shared frame say when rows are hidden. The session picker does not. S.
-
-#### I-022. Mark the saved default in the model picker
-
-Apart from the model of the session. The data is there; the list does not show it. S.
-
-#### I-013. Reload the selected theme file when it changes
-
-Watch only while a theme file is selected, keep the last good theme when the file is broken, and draw nothing when nothing changed.
-`/theme reload` does it by hand. S.
-
-#### Restyle the model-roles route picker with the shared frame
-
-It is the last model picker with a plain look of its own. Its steps, warnings and saving stay as they are. M.
-
 ### Workflows and swarms
 
 #### I-159. Post the findings of a review on its pull request
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
-
-#### Another model for a swarm that works
-
-The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was
-never built. It needs the checks that a start makes for each model, and then the same question as a raise. M.
 
 #### The view of a swarm
 
@@ -198,6 +174,15 @@ next one. S.
 Five of them. With the next change beside each. S.
 
 ## Waits for the owner
+
+### Dashboard pages for a remote Hermes
+
+`/config`, `/models`, the Skills tab and the others that [stay closed on a remote](DECISIONS.md#one-file-decides-whether-a-page-may-reach-the-hermes-on-this-computer)
+could work with the remote itself: with the saved sign-in as `Authorization: Bearer`, stock Hermes answers every route they use. The owner decides whether Talaria may. L.
+
+### Shell commands that answer for this computer while `default_remote` is set
+
+`talaria capabilities skills`, `talaria profiles` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
 
 ### Require the benchmark check on `main`
 

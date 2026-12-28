@@ -31,7 +31,7 @@ fn offer(run_dir: &Path, piece: &str, step: usize) -> Result<(RunDir, u32, Shift
     let (dir, board, _) = open_board(run_dir)?;
     let refused = NoteError::Refused;
     let (records, _) = JournalReader::read_from(&dir.path().join("journal.jsonl"), 0)?;
-    let rules = journal::last_rules(dir.path(), &records)?;
+    let rules = journal::rules_to_be(dir.path(), &records)?;
     let Some((swarm, rules)) = rules.filter(|(number, _)| *number == board.number) else {
         return Err(refused("The run has no swarm.".into()));
     };
@@ -48,6 +48,7 @@ fn offer(run_dir: &Path, piece: &str, step: usize) -> Result<(RunDir, u32, Shift
         return Err(cannot(why));
     }
     let prices = PriceBook::from_snapshot(&dir.manifest().roster);
+    let prices = (rules.additions()).fold(prices, |prices, added| prices.with(added));
     let closed = rules.is_closed(step);
     let steps = (on.step, step);
     let question = question(

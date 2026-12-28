@@ -5,6 +5,8 @@ use hermes_contract::schemas::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use std::time::Instant;
+
+use crate::this_computer::{OnlyHere, Remote};
 mod filter;
 mod form;
 mod keys;
@@ -333,8 +335,15 @@ pub struct McpState {
     cancelled_starts: BTreeSet<String>,
     cancelled_flows: BTreeSet<String>,
     clock: Option<Instant>,
+    /// The servers are those of this remote Hermes. Its dashboard routes are out of reach.
+    remote: Option<Remote>,
 }
 impl McpState {
+    /// The screen belongs to a remote Hermes. The switches, which need the dashboard routes,
+    /// say so and send nothing.
+    pub fn set_remote(&mut self, remote: Option<Remote>) {
+        self.remote = remote;
+    }
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -1686,6 +1695,13 @@ fn list_action(state: &mut McpState, action: McpAction, now: Instant) -> Vec<Mcp
         return vec![];
     }
     match action {
+        McpAction::Toggle if state.remote.is_some() => {
+            state.notice = state
+                .remote
+                .as_ref()
+                .map(|remote| OnlyHere::ServerSwitch.sentence(remote));
+            vec![]
+        }
         McpAction::Toggle => {
             state.write = Some(Write::Toggle { name: name.clone() });
             state.notice = Some("Waiting for Hermes…".into());

@@ -1,0 +1,20 @@
+┌ Swarm run · one-model ───────────────────────────────────┐
+│◐ Round 1 · 5m00s  0/2 done · 1 working         10.0k/2.0M│
+│[Swarm] Map  Team  Board                   Round ◂ 0 [1] ▸│
+│Look at both.                                             │
+│┌ Swarm ─────────────────────────────────────────────────┐│
+││                                                        ││
+││                    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                    ││
+││   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   ││
+│┌ Add a model ───────────────────────────────────────────┐│
+││   For     workers                                      ││
+││ > Model     type a part of its name                    ││
+││           > gpt-6-sol on openai-codex · $1.50 in and … ││
+││             gpt-6-luna on openai-codex · no price is … ││
+││             qwen4-coder on nous · $0.40 in and $1.60 … ││
+││             minimax-m3.1-flash on ollama-cloud · no p… ││
+││   Effort  medium                                       ││
+││ It gets work when the models before it are closed.     ││
+││ The limits stay.                                       ││
+│└ Enter Next · Up Down Choose · Tab Row · Esc Close ─────┘│
+└──────────────────────────────────────────────────────────┘

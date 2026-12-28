@@ -52,6 +52,70 @@ in no turn's cost. The page says both.
 
 **Revisit when.** Hermes puts the cost of the turn into the receipt or into `message.complete`. Then the request can go.
 
+### A key press looks at the theme file, and "default" is the one mark beside a badge
+
+**Decision.** This replaces "File watching remains deferred" from the decision about theme files, and it adds one exception to
+the rule that a row of the model picker has at most one badge.
+
+1. After a key press Talaria looks whether the selected theme file is another version
+   ([`watch.rs`](../../crates/talaria-app/src/theme_file/watch.rs)). It compares time, size, inode and change time for "different", not
+   for "newer", so an older copy counts. The text decides at the end: the same text draws nothing.
+2. A look has a thread of its own, one at a time. It is not in the queue of the `/theme` commands, and no key, command
+   or `/quit` waits for it. Its result is dropped when the selection changed meanwhile.
+3. A file that cannot be used is looked at again after 100 ms before anybody hears of it, because a program that saves can leave it empty or
+   away for a moment. After that there is one notice for this version. `/theme reload` always answers.
+4. The start waits at most two seconds for the theme files.
+5. `default` in the model picker is a tag. It stands after the badge and is the first to give way; then the details say "New sessions start
+   with this model." It stands only where a new session of this profile would take the saved model: the same check decides
+   both, and the file with the choices is read again when the picker opens.
+
+**Rationale.** A timer wakes an idle program, and a watcher needs another library for each system and says nothing on many network
+disks. Somebody who edits a theme comes back with a key press anyway. A runtime waits for its workers at the end, so a look at a dead disk
+on one of them would hold `/quit`; a thread of its own does not. A model can be the current one and the saved one at once, and with one
+badge the more frequent case would hide the other.
+
+**Consequence.** Each key press costs three `open` calls and one `fstat` while a theme file is selected, and nothing with a built-in theme. A file that was
+written less than two seconds before it was read is read again at the next key, because some disks keep whole seconds. A
+file with the name of a selected built-in theme needs `/theme reload`. The session picker counts sessions, and the shared frame
+counts its rows with the headings, as before.
+
+**Rejected.** The word "default" alone in details and notices: a profile can have that name.
+
+**Revisit when.** People keep a theme file open beside Talaria and want to see it without a key press.
+
+### One file decides whether a page may reach the Hermes on this computer
+
+**Decision.** The dashboard routes and the control socket belong to the Hermes on this computer. Talaria has no such way to a
+remote one. Everything the interface does over them goes through one pass, `LocalHermes` in
+[`local_hermes.rs`](../../crates/talaria-app/src/local_hermes.rs):
+
+1. A page asks `AppState::local_hermes` for the pass. It is open for `HostTarget::Local` and for nothing else, so a new kind of
+   target is closed until somebody names it there. A shut pass finds no gateway, gives no ticket and sends nothing.
+2. The target that the person chose decides, not the connection. The pass is also shut while Talaria connects to the remote and
+   after it has lost it.
+3. The pass is asked again for each ticket, and each request needs a new ticket. A change to a remote shuts every pass that was
+   given out before, for good. A page, a retry or a save that comes late reaches nothing.
+4. A test at the end of that file reads the sources of the interface. Code that builds such a client, takes such a ticket or asks
+   the control socket anywhere else fails it, except for a short list with a count and a reason for each entry.
+5. What a page says instead is in [`this_computer.rs`](../../crates/talaria-core/src/this_computer.rs): one sentence with the page,
+   the remote by name, and a way that works.
+
+`/capabilities`, `/mcp`, `/cron` and `/providers` keep the half that goes over the connection of the session. Their services get no
+client for the other half, and the page says in its place why it is missing.
+
+**Rationale.** Each page had found the gateway by itself, from the home folder of Hermes on this computer, and only a few asked for the
+target first. A check in each page would have repaired the pages of today and not the next one. The connection is the wrong thing to
+ask: while a remote is away the screen still shows its session, and a restart or a save would then have gone to this computer.
+
+**Consequence.** An API key for a remote is saved without a check before it: the check is a dashboard route, so the key would go to
+another computer. A skill from the hub is installed on a remote without Talaria's view of its scan. Hermes scans there all the same
+and refuses what its rules forbid. Workflows run on this computer, and the view of a run reads its files; the live events of its
+sessions, which it asked the gateway here for, are left out while a remote is chosen. A plugin on a remote is looked up and updated
+over the connection, but its manifest can't be read there, so Talaria can't name what the new version may do beyond what Hermes asked
+about. A text from the editor of the Learned tab that comes back while a remote is chosen goes to neither Hermes; the tab keeps it.
+
+**Revisit** when the owner decides on [these pages for the remote itself](QUEUED.md#dashboard-pages-for-a-remote-hermes).
+
 ### An edit of a memory finds its own entry again, or none
 
 **Decision.** The tab [Learned](../terminal-ui.md#what-hermes-has-learned) changes an entry only while it has the text that the
@@ -90,6 +154,37 @@ its name alone.
 same place in the list. Keeping an unsent text in a recovery file, as for other editors. Sending again after a lost answer.
 
 **Revisit when.** Hermes takes the expected text or a revision with a write, or gives a memory an id that outlives its text.
+
+### A model is added to a swarm beside its charter, and only by a person
+
+**Decision.** A person can let one role of a working swarm use one more model. This replaces the part of [the decision about a
+swarm without an open model](#a-swarm-without-an-open-model-asks-its-coordinator-first-then-the-person) that rejected it.
+
+1. The approved charter is never changed, in its file, in the journal or in the first line of the board. An addition is an
+   event of its own (`swarm_addition`), and the charter of now is the approved one with the additions applied in order.
+2. The yes is a file in the folder of the run, like a raise. The rules take it at one place between two deliveries, and a
+   resume applies it there again. Its id makes it count once, whoever reads it and however often.
+3. The approval is a hash of the whole charter of now, the limits, the model, its price and the provider's limit of agents. So
+   a raise makes an open question about a model old, and the other way round.
+4. The model comes last in its step. It gets work only by the rules for several models, and no limit goes up.
+5. One event does all that follows from it, in this order: the route is there, an open `no_route` question about that step is
+   withdrawn, and a turn that waits in the queue of a closed provider is given back.
+
+**Rationale.** The charter was fixed because it is what a person approved. That is kept: the person approves the addition in
+the same way, and both stay readable. A changed charter file could not say which part was approved when. The queue has to be
+told, because a role with one model has no turn that is given back: the piece would wait a minute, ask the closed provider
+again and fail beside a model that is open.
+
+**Consequence.** Catalogue, sign-in, price and effort are looked up twice, before the question and after the yes. Hermes calls
+a provider signed out for a moment while it opens a session, so that is asked again before a refusal. The catalogue of Hermes
+1.1 does not say whether a model takes tools; only a mark in the person's own configuration does, so only that is refused. At
+the start the same two findings are a line in the question and refuse nothing.
+
+**Rejected.** A yes that starts a runner when there is none: nothing else that a person leaves for a run does that. Letting
+the coordinator ask for a model: its texts can come from what a worker read. A new step: the ladder decides when work moves
+up, and that is another approval.
+
+**Revisit when.** People want to take a model away again, or change the order.
 
 ### A tool filter is read before and after each save
 
@@ -1002,9 +1097,10 @@ limit that ends at night needs nobody. The end of the limit is part of the quest
 at once, and the journal never says that a person decided.
 
 **Rejected.** Asking for every limit: many end within a minute, so five minutes are waited for in silence. Adding a model
-to an open swarm: its charter is what was approved.
+to an open swarm was rejected here too. Since 2026-12-28 [a person can add
+one](#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person).
 
-**Revisit when.** People ask to change the models of a swarm that is open.
+**Revisit when.** People wait for a limit although another model could do the work.
 
 ### A swarm with an approved charter stays on the commit of its start
 
@@ -8601,7 +8697,8 @@ untrusted terminal defaults remain unknown; authored colours are never lifted.
 unknown-key acceptance, background painting in native scrollback and edits to Hermes files.
 They add ambiguity, security exposure or behaviour outside appearance. **Revisit when.** The
 catalogue needs a compatible schema extension, the picker names are finalized, or measured use
-justifies an offline import tool. File watching remains deferred.
+justifies an offline import tool. File watching was deferred here;
+[a key press looks at the file](#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge) since 2026-12-28.
 
 ### Work panel keeps the last finished goal
 

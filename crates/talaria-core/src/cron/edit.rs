@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::this_computer::OnlyHere;
+
 use super::form::{Editor, digits};
 use super::text::{clean, cut};
 use super::{
@@ -307,14 +309,8 @@ impl CronState {
         let Some(job) = self.selected_job().cloned() else {
             return;
         };
-        if let Err(reason) = &self.rest_available {
-            self.notify(
-                format!(
-                    "Editing a job needs Hermes's dashboard routes, which are not available here: {}.",
-                    clean(reason)
-                ),
-                effects,
-            );
+        if let Some(why) = self.without_routes(OnlyHere::EditJob, "Editing a job needs") {
+            self.notify(why, effects);
             return;
         }
         let seq = self.next_look();

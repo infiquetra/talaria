@@ -46,6 +46,7 @@ pub mod settings;
 pub mod side;
 pub mod subagents;
 pub mod text;
+pub mod this_computer;
 pub mod usage_report;
 pub mod work_map;
 pub mod workspace;

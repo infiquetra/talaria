@@ -43,6 +43,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Stop one piece of a swarm](docs/workflows/swarms.md#stop-one-piece) and let the rest go on, with `x` on its screen or `talaria workflow stop-piece <run> <piece>`. What the agent has changed so far is kept on a branch. A stopped piece is no failure: no other model takes it over, and the coordinator hears that it was you.
 - [Raise the limits of a swarm](docs/workflows/swarms.md#raise-its-limits) while it works, with `b` on its screen or `talaria workflow raise <run>`: its tokens, its money and its turns. You see what the extra can cost before you say yes. The screen says when little is left. After a run has ended for its budget, the next resume uses what you raised.
 - [Move a piece of a swarm](docs/workflows/swarms.md#move-a-piece-to-another-step) to a stronger or weaker step of its models while the swarm works, with `m` on its screen or `talaria workflow step <run> <piece> <step>`. It counts from the next turn of the piece, and you see what the models cost first.
+- [Let a swarm use one more model](docs/workflows/swarms.md#add-a-model) while it works, with `u` on its screen or `talaria workflow add-model <run>`. When every model that a role has is at its limit, the screen says so, and the work goes on with the new one as soon as you say yes. You see the price first, and the limits stay as they are. What you approved at the start stays readable, with each addition beside it.
 - When the check of a swarm fails with a piece, its worker is told [which files other pieces changed](docs/workflows/swarms.md#checks-on-the-joined-work) since that work began, the likely ones first.
 - Hyper warns when two assignments that can run at the same time may both change the same file. The warning names the file and the assignments, on the approval screen, in the chat review and in `talaria workflow check`. It never stops a plan. Run `/hyper reinstall` so that the lead also learns to name the files of each assignment, which makes the warning much more reliable.
 - Run `talaria workflow join <run-id> --check '<command>'` to turn the work of a run's agents into one new branch that has passed your own check. Work that conflicts is set aside, with the files and the agent that changed them too, and the rest is joined. The report says where every commit is. Talaria asks before it starts, because the check runs code the agents wrote. It never pushes, and your checkout and branches stay as they are. A join that was interrupted goes on where it was. When the check fails, Talaria can look for the work that makes it fail: it asks in a terminal, or say `--find-failing`. It runs the check on parts of the work, about 10 times for one failing agent among 30, sets that work aside, says how sure that is, and joins the rest. Work that failed only because it needed work that came later gets a second try and is joined after all. `--include` and `--skip` choose agents, and `--no-check` joins without a check. See [Joining a run's work](docs/workflows/joining.md#join-the-work).
@@ -69,6 +70,11 @@ with the usual caveat that a `0.x` line may break anything between releases.
 ### Fixed
 
 - After you change to a model of another provider, the status line no longer shows the plan of the old one, such as `plan 65%`. It comes back when Hermes sends the new provider's allowance.
+
+- While Talaria was connected to a remote Hermes, many of its pages showed and changed the Hermes on your own computer without a word: `/config`, `/models`, `/memory-settings`, `/doctor`, `/messaging`, `/connectors`, `/kanban`, `/configure`, and parts of `/capabilities`, `/mcp`, `/cron` and `/providers`. You could have switched a skill or a tool server, saved a setting or a model, run or edited a job, moved a task or restarted the gateway there instead of on the remote, and a new API key for the remote was sent to the local Hermes first, to be checked. No page reaches the local Hermes any more while a remote is chosen. A page says what it can't do for the remote and where to do it, and [what worked with the remote](docs/remote-gateways.md#which-pages-work-remotely) still does. If you changed one of these while connected to a remote, look at it on both computers.
+- The menu shows the whole mark "(disabled)" on every entry that can't work now, also in a narrow window. Before, long entries such as "Gateway health check" lost its end, and at 60 columns the menu Help showed only the first letters of its entry.
+- On a remote, the slash list no longer offers the settings of the local Hermes, and a command that can't work there shows the reason. `/fleet` no longer says that it is switched off in your configuration when the remote is the reason.
+
 - A changed line that is longer than the window keeps every letter where it wraps in the chat. Before, the last letter of each full row was missing, in the short and in the full view of an edit. `/changes` was right.
 - A provider's error with several lines keeps them apart in its card, in place of a sign for each line break. A session title that is cut in a notice ends with `…`.
 - A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
@@ -76,6 +82,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
 - [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.
 - Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
+- The session picker says when there are more sessions than you see, and which ones you see: `Rows 5–20 of 63 · More above · More below`. This works for the sessions of Hermes, Claude Code and Codex.
+- The model picker shows [which model new sessions start with](docs/terminal-ui.md#the-model-of-new-sessions): each row of the model you saved says `default`, and its details say it in a sentence. When Hermes no longer lists that model, the picker names it.
+- Save your theme file, and [the next key press shows it](docs/themes.md#when-the-file-changes). A file with a mistake changes nothing and is named once. Before, you had to run `/theme reload` each time.
 
 ### Fixed
 
@@ -133,6 +142,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
 - For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
 - The lines and messages of `/mcp` name the keys that you set under `[keys]`, and leave out an action without a key. Before, they always named the default keys.
+- Talaria starts also when the disk with your theme files does not answer. After two seconds it shows its default look, and it uses your theme as soon as the disk answers. Before, the screen stayed empty.
+
+- `talaria workflow raise` and `talaria workflow step` show their question before they wait for the answer. Before, a terminal showed it only after you had typed one. With a revision that no longer fits, they say line by line how it stands now, and no longer in one line with `\n` in it.
+- The approval of a swarm says when a model that it lists is marked as having no tools, or does not have the effort that you chose. Before, nothing said so.
 
 ### Changed
 
@@ -142,6 +155,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Talaria is now tested against Hermes v1.1.1. The oldest supported release stays v0.23.0. On Hermes 1.1 the notices about unknown events are gone, a Talaria without an open session no longer counts as a person at the computer, and the question before an MCP reload fits the keys the card takes.
 - When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch. The run's output names every other new or changed file, or its folder, that the save does not hold.
 - [Privacy and data](docs/privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) says in one place when Talaria listens, where the sound goes and what a spoken word can do. The [guide to client voice](docs/configuration.md#client-voice) says how it works with a remote gateway, and no longer lists 13 settings that did nothing.
+- The picker in [`/models`](docs/model-roles.md#keys) looks and works like the model picker of a session, with details and with a line that says when rows are hidden. Esc goes back from the models to the providers first; before, it closed the picker. Its bottom lines name the keys that you set.
 
 ## [0.9.8] - 2026-12-14
 

@@ -718,6 +718,15 @@ fn row(item: &Item, selected: bool) -> RowView {
     }
 }
 
+/// Every row, for a list that counts and scrolls where it is drawn.
+pub(super) fn every_row(items: &[Item], cursor: usize) -> Vec<RowView> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| row(item, index == cursor))
+        .collect()
+}
+
 /// The visible rows, with `↑ n more` and `↓ n more` replacing the cut-off ends.
 pub(super) fn window(
     items: &[Item],

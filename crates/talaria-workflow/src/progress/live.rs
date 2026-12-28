@@ -106,6 +106,8 @@ pub enum ProgressKey {
     Raise,
     /// Open the field for another step of the selected piece.
     Step,
+    /// Open the field for one more model of a role.
+    Model,
     /// A key in the field of the note.
     Type(TypeKey),
 }
@@ -185,6 +187,7 @@ pub struct ProgressState {
     pub(super) notes: super::note_field::Notes,
     pub(super) raises: super::raise_field::Raises,
     pub(super) shifts: super::step_field::Shifts,
+    pub(super) additions: super::model_field::Additions,
     pub closed: bool,
     pub revision: u64,
     pub pending_controls: PendingControls,
@@ -294,6 +297,7 @@ impl ProgressState {
             notes: super::note_field::Notes::default(),
             raises: super::raise_field::Raises::default(),
             shifts: super::step_field::Shifts::default(),
+            additions: super::model_field::Additions::default(),
             closed: false,
             revision: 0,
             pending_controls: PendingControls::default(),
@@ -1098,6 +1102,7 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                 state.look_for_note();
                 state.look_for_raise();
                 state.look_for_step();
+                state.look_for_model();
                 state.revision += 1;
             }
             if state.swarm.problem.take().is_some() {
@@ -1194,6 +1199,20 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                     }
                     return effects;
                 }
+                if let ControlRequest::ListModels
+                | ControlRequest::OfferModel(_)
+                | ControlRequest::AddModel { .. } = &request
+                {
+                    match outcome {
+                        ControlOutcome::Models(known) => state.models_listed(known),
+                        ControlOutcome::ModelOffered(offer) => state.model_offered(*offer),
+                        ControlOutcome::Left { id } => state.model_left(id),
+                        ControlOutcome::Refused { reason } => state.model_refused(&reason),
+                        _ => {}
+                    }
+                    state.revision += 1;
+                    return effects;
+                }
                 if let ControlRequest::Raise { .. } = &request {
                     match outcome {
                         ControlOutcome::Left { id } => state.raise_left(id),
@@ -1262,11 +1281,17 @@ pub fn update(state: &mut ProgressState, input: ProgressInput) -> Vec<ProgressEf
                             | ControlRequest::Raise { .. }
                             | ControlRequest::OfferShift { .. }
                             | ControlRequest::Shift { .. }
+                            | ControlRequest::ListModels
+                            | ControlRequest::OfferModel(_)
+                            | ControlRequest::AddModel { .. }
                             | ControlRequest::StopPiece { .. } => {}
                         }
                     }
                     ControlOutcome::AlreadyRequested => state.refuse("already requested"),
-                    ControlOutcome::Left { .. } | ControlOutcome::Offered(_) => {}
+                    ControlOutcome::Left { .. }
+                    | ControlOutcome::Offered(_)
+                    | ControlOutcome::Models(_)
+                    | ControlOutcome::ModelOffered(_) => {}
                     ControlOutcome::Removed => {
                         if let Some(pause) = state.pending_controls.pause.take() {
                             state.run_suffix = if state
@@ -1767,6 +1792,12 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
         }
         return vec![];
     }
+    if s.model_field().is_some() {
+        return match key {
+            ProgressKey::Type(key) => s.type_model(key),
+            _ => vec![],
+        };
+    }
     if s.step_field().is_some() {
         return match key {
             ProgressKey::Type(key) => s.type_step(key),
@@ -1816,11 +1847,12 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
     }
     if matches!(
         key,
-        ProgressKey::Note | ProgressKey::Raise | ProgressKey::Step
+        ProgressKey::Note | ProgressKey::Raise | ProgressKey::Step | ProgressKey::Model
     ) {
         if s.swarm.tab().is_some() {
             s.swarm.stop_replay();
             match key {
+                ProgressKey::Model => return s.open_models(),
                 ProgressKey::Raise => s.open_raise(),
                 ProgressKey::Step => s.open_steps(),
                 _ => s.open_note(),

@@ -334,11 +334,12 @@ pub(crate) const MESSAGE_KINDS: &str =
     pr_status preview.close preview.open preview.restart.complete preview.restart.progress profiles
     projects.changed prompt_done provider_ready providers reaction reasoning.available
     reasoning.delta recovered registry request.cancel resize review review.summary review_located
-    review_notice rewind rewind_reply row_renamed session session.control.update session.info
+    review_notice rewind rewind_reply row_renamed saved_models_read session session.control.update session.info
     session.reclaimed session.replay_gap session.resume_progress session.title session.usage
     session_cleared sessions.changed settings setup.ready side_done skills.changed skin.changed
     status.update subagent.complete subagent.progress subagent.spawn_requested subagent.start
     subagent.thinking subagent.tool subagents submit_done submit_not_sent switched terminal.close theme_file_done
+    theme_file_looked theme_files_started
     thinking.delta tick tip.show todo.updated tool.complete tool.generating tool.output_risk
     tool.progress tool.start update user user_action voice voice.interrupted voice.partial
     voice.status voice.transcript voice_full voice_notice voice_status wake.detected
@@ -359,7 +360,7 @@ const EFFECT_KINDS: &str =
     flight_mark hivecode hivecode_save hivecode_scan install_recovered interrupt kanban
     list_sessions load_draft mcp memory model_roles models mutate notice offer_draft
     open_branch_child open_fleet_view_at permissions prepare_cron prepare_kanban prepare_mcp
-    profiles prompts_changed providers queue quit reconcile_later record_submit recover redraw
+    profiles prompts_changed providers queue quit read_saved_models reconcile_later record_submit recover redraw
     refresh refresh_theme_profile rename_row report_pane report_seat request request_completion
     resize respond resync review review_locate rewind run_command send server_request
     set_session_off settings settings_choices side skin start_in_profile submit switch

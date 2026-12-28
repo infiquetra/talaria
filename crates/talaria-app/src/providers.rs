@@ -37,7 +37,8 @@ impl SignIns {
 /// One service belongs to one connected profile and outlives its overlay.
 pub struct ProviderService {
     client: Client,
-    rest: Arc<RestClient>,
+    /// The dashboard routes, which only the Hermes on this computer has for Talaria.
+    rest: Option<Arc<RestClient>>,
     profile_name: String,
     call_timeout: Duration,
     sign_ins: Mutex<SignIns>,
@@ -45,9 +46,19 @@ pub struct ProviderService {
 
 impl ProviderService {
     pub fn new(client: Client, rest: impl Into<Arc<RestClient>>, profile_name: String) -> Self {
+        Self::build(client, Some(rest.into()), profile_name)
+    }
+
+    /// For a remote Hermes: the list of providers and the keys go over its connection, and
+    /// everything that needs the dashboard routes fails without a request.
+    pub fn over_socket(client: Client, profile_name: String) -> Self {
+        Self::build(client, None, profile_name)
+    }
+
+    fn build(client: Client, rest: Option<Arc<RestClient>>, profile_name: String) -> Self {
         Self {
             client,
-            rest: rest.into(),
+            rest,
             profile_name,
             call_timeout: Duration::from_secs(30),
             sign_ins: Mutex::default(),
@@ -69,6 +80,12 @@ impl ProviderService {
         self.sign_ins().open();
     }
 
+    fn rest(&self) -> Result<&RestClient, Failure> {
+        self.rest
+            .as_deref()
+            .ok_or_else(|| Failure::NotSent("this Hermes has no web address here".into()))
+    }
+
     fn sign_ins(&self) -> MutexGuard<'_, SignIns> {
         self.sign_ins
             .lock()
@@ -84,12 +101,13 @@ impl ProviderService {
             timeout: Some(self.call_timeout),
         };
         let mut input = match effect {
-            ProvidersEffect::LoadEnv => ProvidersInput::EnvLoaded(
-                api::load_env(&self.rest)
+            ProvidersEffect::LoadEnv => ProvidersInput::EnvLoaded(match self.rest() {
+                Ok(rest) => api::load_env(rest)
                     .await
                     .map(env_rows)
                     .map_err(rest_failure),
-            ),
+                Err(error) => Err(error),
+            }),
             ProvidersEffect::LoadOptions => ProvidersInput::OptionsLoaded(
                 self.client
                     .call_with::<model_options::Marker>(
@@ -106,22 +124,24 @@ impl ProviderService {
                     .await
                     .map_err(call_failure),
             ),
-            ProvidersEffect::LoadOauth => ProvidersInput::OauthLoaded(
-                api::load_oauth(&self.rest)
+            ProvidersEffect::LoadOauth => ProvidersInput::OauthLoaded(match self.rest() {
+                Ok(rest) => api::load_oauth(rest)
                     .await
                     .map_err(rest_failure)
                     .and_then(|list| list.providers.into_iter().map(account).collect()),
-            ),
-            ProvidersEffect::LoadEndpoints => ProvidersInput::EndpointsLoaded(
-                api::load_endpoints(&self.rest)
+                Err(error) => Err(error),
+            }),
+            ProvidersEffect::LoadEndpoints => ProvidersInput::EndpointsLoaded(match self.rest() {
+                Ok(rest) => api::load_endpoints(rest)
                     .await
                     .map_err(rest_failure)
                     .and_then(endpoint_list),
-            ),
+                Err(error) => Err(error),
+            }),
             ProvidersEffect::CheckKey { env_var } => {
-                let result = match secret.as_deref() {
-                    Some(key) if !key.is_empty() => {
-                        timed(api::check_key(&self.rest, &env_var, key), 20)
+                let result = match (secret.as_deref(), self.rest()) {
+                    (Some(key), Ok(rest)) if !key.is_empty() => {
+                        timed(api::check_key(rest, &env_var, key), 20)
                             .await
                             .and_then(|check| {
                                 Ok(KeyCheck {
@@ -131,18 +151,20 @@ impl ProviderService {
                                 })
                             })
                     }
+                    (_, Err(error)) => Err(error),
                     _ => Err(missing_secret()),
                 };
                 ProvidersInput::KeyChecked(result)
             }
             ProvidersEffect::SaveKey { slug } => {
                 let result = match secret.as_deref() {
-                    Some(key) if !key.is_empty() && slug == "openrouter" => {
-                        api::save_openrouter_key(&self.rest, key)
+                    Some(key) if !key.is_empty() && slug == "openrouter" => match self.rest() {
+                        Ok(rest) => api::save_openrouter_key(rest, key)
                             .await
                             .map(|()| None)
-                            .map_err(rest_failure)
-                    }
+                            .map_err(rest_failure),
+                        Err(error) => Err(error),
+                    },
                     Some(key) if !key.is_empty() => self
                         .client
                         .call_with::<model_save_key::Marker>(
@@ -180,11 +202,12 @@ impl ProviderService {
                         }
                     });
                 let result = if slug == "openrouter"
+                    && let Some(rest) = self.rest.as_deref()
                     && matches!(
                         disconnect,
                         Ok(()) | Err(Failure::Refused { code: 4005, .. })
                     ) {
-                    match api::remove_openrouter_key(&self.rest).await {
+                    match api::remove_openrouter_key(rest).await {
                         Ok(true) => Ok(()),
                         Ok(false) => disconnect,
                         Err(error) => Err(rest_failure(error)),
@@ -207,48 +230,56 @@ impl ProviderService {
                 }
                 return Vec::new();
             }
-            ProvidersEffect::SignOut { id } => ProvidersInput::SignedOut(
-                api::sign_out(&self.rest, &id)
+            ProvidersEffect::SignOut { id } => ProvidersInput::SignedOut(match self.rest() {
+                Ok(rest) => api::sign_out(rest, &id)
                     .await
                     .map_err(rest_failure)
                     .and_then(ok_reply),
-            ),
+                Err(error) => Err(error),
+            }),
             ProvidersEffect::CheckEndpoint(draft) => {
                 let result = endpoint_body(&draft, secret.as_deref().map(String::as_str), false)
-                    .map_err(|_| missing_secret());
+                    .map_err(|_| missing_secret())
+                    .and_then(|body| Ok((body, self.rest()?)));
                 ProvidersInput::EndpointChecked(match result {
-                    Ok(body) => timed(api::check_endpoint(&self.rest, &body), 20)
-                        .await
-                        .and_then(|check| {
-                            Ok(EndpointCheck {
-                                ok: check.ok.ok_or(Failure::BadReply)?,
-                                reachable: check.reachable.ok_or(Failure::BadReply)?,
-                                message: check.message.unwrap_or_default(),
-                                models: check.models.unwrap_or_default(),
-                                model_details: check.model_details.unwrap_or_default(),
-                                resolved_base_url: check.resolved_base_url,
+                    Ok((body, rest)) => {
+                        timed(api::check_endpoint(rest, &body), 20)
+                            .await
+                            .and_then(|check| {
+                                Ok(EndpointCheck {
+                                    ok: check.ok.ok_or(Failure::BadReply)?,
+                                    reachable: check.reachable.ok_or(Failure::BadReply)?,
+                                    message: check.message.unwrap_or_default(),
+                                    models: check.models.unwrap_or_default(),
+                                    model_details: check.model_details.unwrap_or_default(),
+                                    resolved_base_url: check.resolved_base_url,
+                                })
                             })
-                        }),
+                    }
                     Err(error) => Err(error),
                 })
             }
             ProvidersEffect::SaveEndpoint(draft) => {
                 let result = endpoint_body(&draft, secret.as_deref().map(String::as_str), true)
-                    .map_err(|_| missing_secret());
+                    .map_err(|_| missing_secret())
+                    .and_then(|body| Ok((body, self.rest()?)));
                 ProvidersInput::EndpointSaved(match result {
-                    Ok(body) => api::save_endpoint(&self.rest, &body)
+                    Ok((body, rest)) => api::save_endpoint(rest, &body)
                         .await
                         .map_err(rest_failure)
                         .and_then(saved_endpoint_list),
                     Err(error) => Err(error),
                 })
             }
-            ProvidersEffect::DeleteEndpoint { id } => ProvidersInput::EndpointDeleted(
-                api::delete_endpoint(&self.rest, &id)
-                    .await
-                    .map_err(rest_failure)
-                    .and_then(saved_endpoint_list),
-            ),
+            ProvidersEffect::DeleteEndpoint { id } => {
+                ProvidersInput::EndpointDeleted(match self.rest() {
+                    Ok(rest) => api::delete_endpoint(rest, &id)
+                        .await
+                        .map_err(rest_failure)
+                        .and_then(saved_endpoint_list),
+                    Err(error) => Err(error),
+                })
+            }
             ProvidersEffect::Close => {
                 self.close().await;
                 return Vec::new();
@@ -272,7 +303,11 @@ impl ProviderService {
             state.newest_attempt = attempt;
             state.generation
         };
-        let result = match timed(api::start_sign_in(&self.rest, id), 20).await {
+        let started = match self.rest() {
+            Ok(rest) => timed(api::start_sign_in(rest, id), 20).await,
+            Err(error) => Err(error),
+        };
+        let result = match started {
             Ok(start) => {
                 let session_id = start.session_id.clone();
                 let result = sign_in_start(start);
@@ -308,34 +343,36 @@ impl ProviderService {
         if !self.sign_ins().sessions.contains(&session_id) {
             return Vec::new();
         }
-        let result = timed(api::poll_sign_in(&self.rest, id, &session_id), 10)
-            .await
-            .and_then(|reply| {
-                if reply
-                    .session_id
-                    .as_ref()
-                    .is_some_and(|returned| returned != &session_id)
-                {
-                    return Err(Failure::BadReply);
-                }
-                let status = reply.status.ok_or(Failure::BadReply)?;
-                Ok(PollReply {
-                    status: match status.as_str() {
-                        "pending" => PollStatus::Pending,
-                        "approved" => PollStatus::Approved,
-                        "denied" => PollStatus::Denied,
-                        "expired" => PollStatus::Expired,
-                        "error" => PollStatus::Error,
-                        "cancelled" => PollStatus::Cancelled,
-                        _ => PollStatus::Other(status),
-                    },
-                    error_message: reply.error_message,
-                    account_email: reply.account_email,
-                    model: reply.model,
-                    retryable: reply.retryable,
-                    retry_after: reply.retry_after,
-                })
-            });
+        let polled = match self.rest() {
+            Ok(rest) => timed(api::poll_sign_in(rest, id, &session_id), 10).await,
+            Err(error) => Err(error),
+        };
+        let result = polled.and_then(|reply| {
+            if reply
+                .session_id
+                .as_ref()
+                .is_some_and(|returned| returned != &session_id)
+            {
+                return Err(Failure::BadReply);
+            }
+            let status = reply.status.ok_or(Failure::BadReply)?;
+            Ok(PollReply {
+                status: match status.as_str() {
+                    "pending" => PollStatus::Pending,
+                    "approved" => PollStatus::Approved,
+                    "denied" => PollStatus::Denied,
+                    "expired" => PollStatus::Expired,
+                    "error" => PollStatus::Error,
+                    "cancelled" => PollStatus::Cancelled,
+                    _ => PollStatus::Other(status),
+                },
+                error_message: reply.error_message,
+                account_email: reply.account_email,
+                model: reply.model,
+                retryable: reply.retryable,
+                retry_after: reply.retry_after,
+            })
+        });
         {
             let mut state = self.sign_ins();
             if !state.sessions.contains(&session_id) {
@@ -354,11 +391,14 @@ impl ProviderService {
     }
 
     async fn cancel(&self, session_id: &str) {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            api::cancel_sign_in(&self.rest, session_id),
-        )
-        .await;
+        // Without the routes no sign-in ever started.
+        if let Some(rest) = &self.rest {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                api::cancel_sign_in(rest, session_id),
+            )
+            .await;
+        }
     }
 
     /// Close now; the returned task only cancels the sessions captured by this call.
@@ -367,6 +407,9 @@ impl ProviderService {
         let sessions = self.sign_ins().begin_close();
         let rest = self.rest.clone();
         async move {
+            let Some(rest) = rest else {
+                return;
+            };
             let mut cancels = tokio::task::JoinSet::new();
             for session in sessions {
                 let rest = rest.clone();

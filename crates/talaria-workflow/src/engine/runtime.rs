@@ -682,13 +682,13 @@ impl<'a> State<'a> {
                 Told::Wish(wish) => self.wished(wish.clone(), false),
             });
         }
-        // The budget of this execution holds what was raised while nobody worked on the run.
+        // This execution was made with what was raised and added while nobody worked on the run.
         while self.is_past_the_record()
             && !self.has_looked
             && let Some(swarm) = self.swarm.as_ref().map(|open| open.number)
         {
-            match self.backend.waiting_raise(swarm) {
-                Some(raise) => actions.extend(self.wished(raise, false)),
+            match self.backend.waiting_wish(swarm) {
+                Some(wish) => actions.extend(self.wished(wish, false)),
                 None => self.has_looked = true,
             }
         }
@@ -759,7 +759,17 @@ impl<'a> State<'a> {
         };
         let calls = rules.routes();
         let (_, calls) = by_role(&calls).find(|(name, _)| *name == role)?;
-        let end = self.backend.turn_end(request, calls)?;
+        let end = match rules.has_others(turn.session) && !turn.others {
+            // It started before the person added a model to its role.
+            true => {
+                let mut request = request.clone();
+                if let Some(turn) = &mut request.swarm {
+                    turn.others = true;
+                }
+                self.backend.turn_end(&request, calls)?
+            }
+            false => self.backend.turn_end(request, calls)?,
+        };
         let is_told = rules.has_fallbacks() || rules.is_cut_off(turn.session);
         (is_told || end.outside.is_some() || end.changed.is_some()).then(|| Box::new(end))
     }
@@ -915,6 +925,20 @@ impl<'a> State<'a> {
                 let event = EngineEvent::SwarmShift {
                     swarm,
                     shift,
+                    withdraws: withdrawn(&open.rules),
+                };
+                (actions, event)
+            }
+            Wish::Addition(addition) => {
+                let is_refused = open.rules.why_no_addition(&addition).is_some();
+                let actions = open.rules.added(addition.clone());
+                if is_live && !is_refused && !actions.is_empty() {
+                    self.backend.add_model(&addition);
+                }
+                let event = EngineEvent::SwarmAddition {
+                    swarm,
+                    addition,
+                    is_refused,
                     withdraws: withdrawn(&open.rules),
                 };
                 (actions, event)

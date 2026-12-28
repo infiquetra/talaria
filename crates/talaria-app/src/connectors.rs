@@ -1,7 +1,6 @@
 //! Connector socket calls and profile-scoped messaging calls.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +14,8 @@ use talaria_core::connectors::{
     self as core, ConnectorsEffect, ConnectorsFailure, ConnectorsInput,
 };
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::local_hermes::LocalHermes;
 
 /// Consent is shared by all callers in one process and keyed by profile.
 #[derive(Clone, Default)]
@@ -621,27 +622,15 @@ fn update_failure(
 
 /// Discover only the already-running endpoint; never start or change Hermes.
 pub(crate) async fn discover_service(
-    home: PathBuf,
+    local: &LocalHermes,
     profile: &str,
     client: Client,
     consent: ConnectorsConsent,
 ) -> Option<Arc<ConnectorsService>> {
-    use hermes_client::rest::{NativeHttpMinter, RestOptions};
-    use hermes_client::{DiscoverOptions, EnsurePolicy, discover_with};
-    let endpoint = Arc::new(
-        discover_with(
-            &home,
-            &DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..DiscoverOptions::default()
-            },
-        )
-        .await
-        .ok()?,
-    );
-    let profile_id = endpoint.resolve_profile(profile).ok()?;
-    let minter = Arc::new(NativeHttpMinter::new(home, endpoint.clone(), profile_id));
-    let rest = RestClient::new(endpoint.api_origin(), minter, RestOptions::default()).ok()?;
+    let gateway = local.discover().await.ok()?;
+    let rest = gateway
+        .rest(gateway.endpoint().resolve_profile(profile).ok()?)
+        .ok()?;
     Some(Arc::new(ConnectorsService::new(
         client,
         rest,
