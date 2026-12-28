@@ -71,6 +71,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
 - The session picker says when there are more sessions than you see, and which ones you see: `Rows 5–20 of 63 · More above · More below`. This works for the sessions of Hermes, Claude Code and Codex.
 - The model picker shows [which model new sessions start with](docs/terminal-ui.md#the-model-of-new-sessions): each row of the model you saved says `default`, and its details say it in a sentence. When Hermes no longer lists that model, the picker names it.
+- Save your theme file, and [the next key press shows it](docs/themes.md#when-the-file-changes). A file with a mistake changes nothing and is named once. Before, you had to run `/theme reload` each time.
 
 ### Fixed
 
@@ -128,6 +129,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
 - For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
 - The lines and messages of `/mcp` name the keys that you set under `[keys]`, and leave out an action without a key. Before, they always named the default keys.
+- Talaria starts also when the disk with your theme files does not answer. After two seconds it shows its default look, and it uses your theme as soon as the disk answers. Before, the screen stayed empty.
 
 ### Changed
 

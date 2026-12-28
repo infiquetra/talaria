@@ -459,6 +459,9 @@ mod theme_file_load;
 #[path = "integration/theme_file_parse.rs"]
 mod theme_file_parse;
 
+#[path = "integration/theme_file_watch.rs"]
+mod theme_file_watch;
+
 #[path = "integration/tool_replay.rs"]
 mod tool_replay;
 

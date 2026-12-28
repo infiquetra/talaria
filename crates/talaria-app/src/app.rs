@@ -1032,6 +1032,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn startup_appearance(&self) -> Option<(TerminalColors, (Polarity, PolaritySource))> {
         None
     }
+    /// The theme selection that the start did not wait for, taken once.
+    fn late_theme_files(&mut self) -> Option<appearance::LateThemeFiles> {
+        None
+    }
     /// Theme file selection prepared before the application starts.
     fn startup_theme_files(&self) -> Option<appearance::ThemeFileSession> {
         None
@@ -2994,6 +2998,10 @@ pub enum AppMessage {
     },
     /// Work for the `/theme` or `/skin` selector finished.
     Choice(choice::ChoiceReply),
+    /// A look at the selected theme file ended. `None` when it could not be made.
+    ThemeFileLooked(Option<Box<appearance::ThemeLook>>),
+    /// The theme selection that the start did not wait for, with its notices.
+    ThemeFilesStarted(Box<appearance::ThemeFileSession>, Vec<String>),
     /// A file read and whole-file validation completed off the application loop.
     ThemeFileDone {
         generation: u64,
@@ -5330,6 +5338,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
         AppMessage::FlightWhy { .. }
+        | AppMessage::ThemeFileLooked(_)
         | AppMessage::SavedModelsRead(..)
         | AppMessage::Handoff(_)
         | AppMessage::Connectors { .. }
@@ -6731,6 +6740,31 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects
         }
         AppMessage::Choice(reply) => choice::reply(state, reply),
+        AppMessage::ThemeFileLooked(look) => {
+            let (lines, changed) = state.appearance.finish_look(look.map(|look| *look));
+            let mut effects = Vec::new();
+            if !lines.is_empty() {
+                effects.push(notice_lines(&lines.join("\n")));
+                effects.push(AppEffect::Redraw);
+            }
+            if changed {
+                effects.push(AppEffect::Appearance);
+            }
+            if state.appearance.is_look_waiting() {
+                effects.push(AppEffect::ContinueThemeFiles);
+            }
+            effects
+        }
+        AppMessage::ThemeFilesStarted(files, lines) => {
+            if !state.appearance.adopt_late_start(*files) {
+                return vec![AppEffect::RefreshThemeProfile];
+            }
+            let mut effects = vec![AppEffect::Appearance];
+            if !lines.is_empty() {
+                effects.push(notice_lines(&lines.join("\n")));
+            }
+            effects
+        }
         AppMessage::ThemeFileDone { generation, result } => {
             if !state.appearance.finish_file_request(generation) {
                 return Vec::new();
@@ -24217,7 +24251,12 @@ fn apply<S: Screen>(
             AppEffect::RefreshThemeProfile => {
                 refresh_theme_profile(state, executor);
             }
-            AppEffect::ContinueThemeFiles => start_next_theme_file_command(state, executor),
+            AppEffect::ContinueThemeFiles => {
+                start_next_theme_file_command(state, executor);
+                if state.appearance.is_look_waiting() {
+                    look_at_theme_file(state, executor);
+                }
+            }
             AppEffect::Choice(work) => {
                 let ignored = screen.theme_report().and_then(|report| report.not_applied);
                 choice::run(state, executor, work, ignored);
@@ -24627,6 +24666,22 @@ fn start_next_theme_file_command(state: &mut AppState, executor: &Executor) {
         });
         AppMessage::ThemeFileDone { generation, result }
     });
+}
+
+/// Look whether the selected theme file changed. Nothing waits for the answer.
+fn look_at_theme_file(state: &mut AppState, executor: &Executor) {
+    let Some(look) = state.appearance.begin_look() else {
+        return;
+    };
+    let sender = executor.sender.clone();
+    // Not a worker of the runtime: a disk that never answers would hold the end of the program.
+    let thread = std::thread::Builder::new().name("theme-look".to_owned());
+    let spawned = thread.spawn(move || {
+        let _ = sender.send(AppMessage::ThemeFileLooked(Some(Box::new(look.run()))));
+    });
+    if spawned.is_err() {
+        state.appearance.finish_look(None);
+    }
 }
 
 /// Finish choices already confirmed before the terminal closed, including queued writes.
@@ -26585,6 +26640,14 @@ async fn run_inner<S: Screen>(
             screen.appearance_changed(&state.appearance.view());
         }
     }
+    if let Some(late) = screen.late_theme_files() {
+        let sender = executor.sender.clone();
+        executor.spawn(async move {
+            if let Ok((files, notices)) = late.await {
+                let _ = sender.send(AppMessage::ThemeFilesStarted(Box::new(files), notices));
+            }
+        });
+    }
     configure_run_attachments(
         &mut state,
         screen.attachment_rule(),
@@ -26750,6 +26813,7 @@ async fn run_inner<S: Screen>(
                 for action in actions {
                     redraw |= apply(&mut state, AppMessage::ForegroundKey(action), screen, &executor);
                 }
+                look_at_theme_file(&mut state, &executor);
             }
             Some(message) = messages.recv() => {
                 redraw |= apply(&mut state, message, screen, &executor);
@@ -26850,6 +26914,7 @@ async fn run_inner<S: Screen>(
                         &executor,
                     );
                 }
+                look_at_theme_file(&mut state, &executor);
             }
             if !woke_on_message || state.quitting || drained == MESSAGE_BATCH {
                 break;

@@ -623,6 +623,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     /// The theme in force for the composer, the status line and cells that start now.
     theme: Arc<Theme>,
     startup_theme_files: Option<ThemeFileSession>,
+    late_theme_files: Option<talaria_app::appearance::LateThemeFiles>,
     theme_file_report: Option<talaria_core::appearance::ThemeFileReport>,
     composer_border: BorderPreset,
     /// The theme each assistant or reasoning cell started under, until it is committed.
@@ -9268,6 +9269,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.set_theme(resolved.theme, view.previewing);
     }
 
+    fn late_theme_files(&mut self) -> Option<talaria_app::appearance::LateThemeFiles> {
+        self.late_theme_files.take()
+    }
+
     fn startup_theme_files(&self) -> Option<ThemeFileSession> {
         self.startup_theme_files.clone()
     }
@@ -10112,16 +10117,18 @@ fn session(
         lines: config.composer.paste_collapse_lines,
         chars: config.composer.paste_collapse_chars,
     };
-    let mut theme_files = std::env::var_os("HOME").map(|home| {
-        ThemeFileSession::new(
+    let theme_start = std::env::var_os("HOME").map(|home| {
+        let files = ThemeFileSession::new(
             config::user_config_path(&std::path::PathBuf::from(home)),
             config.theme.clone(),
             &launch.profile,
-        )
+        );
+        talaria_app::appearance::start_theme_files(runtime, files)
     });
-    let theme_notices = theme_files
-        .as_mut()
-        .map_or_else(Vec::new, ThemeFileSession::startup);
+    let (theme_files, theme_notices, late_theme_files) = match theme_start {
+        Some(start) => (Some(start.files), start.notices, start.late),
+        None => (None, Vec::new(), None),
+    };
     let writer = hermes_client::record::flight();
     let guard = TerminalGuard::acquire_with_flight(writer.as_ref())?;
     let startup_probe = probe_startup_full(PROBE_DEADLINE)?;
@@ -10288,6 +10295,7 @@ fn session(
         tool_theme: theme.tool.clone(),
         look,
         startup_theme_files: theme_files,
+        late_theme_files,
         theme_file_report: resolved.report,
         composer_border: resolved.border,
         in_force: InForce::new(&theme, &keymap),
@@ -16557,6 +16565,7 @@ mod tests {
             tool_theme: theme.tool.clone(),
             look,
             startup_theme_files: None,
+            late_theme_files: None,
             theme_file_report: resolved.report,
             composer_border: resolved.border,
             in_force: super::InForce::new(&theme, &keymap),
@@ -17834,6 +17843,7 @@ mod tests {
             tool_theme: theme.tool.clone(),
             look,
             startup_theme_files: None,
+            late_theme_files: None,
             theme_file_report: resolved.report,
             composer_border: resolved.border,
             in_force: super::InForce::new(&theme, &keymap),

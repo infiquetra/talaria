@@ -339,6 +339,7 @@ pub(crate) const MESSAGE_KINDS: &str =
     session_cleared sessions.changed settings setup.ready side_done skills.changed skin.changed
     status.update subagent.complete subagent.progress subagent.spawn_requested subagent.start
     subagent.thinking subagent.tool subagents submit_done submit_not_sent switched terminal.close theme_file_done
+    theme_file_looked theme_files_started
     thinking.delta tick tip.show todo.updated tool.complete tool.generating tool.output_risk
     tool.progress tool.start update user user_action voice voice.interrupted voice.partial
     voice.status voice.transcript voice_full voice_notice voice_status wake.detected

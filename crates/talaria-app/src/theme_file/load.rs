@@ -1,3 +1,4 @@
+use super::watch::{self, Version};
 use super::{SelectedTheme, ThemeFile, builtin, builtin_description, parse};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use rustix::io::Errno;
@@ -18,9 +19,14 @@ pub fn reserved_id(id: &str) -> bool {
     matches!(id, "terminal" | "dark" | "light" | "ember" | "paper")
 }
 
-pub(crate) fn load_selection(config: &Path, id: &str) -> Result<SelectedTheme, String> {
+/// Theme `id`, and the version of its file when the theme is not a built-in one.
+pub(crate) fn load_selection(
+    config: &Path,
+    id: &str,
+) -> (Option<Version>, Result<SelectedTheme, String>) {
     if matches!(id, "dark" | "light") {
-        return Err(format!("{id} is a base for extends, not a theme."));
+        let error = format!("{id} is a base for extends, not a theme.");
+        return (None, Err(error));
     }
     let selected = |source, file| SelectedTheme {
         id: id.to_owned(),
@@ -30,14 +36,16 @@ pub(crate) fn load_selection(config: &Path, id: &str) -> Result<SelectedTheme, S
     if reserved_id(id)
         && let Some(file) = builtin(id)
     {
-        return Ok(selected(ThemeSource::BuiltIn, file));
+        return (None, Ok(selected(ThemeSource::BuiltIn, file)));
     }
-    match load_from_disk(config, id) {
-        Ok(file) => Ok(selected(ThemeSource::File, file)),
-        Err(error) if error.absent && builtin_description(id).is_some() => builtin(id)
-            .map(|file| selected(ThemeSource::BuiltIn, file))
-            .ok_or(error.message),
-        Err(error) => Err(error.message),
+    let (version, file) = watch::read(config, id);
+    match file {
+        Ok(file) => (Some(version), Ok(selected(ThemeSource::File, file))),
+        Err(error) if error.absent && builtin_description(id).is_some() => {
+            let file = builtin(id).map(|file| selected(ThemeSource::BuiltIn, file));
+            (None, file.ok_or(error.message))
+        }
+        Err(error) => (Some(version), Err(error.message)),
     }
 }
 
@@ -153,12 +161,17 @@ pub fn write_scaffold(config: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 pub fn load(config: &Path, id: &str) -> Result<ThemeFile, String> {
-    load_from_disk(config, id).map_err(|error| error.message)
+    let open = open_file(config, id).map_err(|error| error.message)?;
+    let (label, bytes) = open.read();
+    bytes
+        .and_then(|bytes| parse_file(&label, &bytes))
+        .map_err(|error| error.message)
 }
 
-struct LoadError {
-    message: String,
-    absent: bool,
+#[derive(Debug)]
+pub(super) struct LoadError {
+    pub message: String,
+    pub absent: bool,
 }
 
 impl From<String> for LoadError {
@@ -179,7 +192,22 @@ impl LoadError {
     }
 }
 
-fn load_from_disk(config: &Path, id: &str) -> Result<ThemeFile, LoadError> {
+/// A theme file that is open and not read yet.
+pub(super) struct OpenFile {
+    label: String,
+    file: std::fs::File,
+    pub meta: std::fs::Metadata,
+}
+
+impl OpenFile {
+    /// The name of the file for a message, and its bytes.
+    pub fn read(self) -> (String, Result<Vec<u8>, LoadError>) {
+        let bytes = read_bytes(&self.label, self.file, &self.meta);
+        (self.label, bytes)
+    }
+}
+
+pub(super) fn open_file(config: &Path, id: &str) -> Result<OpenFile, LoadError> {
     if !valid_id(id) {
         return Err(String::from("invalid theme identifier").into());
     }
@@ -213,6 +241,14 @@ fn load_from_disk(config: &Path, id: &str) -> Result<ThemeFile, LoadError> {
     let meta = file
         .metadata()
         .map_err(|_| format!("{label}: cannot inspect theme file"))?;
+    Ok(OpenFile { label, file, meta })
+}
+
+fn read_bytes(
+    label: &str,
+    file: std::fs::File,
+    meta: &std::fs::Metadata,
+) -> Result<Vec<u8>, LoadError> {
     if !meta.is_file() {
         return Err(format!("{label}: expected a regular file").into());
     }
@@ -227,6 +263,10 @@ fn load_from_disk(config: &Path, id: &str) -> Result<ThemeFile, LoadError> {
     if bytes.len() as u64 > LIMIT {
         return Err(format!("{label}: file exceeds 256 KiB").into());
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{label}: file is not UTF-8"))?;
+    Ok(bytes)
+}
+
+pub(super) fn parse_file(label: &str, bytes: &[u8]) -> Result<ThemeFile, LoadError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{label}: file is not UTF-8"))?;
     parse(text).map_err(|error| format!("{label}: {error}").into())
 }
