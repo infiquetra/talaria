@@ -16,6 +16,20 @@ and reading an answer does not empty it.
 **Generalizable rule.** Flush a question before you wait for its answer, and test it in a terminal by what is there before
 the answer.
 
+## 2026-12-28 — A view can have state that nothing in the program fills
+
+**Evidence.** The line "The only model of the workers is closed" was to stand on the screen of a swarm while its provider is
+paused. Its test sent `ProgressInput::SchedulerEvent` and passed. In a real run, with a model that answers 429, the line was
+missing for the whole minute of the pause. Nothing in the program sends that message: the runner prints the events of its
+scheduler, and the screen reads the files of the run, which do not have them.
+
+**Fix.** The journal does have the failed try and the one that waits after it, so the view takes the line from there.
+`a_role_that_waits_for_its_only_model_says_which_key_helps` in
+[`swarm_model.rs`](../../crates/talaria-tui/tests/integration/swarm_model.rs) now builds such a journal.
+
+**Generalizable rule.** Before you build on the state of a view, find who fills it. Let the test start from what the program
+really reads.
+
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 
 **Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in

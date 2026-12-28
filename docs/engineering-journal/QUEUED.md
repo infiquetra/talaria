@@ -172,11 +172,6 @@ It is the last model picker with a plain look of its own. Its steps, warnings an
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-#### Another model for a swarm that works
-
-The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was
-never built. It needs the checks that a start makes for each model, and then the same question as a raise. M.
-
 #### The view of a swarm
 
 In the list of agents, and in runs without a swarm, the question "stop run?" and the hints at the bottom name the default keys, not

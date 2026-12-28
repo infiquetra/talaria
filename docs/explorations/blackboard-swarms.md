@@ -189,7 +189,8 @@ told in every turn what is left; the first real run planned past its budget beca
 | Leave a note for the coordinator, a worker or everyone | Read at the start of the next turn. It never interrupts one |
 | Stop a piece | Its turn is stopped, its work is kept, and the coordinator is told that you stopped it |
 | Move a piece to another step of its ladder | Counts from its next turn. Asks first, because Talaria has no key that spends money |
-| Raise the tokens, the money or `turns`, or add a route | A new charter revision, approved like the first |
+| Raise the tokens, the money or `turns` | A new charter revision, approved like the first |
+| Let a role use one more model | The same. The model is the last of its step, and the charter that was approved stays readable beside it |
 
 ## The board
 

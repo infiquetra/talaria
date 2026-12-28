@@ -14,8 +14,15 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
 [settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
-[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy) and for
-[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save).
+[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
+[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person).
+
+### Another model for a swarm that works
+
+[`u` on the screen of a swarm, or `talaria workflow add-model`](../workflows/swarms.md#add-a-model), lets a role use one more
+model after a question. It was written down as "add a route" in the design. More turns for a swarm that is over were declined
+on the same day.
 
 ### #862. Old conversations of Claude Code and Codex
 
