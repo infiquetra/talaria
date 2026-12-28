@@ -5,8 +5,8 @@
 ## 2026-12-28 — A list of suggestions shows a command before it is typed
 
 **Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
-`/memory-settings` never opened. With 12 copies at once on four busy cores, 4 of 72 runs failed in the same way. The screen had
-the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
+`/memory-settings` never opened. On a busy computer 12 of 122 runs failed in the same way, and none of 122 with the fix. The
+screen had the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
 
 **Mechanism.** The test wrote the command, waited until the screen had its text, and pressed Enter. After `/me` the list of
 suggestions already shows `/memory-settings`, so the wait can end while most letters are still on their way. The Enter then
