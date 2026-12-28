@@ -19,13 +19,18 @@ pub enum CdCommand {
     Show,
     /// Move the session to the named folder.
     Move(String),
+    /// Move the session back to the folder it worked in before the last move.
+    Previous,
 }
 
-/// Parses the text after `/cd`; empty text shows the folder.
+/// Parses the text after `/cd`; empty text shows the folder, and `-` alone
+/// goes back to the previous folder.
 pub fn parse_cd_command(args: &str) -> CdCommand {
     let text = args.trim();
     if text.is_empty() {
         CdCommand::Show
+    } else if text == "-" {
+        CdCommand::Previous
     } else {
         CdCommand::Move(text.to_owned())
     }
@@ -117,6 +122,8 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
 pub struct SessionFolder {
     /// The session's working folder.
     pub cwd: Option<String>,
+    /// The folder before the last confirmed move.
+    pub previous: Option<String>,
     /// The branch of the folder, when known.
     pub branch: Option<String>,
 }
@@ -126,6 +133,7 @@ impl SessionFolder {
     pub fn from_snapshot(cwd: Option<&str>, branch: Option<&str>) -> SessionFolder {
         SessionFolder {
             cwd: cwd.map(str::to_owned),
+            previous: None,
             branch: branch.map(str::to_owned),
         }
     }
@@ -133,6 +141,7 @@ impl SessionFolder {
     /// Applies a `session.info` folder: a different folder clears the branch.
     pub fn apply_info_cwd(&mut self, cwd: &str) {
         if self.cwd.as_deref() != Some(cwd) {
+            self.previous = self.cwd.take();
             self.cwd = Some(cwd.to_owned());
             self.branch = None;
         }
@@ -140,6 +149,9 @@ impl SessionFolder {
 
     /// Applies a confirmed move; a missing branch clears it.
     pub fn apply_move(&mut self, cwd: &str, branch: Option<&str>) {
+        if self.cwd.as_deref() != Some(cwd) {
+            self.previous = self.cwd.take();
+        }
         self.cwd = Some(cwd.to_owned());
         self.branch = branch.map(str::to_owned);
     }
@@ -260,6 +272,7 @@ impl CdState {
         match input {
             CdInput::Command(CdCommand::Show) => vec![show_notice(ctx)],
             CdInput::Command(CdCommand::Move(arg)) => self.start_move(ctx, &arg),
+            CdInput::Command(CdCommand::Previous) => self.start_previous(ctx),
             CdInput::Checked {
                 session_id,
                 target,
@@ -315,6 +328,61 @@ impl CdState {
                 return vec![notice(NoticeKind::Error, text.to_owned())];
             }
         };
+        if current.is_some_and(|folder| folder.is_absolute() && normalise(folder) == target) {
+            return vec![notice(
+                NoticeKind::System,
+                format!(
+                    "This session already works in {}.",
+                    display_path(&target, ctx.home)
+                ),
+            )];
+        }
+        self.checking = Some((session_id.to_owned(), target.clone()));
+        vec![CdEffect::CheckFolder {
+            session_id: session_id.to_owned(),
+            target,
+        }]
+    }
+
+    /// Validates a `/cd -` line and asks for the local folder check.
+    fn start_previous(&mut self, ctx: &CdContext<'_>) -> Vec<CdEffect> {
+        let Some(session_id) = ctx.session_id else {
+            return vec![notice(
+                NoticeKind::System,
+                "No session is open, so there is no folder to change.".to_owned(),
+            )];
+        };
+        if ctx.turn_running {
+            let interrupt = ctx.interrupt_label.unwrap_or("Esc");
+            return vec![notice(
+                NoticeKind::Warning,
+                format!(
+                    "A turn is running. Wait for it to finish, or press {interrupt} twice to stop it, \
+                     then run /cd again."
+                ),
+            )];
+        }
+        if self.checking.is_some() || self.in_flight.is_some() {
+            return vec![notice(
+                NoticeKind::Warning,
+                "A /cd is already being checked or sent. Wait for its answer.".to_owned(),
+            )];
+        }
+        let Some(previous) = ctx.folder.previous.as_deref() else {
+            return vec![notice(
+                NoticeKind::System,
+                "There is no previous folder to go back to; nothing was moved.".to_owned(),
+            )];
+        };
+        let previous_path = Path::new(previous);
+        if !previous_path.is_absolute() {
+            return vec![notice(
+                NoticeKind::System,
+                "There is no previous folder to go back to; nothing was moved.".to_owned(),
+            )];
+        }
+        let target = normalise(previous_path);
+        let current = ctx.folder.cwd.as_deref().map(Path::new);
         if current.is_some_and(|folder| folder.is_absolute() && normalise(folder) == target) {
             return vec![notice(
                 NoticeKind::System,

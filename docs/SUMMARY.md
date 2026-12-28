@@ -34,6 +34,7 @@
 
 # Many sessions and the fleet
 
+- [Other vendors' agents](external-agents.md)
 - [Fleet list](formats/fleet-list-v1.md)
 - [Running as a Herdr seat](herdr-seat.md)
 

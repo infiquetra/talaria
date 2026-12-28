@@ -14,11 +14,13 @@ const S2: &str = "s-2";
 const HOME: &str = "/home-fixture";
 const FOLDER_A: &str = "/work/proj-a";
 const FOLDER_B: &str = "/work/proj-b";
+const FOLDER_C: &str = "/work/proj-c";
 const LAUNCH: &str = "testlaunch-cd";
 
 fn folder(cwd: Option<&str>, branch: Option<&str>) -> SessionFolder {
     SessionFolder {
         cwd: cwd.map(str::to_owned),
+        previous: None,
         branch: branch.map(str::to_owned),
     }
 }
@@ -66,6 +68,38 @@ fn checks(effects: &[CdEffect]) -> Vec<(String, PathBuf)> {
             _ => None,
         })
         .collect()
+}
+
+/// Drive a `/cd -` to the send: Previous check for the previous folder, and
+/// the directory answer that sends the move.
+fn previous_to_send(
+    state: &mut CdState,
+    ledger: &mut MutationLedger,
+    context: &CdContext<'_>,
+    expected_previous: &str,
+) -> Vec<CdEffect> {
+    let effects = update(
+        state,
+        context,
+        ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    let pending = checks(&effects);
+    assert_eq!(
+        pending,
+        vec![(S1.to_owned(), PathBuf::from(expected_previous))],
+        "previous must be checked as the target"
+    );
+    update(
+        state,
+        context,
+        ledger,
+        CdInput::Checked {
+            session_id: pending[0].0.clone(),
+            target: pending[0].1.clone(),
+            check: FolderCheck::Directory,
+        },
+    )
 }
 
 fn sends(effects: &[CdEffect]) -> Vec<MutationRequest> {
@@ -459,6 +493,7 @@ fn session_folder_from_snapshot() {
         both,
         SessionFolder {
             cwd: Some(FOLDER_A.to_owned()),
+            previous: None,
             branch: Some("main".to_owned()),
         }
     );
@@ -467,6 +502,7 @@ fn session_folder_from_snapshot() {
         bare,
         SessionFolder {
             cwd: Some(FOLDER_A.to_owned()),
+            previous: None,
             branch: None,
         }
     );
@@ -476,6 +512,7 @@ fn session_folder_from_snapshot() {
         SessionFolder::default(),
         SessionFolder {
             cwd: None,
+            previous: None,
             branch: None,
         }
     );
@@ -768,4 +805,323 @@ fn move_outcomes_and_folder_updates() {
     shown.apply_move(FOLDER_B, None);
     assert_eq!(shown.cwd.as_deref(), Some(FOLDER_B));
     assert_eq!(shown.branch, None);
+    assert_eq!(shown.previous.as_deref(), Some(FOLDER_A));
+}
+
+#[test]
+fn cd_previous_with_no_previous_folder_moves_nothing() {
+    let home = PathBuf::from(HOME);
+    // No previous folder recorded: a notice only, no check and no send.
+    let known = folder(Some(FOLDER_A), Some("main"));
+    let mut state = CdState::new();
+    let mut ledger = MutationLedger::new(LAUNCH);
+    let effects = update(
+        &mut state,
+        &ctx(Some(S1), &known, Some(&home)),
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert!(checks(&effects).is_empty());
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::System,
+            "There is no previous folder to go back to; nothing was moved.".to_owned()
+        )]
+    );
+
+    // A recorded previous folder that is not absolute is no previous folder.
+    let mut relative = folder(Some(FOLDER_A), None);
+    relative.previous = Some("relative/path".to_owned());
+    let effects = update(
+        &mut state,
+        &ctx(Some(S1), &relative, Some(&home)),
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert!(checks(&effects).is_empty());
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::System,
+            "There is no previous folder to go back to; nothing was moved.".to_owned()
+        )]
+    );
+
+    // A previous folder that is the current folder moves nothing either.
+    let mut same = folder(Some(FOLDER_A), None);
+    same.previous = Some(FOLDER_A.to_owned());
+    let effects = update(
+        &mut state,
+        &ctx(Some(S1), &same, Some(&home)),
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert!(checks(&effects).is_empty());
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::System,
+            "This session already works in /work/proj-a.".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn cd_previous_toggles_between_the_last_two_folders() {
+    let home = PathBuf::from(HOME);
+    // Start in A, move to B by name; the committed move records A.
+    let mut shown = folder(Some(FOLDER_A), Some("main"));
+    let mut state = CdState::new();
+    let mut ledger = MutationLedger::new(LAUNCH);
+    ledger.fences_mut(S1).adopt(Some(12), Some(4));
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = move_to_send(&mut state, &mut ledger, &context, FOLDER_B);
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1);
+    let effects = update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Outcome {
+            request: sent[0].clone(),
+            outcome: committed(FOLDER_B, Some("dev")),
+        },
+    );
+    assert_eq!(
+        updates(&effects),
+        vec![(S1.to_owned(), FOLDER_B.to_owned(), Some("dev".to_owned()))]
+    );
+    shown.apply_move(FOLDER_B, Some("dev"));
+    assert_eq!(shown.cwd.as_deref(), Some(FOLDER_B));
+    assert_eq!(shown.previous.as_deref(), Some(FOLDER_A));
+
+    // `/cd -` checks A and, on the directory answer, sends a move to A.
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = previous_to_send(&mut state, &mut ledger, &context, FOLDER_A);
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].payload.get("cwd"), Some(&json!(FOLDER_A)));
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::System,
+            "Moving this session to /work/proj-a…".to_owned()
+        )]
+    );
+    let effects = update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Outcome {
+            request: sent[0].clone(),
+            outcome: committed(FOLDER_A, Some("main")),
+        },
+    );
+    assert_eq!(
+        updates(&effects),
+        vec![(S1.to_owned(), FOLDER_A.to_owned(), Some("main".to_owned()))]
+    );
+    shown.apply_move(FOLDER_A, Some("main"));
+    assert_eq!(shown.cwd.as_deref(), Some(FOLDER_A));
+    assert_eq!(shown.previous.as_deref(), Some(FOLDER_B));
+
+    // A second `/cd -` therefore targets B: it swaps back and forth.
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert_eq!(
+        checks(&effects),
+        vec![(S1.to_owned(), PathBuf::from(FOLDER_B))]
+    );
+}
+
+#[test]
+fn cd_previous_after_direct_moves_targets_the_folder_before_last() {
+    let home = PathBuf::from(HOME);
+    let mut shown = folder(Some(FOLDER_A), Some("main"));
+    let mut state = CdState::new();
+    let mut ledger = MutationLedger::new(LAUNCH);
+    ledger.fences_mut(S1).adopt(Some(12), Some(4));
+
+    // A -> B.
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = move_to_send(&mut state, &mut ledger, &context, FOLDER_B);
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1);
+    update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Outcome {
+            request: sent[0].clone(),
+            outcome: committed(FOLDER_B, Some("dev")),
+        },
+    );
+    shown.apply_move(FOLDER_B, Some("dev"));
+
+    // B -> C.
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = move_to_send(&mut state, &mut ledger, &context, FOLDER_C);
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1);
+    update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Outcome {
+            request: sent[0].clone(),
+            outcome: committed(FOLDER_C, None),
+        },
+    );
+    shown.apply_move(FOLDER_C, None);
+    assert_eq!(shown.cwd.as_deref(), Some(FOLDER_C));
+    assert_eq!(shown.previous.as_deref(), Some(FOLDER_B));
+
+    // `/cd -` now targets B, the folder before the last move.
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert_eq!(
+        checks(&effects),
+        vec![(S1.to_owned(), PathBuf::from(FOLDER_B))]
+    );
+}
+
+#[test]
+fn session_folder_tracks_the_previous_folder() {
+    // A snapshot has no previous folder.
+    assert_eq!(
+        SessionFolder::from_snapshot(Some(FOLDER_A), Some("main")).previous,
+        None
+    );
+
+    // A confirmed move records the folder it leaves.
+    let mut moved = folder(Some(FOLDER_A), Some("main"));
+    moved.apply_move(FOLDER_B, Some("dev"));
+    assert_eq!(moved.cwd.as_deref(), Some(FOLDER_B));
+    assert_eq!(moved.branch.as_deref(), Some("dev"));
+    assert_eq!(moved.previous.as_deref(), Some(FOLDER_A));
+
+    // A move to the same folder leaves the previous folder alone.
+    let mut again = folder(Some(FOLDER_B), None);
+    again.previous = Some(FOLDER_A.to_owned());
+    again.apply_move(FOLDER_B, Some("topic"));
+    assert_eq!(again.cwd.as_deref(), Some(FOLDER_B));
+    assert_eq!(again.previous.as_deref(), Some(FOLDER_A));
+
+    // With no folder known, a move has no previous folder to record.
+    let mut from_unknown = folder(None, None);
+    from_unknown.apply_move(FOLDER_A, None);
+    assert_eq!(from_unknown.cwd.as_deref(), Some(FOLDER_A));
+    assert_eq!(from_unknown.previous, None);
+
+    // A differing `session.info` folder records the old folder and clears
+    // the branch, exactly as it did before.
+    let mut informed = folder(Some(FOLDER_A), Some("main"));
+    informed.apply_info_cwd(FOLDER_B);
+    assert_eq!(informed.cwd.as_deref(), Some(FOLDER_B));
+    assert_eq!(informed.branch, None);
+    assert_eq!(informed.previous.as_deref(), Some(FOLDER_A));
+
+    // The same `session.info` folder changes nothing.
+    let mut same = folder(Some(FOLDER_B), Some("main"));
+    same.previous = Some(FOLDER_A.to_owned());
+    same.apply_info_cwd(FOLDER_B);
+    assert_eq!(same.branch.as_deref(), Some("main"));
+    assert_eq!(same.previous.as_deref(), Some(FOLDER_A));
+
+    // With no folder known, `session.info` has no previous folder.
+    let mut unknown = SessionFolder::default();
+    unknown.apply_info_cwd(FOLDER_A);
+    assert_eq!(unknown.cwd.as_deref(), Some(FOLDER_A));
+    assert_eq!(unknown.previous, None);
+}
+
+#[test]
+fn cd_previous_guards_like_a_move() {
+    let home = PathBuf::from(HOME);
+    let mut shown = folder(Some(FOLDER_A), Some("main"));
+    shown.previous = Some(FOLDER_B.to_owned());
+    let mut state = CdState::new();
+    let mut ledger = MutationLedger::new(LAUNCH);
+
+    // No session: the same system notice as a move.
+    let effects = update(
+        &mut state,
+        &ctx(None, &shown, Some(&home)),
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert!(checks(&effects).is_empty());
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::System,
+            "No session is open, so there is no folder to change.".to_owned()
+        )]
+    );
+
+    // A turn running: the same warning as a move.
+    let running = CdContext {
+        session_id: Some(S1),
+        turn_running: true,
+        folder: &shown,
+        home: Some(&home),
+        interrupt_label: Some("Esc"),
+    };
+    let effects = update(
+        &mut state,
+        &running,
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert!(checks(&effects).is_empty());
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::Warning,
+            "A turn is running. Wait for it to finish, or press Esc twice to stop it, then run /cd \
+             again."
+                .to_owned()
+        )]
+    );
+
+    // Already checking: the same warning as a move.
+    let context = ctx(Some(S1), &shown, Some(&home));
+    let effects = update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Command(CdCommand::Move(FOLDER_C.to_owned())),
+    );
+    assert_eq!(checks(&effects).len(), 1);
+    let effects = update(
+        &mut state,
+        &context,
+        &mut ledger,
+        CdInput::Command(CdCommand::Previous),
+    );
+    assert!(checks(&effects).is_empty());
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        notices(&effects),
+        vec![(
+            NoticeKind::Warning,
+            "A /cd is already being checked or sent. Wait for its answer.".to_owned()
+        )]
+    );
 }

@@ -124,7 +124,13 @@ using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
 or enter `/fleet` to list live sessions. You can peek at a session, answer a
-request or attach to it. Esc closes the list and returns you to your draft.
+request or attach to a Hermes session. Esc closes the list and returns you to
+your draft.
+
+The list can also hold coding agents of other vendors, such as Codex or
+OpenCode. You can peek at them, reply, answer what they ask and stop them, but
+not attach to them. [Other vendors' agents](external-agents.md) has recipes
+and says what each does without asking you.
 
 The status line counts requests that need you. Press Alt+A, shown beside the
 count when space allows, to visit waiting background requests oldest first.
