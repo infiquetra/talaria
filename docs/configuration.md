@@ -811,8 +811,12 @@ ends, after a reconnect and after Hermes's `/yolo` or `/approvals`. A gateway st
 `/permissions off` affects every session of the profile, so it asks first: the same command within
 30 seconds sends it, and any other `/permissions`, the toggle, a session change or a reconnect
 cancels. `/cd` shows the session's folder; `/cd <folder>` moves the session and keeps the
-conversation. `~` is your home, `~name` is refused, and a relative path starts from the session's
-folder. Talaria checks the folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
+conversation. `/cd -` moves the session back to the folder it was in before its last move, and
+running it again moves it back to the folder it just left, like `cd -` in a shell. If there is
+no earlier folder, `/cd -` says there is no previous folder and moves nothing. Like every
+`/cd`, it checks the folder exists and is refused while a turn runs. `~` is your home,
+`~name` is refused, and a relative path starts from the session's folder. Talaria checks the
+folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
 
 `/permissions rules` reads the session profile's `command_allowlist` and `approvals.deny`
 through the local dashboard. Edit blocked rules in `/config`. Select an allowed rule with
