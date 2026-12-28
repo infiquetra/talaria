@@ -35,7 +35,16 @@ Staging first; discarding second, because it can lose work. Opening the file at 
 
 #### I-143. Folder names after `/cd`
 
-Tab completes a folder. `/cd -` is finished on a branch and [waits for the owner](#i-143-cd--). S to M.
+Tab completes a folder. `/cd -` has [an entry](#i-143-cd--). S to M.
+
+#### I-143. `/cd -`
+
+Back to the folder of the session before the last change, as in a shell. Finished and tested on a branch. S.
+
+#### I-130. A skill in the middle of a prompt, and settings in the command palette
+
+The names of skills complete only when `/` is the first character. The search of the palette finds commands, not settings: a word such as
+"theme" should lead to that row of `/config`. S each.
 
 #### I-091. Open the instruction files of a session in your editor
 
@@ -175,7 +184,7 @@ It is the last model picker with a plain look of its own. Its steps, warnings an
 #### I-043. A recipe for the helper programs, and plain notices
 
 `ffmpeg` ignores the `stop` line that Talaria sends. Without a player, replies still go to the speech service, which can cost
-money, and nobody hears them. S. A built-in preset [waits for the owner](#i-043-a-built-in-recorder-and-player).
+money, and nobody hears them. S. A built-in preset was [decided against](ARCHIVE.md#answers-of-the-owner-of-2026-12-28).
 
 #### I-044. The menu refuses voice on a remote gateway although it works
 
@@ -195,6 +204,17 @@ The settings that work already cover them. Remove them from the guide, with two 
 #### I-159. Post the findings of a review on its pull request
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
+
+#### I-160. One yes to workflows and swarms for a whole session
+
+Today each run asks. The question gets a second answer that holds until the session ends. Only a person can give it, never a model, a
+plan or a file. The limits of each run stay, and a check command that the person has not seen yet still asks, because Talaria runs it
+itself. It changes "A previous yes never authorizes another run" in [Hyper workflows](../workflows/hyper.md). M.
+
+#### Another model for a swarm that works
+
+The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was
+never built. It needs the checks that a start makes for each model, and then the same question as a raise. M.
 
 #### The view of a swarm
 
@@ -227,8 +247,9 @@ could hold the newest joined commit. S, last in the order.
 #### I-169. Status command input: cache and context, version 3
 
 The [decision](DECISIONS.md) names five fields. The first two steps are on `main`, the document is still version 2. Best before
-1.0.0, because a command that checks for an exact version breaks at each later one. S. Cost, plan allowance and latency
-[wait for the owner](#i-169-cost-plan-allowance-and-latency-in-the-status-commands-input) and belong into the same version.
+1.0.0, because a command that checks for an exact version breaks at each later one. S. Cost, plan allowance
+and latency belong into the same version: allowance and latency are there already, and cost needs one request after each finished turn
+(`prompt.receipt`, as `talaria -p` does it).
 
 #### Record a `session.resume` fixture after the tool-diff turn
 
@@ -247,34 +268,10 @@ Five of them. With the next change beside each. S.
 
 ## Waits for the owner
 
-### I-028. A dropped PDF stays an ordinary file
+### Require the benchmark check on `main`
 
-The model reads its text. The recorded decision was to refuse PDFs. Recommended: keep it as it is. Nothing to build then.
-
-### I-143. `/cd -`
-
-Finished and tested on a branch, written in a live test of the swarm. Recommended: merge it.
-
-### I-144. `!` commands longer than 30 seconds, with live output and a way to stop them
-
-Hermes's `shell.exec` has a fixed limit and answers once. With a gateway on the same computer Talaria could run the command itself, and a
-remote gateway has a shell with live output (`/api/host-terminal`). Both go past Hermes's refusal of dangerous commands, and ruling D-4
-of #213 wanted no second connection for `!`. Recommended: yes on the same computer, remote gateways later.
-
-### I-056. Background requests in Herdr's pane state
-
-Ruling D-8 of #215 queued it. `blocked` would make a free seat look taken, and `hc send` would refuse it. Recommended: no.
-
-### I-110. The theme screens were never approved in writing
-
-#487 asked for that approval before its merge. The screens were replaced, all 15 themes were reviewed again on 2026-11-24, and tests check
-their contrast. Recommended: close it without a recorded approval.
-
-### I-158. Four choices of #278, and a dropped connection in `talaria -p`
-
-The four are shipped: Hermes's names for the records with fields of Talaria's own; the first failed turn ends the run; a closed output
-ends the turn with 141; reasoning is left out. And: should a turn go on when its connection drops? Recommended: keep the four, and no.
-More kinds of records only when someone needs one.
+Decided on 2026-12-28. Only somebody who manages the repository can switch it on: Settings, Branches, the rule for `main`, "Require
+status checks to pass", add `bench`. It reports on every pull request, also on one that changes only documents.
 
 ### I-048. One written statement about voice safety
 
@@ -284,47 +281,9 @@ The text is drafted from the code. It needs one yes.
 
 Never measured on a real Mac. Talaria kills the player and records only after it is gone. Recommended: drop the number as a check.
 
-### I-043. A built-in recorder and player
-
-Needs one try with a real microphone on macOS. Recommended: keep the recipe in the guide. Talaria adds no library for
-sound; that is decided.
-
 ### I-175. Screen readers
 
 Moved to #896. A person must try Talaria with VoiceOver before anything is built.
-
-### I-169. Cost, plan allowance and latency in the status command's input
-
-All three were asked for. Allowance and latency are there already; only the decision left them out. Cost needs one request after each
-finished turn (`prompt.receipt`, as `talaria -p` does it). Recommended: yes to all three, in version 3.
-
-### I-160. A yes to workflows for a whole session
-
-Today each run asks. Recommended: no.
-
-### I-093. Sign-in for a memory provider
-
-Only providers of the plugin catalogue have one, such as Honcho, and it opens a browser on the computer of the gateway. Keys can be
-entered in `/memory-settings`. Recommended: no, until somebody uses such a provider.
-
-### I-130. Three ideas that were left to the owner
-
-`/skill` completed in the middle of a prompt (recommended: yes), settings found by the search of the command palette (yes), sign-in tokens
-in the keychain of the system (no; the file is readable for its owner only).
-
-### Another model for a swarm that works, and more turns for one that is over
-
-The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was
-never built. It needs the checks that a start makes for each model, and then the same question as a raise. More turns after the end
-would open a closed swarm again. Recommended: yes to the model, no to the turns, because a new run can start from the swarm's branch.
-
-### I-099. Telegram and WhatsApp set up by scanning a code
-
-Needs a phone to test. Recommended: no; both ways exist outside Talaria.
-
-### I-172. Should the benchmark check be required on `main`?
-
-It has not failed since October 30. Recommended: yes. It is a setting of the repository.
 
 ## Waits for Hermes
 
