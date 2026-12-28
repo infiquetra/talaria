@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::capabilities::{CapTab, KeyAction};
 use crate::configure::ConfigureKey;
 use crate::cron::CronAction;
-use crate::memory::MemoryKey;
+use crate::memory::{LearnedKey, MemoryKey};
 use crate::model_roles::{RolesKey, Section};
 use crate::settings::SettingsAction;
 use crossterm::event::{KeyEvent, KeyEventKind, KeyModifiers};
@@ -209,7 +209,7 @@ static ROUTE_PICKER_BINDINGS: [(RolesKey, &str, &[&str]); 9] = [
     (RolesKey::Escape, "route_picker_cancel", &["esc"]),
 ];
 
-static MEMORY_BINDINGS: [(MemoryKey, &str, &str); 14] = [
+static MEMORY_BINDINGS: [(MemoryKey, &str, &str); 16] = [
     (MemoryKey::Up, "memory_up", "up"),
     (MemoryKey::Down, "memory_down", "down"),
     (MemoryKey::Open, "memory_open", "enter"),
@@ -224,7 +224,44 @@ static MEMORY_BINDINGS: [(MemoryKey, &str, &str); 14] = [
     (MemoryKey::Copy, "memory_copy", "c"),
     (MemoryKey::Save, "memory_save", "ctrl+s"),
     (MemoryKey::Close, "memory_close", "esc"),
+    (MemoryKey::Learned(LearnedKey::Edit), "learned_edit", "e"),
+    (
+        MemoryKey::Learned(LearnedKey::Delete),
+        "learned_delete",
+        "d",
+    ),
 ];
+
+/// What a memory binding does on the Learned tab, which shares the keys that move, open, reload,
+/// copy, save and close with the settings beside it.
+fn on_learned_tab(key: &MemoryKey) -> Option<LearnedKey> {
+    Some(match key {
+        MemoryKey::Up => LearnedKey::Up,
+        MemoryKey::Down => LearnedKey::Down,
+        MemoryKey::Open => LearnedKey::Open,
+        MemoryKey::Reload => LearnedKey::Reload,
+        MemoryKey::Copy => LearnedKey::Copy,
+        MemoryKey::Save => LearnedKey::Save,
+        MemoryKey::Close => LearnedKey::Close,
+        MemoryKey::Learned(key) => *key,
+        _ => return None,
+    })
+}
+
+/// Whether two actions can want one key at the same moment. The two tabs of the memory screen are
+/// never shown together, so a key can mean one thing on each.
+fn share_a_screen(one: Binding, other: Binding) -> bool {
+    if parse_context(one) != parse_context(other) {
+        return false;
+    }
+    let (Binding::Memory(one), Binding::Memory(other)) = (one, other) else {
+        return true;
+    };
+    let (one, other) = (&MEMORY_BINDINGS[one].0, &MEMORY_BINDINGS[other].0);
+    let settings = |key| !matches!(key, &MemoryKey::Learned(_));
+    (settings(one) && settings(other))
+        || (on_learned_tab(one).is_some() && on_learned_tab(other).is_some())
+}
 
 static CONFIGURE_BINDINGS: [(ConfigureKey, &str, &[&str]); 14] = [
     (ConfigureKey::Up, "configure_up", &["up"]),
@@ -397,6 +434,10 @@ fn screen_description(name: &str) -> &'static str {
         "memory_copy" => "Copy the selected provider's setup command.",
         "memory_save" => "Save the edited provider settings, after asking.",
         "memory_close" => "Close the editor, card or screen, asking first if edits are pending.",
+        "learned_edit" => "On the Learned tab, correct the skill or memory in your editor.",
+        "learned_delete" => {
+            "On the Learned tab, remove the memory or archive the skill, after asking."
+        }
         "configure_up" => "Move to the previous proposed change.",
         "configure_down" => "Move to the next proposed change.",
         "configure_page_up" => "Move up one page of proposed changes, or scroll open details.",
@@ -3253,15 +3294,38 @@ impl KeyMap {
 
     /// Resolve a key in the memory screen.
     pub fn resolve_memory(&self, key: &Key) -> Option<MemoryKey> {
+        self.memory_action(key, |action| {
+            (!matches!(action, MemoryKey::Learned(_))).then(|| action.clone())
+        })
+    }
+
+    /// Resolve a key on the Learned tab of the memory screen.
+    #[must_use]
+    pub fn resolve_learned(&self, key: &Key) -> Option<LearnedKey> {
+        self.memory_action(key, on_learned_tab)
+    }
+
+    /// The first key of an action on the Learned tab, as its bottom line shows it.
+    #[must_use]
+    pub fn learned_label(&self, action: LearnedKey) -> Option<String> {
+        let index = MEMORY_BINDINGS
+            .iter()
+            .position(|(held, _, _)| on_learned_tab(held) == Some(action))?;
+        self.chords[Binding::Memory(index).index()]
+            .first()
+            .map(KeyChord::short_label)
+    }
+
+    fn memory_action<T>(&self, key: &Key, on_tab: impl Fn(&MemoryKey) -> Option<T>) -> Option<T> {
         MEMORY_BINDINGS
             .iter()
             .enumerate()
-            .find_map(|(index, (action, _, _))| {
-                self.chords[Binding::Memory(index).index()]
+            .filter(|(index, _)| {
+                self.chords[Binding::Memory(*index).index()]
                     .iter()
                     .any(|chord| chord.matches(key))
-                    .then(|| action.clone())
             })
+            .find_map(|(_, (action, _, _))| on_tab(action))
     }
 
     /// Display labels for the configured memory action.
@@ -3498,7 +3562,7 @@ impl KeyMap {
                 let chord = self.chords[holder.index()][position].clone();
                 let holders: Vec<Binding> = Binding::all()
                     .filter(|other| {
-                        parse_context(*other) == parse_context(holder)
+                        share_a_screen(*other, holder)
                             && self.chords[other.index()].contains(&chord)
                     })
                     .collect();
@@ -4525,7 +4589,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (397, 397));
+        assert_eq!((listed.len(), distinct.len()), (399, 399));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }

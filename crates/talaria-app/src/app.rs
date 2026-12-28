@@ -164,6 +164,9 @@ pub const SESSION_GONE_NOTICE: &str = "This session no longer exists on the gate
 pub const STILL_WORKING: &str = "The agent is still working on it in the background.";
 pub const HELD_FULL_NOTICE: &str =
     "Too many prompts are waiting for Hermes. Wait a moment, then send this one again.";
+/// The line after the summary of a background review.
+const LEARNED_POINTER: &str =
+    "You can read, correct or remove what Hermes learned in /memory-settings, on the tab Learned.";
 pub const REFRESHED_NOTICE: &str = "Reconnected. The transcript was refreshed.";
 pub const STALE_SUBSCRIPTION: &str =
     "Hermes no longer knew this connection's subscription; the session is unaffected.";
@@ -785,6 +788,16 @@ pub trait Screen: ComposerDeadline + StatusHost {
         Some(RawEdit::Failed(
             "The external editor is unavailable.".to_string(),
         ))
+    }
+    /// Hand the terminal to the external editor for a learned skill or memory. What it saved
+    /// returns as an input; a reason why it did not open is returned at once.
+    fn edit_learned(
+        &mut self,
+        _op: u64,
+        _kind: talaria_core::memory::LearnedKind,
+        _text: talaria_core::memory::LearnedText,
+    ) -> Option<String> {
+        Some("The external editor is unavailable.".into())
     }
     /// Hand the terminal to the external editor for one Hyper plan field. A result that is
     /// known at once is returned with its target; an asynchronous one returns as an input.
@@ -3510,6 +3523,12 @@ pub enum AppEffect {
     SwarmCharter(crate::swarm_charter::Job),
     /// Start a plan that a yes for the session covers.
     StartPlan(Box<crate::session_yes::PlanLaunch>),
+    /// Open the text of a learned skill or memory in the external editor.
+    LearnedOpenEditor {
+        op: u64,
+        kind: talaria_core::memory::LearnedKind,
+        text: talaria_core::memory::LearnedText,
+    },
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -8141,7 +8160,7 @@ mod capabilities_wiring_tests {
 }
 
 fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) -> Vec<AppEffect> {
-    use talaria_core::memory::{MemoryEffect, MemoryInput};
+    use talaria_core::memory::{LearnedEffect, LearnedInput, MemoryEffect, MemoryInput};
     if let MemoryInput::Open { profile } = &input {
         if state.memory.is_busy() {
             return vec![notice_lines("Waiting for Hermes."), AppEffect::Redraw];
@@ -8150,9 +8169,11 @@ fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) 
         state.memory_visible = true;
         state.memory_profile = Some(profile.clone());
         state.memory_service = None;
-    } else if state.memory_profile.as_ref() != Some(&state.profile)
-        || (matches!(input, MemoryInput::Key(_)) && !state.memory_visible)
+    } else if !matches!(input, MemoryInput::Learned(LearnedInput::Edited { .. }))
+        && (state.memory_profile.as_ref() != Some(&state.profile)
+            || (matches!(input, MemoryInput::Key(_)) && !state.memory_visible))
     {
+        // The text that an editor returns is the person's, so it arrives wherever they are.
         return Vec::new();
     }
     let mut result = Vec::new();
@@ -8172,8 +8193,18 @@ fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) 
                 None,
             )),
             MemoryEffect::CopyText(text) => result.push(AppEffect::CopyText(text)),
+            MemoryEffect::Learned(LearnedEffect::Edit { op, kind, text }) => {
+                result.push(AppEffect::LearnedOpenEditor { op, kind, text });
+            }
             effect => remote.push(effect),
         }
+    }
+    // A person can write for a long time, and the gateway may have started again since.
+    if remote
+        .iter()
+        .any(|effect| matches!(effect, MemoryEffect::Learned(_)))
+    {
+        state.memory_service = None;
     }
     if !remote.is_empty() {
         result.push(AppEffect::Memory {
@@ -8188,7 +8219,7 @@ fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) 
         state.memory_profile = None;
         state.memory_service = None;
         state.memory_generation = state.memory_generation.wrapping_add(1);
-        state.memory = talaria_core::memory::MemoryState::new();
+        state.memory.forget();
     }
     result.push(AppEffect::Redraw);
     result
@@ -16500,6 +16531,8 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         })
                         .flatten();
                     let is_reclaimed_event = event_type == Some("session.reclaimed");
+                    let is_review = event_type == Some("review.summary");
+                    let cells_before = opened.state.cells().len();
                     let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
                     let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                     let produced = apply_inbound_at(
@@ -16509,6 +16542,9 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         inbound.raw,
                         (!replayed).then_some(arrived_ms),
                     );
+                    if is_review {
+                        point_to_learned(&mut opened.state, cells_before, state.remote_gateway);
+                    }
                     if let Some(open_before) = open_before {
                         update_replayed_prompts(
                             &mut state.replayed_prompts,
@@ -16643,6 +16679,9 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                     inbound.raw,
                     (!replayed).then_some(arrived_ms),
                 );
+                if type_name == "review.summary" {
+                    point_to_learned(&mut opened.state, cells_before, state.remote_gateway);
+                }
                 if let Some(open_before) = open_before {
                     update_replayed_prompts(
                         &mut state.replayed_prompts,
@@ -18530,6 +18569,20 @@ pub fn apply_inbound(
     apply_inbound_at(state, session_id, frame, raw, None)
 }
 
+/// After a background review said what it kept, name the place to see and correct it. That place
+/// belongs to this computer's Hermes, so a remote gateway gets no such line.
+fn point_to_learned(state: &mut SessionState, cells_before: usize, remote: bool) {
+    if !remote && state.cells().len() > cells_before {
+        let _ = talaria_core::session::update(
+            state,
+            Event::Notice {
+                kind: NoticeKind::System,
+                text: LEARNED_POINTER.into(),
+            },
+        );
+    }
+}
+
 /// Only a live delivery has an arrival time on this application's monotonic clock.
 fn apply_inbound_at(
     state: &mut SessionState,
@@ -20067,6 +20120,16 @@ pub struct RunSetup {
     pub remote_gateway: bool,
     /// Host of the remote gateway. Prompt cards include it when it is not local.
     pub remote_host: Option<String>,
+}
+
+/// Edited skills and memories that Hermes did not take. Their text is not repeated: it is about
+/// the person, and a terminal can keep what it shows.
+fn unsent_edits(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "1 edited text of the Learned tab was never saved.\n".into(),
+        _ => format!("{count} edited texts of the Learned tab were never saved.\n"),
+    }
 }
 
 fn held_text(held: &VecDeque<String>) -> String {
@@ -21758,6 +21821,15 @@ fn apply<S: Screen>(
                 service,
                 effects,
             } => {
+                use talaria_core::memory::{LearnedEffect, MemoryEffect};
+                // The tab opens: a Talaria that was killed may have left a text in the open.
+                if let Some(home) = state.home.clone()
+                    && effects.iter().any(|effect| {
+                        matches!(effect, MemoryEffect::Learned(LearnedEffect::List { .. }))
+                    })
+                {
+                    tokio::task::spawn_blocking(move || crate::learned_editor::sweep(&home));
+                }
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     let service = match service {
@@ -23375,6 +23447,20 @@ fn apply<S: Screen>(
                     ))
                 });
             }
+            AppEffect::LearnedOpenEditor { op, kind, text } => {
+                use talaria_core::memory::{LearnedEdit, LearnedInput, MemoryInput};
+                let failed = match recording_in_the_way(state) {
+                    Some(said) => Some(said),
+                    None => screen.edit_learned(op, kind, text),
+                };
+                if let Some(said) = failed {
+                    let result = LearnedEdit::Failed { said, left: None };
+                    let input = MemoryInput::Learned(LearnedInput::Edited { op, result });
+                    let _ = executor
+                        .sender
+                        .send(AppMessage::User(UserAction::Memory(input)));
+                }
+            }
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),
@@ -24410,7 +24496,7 @@ fn forget_profile_views(state: &mut AppState) {
     state.memory_visible = false;
     state.memory_profile = None;
     state.memory_service = None;
-    state.memory = talaria_core::memory::MemoryState::new();
+    state.memory.forget();
     state.memory_generation = state.memory_generation.wrapping_add(1);
     state.connectors_open = false;
     state.connectors_profile = None;
@@ -26942,6 +27028,9 @@ async fn run_inner<S: Screen>(
     }
     state.held.extend(prompt_skills::unsent(&state));
     outcome.stderr.push_str(&held_text(&state.held));
+    outcome
+        .stderr
+        .push_str(&unsent_edits(state.memory.unsent()));
     for line in unfinished {
         outcome.stderr.push_str(line);
         outcome.stderr.push('\n');
@@ -28487,6 +28576,37 @@ mod comfort_event_tests {
             &AppMessage::User(UserAction::InterruptKey)
         ));
         assert!(state.flight_delta.is_none());
+    }
+
+    #[test]
+    fn the_notice_after_a_review_names_the_way_to_what_was_learned() {
+        fn notices_after(state: &mut AppState, text: &str) -> Vec<String> {
+            let before = state.opened.as_ref().unwrap().state.cells().len();
+            let message = inbound(state, "review.summary", json!({"text":text}));
+            let _ = update(state, message);
+            state.opened.as_ref().unwrap().state.cells()[before..]
+                .iter()
+                .filter_map(|cell| match cell {
+                    Cell::Notice(notice) => Some(notice.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        let mut state = state();
+        assert_eq!(
+            notices_after(&mut state, "Memory updated"),
+            [
+                "Memory updated",
+                "You can read, correct or remove what Hermes learned in /memory-settings, on the tab Learned."
+            ]
+        );
+        assert!(notices_after(&mut state, " ").is_empty());
+        // The page is about this computer's Hermes only.
+        state.remote_gateway = true;
+        assert_eq!(
+            notices_after(&mut state, "Memory updated"),
+            ["Memory updated"]
+        );
     }
 
     #[test]

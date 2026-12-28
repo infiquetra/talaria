@@ -612,6 +612,8 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("memory_copy", &["c"][..]),
         ("memory_save", &["ctrl+s"][..]),
         ("memory_close", &["esc"][..]),
+        ("learned_edit", &["e"][..]),
+        ("learned_delete", &["d"][..]),
         ("cron_new", &["ctrl+n"][..]),
         ("cron_edit", &["ctrl+g"][..]),
         ("cron_run_now", &["ctrl+t"][..]),

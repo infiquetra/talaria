@@ -254,6 +254,8 @@ mod live_tool_cells;
 #[path = "integration/mcp_service.rs"]
 mod mcp_service;
 
+#[path = "integration/memory_learned_service.rs"]
+mod memory_learned_service;
 #[path = "integration/memory_service.rs"]
 mod memory_service;
 

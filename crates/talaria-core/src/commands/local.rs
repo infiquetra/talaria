@@ -440,7 +440,7 @@ const BUILTIN: &[LocalCommand] = &[
     LocalCommand {
         name: "memory-settings",
         aliases: &[],
-        summary: "Memory provider, built-in memory and the skill curator",
+        summary: "Memory settings, the skill curator, and what Hermes has learned",
         args_hint: "",
         takes_argument: false,
         action: LocalAction::MemorySettings,

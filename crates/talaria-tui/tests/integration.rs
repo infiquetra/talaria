@@ -164,6 +164,8 @@ mod markdown_vt100;
 mod mcp_props;
 #[path = "integration/mcp_render.rs"]
 mod mcp_render;
+#[path = "integration/memory_learned_render.rs"]
+mod memory_learned_render;
 #[path = "integration/memory_render.rs"]
 mod memory_render;
 #[path = "integration/mention_popup.rs"]

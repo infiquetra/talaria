@@ -765,6 +765,7 @@ and 2 for an invalid list or arguments.
 `/memory-settings` opens memory providers, built-in file sizes and the skill curator for the
 foreground profile. Settings also links to it through **Memory and curator**. `/memory` and
 `/curator` retain Hermes's own command meanings. The overlay needs at least 60 columns and 16 rows.
+Tab switches to a second page with [what Hermes has learned](#what-hermes-has-learned).
 
 Select a provider and press Enter to read or edit its settings. `u` switches to a ready provider;
 `Ctrl+S` saves edited fields and asks before activating a different provider. Talaria reads settings
@@ -786,6 +787,56 @@ decision before leaving. `Ctrl+R` reloads, and Esc closes the innermost editor, 
 Confirmation buttons accept Left, Right, Tab, Enter and Esc; Cancel starts selected. The fourteen
 `memory_*` bindings in the [configuration reference](configuration.md) are rebindable outside editors. Printable keys remain literal editor
 input. A dropped write is read back and never automatically resent.
+
+### What Hermes has learned
+
+The tab **Learned** of `/memory-settings` lists the skills and the memories that Hermes keeps for this
+profile, the newest first. When a background review has kept something, a line after its summary
+names this place. The list is read when you open the tab and when you press `Ctrl+R`.
+
+- A memory shows its file and when that file last changed. Hermes keeps no date for a single memory.
+- A skill shows who made it, in the word that Hermes has for it, and when it was last used or changed.
+  `agent` is a skill that Hermes made by itself in a review, `learn` one that it made in a conversation,
+  and `installed` one from a skills hub. Nothing stands there when Hermes does not know.
+
+**Read.** Enter shows the whole text. The list has only the start of a long memory.
+
+**Correct.** `e` opens the text in [your editor](configuration.md#editor). Save and close it to send
+the text to Hermes as you wrote it. Talaria sends nothing when you changed nothing, and an empty file
+removes nothing. The running conversation keeps the memory that it began with; a new session gets the
+corrected one. If you change the `name:` of a skill, Hermes takes it for a new one, and it leaves the list
+until Hermes has used it.
+
+**Remove.** `d` asks first and shows how the text begins. A memory is gone for good. A skill goes to
+Hermes's archive, and the question names the command that brings it back:
+`hermes curator restore <name>`. Hermes does not archive a skill that is pinned, or one that came with
+Hermes. It says so, and the skill stays.
+
+**When somebody was faster.** A background review can change the list at any moment, also while your
+editor is open. So Talaria reads the entry again right before each change, and sends nothing if it is
+not the text that you saw. It then looks for the entry in the new list:
+
+- Hermes still has the entry, with another text: you see both versions, and `Ctrl+S` sends yours.
+- The entry is gone: Talaria says so and offers no other one for your text, also not one that looks a
+  little like it. `c` copies your text.
+
+The same page opens when Hermes refuses a text, for example because the memory would be too long. When
+the connection drops after your text was sent, Talaria reads the list to see if it arrived. It never
+sends a text a second time by itself.
+
+A text that Hermes did not take stays in the list as `edited`, until you send it or throw it away with
+`d`. It is kept only as long as Talaria runs, in no file. On the way out Talaria says how many such
+texts there were. If the terminal is closed while your editor is open, the text is removed with its
+file: keeping it private wins over keeping it. [Privacy](privacy.md#what-hermes-learned-about-you) says
+where the text is and is not.
+
+Two limits come from Hermes. Hermes finds a memory by its text, so a change there never reaches another
+one. A skill it finds only by its name: if a review rewrites the same skill in the moment between
+Talaria's last look and the change, the review's version is lost. And a Hermes that names memories by
+their place in the file is too old to change them safely. You can read them there, and a line says why
+the keys are missing.
+
+The [keys](keybindings.md#what-hermes-has-learned) can be changed.
 
 ## Scheduled jobs
 

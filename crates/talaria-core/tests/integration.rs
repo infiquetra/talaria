@@ -229,6 +229,8 @@ mod mcp_tools;
 mod memory_command;
 #[path = "integration/memory_fields.rs"]
 mod memory_fields;
+#[path = "integration/memory_learned.rs"]
+mod memory_learned;
 #[path = "integration/memory_state.rs"]
 mod memory_state;
 #[path = "integration/memory_view.rs"]

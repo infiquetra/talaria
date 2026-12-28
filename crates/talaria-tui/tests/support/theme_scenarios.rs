@@ -175,6 +175,7 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
             ("enter".into(), "open".into()),
             ("esc".into(), "close".into()),
         ],
+        learned: None,
     };
     result.push(draw("memory", "memory", true, |area, buf| {
         talaria_tui::memory::draw_memory_with_theme(&memory, area, buf, views)

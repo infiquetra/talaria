@@ -90,6 +90,8 @@ mod live_stream;
 mod long_session;
 #[path = "integration/mcp_wiring.rs"]
 mod mcp_wiring;
+#[path = "integration/memory_learned_screen.rs"]
+mod memory_learned_screen;
 #[path = "integration/print_args.rs"]
 mod print_args;
 #[path = "integration/print_process.rs"]

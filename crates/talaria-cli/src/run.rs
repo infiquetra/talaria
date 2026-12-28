@@ -174,6 +174,12 @@ pub enum ScreenInput {
         target: talaria_app::hivecode_plan::EditorTarget,
         result: RawEdit,
     },
+    /// The external editor returned the text of a learned skill or memory. It is about the person,
+    /// so no recovery file ever holds it.
+    LearnedEdited {
+        op: u64,
+        result: talaria_core::memory::LearnedEdit,
+    },
     /// The same for one text of a swarm charter.
     SwarmCharterEdited {
         target: swarm_charter::EditorTarget,
@@ -557,6 +563,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_renderer: talaria_tui::workspace::Workspace,
     providers: crate::providers_wiring::ProvidersWiring,
     providers_view: Option<ProvidersView>,
+    /// Where the text of a learned entry stands while the editor has it.
+    learned_folder: Option<talaria_app::learned_editor::EditFolder>,
     cron: Option<talaria_core::cron::CronView>,
     cron_gate: talaria_tui::cron::CronFrameGate,
     cron_history_focused: bool,
@@ -5186,6 +5194,20 @@ impl<W: io::Write> TuiScreen<W> {
                     if key.kind == KeyKind::Release {
                         return Vec::new();
                     }
+                    if let Some(learned) = &memory.learned {
+                        let area = self.terminal.screen_area();
+                        return talaria_tui::memory::route_learned(
+                            learned,
+                            &self.keymap,
+                            &key,
+                            area,
+                        )
+                        .map(talaria_core::memory::MemoryKey::Learned)
+                        .map(talaria_core::memory::MemoryInput::Key)
+                        .map(UserAction::Memory)
+                        .into_iter()
+                        .collect();
+                    }
                     return talaria_tui::memory::route_memory(memory, &self.keymap, &key)
                         .map(talaria_core::memory::MemoryInput::Key)
                         .map(UserAction::Memory)
@@ -6727,6 +6749,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
+            // What Hermes learned about the person is in none either.
+            || view.memory.as_ref().is_some_and(|memory| memory.learned.is_some())
             || view.picker.is_some_and(|picker| picker.foreign().is_some())
             || flight.incognito
             || flight.private_submission
@@ -7104,6 +7128,54 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         None
     }
 
+    fn edit_learned(
+        &mut self,
+        op: u64,
+        kind: talaria_core::memory::LearnedKind,
+        text: talaria_core::memory::LearnedText,
+    ) -> Option<String> {
+        use talaria_app::learned_editor::{EditFolder, edit_learned};
+        let argv = match editor::resolve_editor(
+            Some(&self.config.editor.command),
+            &|key| std::env::var(key).ok(),
+            &executable_on_path,
+        ) {
+            Ok(argv) => argv,
+            Err(editor::EditorError::Parse(reason)) => return Some(editor::parse_notice(&reason)),
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let Some(folder) = home.and_then(|home| EditFolder::create(&home).ok()) else {
+            return Some(
+                "Could not create a private folder in ~/.talaria/editing for the editor.".into(),
+            );
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some(format!(
+                "Could not release the terminal ({:?}).",
+                error.kind()
+            ));
+        }
+        let path = folder.path().to_owned();
+        // The screen owns the folder. It goes when the editor returns, and also when Talaria ends
+        // before that, because the terminal was closed.
+        self.learned_folder = Some(folder);
+        let sender = self.sender.clone();
+        let edited =
+            tokio::task::spawn_blocking(move || edit_learned(&argv, text.as_str(), kind, &path));
+        tokio::spawn(async move {
+            let result =
+                edited
+                    .await
+                    .unwrap_or_else(|_| talaria_core::memory::LearnedEdit::Failed {
+                        said: "The editor stopped unexpectedly. Nothing was sent.".into(),
+                        left: None,
+                    });
+            let _ = sender.send(ScreenInput::LearnedEdited { op, result });
+        });
+        None
+    }
+
     fn edit_hivecode_plan_field(
         &mut self,
         request: talaria_app::hivecode_plan::EditorRequest,
@@ -7375,8 +7447,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ScreenInput::ProfileEdited(_)
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
+            | ScreenInput::LearnedEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
+                self.learned_folder = None;
                 let restored = self.take_terminal();
                 let input = with_late_words(input, self.editor_draft.take(), self.composer.text());
                 match finish_editor_return(input, restored, &mut self.composer) {
@@ -7810,7 +7884,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
             self.open_overlay(Overlay::Memory);
             let _ = self.terminal.draw_overlay(|area, buf| {
-                talaria_tui::memory::draw_memory_with_theme(&memory, area, buf, &self.theme.views);
+                let views = &self.theme.views;
+                match &memory.learned {
+                    Some(learned) => {
+                        talaria_tui::memory::draw_learned(learned, &self.keymap, area, buf, views)
+                    }
+                    None => talaria_tui::memory::draw_memory_with_theme(&memory, area, buf, views),
+                }
             });
             return;
         }
@@ -9642,6 +9722,14 @@ fn finish_editor_return(
                 )),
             }
         }
+        use talaria_core::memory::LearnedEdit;
+        if let ScreenInput::LearnedEdited {
+            result: LearnedEdit::Changed(_) | LearnedEdit::Failed { left: Some(_), .. },
+            ..
+        } = &input
+        {
+            stderr.push_str("The edited text was not sent, and no file keeps it.\n");
+        }
         return Err(Outcome {
             code: 1,
             stderr,
@@ -9659,6 +9747,12 @@ fn finish_editor_return(
             vec![UserAction::HivecodePlan(
                 talaria_app::hivecode_plan::Input::EditorReturned { target, result },
             )]
+        }
+        ScreenInput::LearnedEdited { op, result } => {
+            use talaria_core::memory::{LearnedInput, MemoryInput};
+            vec![UserAction::Memory(MemoryInput::Learned(
+                LearnedInput::Edited { op, result },
+            ))]
         }
         ScreenInput::SwarmCharterEdited { target, result } => {
             vec![UserAction::SwarmCharter(
@@ -10177,6 +10271,7 @@ fn session(
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
         providers_view: None,
+        learned_folder: None,
         guard: Some(guard),
         input: None,
         history,
@@ -16455,6 +16550,7 @@ mod tests {
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
             providers_view: None,
+            learned_folder: None,
             guard: None,
             input: None,
             history,
@@ -17732,6 +17828,7 @@ mod tests {
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
             providers_view: None,
+            learned_folder: None,
             guard: None,
             input: None,
             history,
