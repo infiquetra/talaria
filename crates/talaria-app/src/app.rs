@@ -6,6 +6,8 @@
 //! [`AppMessage`]; the loop itself never waits on the network.
 
 pub mod choice;
+mod prompt_skills;
+mod settings_search;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -1309,6 +1311,9 @@ pub struct AppState {
     pub draft: String,
     /// Slash palette. Closed until a slash draft opens it. Issue #223.
     pub palette: PaletteState,
+    /// Skills that prompts name after their first word.
+    prompt_skills: Box<prompt_skills::SkillPrompts>,
+    settings_read: Box<settings_search::SettingsRead>,
     /// The open `/theme` or `/skin` selector.
     pub choice: Option<choice::Selector>,
     /// A skin preview that changed, or may change, the profile's skin.
@@ -1762,6 +1767,8 @@ impl AppState {
             masked: Vec::new(),
             draft: String::new(),
             palette: PaletteState::closed(),
+            prompt_skills: Box::default(),
+            settings_read: Box::default(),
             choice: None,
             skin_preview: None,
             hivecode: crate::hivecode::HivecodeService::default(),
@@ -2874,6 +2881,16 @@ pub enum AppMessage {
         typed: String,
         outcome: CommandOutcome,
     },
+    /// Hermes answered the request for the skills of a prompt.
+    SkillsLoaded {
+        id: u64,
+        result: Result<Value, talaria_core::commands::outcome::ErrorView>,
+    },
+    /// The settings that the slash list searches. `None` when they could not be read.
+    SettingsRead {
+        request: u64,
+        index: Option<Arc<talaria_core::settings::SettingsIndex>>,
+    },
     /// A rewind input from the current session.
     Rewind(talaria_core::rewind::RewindInput),
     /// A rewind call's reply, bound to the session that issued it.
@@ -2932,6 +2949,12 @@ pub enum AppMessage {
     },
     AttachmentTick(Instant),
     DraftSynced {
+        text: String,
+        caret: usize,
+    },
+    /// The composer holds a text that the program put there: a prompt that comes back, one from
+    /// the history, or one that is edited. It has the skills again that it was sent with.
+    DraftLoaded {
         text: String,
         caret: usize,
     },
@@ -3435,6 +3458,19 @@ pub enum AppEffect {
     RunCommand {
         session_id: String,
         typed: String,
+    },
+    /// Ask Hermes (`slash.exec`) for the message that holds the skills a prompt names. It runs
+    /// nothing.
+    LoadSkills {
+        id: u64,
+        session_id: String,
+        typed: String,
+    },
+    /// Read which settings `/config` shows, for the search in the slash list.
+    ReadSettings {
+        request: u64,
+        profile: String,
+        home: PathBuf,
     },
     /// Check whether Hermes suppresses routine tool receipts.
     CheckToolProgress {
@@ -4671,21 +4707,24 @@ fn rewind_input(state: &mut AppState, input: RewindInput) -> Vec<AppEffect> {
                 RebuildMode::AfterRewind { notice },
             )),
             RewindEffect::ReturnPrompt { text, attachments } => {
+                state.prompt_skills.draft.remember_message(&text);
                 // A routed prompt comes back as typed; sending it routes it again.
                 let text = talaria_core::hivecode::shown_text(&text).to_owned();
                 effects.extend(return_prompt(state, text, attachments));
             }
             RewindEffect::Submit(text) => {
                 let submission_id = state.next_submission_id();
+                let display = talaria_core::hivecode::shown_text(&text).to_owned();
+                state.prompt_skills.draft.remember_message(&text);
                 if let Some(owner) = state.rewind_owner.clone() {
                     state
                         .retry
-                        .insert(submission_id.clone(), (owner, text.clone()));
+                        .insert(submission_id.clone(), (owner, display.clone()));
                 }
                 effects.extend(reduce(
                     state,
                     Event::Submit {
-                        display: talaria_core::hivecode::shown_text(&text).to_owned(),
+                        display,
                         text,
                         submission_id,
                         attachments: Vec::new(),
@@ -4734,6 +4773,7 @@ pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
             crate::switch::BRANCH_BUSY_TEXT.to_owned(),
         ])];
     }
+    state.prompt_skills.draft.remember_message(text);
     let prefill = ForkPrefill {
         // A routed workflow prompt returns to the composer as typed; sending it routes again.
         text: talaria_core::hivecode::shown_text(text).to_owned(),
@@ -6435,6 +6475,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::HivecodeRuns { rows } => hivecode_runs(state, &rows),
         AppMessage::CommandDone { typed, outcome } => command_done(state, &typed, outcome),
+        AppMessage::SkillsLoaded { id, result } => prompt_skills::answered(state, id, result),
+        AppMessage::SettingsRead { request, index } => {
+            settings_search::arrived(state, request, index)
+        }
         AppMessage::ContextDone { block } => context_done(state, block),
         AppMessage::CompactDone {
             request,
@@ -6602,25 +6646,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 .on_tick(&SessionId::new(&opened.session_id), now);
             attachment_effects(effects)
         }
-        AppMessage::DraftSynced { text, caret } => {
-            if text.is_empty() && !state.draft.is_empty() {
-                state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-            }
-            state.draft = text;
-            state.caret = caret;
-            let mut effects = attachment_effects(state.attachments.sync_draft(&state.draft));
-            if state.draft_literal {
-                effects.extend(close_palette_for_literal_draft(state));
-            } else if state.palette.draft != state.draft {
-                effects.extend(palette_input(
-                    state,
-                    PaletteInput::DraftChanged {
-                        text: state.draft.clone(),
-                        caret,
-                    },
-                ));
-            }
-            effects
+        AppMessage::DraftSynced { text, caret } => draft_synced(state, text, caret),
+        AppMessage::DraftLoaded { text, caret } => {
+            state.prompt_skills.draft.loaded(&text, caret);
+            draft_synced(state, text, caret)
         }
         AppMessage::Permissions(input) => permissions(state, input),
         AppMessage::PermissionsReply {
@@ -10444,6 +10473,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         }
         UserAction::Submit(text) => {
             count_run(state, &text);
+            // The composer has taken the draft with the skills that were chosen for it.
+            prompt_skills::note_sent(state, &text);
+            state.prompt_skills.draft.edited("", 0);
             if let Some(Ok((action @ (LocalAction::Layout | LocalAction::Mark), argument))) =
                 local_line(&text)
             {
@@ -10475,6 +10507,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             effects
         }
         UserAction::SubmitLiteral(text) => {
+            prompt_skills::note_sent(state, &text);
             state.draft.clear();
             state.caret = 0;
             state.draft_literal = false;
@@ -10702,6 +10735,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 state.attachments.on_edit(&state.draft, caret, typed, now)
             };
             let mut effects = attachment_effects(effects);
+            let input = prompt_skills::follow(state, typed, recalled || !typed);
             if state.draft_literal {
                 effects.extend(close_palette_for_literal_draft(state));
             } else {
@@ -10710,10 +10744,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                         text: state.draft.clone(),
                     }
                 } else {
-                    PaletteInput::DraftChanged {
-                        text: state.draft.clone(),
-                        caret,
-                    }
+                    input
                 };
                 effects.extend(palette_input(state, input));
             }
@@ -10728,6 +10759,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         } => {
             state.draft = text;
             state.caret = caret;
+            let _ = prompt_skills::follow(state, false, false);
             if state.opened.is_none() {
                 return vec![notice_lines("No session is open yet.")];
             }
@@ -10862,6 +10894,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
 fn paste(state: &mut AppState, text: String, draft: String, caret: usize) -> Vec<AppEffect> {
     state.draft = draft;
     state.caret = caret;
+    let _ = prompt_skills::follow(state, false, false);
     let Some(opened) = &state.opened else {
         return vec![AppEffect::Attachment(AttachmentEffect::EditDraft {
             range: caret..caret,
@@ -10909,14 +10942,15 @@ fn settled_interrupt(state: &mut AppState) -> Vec<AppEffect> {
 }
 
 /// Keys in the foreground: an open palette takes Enter and Esc before the composer and the
-/// turn do, so Esc closes the palette and never interrupts a running turn.
+/// turn do, so Esc closes the palette and never interrupts a running turn. The list inside a
+/// prompt leaves Enter to the prompt, which is sent as it stands.
 fn foreground_key(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
     if !state.palette.open {
         return user_action(state, action);
     }
     match action {
         UserAction::InterruptKey => palette_input(state, PaletteInput::Escape),
-        UserAction::Submit(text) => palette_enter(state, text),
+        UserAction::Submit(text) if !state.palette.in_prompt() => palette_enter(state, text),
         other => user_action(state, other),
     }
 }
@@ -10935,6 +10969,7 @@ fn count_run(state: &mut AppState, line: &str) {
 /// Apply one palette input and turn its completion request into an executor effect. The
 /// draft and run effects come back for the caller, which knows what the composer holds.
 fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<PaletteEffect>) {
+    settings_search::follow_profile(state);
     let pending = state.palette.request_id;
     let ctx = PaletteContext {
         catalog: state.commands.catalog.as_ref(),
@@ -10961,6 +10996,7 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
                     session_id: state.commands.bound_session.clone(),
                 });
             }
+            PaletteEffect::ReadSettings => effects.push(settings_search::read(state)),
             PaletteEffect::Redraw => {}
             other => rest.push(other),
         }
@@ -10969,6 +11005,34 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
         effects.insert(0, AppEffect::CancelCompletion);
     }
     (effects, rest)
+}
+
+/// The composer holds `text` now, and nobody typed it.
+fn draft_synced(state: &mut AppState, text: String, caret: usize) -> Vec<AppEffect> {
+    if text.is_empty() && !state.draft.is_empty() {
+        state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
+    }
+    state.draft = text;
+    state.caret = caret;
+    let _ = prompt_skills::follow(state, false, false);
+    let mut effects = attachment_effects(state.attachments.sync_draft(&state.draft));
+    if state.draft_literal {
+        effects.extend(close_palette_for_literal_draft(state));
+    } else if state.palette.draft != state.draft {
+        effects.extend(palette_input(
+            state,
+            PaletteInput::DraftChanged {
+                text: state.draft.clone(),
+                caret,
+            },
+        ));
+    }
+    effects
+}
+
+/// The composer took a text that was offered to it.
+fn draft_offered(state: &mut AppState, text: String, caret: usize) -> Vec<AppEffect> {
+    update(state, AppMessage::DraftLoaded { text, caret })
 }
 
 /// The composer will hold `text`: load it and let the palette follow.
@@ -11051,7 +11115,29 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 return effects;
             }
             PaletteEffect::ReplaceDraft { text } => replace = Some(text),
-            PaletteEffect::RequestCompletion { .. } | PaletteEffect::Redraw => {}
+            PaletteEffect::PutSkill { range, name, text } => {
+                let skills = &mut state.prompt_skills.draft;
+                skills.choose(range.clone(), &name, &text);
+                return vec![AppEffect::Attachment(AttachmentEffect::EditDraft {
+                    range,
+                    text,
+                })];
+            }
+            PaletteEffect::OpenSetting { key } => {
+                state.draft.clear();
+                let (mut effects, _) = palette(
+                    state,
+                    PaletteInput::DraftChanged {
+                        text: String::new(),
+                        caret: 0,
+                    },
+                );
+                effects.extend(settings_search::open(state, key));
+                return effects;
+            }
+            PaletteEffect::RequestCompletion { .. }
+            | PaletteEffect::ReadSettings
+            | PaletteEffect::Redraw => {}
         }
     }
     replace.map_or_else(Vec::new, |text| load_draft(state, text))
@@ -11067,7 +11153,7 @@ fn palette_input(state: &mut AppState, input: PaletteInput) -> Vec<AppEffect> {
             _ => close_palette_for_literal_draft(state),
         };
     }
-    if let PaletteInput::DraftChanged { text, .. } = &input {
+    if let PaletteInput::DraftChanged { text, .. } | PaletteInput::Typed { text, .. } = &input {
         state.draft.clone_from(text);
     }
     let (mut effects, produced) = palette(state, input);
@@ -12424,6 +12510,8 @@ fn forget_host_sessions(state: &mut AppState) {
     state.retry_returns.clear();
     state.submitted_attachments.clear();
     state.failed_attachments.clear();
+    *state.prompt_skills = prompt_skills::SkillPrompts::default();
+    settings_search::forget(state);
     state.side_drafts.clear();
     state.usage_limit = None;
     state.usage_limit_request = None;
@@ -13854,7 +13942,8 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
         return vec![notice_lines(FLEET_ARGUMENT), AppEffect::LoadDraft(text)];
     }
     // A one-shot task follows normal prompt handling, including paste expansion and plan binding.
-    let slash = if talaria_core::hivecode::is_explicit_prompt(&text) {
+    let skills = state.prompt_skills.draft.names(&text);
+    let slash = if talaria_core::hivecode::is_explicit_prompt(&text) || !skills.is_empty() {
         Slash::NotSlash
     } else if let Some(command) = local_line(&text) {
         return match command {
@@ -13977,6 +14066,12 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             }
             bind_hivecode_plan(state, &mut actions);
             let mut effects = hivecode_actions(state, actions);
+            if !skills.is_empty() {
+                effects.push(notice_lines(&format!(
+                    "Hyper sent this prompt, so {} was not loaded.",
+                    skills.join(" and ")
+                )));
+            }
             // A routed prompt checks the local setup on the side; the prompt does not wait.
             if state.hivecode.status_input(Some(&session))
                 && let Some(check) = state.hivecode.setup_check(&session)
@@ -14994,6 +15089,12 @@ mod correction_tests {
 
 /// Apply one queue intent to the open session; its calls go to the queue service (#232).
 fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect> {
+    if let QueueIntent::SendDraftNow(text)
+    | QueueIntent::SteerText(text)
+    | QueueIntent::SaveEdit(text) = &intent
+    {
+        prompt_skills::note_sent(state, text);
+    }
     // A first message to a scheduled run waits for a yes, whichever key sent it.
     if let QueueIntent::SendDraftNow(text) | QueueIntent::SteerText(text) = &intent
         && run_to_ask_about(state).is_some()
@@ -15039,6 +15140,12 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
             _ => Vec::new(),
         };
     }
+    if let Some(effects) = prompt_skills::queue(state, &mut intent) {
+        return effects;
+    }
+    let Some(opened) = state.opened.as_mut() else {
+        return Vec::new();
+    };
     if !opened.state.queue.busy()
         && let QueueIntent::SendDraftNow(text)
         | QueueIntent::SteerText(text)
@@ -15050,7 +15157,17 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
             Err(notice) => return vec![notice_lines(&notice)],
         }
     }
+    let begins_edit = matches!(intent, QueueIntent::BeginEdit);
     let produced = update_queue(&mut opened.state, intent, &mut ids);
+    if begins_edit && let Some(edit) = &opened.state.queue.edit {
+        // The composer will hold this text, with the skills that the row loads.
+        let skills = &mut state.prompt_skills.draft;
+        if let Some(text) = opened.state.queue.edited_text() {
+            skills.remember_message(text);
+        }
+        skills.loaded(&edit.original_text, edit.original_text.len());
+        state.palette.draft.clone_from(&edit.original_text);
+    }
     let accepted = produced
         .iter()
         .find(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::Steer { .. }));
@@ -15302,7 +15419,17 @@ fn clear_submitted_draft(state: &mut AppState) {
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
 }
 
+/// Send a prompt. One that names skills first gets their text, and later ones wait for it.
 fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
+    let names = prompt_skills::names(state, &payload);
+    if prompt_skills::waits(state, &names) {
+        prompt_skills::submit(state, payload, names)
+    } else {
+        send_payload(state, payload)
+    }
+}
+
+fn send_payload(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
     let submission_id = state.next_submission_id();
     let expanded = payload.expanded.clone();
     let owner = foreground_row(state).unwrap_or_else(|| RowKey {
@@ -17403,11 +17530,13 @@ fn return_held_prompt(
     if let Some(payload) = payload {
         state.attachments.chips.restore_payloads(payload.media);
     }
-    state.draft = if state.draft.is_empty() {
-        text
+    if !state.draft.is_empty() {
+        let both = format!("{text}\n{}", state.draft);
+        state.prompt_skills.draft.put_in_front(&text, &both);
+        state.draft = both;
     } else {
-        format!("{text}\n{}", state.draft)
-    };
+        state.draft = text;
+    }
     state.attachments.chips.restore_pastes(&state.draft);
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
@@ -21068,7 +21197,8 @@ fn apply<S: Screen>(
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     let epoch = state.profiles_host_epoch;
     let profile_reply = move |input| AppMessage::HostProfiles { epoch, input };
-    for effect in effects {
+    let mut effects = VecDeque::from(effects);
+    while let Some(effect) = effects.pop_front() {
         match effect {
             AppEffect::Configure {
                 generation,
@@ -22275,7 +22405,7 @@ fn apply<S: Screen>(
                 if let Some((text, caret)) = screen.draft_snapshot() {
                     redraw |= apply(
                         state,
-                        AppMessage::DraftSynced { text, caret },
+                        AppMessage::DraftLoaded { text, caret },
                         screen,
                         executor,
                     );
@@ -22447,7 +22577,17 @@ fn apply<S: Screen>(
                     (executed.events, notice_texts(executed.notices))
                 });
             }
-            AppEffect::OfferDraft(text) => screen.offer_draft(&text),
+            AppEffect::OfferDraft(text) => {
+                screen.offer_draft(&text);
+                // The composer took it: follow it as text that nobody typed.
+                if let Some((text, caret)) = screen.draft_snapshot()
+                    && text != state.draft
+                {
+                    for effect in draft_offered(state, text, caret).into_iter().rev() {
+                        effects.push_front(effect);
+                    }
+                }
+            }
             AppEffect::ClearSubmittedDraft(text) => {
                 if let Some((text, caret)) = screen.clear_submitted_draft(&text) {
                     state.draft_literal = screen.draft_is_literal();
@@ -23034,6 +23174,18 @@ fn apply<S: Screen>(
                     });
                 }
             }
+            AppEffect::LoadSkills {
+                id,
+                session_id,
+                typed,
+            } => {
+                prompt_skills::spawn(executor, state, id, session_id, typed);
+            }
+            AppEffect::ReadSettings {
+                request,
+                profile,
+                home,
+            } => settings_search::spawn(executor, request, profile, home),
             AppEffect::RunCommand { session_id, typed } => {
                 let Some(commands) = &state.command_service else {
                     continue;
@@ -23704,6 +23856,7 @@ fn sync_attachment_view<S: Screen>(state: &AppState, screen: &mut S, now: Instan
             };
             (range, style)
         })
+        .chain(prompt_skills::highlights(state))
         .collect();
     screen.sync_attachments(AttachmentView {
         mention,
@@ -26386,6 +26539,7 @@ async fn run_inner<S: Screen>(
     for warning in state.voice.take_warnings() {
         outcome.stderr.push_str(&warning);
     }
+    state.held.extend(prompt_skills::unsent(&state));
     outcome.stderr.push_str(&held_text(&state.held));
     for line in unfinished {
         outcome.stderr.push_str(line);

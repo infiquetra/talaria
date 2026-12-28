@@ -3973,6 +3973,10 @@ impl<W: io::Write> TuiScreen<W> {
                 actions.push(UserAction::Queue(QueueIntent::SaveEdit(text)));
                 return Some(actions);
             }
+            // An open list of skills takes its keys first, so Esc closes it and not the edit.
+            if view.palette.in_prompt() && self.keymap.completion(&key).is_some() {
+                return None;
+            }
             if let Some(intent) = handle_selection_key(raw, &queue, &self.keymap) {
                 self.edit_closing = true;
                 return Some(vec![UserAction::Queue(intent)]);
@@ -4023,7 +4027,8 @@ impl<W: io::Write> TuiScreen<W> {
         let produced = composer_key_actions(&mut self.composer, key, ctx, now);
         for action in interrupt_key_actions(&self.keymap, &key, produced) {
             match action {
-                UserAction::Submit(text) if view.palette.open => {
+                // The list inside a prompt leaves Enter to the prompt.
+                UserAction::Submit(text) if view.palette.open && !view.palette.in_prompt() => {
                     actions.push(palette_submit(&mut self.composer, text));
                 }
                 UserAction::Submit(text) => actions.extend(
@@ -13200,6 +13205,62 @@ mod tests {
                 .any(|action| matches!(action, UserAction::Palette(super::PaletteInput::Prev)))
         );
         assert_eq!(screen.composer.text(), "/");
+    }
+
+    /// The composer and the list of skills for the last word of the draft.
+    fn skill_list_open(screen: &mut TuiScreen<Vec<u8>>, state: &mut AppState, draft: &str) {
+        screen.composer.load(draft.into());
+        state.palette.open = true;
+        state.palette.draft = draft.into();
+        state.palette.stage = talaria_core::commands::PaletteStage::Skill {
+            word: draft.len() - 4..draft.len(),
+        };
+        assert!(state.palette.in_prompt());
+    }
+
+    #[test]
+    fn enter_with_the_list_inside_a_prompt_sends_the_prompt_and_keeps_it_in_history() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = running_with_queue();
+        skill_list_open(&mut screen, &mut state, "look with /rev");
+        let enter = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Enter));
+        let actions = screen.terminal_input(enter, &state.view(), Instant::now());
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, UserAction::Submit(text) if text == "look with /rev")
+            )
+        );
+        assert_eq!(screen.composer.history(), ["look with /rev".to_string()]);
+    }
+
+    #[test]
+    fn escape_closes_the_list_of_skills_before_it_leaves_a_queued_edit() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = running_with_queue();
+        let queue = &mut state.opened.as_mut().unwrap().state.queue;
+        queue.selection = Some(queue.rows[0].admission_id.clone());
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Queue(super::QueueIntent::BeginEdit)),
+        );
+        let _ = draw_rows(&mut screen, &state);
+        skill_list_open(&mut screen, &mut state, "a queued /rev");
+        let escape = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Esc));
+        let actions = screen.terminal_input(escape.clone(), &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Palette(super::PaletteInput::Escape)))
+        );
+        state.palette.open = false;
+        let actions = screen.terminal_input(escape, &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Queue(super::QueueIntent::CancelEdit)))
+        );
     }
 
     #[test]

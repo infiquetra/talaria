@@ -95,6 +95,8 @@ mod commands_local_layout;
 mod commands_outcome;
 #[path = "integration/commands_palette.rs"]
 mod commands_palette;
+#[path = "integration/commands_palette_places.rs"]
+mod commands_palette_places;
 #[path = "integration/commands_parse.rs"]
 mod commands_parse;
 #[path = "integration/commands_prompt_skills.rs"]

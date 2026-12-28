@@ -2,31 +2,47 @@
 //!
 //! The palette reacts to every draft change from local data at once, then refines the rows
 //! with a `complete.slash` reply. It never fetches: the application runs the effects.
+//!
+//! The same list opens for a skill's name in the middle of a prompt ([`PaletteStage::Skill`]).
+//! It only puts a name in: Enter sends the prompt as it stands.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::catalog::{CatalogEntry, CommandCatalog, CommandSource, SkillOrigin};
 use super::local::{LocalCommand, LocalCommandTable, slash_allows_mentions};
 use super::parse::parse_slash_line;
+use super::prompt_skills::word_at;
 use super::state::{CatalogStatus, CommandUsage};
+use crate::settings::{SEARCH_CHARS, SettingsIndex};
 
 /// A `complete.slash` result.
 pub type CompleteResult = hermes_contract::methods::legacy::complete_slash::Result;
 
-/// What a row is. Only [`RowKind::Command`] can be selected.
+/// What a row is. [`RowKind::selectable`] says which can be selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     /// A selectable command.
     Command,
+    /// A setting of Hermes, which opens in `/config`. Its name is the key.
+    Setting,
     /// A group title.
     Header,
     /// Usage hint while an argument is being typed.
     Hint,
     /// Loading, failure, or "no match".
     Status,
+}
+
+impl RowKind {
+    /// Whether the selection can stand on the row.
+    #[must_use]
+    pub fn selectable(self) -> bool {
+        matches!(self, Self::Command | Self::Setting)
+    }
 }
 
 /// One line of the palette.
@@ -48,13 +64,29 @@ pub struct PaletteRow {
     pub group: Option<String>,
 }
 
-/// Command name, or the argument after a name.
+/// Command name, the argument after a name, or a skill's name inside a prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteStage {
     /// Choosing a command.
     Command,
     /// Choosing or typing an argument. `replace_from_bytes` is a byte offset.
     Argument { replace_from_bytes: Option<usize> },
+    /// Choosing a skill for the `/word` at these bytes of the prompt.
+    Skill { word: Range<usize> },
+}
+
+/// What the list knows of the settings that `/config` shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SettingsSearch {
+    /// Nobody asked for them yet.
+    #[default]
+    Unread,
+    /// They are being read.
+    Reading,
+    /// They were read.
+    Ready(Arc<SettingsIndex>),
+    /// They could not be read. The next list asks again.
+    Failed,
 }
 
 /// The palette the screen draws. Issue #223.
@@ -91,6 +123,11 @@ pub struct PaletteState {
     /// How often each command has been run in this workspace. The rows are ordered by it, and
     /// closing the palette keeps it.
     pub usage: Arc<CommandUsage>,
+    /// The settings the search looks through. Closing the palette keeps them.
+    pub settings: SettingsSearch,
+    /// The slash of a word in the prompt whose list the person closed. The list stays closed
+    /// for that word.
+    pub closed_word: Option<usize>,
 }
 
 /// One `complete.slash` item, as the palette keeps it.
@@ -132,7 +169,24 @@ impl PaletteState {
             reply: None,
             completion_failure: None,
             usage: Arc::default(),
+            settings: SettingsSearch::Unread,
+            closed_word: None,
         }
+    }
+
+    /// True while the list offers skills for a word inside a prompt. Enter then belongs to the
+    /// prompt, not to the list.
+    #[must_use]
+    pub fn in_prompt(&self) -> bool {
+        self.open && matches!(self.stage, PaletteStage::Skill { .. })
+    }
+
+    /// The selected row, when it is one that can be chosen.
+    #[must_use]
+    pub fn selected_row(&self) -> Option<&PaletteRow> {
+        self.rows
+            .get(self.selected)
+            .filter(|row| row.kind.selectable())
     }
 
     /// True for the bare list: the draft is a lone `/`, so nothing has been typed to filter by.
@@ -147,6 +201,9 @@ impl PaletteState {
 pub enum PaletteInput {
     /// The draft or the caret changed. `caret` is a byte offset.
     DraftChanged { text: String, caret: usize },
+    /// The person typed in the draft. As [`Self::DraftChanged`], and a list of skills may open
+    /// for a word inside the prompt.
+    Typed { text: String, caret: usize },
     /// The composer shows a history entry. The palette stays shut until that text is edited,
     /// so Up and Down keep walking history.
     Recalled { text: String },
@@ -181,6 +238,8 @@ pub enum PaletteInput {
     Close,
     /// This line was submitted. A slash command in it counts as one more run.
     Ran { line: String },
+    /// The settings were read, or could not be.
+    Settings(Option<Arc<SettingsIndex>>),
 }
 
 /// What the application should do after one input.
@@ -196,6 +255,16 @@ pub enum PaletteEffect {
     ReplaceDraft { text: String },
     /// Run this slash line.
     Run { line: String },
+    /// Put the chosen skill `name` into the prompt: `text` replaces the bytes of `range`.
+    PutSkill {
+        range: Range<usize>,
+        name: String,
+        text: String,
+    },
+    /// Read the settings that `/config` shows, once.
+    ReadSettings,
+    /// Open `/config` on this setting.
+    OpenSetting { key: String },
     /// Draw again.
     Redraw,
 }
@@ -222,6 +291,10 @@ pub const REASON_CHARS: usize = 60;
 const TALARIA_GROUP: &str = "Talaria";
 const SKILLS_GROUP: &str = "Skills";
 const OTHER_GROUP: &str = "Other commands";
+/// Heading of the settings below the commands.
+const SETTINGS_GROUP: &str = "Hermes settings, in /config";
+/// Shown where nothing else matched and the settings could not be read.
+const NO_SETTINGS: &str = "Hermes settings are missing here: they could not be read.";
 const META_GLYPHS: [&str; 3] = ["\u{26a1} ", "\u{25a3} ", "\u{1f50c} "];
 
 /// Runs of a command, by the name of its row.
@@ -602,6 +675,71 @@ fn merged_rows(
     rows
 }
 
+/// The settings that the search finds, below the commands and under their own heading.
+fn push_settings(rows: &mut Vec<PaletteRow>, typed: &str, settings: &SettingsSearch) {
+    match settings {
+        SettingsSearch::Ready(index) => {
+            let found = index.search(typed);
+            if found.is_empty() {
+                return;
+            }
+            rows.push(header(SETTINGS_GROUP));
+            rows.extend(found.into_iter().map(|setting| PaletteRow {
+                kind: RowKind::Setting,
+                name: setting.key.clone(),
+                description: setting.description.clone(),
+                source: None,
+                refused: false,
+                takes_argument: false,
+                group: Some(SETTINGS_GROUP.to_owned()),
+            }));
+        }
+        SettingsSearch::Failed if !rows.iter().any(|row| row.kind == RowKind::Command) => {
+            rows.push(plain(RowKind::Status, NO_SETTINGS.to_owned()));
+        }
+        _ => {}
+    }
+}
+
+/// The catalogue's skills. Hermes loads each of them from the middle of a prompt too; a bundle
+/// of skills is no catalogue entry, and Hermes runs it only from the start of a line.
+fn skills<'a>(ctx: &PaletteContext<'a>) -> impl Iterator<Item = &'a CatalogEntry> {
+    ctx.catalog
+        .into_iter()
+        .flat_map(CommandCatalog::entries)
+        .filter(|entry| matches!(entry.source, CommandSource::Skill { .. }))
+}
+
+/// The skills whose name matches `query`, in the order they have at the start of a line once
+/// Hermes has answered: exact names, then prefixes, then substrings; within a tier by runs from
+/// here, then a word of the name that starts with the query, then by use in Hermes, then by name.
+fn skill_rows(query: &str, ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<PaletteRow> {
+    let query = query.to_lowercase();
+    let mut ranked: Vec<_> = skills(ctx)
+        .filter_map(|entry| {
+            let tier = tier(&entry.name, &query)?;
+            let row = entry_row(entry, ctx);
+            let word_starts = bare(&entry.name)
+                .to_lowercase()
+                .split(|ch: char| !ch.is_alphanumeric())
+                .any(|word| word.starts_with(&query));
+            let order = (
+                tier,
+                Reverse(runs_of(&row, runs)),
+                !word_starts,
+                Reverse(entry.usage),
+            );
+            Some((order, row))
+        })
+        .collect();
+    ranked.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.name.cmp(&right.1.name))
+    });
+    ranked.into_iter().map(|(_, row)| row).collect()
+}
+
 /// The usage hint for `/name` in the argument stage, when there is one.
 fn hint_row(name: &str, ctx: &PaletteContext<'_>) -> Option<PaletteRow> {
     let text = match local_named(ctx.local, name) {
@@ -634,7 +772,12 @@ fn item_row(item: &ReplyItem) -> PaletteRow {
 /// Derive the rows, the counts and the footer from the draft, the stage and the reply.
 fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
     state.item_texts.clear();
-    match state.stage {
+    match &state.stage {
+        PaletteStage::Skill { word } => {
+            let runs = runs_by_row(&state.usage, ctx);
+            state.rows = skill_rows(bare(&state.draft[word.clone()]), ctx, &runs);
+            state.total = skills(ctx).count();
+        }
         PaletteStage::Command => {
             let typed = typed_name(&state.draft).to_owned();
             let runs = runs_by_row(&state.usage, ctx);
@@ -646,6 +789,7 @@ fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
                     None => search_rows(&typed, ctx, &runs),
                 }
             };
+            push_settings(&mut state.rows, &typed, &state.settings);
             state.total = browse_total(ctx);
         }
         PaletteStage::Argument { replace_from_bytes } => {
@@ -660,6 +804,10 @@ fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
             state.total = state.item_texts.len();
         }
     }
+    if matches!(state.stage, PaletteStage::Skill { .. }) {
+        state.footer = None;
+        return;
+    }
     state.footer = state.completion_failure.clone().or_else(|| {
         let catalog = ctx.catalog?;
         if catalog.skill_collisions().next().is_some() {
@@ -672,13 +820,11 @@ fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
 }
 
 fn selected_name(state: &PaletteState) -> Option<String> {
-    state
-        .rows
-        .get(state.selected)
-        .filter(|row| row.kind == RowKind::Command)
-        .map(|row| row.name.clone())
+    state.selected_row().map(|row| row.name.clone())
 }
 
+/// The row a new list starts on: its first command. Settings alone start on no row, so that
+/// Enter still sends what was typed until the person goes down to one.
 fn first_selectable(rows: &[PaletteRow]) -> usize {
     rows.iter()
         .position(|row| row.kind == RowKind::Command)
@@ -691,7 +837,7 @@ fn reselect(state: &mut PaletteState, keep: Option<&str>) {
         state
             .rows
             .iter()
-            .position(|row| row.kind == RowKind::Command && row.name == name)
+            .position(|row| row.kind.selectable() && row.name == name)
     });
     match kept {
         Some(index) => state.selected = index,
@@ -714,6 +860,9 @@ fn close_quietly(state: &mut PaletteState) {
     state.completion_failure = None;
     state.footer = None;
     state.total = 0;
+    if state.settings == SettingsSearch::Failed {
+        state.settings = SettingsSearch::Unread;
+    }
 }
 
 /// True when the draft should be completed by Hermes: a Hermes command name or argument.
@@ -733,10 +882,78 @@ fn request(state: &mut PaletteState) -> PaletteEffect {
     }
 }
 
+/// Whether the settings are needed for what is typed now, and nobody asked for them yet.
+fn wants_settings(state: &PaletteState) -> bool {
+    state.settings == SettingsSearch::Unread
+        && state.stage == PaletteStage::Command
+        && typed_name(&state.draft).chars().count() >= SEARCH_CHARS
+}
+
+/// The draft holds no command at its start: open, keep or close the list of skills for the word
+/// at the caret. Only typing opens it. A paste, a prompt from the history or a caret that moves
+/// opens nothing.
+fn word_changed(
+    state: &mut PaletteState,
+    before: &str,
+    caret: usize,
+    typed: bool,
+    ctx: &PaletteContext<'_>,
+) -> Vec<PaletteEffect> {
+    let changed = before != state.draft;
+    if let Some(slash) = state.closed_word
+        && (!state
+            .draft
+            .get(slash..)
+            .is_some_and(|rest| rest.starts_with('/'))
+            || before.get(..slash) != state.draft.get(..slash))
+    {
+        state.closed_word = None;
+    }
+    let was = match &state.stage {
+        PaletteStage::Skill { word } if state.open => Some(word.start),
+        _ => None,
+    };
+    let word = word_at(&state.draft, caret)
+        .filter(|word| state.closed_word != Some(word.start))
+        .filter(|word| {
+            (typed && changed && !pasted(before, &state.draft))
+                || (!changed && was == Some(word.start))
+        });
+    let keep = (!changed).then(|| selected_name(state)).flatten();
+    let explicit = !changed && state.explicit_selection;
+    if state.open {
+        close_quietly(state);
+    }
+    if let Some(word) = word {
+        state.stage = PaletteStage::Skill { word };
+        rebuild(state, ctx);
+        if state.rows.is_empty() {
+            close_quietly(state);
+        } else {
+            state.open = true;
+            reselect(state, keep.as_deref());
+            state.explicit_selection = explicit && keep.is_some();
+        }
+    }
+    if state.open || was.is_some() {
+        vec![PaletteEffect::Redraw]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether one step brought a line break. A typed line break ends at the start of its line, where
+/// no word is yet, so a word behind it came at once: a terminal that does not mark a paste sends
+/// it as fast keys.
+fn pasted(before: &str, after: &str) -> bool {
+    after.matches('\n').count() > before.matches('\n').count()
+}
+
 fn draft_changed(
     state: &mut PaletteState,
     text: String,
     caret: usize,
+    typed: bool,
     ctx: &PaletteContext<'_>,
 ) -> Vec<PaletteEffect> {
     if let Some(closed) = &state.closed_for {
@@ -747,15 +964,16 @@ fn draft_changed(
         state.closed_for = None;
     }
     let changed = text != state.draft;
-    let was_open = state.open;
-    state.draft = text;
+    let was_open = state.open && !state.in_prompt();
+    let before = std::mem::replace(&mut state.draft, text);
     if !should_open(&state.draft, caret) {
-        if was_open {
-            close_quietly(state);
-            return vec![PaletteEffect::Redraw];
+        let mut effects = word_changed(state, &before, caret, typed, ctx);
+        if was_open && effects.is_empty() {
+            effects.push(PaletteEffect::Redraw);
         }
-        return Vec::new();
+        return effects;
     }
+    state.closed_word = None;
     let keep = if changed || !was_open {
         None
     } else {
@@ -774,8 +992,37 @@ fn draft_changed(
     if (changed || !was_open) && wants_completion(state, ctx) {
         effects.push(request(state));
     }
+    if wants_settings(state) {
+        state.settings = SettingsSearch::Reading;
+        effects.push(PaletteEffect::ReadSettings);
+    }
     effects.push(PaletteEffect::Redraw);
     effects
+}
+
+/// The settings arrived, or could not be read. The selection stays where it is.
+fn settings_read(
+    state: &mut PaletteState,
+    index: Option<Arc<SettingsIndex>>,
+    ctx: &PaletteContext<'_>,
+) -> Vec<PaletteEffect> {
+    state.settings = index.map_or(SettingsSearch::Failed, SettingsSearch::Ready);
+    if !state.open || state.stage != PaletteStage::Command {
+        return Vec::new();
+    }
+    rebuild_in_place(state, ctx);
+    vec![PaletteEffect::Redraw]
+}
+
+/// Derive the rows again and keep the selection, with whether the person made it.
+fn rebuild_in_place(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
+    let keep = selected_name(state);
+    let explicit = state.explicit_selection;
+    rebuild(state, ctx);
+    reselect(state, keep.as_deref());
+    if selected_name(state) == keep {
+        state.explicit_selection = explicit;
+    }
 }
 
 /// A history entry is on show: close as Esc does, without opening for that same text.
@@ -821,9 +1068,10 @@ fn arrived(
             kind: item.kind.clone(),
         })
         .collect();
-    let keep = selected_name(state);
     match state.stage {
+        PaletteStage::Skill { .. } => return Vec::new(),
         PaletteStage::Command => {
+            let keep = selected_name(state);
             state.reply = Some(items);
             rebuild(state, ctx);
             reselect(state, keep.as_deref());
@@ -883,7 +1131,7 @@ fn step(state: &mut PaletteState, forward: bool) -> Vec<PaletteEffect> {
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.kind == RowKind::Command)
+        .filter(|(_, row)| row.kind.selectable())
         .map(|(index, _)| index)
         .collect();
     if selectable.is_empty() {
@@ -901,13 +1149,6 @@ fn step(state: &mut PaletteState, forward: bool) -> Vec<PaletteEffect> {
     vec![PaletteEffect::Redraw]
 }
 
-fn selected_row(state: &PaletteState) -> Option<&PaletteRow> {
-    state
-        .rows
-        .get(state.selected)
-        .filter(|row| row.kind == RowKind::Command)
-}
-
 /// The draft with the selected argument row put in from `replace_from`.
 fn accepted_item(state: &PaletteState) -> Option<String> {
     let PaletteStage::Argument {
@@ -916,7 +1157,7 @@ fn accepted_item(state: &PaletteState) -> Option<String> {
     else {
         return None;
     };
-    selected_row(state)?;
+    state.selected_row()?;
     let position = state.rows[..state.selected]
         .iter()
         .filter(|row| row.kind == RowKind::Command)
@@ -927,7 +1168,9 @@ fn accepted_item(state: &PaletteState) -> Option<String> {
 }
 
 fn completed_name(row: &PaletteRow) -> String {
-    if row.takes_argument {
+    if row.kind == RowKind::Setting {
+        format!("/config {}", row.name)
+    } else if row.takes_argument {
         format!("{} ", row.name)
     } else {
         row.name.clone()
@@ -938,9 +1181,23 @@ fn accept(state: &mut PaletteState) -> Vec<PaletteEffect> {
     if !state.open {
         return Vec::new();
     }
-    let text = match state.stage {
-        PaletteStage::Command => selected_row(state).map(completed_name),
+    let text = match &state.stage {
+        PaletteStage::Command => state.selected_row().map(completed_name),
         PaletteStage::Argument { .. } => accepted_item(state),
+        PaletteStage::Skill { word } => {
+            let range = word.clone();
+            let Some(name) = state.selected_row().map(|row| row.name.clone()) else {
+                return Vec::new();
+            };
+            // A space follows the name, as at the start of a line, unless something does already.
+            let text = if state.draft[range.end..].is_empty() {
+                format!("{name} ")
+            } else {
+                name.clone()
+            };
+            close_quietly(state);
+            return vec![PaletteEffect::PutSkill { range, name, text }];
+        }
     };
     let Some(text) = text else {
         return Vec::new();
@@ -960,7 +1217,11 @@ fn run(line: String) -> Vec<PaletteEffect> {
 /// Choose a row by Enter: a command that takes no argument is completed and run; one that
 /// takes an argument is completed to `/name ` and waits for it.
 fn choose(row: &PaletteRow) -> Vec<PaletteEffect> {
-    if row.takes_argument {
+    if row.kind == RowKind::Setting {
+        vec![PaletteEffect::OpenSetting {
+            key: row.name.clone(),
+        }]
+    } else if row.takes_argument {
         vec![PaletteEffect::ReplaceDraft {
             text: completed_name(row),
         }]
@@ -990,10 +1251,17 @@ fn names_row(row: &PaletteRow, typed: &str, ctx: &PaletteContext<'_>) -> bool {
 fn enter_command(state: &PaletteState, ctx: &PaletteContext<'_>) -> Vec<PaletteEffect> {
     let typed = typed_name(&state.draft).to_lowercase();
     if typed.is_empty() {
-        return match selected_row(state) {
+        return match state.selected_row() {
             Some(row) if state.explicit_selection => choose(row),
             _ => Vec::new(),
         };
+    }
+    if state.explicit_selection
+        && let Some(row) = state
+            .selected_row()
+            .filter(|row| row.kind == RowKind::Setting)
+    {
+        return choose(row);
     }
     if !state.rows.iter().any(|row| row.kind == RowKind::Command) {
         return run(state.draft.clone());
@@ -1006,7 +1274,7 @@ fn enter_command(state: &PaletteState, ctx: &PaletteContext<'_>) -> Vec<PaletteE
     {
         return run(state.draft.clone());
     }
-    match selected_row(state) {
+    match state.selected_row() {
         Some(row)
             if state.explicit_selection || bare(&row.name).to_lowercase().starts_with(&typed) =>
         {
@@ -1023,6 +1291,8 @@ fn enter(state: &mut PaletteState, ctx: &PaletteContext<'_>) -> Vec<PaletteEffec
     state.request_id = 0;
     match state.stage {
         PaletteStage::Command => enter_command(state, ctx),
+        // Enter sends the prompt as it stands, whatever row is selected.
+        PaletteStage::Skill { .. } => Vec::new(),
         PaletteStage::Argument { .. } => {
             let line = state
                 .explicit_selection
@@ -1035,6 +1305,11 @@ fn enter(state: &mut PaletteState, ctx: &PaletteContext<'_>) -> Vec<PaletteEffec
 }
 
 fn close(state: &mut PaletteState) -> Vec<PaletteEffect> {
+    if let PaletteStage::Skill { word } = &state.stage {
+        state.closed_word = Some(word.start);
+        close_quietly(state);
+        return vec![PaletteEffect::Redraw];
+    }
     let draft = state.draft.clone();
     close_quietly(state);
     state.closed_for = Some(draft);
@@ -1052,21 +1327,20 @@ pub fn update(
     ctx: &PaletteContext<'_>,
 ) -> Vec<PaletteEffect> {
     match input {
-        PaletteInput::DraftChanged { text, caret } => draft_changed(state, text, caret, ctx),
+        PaletteInput::DraftChanged { text, caret } => draft_changed(state, text, caret, false, ctx),
+        PaletteInput::Typed { text, caret } => draft_changed(state, text, caret, true, ctx),
         PaletteInput::Recalled { text } => recalled(state, text),
         PaletteInput::CatalogChanged => {
             if !state.open {
                 return Vec::new();
             }
-            let keep = selected_name(state);
-            let explicit = state.explicit_selection;
-            rebuild(state, ctx);
-            reselect(state, keep.as_deref());
-            if selected_name(state) == keep {
-                state.explicit_selection = explicit;
+            rebuild_in_place(state, ctx);
+            if state.in_prompt() && state.rows.is_empty() {
+                close_quietly(state);
             }
             vec![PaletteEffect::Redraw]
         }
+        PaletteInput::Settings(index) => settings_read(state, index, ctx),
         PaletteInput::CompletionArrived { request_id, result } => {
             arrived(state, request_id, &result, ctx)
         }
@@ -1083,7 +1357,7 @@ pub fn update(
                 .rows
                 .iter()
                 .enumerate()
-                .filter_map(|(index, row)| (row.kind == RowKind::Command).then_some(index))
+                .filter_map(|(index, row)| row.kind.selectable().then_some(index))
                 .collect();
             if state.open && !selectable.is_empty() {
                 let current = selectable
