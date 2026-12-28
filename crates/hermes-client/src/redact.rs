@@ -74,11 +74,12 @@ const DENY_SET: &[(&str, &[&str])] = &[
 
 /// The calls whose answers hold what another program wrote on this computer, or a whole
 /// conversation at once. An error of these calls keeps its code only.
-const PRIVATE_ANSWERS: [&str; 4] = [
+const PRIVATE_ANSWERS: [&str; 5] = [
     "session.foreign.list",
     "session.foreign.preview",
     "session.foreign.import",
     "session.history",
+    "session.export",
 ];
 
 /// The `source` that Hermes writes on a session it imported from another program.
@@ -387,6 +388,7 @@ fn is_private_answer(result: &Map<String, Value>) -> bool {
     has("sessions") && has("unreadable")
         || has("messages") && has("already_imported")
         || has("messages") && has("count") && !has("session_id")
+        || has("content") && has("filename") && has("format")
 }
 
 impl Walk<'_> {

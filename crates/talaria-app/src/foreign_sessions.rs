@@ -487,7 +487,8 @@ async fn read_turns(
 }
 
 /// Where the copy will work. The import keeps a folder only when it was there. `row` is how
-/// Hermes lists the import, which it does once its history was read.
+/// Hermes lists the import, which it does once its history was read. An older import can name a
+/// folder that is gone since, so that one is looked for here, if this is the computer of Hermes.
 async fn old_folder(link: &Link, row: Option<&Value>, order: &Order) -> Folder {
     let listed = row.and_then(|row| row.get("cwd"));
     let (folder, is_kept) = match (row.and_then(folder_of), &order.folder) {
@@ -498,6 +499,10 @@ async fn old_folder(link: &Link, row: Option<&Value>, order: &Order) -> Folder {
     };
     if is_kept == Some(false) {
         return Folder::Gone(folder);
+    }
+    let is_new = order.archive.is_none();
+    if is_kept == Some(true) && (is_new || order.is_folder_there) {
+        return Folder::There(folder);
     }
     if link.is_local() {
         let path = PathBuf::from(&folder);

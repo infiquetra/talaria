@@ -59,8 +59,9 @@ fn copy_lines(question: &Question) -> Vec<String> {
         )
     } else {
         format!(
-            "The model reads all of it again with your first prompt: roughly {} tokens.",
-            grouped(rounded(tokens))
+            "The model reads all of it again with your first prompt: roughly {} tokens{}.",
+            grouped(rounded(tokens)),
+            if order.size.is_cut { " or more" } else { "" }
         )
     });
     lines.push(match &question.folder {

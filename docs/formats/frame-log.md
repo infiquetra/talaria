@@ -147,8 +147,8 @@ held; the oldest is forgotten first). An outbound answer keeps only `choice` and
 later Hermes cannot leak an answer. An `error` answer is kept.
 
 **What another program wrote.** The answers of `session.foreign.list`, `session.foreign.preview`,
-`session.foreign.import` and `session.history` are withheld whole (`result`), and their errors keep
-only the `code`. The recorder knows these answers by their request, or by their shape when it never saw the
+`session.foreign.import`, `session.history` and `session.export` are withheld whole (`result`), and
+their errors keep only the `code`. The recorder knows these answers by their request, or by their shape when it never saw the
 request. Of a `session.mutate` with the operation `import`, the `payload` is withheld. A listed
 session whose `source` is `claude-code` or `codex-cli` loses `title`, `root_title`, `preview`,
 `last_reply`, `cwd`, `workspace`, `git_branch` and `excerpt`; its ids and counts are kept.

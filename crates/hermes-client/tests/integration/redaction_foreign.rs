@@ -47,6 +47,11 @@ fn replies() -> Vec<(&'static str, Value)> {
             "session.history",
             json!({"count": 1, "messages": [{"role": "user", "text": MARKER}]}),
         ),
+        (
+            "session.export",
+            json!({"format": "json", "filename": "session.json",
+                "content": format!("{{\"messages\":[{{\"content\":\"{MARKER}\"}}]}}")}),
+        ),
     ]
 }
 
@@ -83,6 +88,7 @@ fn a_refusal_of_these_calls_keeps_its_code_and_not_its_words() {
         "session.foreign.preview",
         "session.foreign.import",
         "session.history",
+        "session.export",
     ] {
         let request = json!({"jsonrpc": "2.0", "id": 4, "method": method, "params": {}});
         redactor.redact_outbound(&request.to_string());

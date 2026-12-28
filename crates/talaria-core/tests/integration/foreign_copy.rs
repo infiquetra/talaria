@@ -145,15 +145,20 @@ fn a_size_is_an_estimate_until_every_turn_is_known() {
     assert!(known.is_exact);
     assert_eq!(known.chars, 24);
     let guessed = Size::estimate(&log, 400);
-    assert!(!guessed.is_exact);
+    assert!(!guessed.is_exact && !guessed.is_cut);
     assert_eq!(guessed.chars, 2_400);
     let mut cut = log;
     cut[1].text = "é".repeat(PREVIEW_CHARS);
-    assert!(!Size::estimate(&cut, 4).is_exact);
+    let more = Size::estimate(&cut, 4);
+    assert!(
+        !more.is_exact && more.is_cut,
+        "the rest of a long turn is not counted"
+    );
     let small = Size {
         bytes: 1,
         chars: 100_000,
         is_exact: false,
+        is_cut: false,
     };
     let is_far = |chars| Size { chars, ..small }.is_far_above(small);
     assert!(!is_far(249_000));

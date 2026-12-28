@@ -617,7 +617,8 @@ use std::sync::Arc;
 
 use talaria_core::directory::foreign::{
     Copy, CopyEnd, Done, Facts, Failure, Folder, ForeignEffect, ForeignInput, ForeignPage,
-    ForeignPreview, ForeignRow, ForeignSource, Load, Order, Page, Size, Turn, question_lines,
+    ForeignPreview, ForeignRow, ForeignSource, Load, Order, PREVIEW_CHARS, Page, Size, Turn,
+    question_lines,
 };
 
 fn act(state: &mut PickerState, action: PickerAction) -> Vec<PickerEffect> {
@@ -691,6 +692,10 @@ fn with_claude_list() -> (PickerState, u64) {
 
 /// The same picker with one conversation, and its preview on the screen.
 fn with_preview(total: u64, archive: Option<&str>) -> PickerState {
+    with_this_preview(preview_of(total, archive))
+}
+
+fn with_this_preview(preview: ForeignPreview) -> PickerState {
     let (mut state, token) = with_claude_list();
     answer(
         &mut state,
@@ -709,7 +714,7 @@ fn with_preview(total: u64, archive: Option<&str>) -> PickerState {
         &mut state,
         ForeignInput::Previewed {
             token,
-            result: Ok(Box::new(preview_of(total, archive))),
+            result: Ok(Box::new(preview)),
         },
     );
     state
@@ -740,6 +745,7 @@ fn facts() -> Facts {
             bytes: 204_800,
             chars: 200_000,
             is_exact: true,
+            is_cut: false,
         },
         folder: Folder::There("/work/app".to_owned()),
         copies: Vec::new(),
@@ -964,6 +970,59 @@ fn the_question_names_turns_size_folder_and_profile_and_copies_nothing_yet() {
     }
     assert_eq!(answer(&mut state, ForeignInput::No), Vec::new());
     assert!(matches!(page(&state), Page::Preview(_)));
+}
+
+#[test]
+fn turns_that_are_too_long_for_a_preview_make_the_size_a_lower_limit() {
+    let mut long = preview_of(20, None);
+    let mut turns = long.turns.to_vec();
+    turns[4].text = "x".repeat(PREVIEW_CHARS);
+    long.turns = Arc::new(turns);
+    let mut state = with_this_preview(long);
+    act(&mut state, PickerAction::Open);
+    let text = question_text(&state);
+    for part in [
+        "20 turns, about 9.7 KiB of text or more (an estimate, because the preview does not hold long turns in full).",
+        "roughly 2,500 tokens or more",
+    ] {
+        assert!(text.contains(part), "{part} is missing in:\n{text}");
+    }
+}
+
+#[test]
+fn a_copy_that_is_in_front_already_only_closes_the_picker() {
+    let copy = "20261228_101500_abcdef123456-c1";
+    let mut state = with_preview(312, Some("20261228_101500_abcdef123456"));
+    let ForeignEffect::Find { token, .. } = request(act(&mut state, PickerAction::Open)) else {
+        panic!("a look was expected");
+    };
+    let mut known = facts();
+    known.copies = vec![Copy {
+        session_id: copy.to_owned(),
+        title: "Title a (continued)".to_owned(),
+    }];
+    answer(
+        &mut state,
+        ForeignInput::Found {
+            token,
+            result: Ok(Box::new(known)),
+        },
+    );
+    update(
+        &mut state,
+        PickerInput::Opened {
+            profiles: vec!["fixture".to_owned()],
+            foreground: Some(key("fixture", copy)),
+            scope_note: None,
+            cached: Vec::new(),
+            generation: 2,
+        },
+        PAGE,
+    );
+    assert_eq!(
+        answer(&mut state, ForeignInput::OpenCopy),
+        [PickerEffect::Close]
+    );
 }
 
 #[test]

@@ -266,6 +266,8 @@ impl PickerState {
         next.into_iter()
             .map(|next| match next {
                 Next::Run(effect) => PickerEffect::Foreign(Box::new(effect)),
+                // The person is there already.
+                Next::Open(key) if self.foreground.as_ref() == Some(&key) => PickerEffect::Close,
                 Next::Open(key) => {
                     self.mode = PickerMode::Waiting(WaitingFor::Open(key.clone()));
                     PickerEffect::Open(key)

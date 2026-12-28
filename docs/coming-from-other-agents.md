@@ -57,8 +57,9 @@ With a remote gateway that is the remote computer, not yours.
    Tool results are not part of an import.
 4. Press Enter again. Talaria asks before it copies anything, and names the number of turns, the
    size, the folder, the profile and the title of the new session. Before the first import the size is
-   an estimate, because Hermes tells only the end of a conversation. Press Enter or Y to copy, Esc or N to go
-   back. Press Tab in the list to choose another profile first.
+   an estimate, because Hermes tells only the end of a conversation. "Or more" means that some turns
+   are too long for the preview. Press Enter or Y to copy, Esc or N to go back. Press Tab in the list
+   to choose another profile first.
 
 Then a new Hermes session opens with the whole conversation, in the old folder. When that folder is
 gone, the session works in the default folder of the profile, and Talaria says so. The new session has

@@ -30,7 +30,10 @@ session id and request id. The same pair gives the first answer again. The same 
 
 **Consequence.** Hermes holds the text twice. The copy has the text as it was written, also what looks like a credential: it stays in the
 person's own Hermes, and a text with holes would be a different conversation. A title can be used once, and the import has the
-plain one, so the copy is called "… (continued)". The size in the first question is an estimate from the last 40 turns.
+plain one, so the copy is called "… (continued)". The size in the first question is an estimate from the last 40 turns,
+and the question says "or more" when one of them is longer than a preview holds. A folder that Hermes has just kept is used even when
+this computer does not have it, because Hermes can run in a container. For an older import Talaria looks for the folder itself: Hermes
+refuses every prompt in a session whose folder is gone.
 
 **Rejected.** A question that asks for the size after an import, because then something was copied before the yes. A file of
 Talaria that remembers the copies: it would know nothing about another computer. Sending the old conversation as a prompt: it costs a
@@ -41,13 +44,14 @@ log has grown.
 
 ### Text of another program is in no recording
 
-**Decision.** The request log withholds the answers of the three `session.foreign` calls and of `session.history`, the payload
-of an import, and the words of listed imports ([format](../formats/frame-log.md#redaction)). While a page of another program is in front, and
+**Decision.** The request log withholds the answers of the three `session.foreign` calls, of `session.history` and of
+`session.export`, the payload of an import, and the words of listed imports ([format](../formats/frame-log.md#redaction)). While a page of another program is in front, and
 while its last turns wait unsent in the prompt box, the screen is not recorded.
 
 **Rationale.** A flight recording is on by default and holds what a person does in Hermes. What another program wrote before was never
-said to Hermes, and a look at a list is no reason to keep it. `session.history` is withheld for every session, because a
-recorder cannot know from an id which session is an import, and no other view of Talaria reads it.
+said to Hermes, and a look at a list is no reason to keep it. `session.history` and `session.export` are withheld for every
+session, because a recorder cannot know from an id which session is an import. A copy reads the export when the history shows a
+text in another form. The other reader of an export, the export dialog, writes the text to the file that the person named.
 
 **Consequence.** The history of a new session is recorded once it is open, like that of any session.
 

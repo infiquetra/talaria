@@ -137,7 +137,7 @@ async fn one_yes_makes_one_session_with_the_whole_conversation() {
             async move {
                 let question = to_question(&driver).await;
                 assert!(question.contains("52 turns"), "{question}");
-                assert!(question.contains("(an estimate)"), "{question}");
+                assert!(question.contains("of text or more"), "{question}");
                 assert!(gateway.requests("session.foreign.import").is_empty());
                 answer(&driver, ForeignInput::Yes);
                 driver
@@ -272,6 +272,10 @@ async fn a_copy_that_is_there_is_named_and_can_be_opened() {
                 question.contains("A copy exists already: \"Fix the build (continued)\""),
                 "{question}"
             );
+            // It is in front, so there is nothing to open.
+            press(&driver, PickerAction::OpenCopy);
+            driver.page("closed").await;
+            to_question(&driver).await;
             answer(&driver, ForeignInput::Yes);
             driver.session(&second).await;
             leave(&driver).await;
@@ -322,6 +326,59 @@ async fn a_folder_that_is_gone_is_left_out_and_said() {
     assert!(
         lines.contains(&format!("so this session works in {folder}.")),
         "{lines}"
+    );
+}
+
+/// A folder can be there for the gateway only, for example when Hermes runs in a container.
+#[tokio::test]
+async fn a_folder_that_hermes_has_just_seen_is_used_when_talaria_cannot_see_it() {
+    let rig = drive::Rig::start();
+    let folder = rig.folder.to_string_lossy().to_string();
+    rig.gateway.set_resume_snapshot(resume_snapshot(&folder));
+    let far = rig
+        .folder
+        .join("only-for-the-gateway")
+        .to_string_lossy()
+        .to_string();
+    rig.gateway.add_foreign_folder(&far);
+    rig.gateway.add_foreign_log(log_of(turns(6), Some(&far)));
+    let (_, log) = rig
+        .drive(StartMode::New, |driver| async move {
+            to_question(&driver).await;
+            answer(&driver, ForeignInput::Yes);
+            driver.line("Copied 6 turns from Claude Code").await;
+            leave(&driver).await;
+        })
+        .await;
+    assert_eq!(rig.gateway.foreign_copies()[0].session()["cwd"], json!(far));
+    let lines = committed_text(&log).join("\n");
+    assert!(!lines.contains("is gone"), "{lines}");
+}
+
+/// Hermes looks for the folder when it imports. An older import can name one that is gone since,
+/// and Hermes refuses every prompt in a session there.
+#[tokio::test]
+async fn a_folder_that_went_away_after_the_import_is_left_out_and_said() {
+    let rig = drive::Rig::start();
+    let folder = rig.folder.to_string_lossy().to_string();
+    rig.gateway.set_resume_snapshot(resume_snapshot(&folder));
+    let gone = rig.folder.join("gone").to_string_lossy().to_string();
+    rig.gateway.add_foreign_folder(&gone);
+    rig.gateway.add_foreign_log(log_of(turns(6), Some(&gone)));
+    rig.gateway.import_foreign_log(LOG);
+    rig.drive(StartMode::New, |driver| async move {
+        let question = to_question(&driver).await;
+        assert!(question.contains("/gone is gone."), "{question}");
+        answer(&driver, ForeignInput::Yes);
+        driver.line("The old folder is gone").await;
+        leave(&driver).await;
+    })
+    .await;
+    assert!(
+        rig.gateway.foreign_copies()[0]
+            .session()
+            .get("cwd")
+            .is_none()
     );
 }
 

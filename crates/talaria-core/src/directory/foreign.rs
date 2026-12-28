@@ -129,6 +129,8 @@ pub struct Size {
     pub chars: u64,
     /// Counted, and not worked out from the last turns.
     pub is_exact: bool,
+    /// A turn is longer than what is counted of it.
+    pub is_cut: bool,
 }
 
 impl Size {
@@ -142,6 +144,7 @@ impl Size {
                 .map(|turn| turn.text.chars().count() as u64)
                 .sum(),
             is_exact: true,
+            is_cut: false,
         }
     }
 
@@ -159,6 +162,7 @@ impl Size {
             bytes: known.bytes.saturating_mul(total.max(count)) / count,
             chars: known.chars.saturating_mul(total.max(count)) / count,
             is_exact: false,
+            is_cut,
         }
     }
 
@@ -222,6 +226,8 @@ pub struct Order {
     pub archive: Option<String>,
     pub title: String,
     pub folder: Option<String>,
+    /// The person was told that the folder is there.
+    pub is_folder_there: bool,
     /// The number of the first copy to try.
     pub number: u64,
     /// The last turns, to check the import against.
@@ -523,6 +529,7 @@ impl ForeignState {
             archive: Some(archive.session_id),
             title,
             folder: None,
+            is_folder_there: false,
             number: 1,
             preview: Arc::new(Vec::new()),
             total: 0,
@@ -998,6 +1005,7 @@ fn first_question(
             archive: preview.archive.clone(),
             title: row.title.clone(),
             folder: folder.clone(),
+            is_folder_there: false,
             number: 1,
             preview: Arc::clone(&preview.turns),
             total: preview.total,
@@ -1025,6 +1033,7 @@ fn with_facts(question: &Question, facts: Facts, changed: Option<String>) -> Que
     next.order.missing = facts.missing;
     next.order.size = facts.size;
     next.order.number = facts.number;
+    next.order.is_folder_there = matches!(facts.folder, Folder::There(_));
     next.folder = facts.folder;
     next.copies = facts.copies;
     next.changed = changed;
@@ -1080,6 +1089,11 @@ pub fn copy_number(archive: &str, session_id: &str) -> Option<u64> {
 fn size_text(size: Size) -> String {
     if size.is_exact {
         format!("{} of text", format_size(size.bytes))
+    } else if size.is_cut {
+        format!(
+            "about {} of text or more (an estimate, because the preview does not hold long turns in full)",
+            format_size(size.bytes)
+        )
     } else {
         format!("about {} of text (an estimate)", format_size(size.bytes))
     }
