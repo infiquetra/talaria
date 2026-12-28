@@ -158,6 +158,21 @@ report session state to the terminal and write a temporary file under
 `~/.talaria/seats/` with session details and sanitized approval summaries.
 Set `[herdr] report_state = false` to disable both.
 
+### Conversations of other programs
+
+The session picker can show conversations of Claude Code and Codex. Hermes reads their logs on the
+computer where it runs, and only after you press S in the picker. Talaria itself never opens these files.
+
+What the list, the preview, the question and the copy show or hold is in no request log, no flight recording and no
+screen recording: the calls are recorded with their names and without their contents, and the screen is
+left out while these pages are open. The same goes for last turns that Talaria put into the prompt box, until
+you send them.
+
+When you say yes, Hermes keeps the conversation twice: as a read-only import, and as a new session with
+the exact text, including anything secret in it. The new session is an ordinary one. From the moment
+you open it, its history is recorded like that of any other session. So is a read-only import that you open.
+To remove them, delete both sessions in Hermes.
+
 ## Before you share anything
 
 A clip from `talaria flight clip` is a recording of your screen. Only credentials are removed from it. Prompts, replies, tool

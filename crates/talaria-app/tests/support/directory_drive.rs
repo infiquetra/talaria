@@ -56,6 +56,9 @@ pub struct ScreenLog {
     pub session: Option<String>,
     pub running: bool,
     pub restored: bool,
+    /// What the picker shows of the conversations of other programs.
+    pub page: String,
+    pub draft: String,
 }
 
 pub type Log = Arc<Mutex<ScreenLog>>;
@@ -77,6 +80,60 @@ pub fn cell_text(cell: &Cell) -> String {
         Cell::HermesCommand(cell) => format!("command: {}", cell.name),
         Cell::Background(cell) => format!("background: {}", cell.task_id),
     }
+}
+
+/// The page of the picker in words: the source, what is asked, and the notice.
+pub fn page_text(picker: &talaria_core::directory::state::PickerState) -> String {
+    use talaria_core::directory::foreign::{Load, Page, failure_text, question_lines};
+    let Some(foreign) = picker.foreign() else {
+        return "hermes".to_owned();
+    };
+    let mut text = match foreign.page() {
+        Page::List => {
+            let list = foreign.list();
+            let rows: Vec<String> = list
+                .rows()
+                .iter()
+                .map(|row| format!("{} ({} turns)", row.title, row.turns))
+                .collect();
+            let load = match list.load() {
+                Load::Unasked => "unasked".to_owned(),
+                Load::Loading => "loading".to_owned(),
+                Load::Ready => list.summary(foreign.source()),
+                Load::Failed(failure) => failure_text(failure),
+            };
+            format!("list: {load}\n{}", rows.join("\n"))
+        }
+        Page::Preview(page) => match &page.result {
+            None => "preview: loading".to_owned(),
+            Some(Err(failure)) => format!("preview: {}", failure_text(failure)),
+            Some(Ok(preview)) => format!(
+                "preview: {} of {}\n{}",
+                preview.shown.len(),
+                preview.total,
+                preview
+                    .shown
+                    .iter()
+                    .map(|turn| turn.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        },
+        Page::Finding(_) => "finding".to_owned(),
+        page @ (Page::Question(_) | Page::TooLarge(_)) => {
+            format!("question: {}", question_lines(page).join("\n"))
+        }
+        Page::Copying(_) => "copying".to_owned(),
+        Page::Leaving(_) => "leaving".to_owned(),
+        Page::Unknown(_, text) => format!("unknown: {text}"),
+        Page::Made(_) => "made".to_owned(),
+        Page::Starting(_) => "starting".to_owned(),
+    };
+    if let Some(notice) = foreign.notice() {
+        text.push_str("\nnotice: ");
+        text.push_str(notice);
+    }
+    text
 }
 
 pub struct Probe {
@@ -120,6 +177,7 @@ impl Screen for Probe {
         log.running = view
             .state
             .is_some_and(|state| *state.turn() == talaria_core::session::TurnState::Running);
+        log.page = view.picker.map_or_else(|| "closed".to_owned(), page_text);
     }
 
     fn commit_lines(&mut self, lines: Vec<String>) {
@@ -140,7 +198,9 @@ impl Screen for Probe {
     }
 
     fn load_draft(&mut self, text: &str) {
-        locked(&self.log).drafts.push(text.to_owned());
+        let mut log = locked(&self.log);
+        log.drafts.push(text.to_owned());
+        text.clone_into(&mut log.draft);
     }
 
     fn restore(&mut self) {
@@ -204,6 +264,26 @@ impl Driver {
             locked(&self.log).cells.iter().any(|cell| cell == text)
         })
         .await;
+    }
+
+    /// Wait until the picker shows this text, and give the whole page.
+    pub async fn page(&self, text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let page = locked(&self.log).page.clone();
+            if page.contains(text) {
+                return page;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the page {text}, the picker shows:\n{page}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    pub fn log(&self) -> Log {
+        self.log.clone()
     }
 
     /// Draws so far.

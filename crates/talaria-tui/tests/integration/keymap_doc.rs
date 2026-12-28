@@ -287,6 +287,8 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         Action::PickerProfileNext => &["Tab"],
         Action::PickerProfilePrev => &["Shift+Tab"],
         Action::PickerRefresh => &["Ctrl+R"],
+        Action::PickerSource => &["S"],
+        Action::PickerOpenCopy => &["O"],
         Action::PickerClose => &["Q"],
         Action::PickerFormatMarkdown => &["M"],
         Action::PickerFormatJson => &["J"],

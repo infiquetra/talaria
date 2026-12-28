@@ -1028,6 +1028,10 @@ pub enum Action {
     PickerProfilePrev,
     /// List the sessions again.
     PickerRefresh,
+    /// Show the sessions of Hermes, or the conversations of another program.
+    PickerSource,
+    /// Open the copy that an earlier yes made, in the question before a copy.
+    PickerOpenCopy,
     /// Close the picker.
     PickerClose,
     /// Export as Markdown, in the export dialog.
@@ -1286,7 +1290,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 243] = [
+    pub const ALL: [Self; 245] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1404,6 +1408,8 @@ impl Action {
         Self::PickerProfileNext,
         Self::PickerProfilePrev,
         Self::PickerRefresh,
+        Self::PickerSource,
+        Self::PickerOpenCopy,
         Self::PickerClose,
         Self::PickerFormatMarkdown,
         Self::PickerFormatJson,
@@ -1655,6 +1661,8 @@ impl Action {
             Self::PickerProfileNext => "picker_profile_next",
             Self::PickerProfilePrev => "picker_profile_prev",
             Self::PickerRefresh => "picker_refresh",
+            Self::PickerSource => "picker_source",
+            Self::PickerOpenCopy => "picker_open_copy",
             Self::PickerClose => "picker_close",
             Self::PickerFormatMarkdown => "picker_format_markdown",
             Self::PickerFormatJson => "picker_format_json",
@@ -1936,6 +1944,8 @@ impl Action {
             Self::PickerProfileNext => "Move to the next item.",
             Self::PickerProfilePrev => "Move to the previous item.",
             Self::PickerRefresh => "Refresh the view.",
+            Self::PickerSource => "Switch between Hermes, Claude Code and Codex.",
+            Self::PickerOpenCopy => "Open the copy that exists already.",
             Self::PickerClose => "Close this view.",
             Self::PickerFormatMarkdown => "Export as Markdown.",
             Self::PickerFormatJson => "Export as JSON.",
@@ -2223,6 +2233,8 @@ impl Action {
             | Self::PickerProfileNext
             | Self::PickerProfilePrev
             | Self::PickerRefresh
+            | Self::PickerSource
+            | Self::PickerOpenCopy
             | Self::PickerClose => KeyContext::SessionPicker,
             Self::FleetViewOpen => KeyContext::Composer,
             Self::FleetUp
@@ -2478,6 +2490,8 @@ impl Action {
             Self::PickerProfileNext => &["tab"],
             Self::PickerProfilePrev => &["shift+tab"],
             Self::PickerRefresh => &["ctrl+r"],
+            Self::PickerSource => &["s"],
+            Self::PickerOpenCopy => &["o"],
             Self::PickerClose => &["q"],
             Self::PickerFormatMarkdown => &["m"],
             Self::PickerFormatJson => &["j"],
@@ -3922,7 +3936,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 243);
+        assert_eq!(Action::ALL.len(), 245);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4004,6 +4018,8 @@ mod tests {
                 | Action::PickerProfileNext
                 | Action::PickerProfilePrev
                 | Action::PickerRefresh
+                | Action::PickerSource
+                | Action::PickerOpenCopy
                 | Action::PickerClose => KeyContext::SessionPicker,
                 Action::FleetUp
                 | Action::FleetDown
@@ -4208,6 +4224,8 @@ mod tests {
                 | Action::PickerProfileNext
                 | Action::PickerProfilePrev
                 | Action::PickerRefresh
+                | Action::PickerSource
+                | Action::PickerOpenCopy
                 | Action::PickerClose => KeyContext::SessionPicker,
                 Action::FleetUp
                 | Action::FleetDown
@@ -4416,6 +4434,8 @@ mod tests {
             (Action::PickerProfileNext, vec!["Tab"]),
             (Action::PickerProfilePrev, vec!["Shift+Tab"]),
             (Action::PickerRefresh, vec!["Ctrl+R"]),
+            (Action::PickerSource, vec!["S"]),
+            (Action::PickerOpenCopy, vec!["O"]),
             (Action::PickerClose, vec!["Q"]),
             (Action::PickerFormatMarkdown, vec!["M"]),
             (Action::PickerFormatJson, vec!["J"]),
@@ -4505,7 +4525,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (395, 395));
+        assert_eq!((listed.len(), distinct.len()), (397, 397));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4686,7 +4706,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 243);
+        assert_eq!(Action::ALL.len(), 245);
     }
 
     #[test]

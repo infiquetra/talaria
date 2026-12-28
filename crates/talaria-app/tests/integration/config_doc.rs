@@ -383,6 +383,8 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("picker_profile_next", &["tab"][..]),
         ("picker_profile_prev", &["shift+tab"][..]),
         ("picker_refresh", &["ctrl+r"][..]),
+        ("picker_source", &["s"][..]),
+        ("picker_open_copy", &["o"][..]),
         ("picker_close", &["q"][..]),
         ("picker_format_markdown", &["m"][..]),
         ("picker_format_json", &["j"][..]),

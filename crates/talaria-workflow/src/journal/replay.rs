@@ -356,6 +356,27 @@ impl CallHistory {
         });
         used.reduce(|a, b| a || b)
     }
+    /// Whether a turn was ever sent, or may have been.
+    pub(crate) fn was_asked(&self) -> bool {
+        let sent = |line: &RecordLine| {
+            matches!(
+                line.record,
+                Record::TurnIntent { .. } | Record::TurnAdmitted { .. }
+            )
+        };
+        self.records.iter().any(sent)
+    }
+    /// Whether a turn is the last thing on record. Hermes may still work on it.
+    pub(crate) fn is_under_way(&self) -> bool {
+        self.last().is_some_and(|line| {
+            matches!(
+                line.record,
+                Record::TurnIntent { .. }
+                    | Record::TurnAdmitted { .. }
+                    | Record::TurnSettled { .. }
+            )
+        })
+    }
     /// Whether any attempt had a session.
     pub(crate) fn had_session(&self) -> bool {
         let bound = |line: &RecordLine| matches!(line.record, Record::SessionBound { .. });

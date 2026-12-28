@@ -404,6 +404,12 @@ impl SessionState {
         self.source.as_deref() == Some("cron")
     }
 
+    /// The program whose conversation this is, when Hermes imported it. It can only be read.
+    #[must_use]
+    pub fn imported_from(&self) -> Option<crate::directory::foreign::ForeignSource> {
+        crate::directory::foreign::ForeignSource::of_import(self.source.as_deref()?)
+    }
+
     /// The outstanding connection request, if any.
     pub fn connection_card(&self) -> Option<&ConnectionCard> {
         self.connection_card.as_ref()

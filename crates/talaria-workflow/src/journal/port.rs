@@ -223,7 +223,7 @@ pub trait TurnPolicy: Send + Sync + 'static {
 }
 /// Who sent a stop that Talaria knows about. It is kept in a settled turn's `result_meta`
 /// under [`STOPPED_BY`]; a stop Talaria did not send leaves the key out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopSource {
     /// The runner stopped the turn because the run was being stopped.
@@ -236,6 +236,11 @@ pub enum StopSource {
     Budget,
     /// The runner stopped the turn because the person stopped the piece of a swarm it is for.
     Piece,
+    /// The runner stopped the turn because only the part of the budget was left that its swarm keeps
+    /// for the final answer.
+    Share,
+    /// The runner let go of a final turn that had not begun, because the budget was raised.
+    Needless,
 }
 /// The `result_meta` key that names a [`StopSource`].
 pub const STOPPED_BY: &str = "stopped_by";
@@ -247,6 +252,8 @@ impl StopSource {
             Self::WorkflowViewRestart => "workflow_view_restart",
             Self::Budget => "budget",
             Self::Piece => "piece",
+            Self::Share => "share",
+            Self::Needless => "needless",
         }
     }
     /// The source a settled turn's kept metadata names, if any.
@@ -291,6 +298,11 @@ pub trait AdmissionGate: Send + Sync + 'static {
         reason: GateReason,
     ) -> BoxFuture<'static, GateDecision>;
     fn budget(&self) -> BudgetSnapshot;
+    /// Wait until so many tokens are used, and say what the budget reads then. A gate that counts
+    /// none never says so.
+    fn spent(&self, _tokens: u64) -> BoxFuture<'static, BudgetSnapshot> {
+        Box::pin(std::future::pending())
+    }
     /// The person gave the run more. A limit without a number stays.
     fn raise(&self, _tokens: Option<u64>, _usd: Option<f64>) {}
     /// Why the budget ends calls that have not completed; `None` while work may continue.

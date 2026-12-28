@@ -5,6 +5,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use talaria_core::directory::export::{ExportFormat, fallback_name};
+use talaria_core::directory::foreign::ForeignSource;
 use talaria_core::directory::rows::{
     DirectoryRow, RowKey, RowOrigin, format_age, short_model_text,
 };
@@ -49,7 +50,11 @@ const SCOPE_NOTE_PREFIX: &str = "Showing only the profile";
 const SIDE_FAILURE_PREFIX: &str = "Could not reach Hermes to list sessions";
 const FOOTER: &str = "↑↓ move · Enter open · / search · Tab profile · Esc close";
 const FOOTER_NARROW: &str = "Enter open · / search · Esc close";
-const ACTIONS: &str = "r rename · b branch · e export · Ctrl+R refresh";
+const ACTIONS: &str = "r rename · b branch · e export · Ctrl+R refresh · s source";
+const ACTIONS_WIDE: &str = "r rename · b branch · e export · Ctrl+R refresh · s Claude Code, Codex";
+const ACTIONS_NARROW: &str = "r rename · b branch · e export · s source";
+/// The one action of a list without a session.
+const ACTION_SOURCE: &str = "s Claude Code, Codex";
 /// The footer of the search line.
 const FOOTER_SEARCH: &str = "type to filter \u{b7} Enter keep \u{b7} Esc clear";
 /// The footer of the rename editor.
@@ -71,7 +76,7 @@ pub struct PickerTheme {
     pub footer: Style,
     /// The chosen format of the export dialog.
     pub chosen: Style,
-    row: Style,
+    pub(super) row: Style,
     divider: Style,
     running: Style,
 }
@@ -131,6 +136,7 @@ impl SessionPickerView {
         if area.width < MIN_WIDTH
             || area.height < MIN_HEIGHT
             || !matches!(state.mode(), PickerMode::List | PickerMode::Search)
+            || state.foreign().is_some()
         {
             return None;
         }
@@ -192,6 +198,12 @@ impl SessionPickerView {
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             let width = usize::from(area.width);
             buf.set_stringn(area.x, area.y, cut(TOO_SMALL, width), width, theme.notice);
+            return;
+        }
+
+        if let Some(foreign) = state.foreign() {
+            let is_opening = matches!(state.mode(), PickerMode::Waiting(_));
+            super::foreign::draw(foreign, is_opening, area, buf, now, theme, views);
             return;
         }
 
@@ -311,9 +323,9 @@ impl SessionPickerView {
                         usize::from(area.width),
                         theme.notice,
                     );
-                } else if area.width >= 48 && state.selected().is_some() {
+                } else if area.width >= 48 && matches!(state.mode(), PickerMode::List) {
                     draw_hints(
-                        ACTIONS,
+                        actions(state.selected().is_some(), area.width),
                         Rect::new(area.x + 1, notice_row, area.width - 1, 1),
                         views,
                         theme.footer,
@@ -611,7 +623,7 @@ fn row_line(
 
     let mut cells: Vec<Span<'static>> = Vec::new();
     cells.push(Span::styled(
-        cut(session_title(row), columns.title),
+        title_cell(row, columns.title),
         if row.title.is_empty() && !is_selected {
             theme.dim
         } else {
@@ -663,6 +675,29 @@ fn row_line(
         spans.push(cell);
     }
     Line::from(spans).style(if is_selected { theme.chosen } else { theme.row })
+}
+
+/// The program an import came from. It can only be read, and going on makes another session.
+fn imported_from(row: &DirectoryRow) -> Option<ForeignSource> {
+    ForeignSource::of_import(row.source.as_deref()?)
+}
+
+/// The title, and for an import that it is one. A copy has the same title with an addition.
+fn title_cell(row: &DirectoryRow, width: usize) -> String {
+    let title = session_title(row);
+    let Some(source) = imported_from(row) else {
+        return cut(title, width);
+    };
+    let mark = [
+        format!(" · read-only import from {}", source.label()),
+        " · read-only import".to_owned(),
+        " · import".to_owned(),
+    ]
+    .into_iter()
+    .find(|mark| columns(mark) + 12 <= width)
+    .unwrap_or_default();
+    let used = columns(&sanitize(title)).min(width - columns(&mark));
+    cut(&format!("{}{mark}", cut(title, used)), width)
 }
 
 fn session_title(row: &DirectoryRow) -> &str {
@@ -756,9 +791,10 @@ fn draw_details(
         "Started"
     };
     let messages = row.message_count.to_string();
-    let source = row
-        .source
+    let import = imported_from(row).map(|source| format!("{}, read-only import", source.label()));
+    let source = import
         .as_deref()
+        .or(row.source.as_deref())
         .filter(|source| !source.is_empty())
         .unwrap_or("—");
     let model = row
@@ -843,7 +879,7 @@ fn draw_details(
     }
 }
 
-fn detail_rows(text: &str, width: u16, maximum: usize) -> Vec<String> {
+pub(super) fn detail_rows(text: &str, width: u16, maximum: usize) -> Vec<String> {
     let mut rows = word_wrapped(&sanitize(text), width);
     if rows.len() > maximum {
         rows.truncate(maximum);
@@ -982,7 +1018,17 @@ fn footer_text(mode: &PickerMode, width: u16) -> Option<&'static str> {
     }
 }
 
-fn draw_hints(
+/// The keys that work on the list, as many as fit.
+const fn actions(has_selection: bool, width: u16) -> &'static str {
+    match (has_selection, width) {
+        (false, _) => ACTION_SOURCE,
+        (true, 72..) => ACTIONS_WIDE,
+        (true, 60..) => ACTIONS,
+        (true, _) => ACTIONS_NARROW,
+    }
+}
+
+pub(super) fn draw_hints(
     text: &str,
     area: Rect,
     views: Option<&ViewStyles>,
@@ -1110,7 +1156,7 @@ fn profile_count(rows: &[&DirectoryRow]) -> usize {
 }
 
 /// The columns a text takes.
-fn columns(text: &str) -> usize {
+pub(super) fn columns(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
@@ -1119,7 +1165,7 @@ fn columns(text: &str) -> usize {
 ///
 /// Sanitized first, so the column count is the stand-in width and no control,
 /// line separator, or paragraph separator is copied into the result.
-fn cut(text: &str, width: usize) -> String {
+pub(super) fn cut(text: &str, width: usize) -> String {
     let clean = sanitize(text);
     let text = clean.as_ref();
     let used = columns(text);
@@ -1147,7 +1193,7 @@ fn cut(text: &str, width: usize) -> String {
 }
 
 /// The text in `width` columns, right aligned.
-fn pad_left(text: &str, width: usize) -> String {
+pub(super) fn pad_left(text: &str, width: usize) -> String {
     let used = columns(text);
     if used >= width {
         return cut(text, width);

@@ -738,7 +738,10 @@ async fn a_player_that_fails_costs_one_request() {
     )
     .unwrap();
     for (command, what) in [
-        (vec!["/bin/false".to_owned()], "failed"),
+        (
+            ["/bin/sh", "-c", "exit 1"].map(str::to_owned).to_vec(),
+            "failed",
+        ),
         (
             vec![broken.to_string_lossy().into_owned()],
             "could not start",
@@ -749,7 +752,8 @@ async fn a_player_that_fails_costs_one_request() {
         let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
         let worker = ClientAudio::new(dir.path().into(), Some(relay(address)), true, true, tx);
         worker.speak_sentences(two_sentences(command));
-        let (mut stream, _) = relay_connection(&listener).await;
+        let request = tokio::time::timeout(Duration::from_secs(5), relay_connection(&listener));
+        let (mut stream, _) = request.await.expect("the first sentence goes out");
         let body = r#"{"ok":true,"data_url":"data:audio/wav;base64,YXVkaW8="}"#;
         stream
             .write_all(

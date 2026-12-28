@@ -26,6 +26,7 @@ pub mod fleet;
 pub mod fleet_actions;
 pub mod fleet_attention;
 pub mod flight_why;
+mod foreign_sessions;
 pub mod handoff;
 pub mod headless;
 pub mod herdr;

@@ -1021,6 +1021,8 @@ fn picker_action(action: Action) -> Option<PickerAction> {
         Action::PickerProfileNext => PickerAction::ProfileNext,
         Action::PickerProfilePrev => PickerAction::ProfilePrev,
         Action::PickerRefresh => PickerAction::Refresh,
+        Action::PickerSource => PickerAction::Source,
+        Action::PickerOpenCopy => PickerAction::OpenCopy,
         Action::PickerClose => PickerAction::Close,
         Action::PickerFormatMarkdown => PickerAction::FormatMarkdown,
         Action::PickerFormatJson => PickerAction::FormatJson,
@@ -1264,6 +1266,66 @@ fn picker_input(keymap: &KeyMap, key: Key, mode: &PickerMode) -> Option<PickerIn
     }
 }
 
+/// The input for one key while a conversation of another program is in front. A yes counts only
+/// when `can_say_yes`, which is about the key as well as about what is on the screen.
+fn old_conversation_input(
+    keymap: &KeyMap,
+    key: Key,
+    picker: &PickerState,
+    area: ratatui::layout::Rect,
+    can_say_yes: bool,
+) -> Option<PickerInput> {
+    use talaria_core::directory::foreign::ForeignInput;
+    if !picker.foreign().is_some_and(|foreign| foreign.asks()) {
+        let input = picker_input(keymap, key, picker.mode());
+        return match input {
+            Some(PickerInput::Action(action)) => {
+                Some(scrolled(picker, &action, area).unwrap_or(PickerInput::Action(action)))
+            }
+            input => input,
+        };
+    }
+    if key.kind == KeyKind::Release || key.mods.ctrl || key.mods.alt || key.mods.super_key {
+        return None;
+    }
+    let answer = match key.code {
+        KeyCode::Esc | KeyCode::Char('n') => ForeignInput::No,
+        KeyCode::Enter | KeyCode::Char('y') if can_say_yes => ForeignInput::Yes,
+        KeyCode::Enter | KeyCode::Char('y') => return None,
+        _ => {
+            return (keymap.resolve_in(&key, KeyContext::SessionPicker)
+                == Some(Action::PickerOpenCopy))
+            .then_some(PickerInput::Action(PickerAction::OpenCopy));
+        }
+    };
+    Some(PickerInput::Foreign(Box::new(answer)))
+}
+
+/// The keys of a list scroll the end of an old conversation, which starts at its last line.
+fn scrolled(
+    picker: &PickerState,
+    action: &PickerAction,
+    area: ratatui::layout::Rect,
+) -> Option<PickerInput> {
+    use talaria_core::directory::foreign::{ForeignInput, Page};
+    use talaria_tui::session_picker::{preview_height, preview_scroll};
+    let Page::Preview(page) = picker.foreign()?.page() else {
+        return None;
+    };
+    let height = preview_height(area).max(1);
+    let wanted = match action {
+        PickerAction::Up => page.scroll + 1,
+        PickerAction::Down => page.scroll.saturating_sub(1),
+        PickerAction::PageUp => page.scroll + height,
+        PickerAction::PageDown => page.scroll.saturating_sub(height),
+        PickerAction::Top => usize::MAX / 2,
+        PickerAction::Bottom => 0,
+        _ => return None,
+    };
+    let lines = preview_scroll(picker, area, wanted)?;
+    Some(PickerInput::Foreign(Box::new(ForeignInput::Scroll(lines))))
+}
+
 /// The picker's input for a paste, in the mode the picker is in.
 ///
 /// Only the search line and the rename editor take a paste, and only its first line:
@@ -1298,6 +1360,12 @@ struct StartGuard {
     shown: Option<Instant>,
     /// The last key or paste, wherever it went.
     key: Option<Instant>,
+    /// The one before it.
+    before: Option<Instant>,
+    /// Whether they were typed characters, this one and the one before it.
+    typed: (bool, bool),
+    /// Since when a whole question about an old conversation is on the screen.
+    question: Option<Instant>,
     /// The approval got an Enter that did not count.
     is_too_soon: bool,
 }
@@ -1335,6 +1403,18 @@ impl StartGuard {
     fn opens(&self, shown: Instant) -> Instant {
         let shown = shown + CONFIRMATION_GUARD;
         self.key.map_or(shown, |last| shown.max(last + HELD_KEY))
+    }
+
+    /// Whether this key answers the question about an old conversation. The Enter that led there
+    /// is no answer, and it comes again while it is held. A letter in the middle of a word is no
+    /// answer either: somebody types and has not seen the question.
+    fn is_answer(&self, key: &Key, now: Instant) -> bool {
+        let is_read = self
+            .question
+            .is_some_and(|shown| now >= shown + CONFIRMATION_GUARD);
+        let is_new = (key.code != KeyCode::Enter && !self.typed.1)
+            || self.before.is_none_or(|last| now >= last + HELD_KEY);
+        is_read && is_new && key.kind == KeyKind::Press
     }
 }
 
@@ -5290,10 +5370,19 @@ impl<W: io::Write> TuiScreen<W> {
                     let Some(picker) = view.picker else {
                         return Vec::new();
                     };
-                    return picker_input(&self.keymap, Key::from(raw), picker.mode())
-                        .map(UserAction::Picker)
-                        .into_iter()
-                        .collect();
+                    let key = Key::from(raw);
+                    let input = if picker.foreign().is_some() {
+                        old_conversation_input(
+                            &self.keymap,
+                            key,
+                            picker,
+                            self.terminal.screen_area(),
+                            self.start_guard.is_answer(&key, now),
+                        )
+                    } else {
+                        picker_input(&self.keymap, key, picker.mode())
+                    };
+                    return input.map(UserAction::Picker).into_iter().collect();
                 }
                 let input = input_key(&raw);
                 if view.pager_open {
@@ -5406,6 +5495,12 @@ impl<W: io::Write> TuiScreen<W> {
                         scroll: 0,
                     });
                     return vec![UserAction::SessionHealthViewed { source_epoch }];
+                }
+                if key.kind == KeyKind::Press
+                    && action == Some(Action::SessionPickerOpen)
+                    && self.composer_gets_keys(view)
+                {
+                    return vec![UserAction::MenuCommand("/resume".into())];
                 }
                 if key.kind == KeyKind::Press
                     && action == Some(Action::FlightMark)
@@ -6242,9 +6337,12 @@ impl<W: io::Write> TuiScreen<W> {
             if !matches!(state.mode(), PickerMode::List | PickerMode::Search) {
                 return Vec::new();
             }
+            let turned = |action: PickerAction| {
+                scrolled(state, &action, area).unwrap_or(PickerInput::Action(action))
+            };
             let input = match mouse.kind {
-                MouseEventKind::ScrollUp => Some(PickerInput::Action(PickerAction::Up)),
-                MouseEventKind::ScrollDown => Some(PickerInput::Action(PickerAction::Down)),
+                MouseEventKind::ScrollUp => Some(turned(PickerAction::Up)),
+                MouseEventKind::ScrollDown => Some(turned(PickerAction::Down)),
                 MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
                     SessionPickerView::hit_test(state, area, mouse.column, mouse.row)
                         .cloned()
@@ -6627,6 +6725,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
             || view.settings.is_some()
+            // What another program wrote on this computer is in no recording.
+            || view.private_draft
+            || view.picker.is_some_and(|picker| picker.foreign().is_some())
             || flight.incognito
             || flight.private_submission
             || self.workspace_private_visible
@@ -7238,6 +7339,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let is_early = match &input {
             ScreenInput::Terminal(Event::Key(key)) if key.kind != KeyEventKind::Release => {
                 use crossterm::event::{KeyCode, KeyModifiers};
+                self.start_guard.before = self.start_guard.key;
+                self.start_guard.typed = (
+                    matches!(key.code, KeyCode::Char(_)),
+                    self.start_guard.typed.0,
+                );
                 let is_its_own = match key.code {
                     KeyCode::Up | KeyCode::Down => has_approval,
                     // This one opens it.
@@ -7326,6 +7432,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.opinion_drawn = None;
         let shown = self.start_guard.shown.take();
         let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
+        let question = self.start_guard.question.take();
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -7909,6 +8016,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if self.overlay == Overlay::Sessions {
             if let Some(state) = view.picker {
                 self.draw_session_picker(state, view.layout.mouse);
+                let area = self.terminal.screen_area();
+                if talaria_tui::session_picker::is_question_whole(state, area) {
+                    self.start_guard.question = question.or_else(|| Some(Instant::now()));
+                }
             }
             return;
         }
@@ -11633,6 +11744,25 @@ mod tests {
         let mut release = key(KeyCode::Char('/'), KeyModifiers::NONE);
         release.kind = talaria_tui::keys::KeyKind::Release;
         assert!(!scale_hands_to_composer(release));
+    }
+
+    #[test]
+    fn a_key_for_the_session_picker_opens_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (map, notices) = KeyMap::from_entries(&BTreeMap::from([(
+            "session_picker_open".to_owned(),
+            vec!["alt+j".to_owned()],
+        )]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let mut screen = test_screen(Vec::new(), &home, map);
+        let state = AppState::new("picker-key");
+        let press =
+            crossterm::event::Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
+        let actions = screen.terminal_input(press, &state.view(), Instant::now());
+        assert!(matches!(
+            &actions[..],
+            [UserAction::MenuCommand(line)] if line == "/resume"
+        ));
     }
 
     #[test]
@@ -16051,6 +16181,221 @@ mod tests {
             }
         }
         assert!(view.subagents.unwrap().panel_key().is_some());
+    }
+
+    /// A conversation of another program in the session picker: its keys and what is recorded.
+    mod old_conversation {
+        use super::*;
+        use crossterm::event::Event;
+        use talaria_app::app::Screen;
+        use talaria_core::directory::foreign::{
+            ForeignInput, ForeignPage, ForeignPreview, ForeignRow, Turn,
+        };
+        use talaria_core::directory::state::{PickerAction, PickerInput, PickerState};
+
+        const START: Duration = Duration::from_secs(10);
+
+        fn answer(state: &mut PickerState, input: ForeignInput) {
+            talaria_core::directory::state::update(
+                state,
+                PickerInput::Foreign(Box::new(input)),
+                20,
+            );
+        }
+
+        fn press(state: &mut PickerState, action: PickerAction) {
+            talaria_core::directory::state::update(state, PickerInput::Action(action), 20);
+        }
+
+        /// The end of one conversation, as the picker shows it after Enter in the list.
+        fn previewed(turns: usize) -> PickerState {
+            let mut picker = PickerState::new();
+            press(&mut picker, PickerAction::Source);
+            answer(
+                &mut picker,
+                ForeignInput::Listed {
+                    token: 1,
+                    result: Ok(ForeignPage {
+                        rows: vec![ForeignRow {
+                            id: "log-1".to_owned(),
+                            title: "Fix the build".to_owned(),
+                            folder: Some("/work/parser".to_owned()),
+                            changed_at: None,
+                            turns: turns as u64,
+                        }],
+                        next_offset: None,
+                        host: "build-host".to_owned(),
+                        unreadable: 0,
+                    }),
+                },
+            );
+            press(&mut picker, PickerAction::Open);
+            let said: Vec<Turn> = (0..turns)
+                .map(|index| Turn {
+                    is_person: index.is_multiple_of(2),
+                    text: format!("text {index}"),
+                })
+                .collect();
+            answer(
+                &mut picker,
+                ForeignInput::Previewed {
+                    token: 2,
+                    result: Ok(Box::new(ForeignPreview {
+                        shown: said.clone(),
+                        total: said.len() as u64,
+                        turns: said.into(),
+                        archive: None,
+                        folder: Some("/work/parser".to_owned()),
+                    })),
+                },
+            );
+            picker
+        }
+
+        fn app_with(picker: PickerState) -> AppState {
+            let mut state = AppState::new("old-conversation");
+            state.picker = Some(picker);
+            state
+        }
+
+        fn shown(state: &AppState) -> TuiScreen<Vec<u8>> {
+            let home = tempfile::tempdir().unwrap();
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            screen.sync_picker(state.picker.as_ref());
+            screen.draw(&state.view());
+            screen
+        }
+
+        fn key(
+            screen: &mut TuiScreen<Vec<u8>>,
+            state: &AppState,
+            code: KeyCode,
+            at: Instant,
+        ) -> Vec<PickerInput> {
+            screen
+                .input(
+                    super::super::ScreenInput::Terminal(Event::Key(KeyEvent::from(code))),
+                    &state.view(),
+                    at,
+                )
+                .into_iter()
+                .filter_map(|action| match action {
+                    UserAction::Picker(input) => Some(input),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn is_yes(inputs: &[PickerInput]) -> bool {
+            matches!(inputs, [PickerInput::Foreign(input)] if **input == ForeignInput::Yes)
+        }
+
+        #[test]
+        fn a_held_enter_never_answers_the_question() {
+            let mut state = app_with(previewed(6));
+            let mut screen = shown(&state);
+            let start = Instant::now() + START;
+            let ms = |ms| start + Duration::from_millis(ms);
+            let first = key(&mut screen, &state, KeyCode::Enter, ms(0));
+            assert!(
+                matches!(first[..], [PickerInput::Action(PickerAction::Open)]),
+                "{first:?}"
+            );
+            press(state.picker.as_mut().unwrap(), PickerAction::Open);
+            screen.draw(&state.view());
+            for step in 1..100 {
+                let inputs = key(&mut screen, &state, KeyCode::Enter, ms(step * 30));
+                assert!(inputs.is_empty(), "{step}: {inputs:?}");
+                screen.draw(&state.view());
+            }
+            let inputs = key(&mut screen, &state, KeyCode::Enter, ms(100 * 30 + 800));
+            assert!(is_yes(&inputs), "{inputs:?}");
+        }
+
+        #[test]
+        fn a_letter_in_a_word_is_no_yes() {
+            let mut picker = previewed(6);
+            press(&mut picker, PickerAction::Open);
+            let state = app_with(picker);
+            let mut screen = shown(&state);
+            let start = Instant::now() + START;
+            for (step, letter) in (0..).zip("my own way".chars()) {
+                let at = start + Duration::from_millis(step * 150);
+                let inputs = key(&mut screen, &state, KeyCode::Char(letter), at);
+                assert!(!is_yes(&inputs), "{letter}: {inputs:?}");
+            }
+            assert!(is_yes(&key(
+                &mut screen,
+                &state,
+                KeyCode::Char('y'),
+                start + START
+            )));
+        }
+
+        #[test]
+        fn a_question_that_does_not_fit_takes_no_yes() {
+            let mut picker = previewed(6);
+            press(&mut picker, PickerAction::Open);
+            let state = app_with(picker);
+            let mut screen = shown(&state);
+            let later = Instant::now() + START;
+            assert!(is_yes(&key(&mut screen, &state, KeyCode::Char('y'), later)));
+            screen.terminal.resize(40, 6).unwrap();
+            screen.draw(&state.view());
+            let later = later + START;
+            for code in [KeyCode::Char('y'), KeyCode::Enter] {
+                let inputs = key(&mut screen, &state, code, later);
+                assert!(inputs.is_empty(), "{inputs:?}");
+            }
+            let inputs = key(&mut screen, &state, KeyCode::Esc, later);
+            assert!(
+                matches!(&inputs[..], [PickerInput::Foreign(input)] if **input == ForeignInput::No),
+                "{inputs:?}"
+            );
+        }
+
+        #[test]
+        fn the_keys_of_the_list_scroll_the_end_of_a_conversation() {
+            let state = app_with(previewed(80));
+            let mut screen = shown(&state);
+            let later = Instant::now() + START;
+            let lines = |inputs: Vec<PickerInput>| match &inputs[..] {
+                [PickerInput::Foreign(input)] => match **input {
+                    ForeignInput::Scroll(lines) => lines,
+                    _ => panic!("{inputs:?}"),
+                },
+                _ => panic!("{inputs:?}"),
+            };
+            let up = lines(key(&mut screen, &state, KeyCode::Up, later));
+            let page = lines(key(&mut screen, &state, KeyCode::PageUp, later));
+            let top = lines(key(&mut screen, &state, KeyCode::Home, later));
+            assert_eq!(up, 1);
+            assert!(up < page && page < top && top < 1_000, "{up} {page} {top}");
+        }
+
+        #[test]
+        fn pages_of_another_program_are_in_no_recording() {
+            let home = tempfile::tempdir().unwrap();
+            let mut state = app_with(PickerState::new());
+            let mut screen = shown(&state);
+            screen.flight = Some(super::super::ScreenFlight::new(
+                std::sync::Arc::new(flight_recorder::FlightWriter::open(
+                    home.path(),
+                    flight_recorder::FlightConfig::for_app("talaria", "test"),
+                )),
+                &Default::default(),
+            ));
+            let is_private = |screen: &mut TuiScreen<Vec<u8>>, state: &AppState| {
+                screen.draw(&state.view());
+                screen.flight_after_draw(&state.view());
+                screen.flight.as_ref().unwrap().private_frame
+            };
+            assert!(!is_private(&mut screen, &state));
+            state.picker = Some(previewed(6));
+            assert!(is_private(&mut screen, &state));
+            press(state.picker.as_mut().unwrap(), PickerAction::Open);
+            assert!(is_private(&mut screen, &state));
+        }
     }
 
     fn test_screen<W: std::io::Write>(

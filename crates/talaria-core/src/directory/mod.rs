@@ -2,6 +2,7 @@
 
 pub mod export;
 pub mod fences;
+pub mod foreign;
 pub mod rows;
 pub mod state;
 pub mod title;

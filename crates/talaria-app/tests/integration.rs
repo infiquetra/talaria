@@ -177,6 +177,9 @@ mod doctor_service;
 #[path = "integration/export_flow.rs"]
 mod export_flow;
 
+#[path = "integration/foreign_wire.rs"]
+mod foreign_wire;
+
 #[path = "integration/fleet_app.rs"]
 mod fleet_app;
 

@@ -62,6 +62,12 @@ pub(super) fn stop_reason(outcome: &str, meta: &Value, final_text: Option<&str>)
         }
         Some(StopSource::Budget) => "the runner stopped it because the run's budget ran out",
         Some(StopSource::Piece) => "the runner stopped it because the person stopped its piece",
+        Some(StopSource::Share) => {
+            "the runner stopped it because only the part of the budget for the final answer was left"
+        }
+        Some(StopSource::Needless) => {
+            "the runner let go of it because the budget was raised before it began"
+        }
         None => {
             "Talaria's runner did not send this stop; a person or Hermes did, for example with a key press in a window showing the agent's session, or Hermes itself when it interrupts a turn"
         }
@@ -279,6 +285,10 @@ mod tests {
             (
                 "budget",
                 "agent stopped: the runner stopped it because the run's budget ran out;",
+            ),
+            (
+                "share",
+                "agent stopped: the runner stopped it because only the part of the budget for the final answer was left;",
             ),
         ] {
             let meta =

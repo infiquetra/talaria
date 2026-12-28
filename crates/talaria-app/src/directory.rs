@@ -162,6 +162,11 @@ impl DirectoryService {
         self.connection.as_ref().map(SideConnection::scope)
     }
 
+    /// Long calls for this profile. The service is free for others meanwhile.
+    pub(crate) fn caller(&self, profile: &str) -> Option<super::side_connection::SideCaller> {
+        self.connection.as_ref()?.caller(profile)
+    }
+
     pub(crate) fn list_capabilities(&self) -> ListCapabilities {
         let supports = |name| {
             self.connection

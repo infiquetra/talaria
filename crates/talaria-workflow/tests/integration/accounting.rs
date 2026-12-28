@@ -222,3 +222,28 @@ async fn a_live_reading_before_the_turn_settles_counts_without_its_cache_reads()
     assert_eq!(s.budget().tokens_spent, 1200);
     assert!(s.budget_stop().is_some());
 }
+
+/// Whoever waits for a number of tokens hears of it with the reading that reaches it.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_mark_is_heard_when_the_tokens_are_counted() {
+    use futures_util::FutureExt;
+    use talaria_workflow::tokens::Reading;
+    let h = Harness::new(10, roster_data()).await;
+    let (s, _) = h.start(budget_of(1000)).await;
+    let reads = |total| {
+        let cache_read = None;
+        s.observe_usage("s-live", Reading { total, cache_read });
+    };
+    let mut mark = s.spent(850);
+    assert!((&mut mark).now_or_never().is_none());
+    reads(849);
+    assert!((&mut mark).now_or_never().is_none());
+    reads(850);
+    assert_eq!(mark.now_or_never().unwrap().tokens_spent, 850);
+    // One who asks later hears it at once, and one who waits meanwhile misses nothing.
+    assert!(s.spent(850).now_or_never().is_some());
+    let waits = tokio::spawn(s.spent(900));
+    tokio::task::yield_now().await;
+    reads(950);
+    assert_eq!(waits.await.unwrap().tokens_spent, 950);
+}
