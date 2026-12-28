@@ -83,6 +83,23 @@ impl HistoryTail {
         self.trim();
     }
 
+    /// Rows of a recording that somebody has written already, so nothing in them is withheld.
+    pub(super) fn recorded(&mut self, rows: &[String]) {
+        self.rows.extend(rows.iter().map(|text| HistoryRow {
+            text: text.clone(),
+            hidden: false,
+        }));
+        self.trim();
+    }
+
+    /// How much memory the rows take, roughly.
+    pub(super) fn weight(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| size_of::<HistoryRow>() + row.text.len())
+            .sum()
+    }
+
     /// These lines wait until the main screen is back.
     pub(super) fn waits(&mut self, lines: &[Line<'_>]) {
         let rows = self.rows_of(lines);

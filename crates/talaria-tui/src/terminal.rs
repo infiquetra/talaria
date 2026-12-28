@@ -37,11 +37,17 @@ use crate::history::{CellLines, render_zoned_cells, sanitize_line, wrap_lines};
 pub use crate::history::{ScrollbackZone, ZonedLines};
 use crate::live::{FrameStats, LiveView, max_live_height};
 
+mod full_screen;
+mod recorded;
 mod recording;
 
+pub use full_screen::FullScreen;
+pub use recorded::{MAX_COLS, MAX_ROWS, RecordedScreen};
 use recording::HistoryTail;
 pub use recording::{CastScreen, ScreenCast};
 
+/// The character every escape sequence starts with.
+const ESCAPE: char = '\x1b';
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 const PASTE_ON: &[u8] = b"\x1b[?2004h";
