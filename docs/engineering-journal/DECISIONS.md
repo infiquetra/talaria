@@ -20,6 +20,20 @@ by default, and `allow_fs = false` does not prevent it, because these agents bri
 
 **Revisit when.** Somebody runs the probe against the real programs. Then the sentence above a recipe changes, not the test.
 
+### The queue is sorted by what each entry waits for
+
+**Decision.** [QUEUED.md](QUEUED.md) has four parts: can be built now, waits for the owner, waits for Hermes, deliberately not built. An
+entry that waits for Hermes names the field, method or route to look for. One that waits for the owner has the question and a
+recommended answer. What leaves goes to [ARCHIVE.md](ARCHIVE.md) with its reason.
+
+**Rationale.** 58 of the 81 entries said only "no release owns it" or "it needs a Hermes change that has not shipped". Of the ten that
+were called blocked, one still is as a whole. Two readers tried to disprove the first result and changed 13 of its 104 verdicts, so
+each entry names what a reader can check.
+
+**Rejected.** Priorities P1 to P3: they were given at different times and nobody used them to choose.
+
+**Revisit when.** A part grows so long that nobody reads it to the end.
+
 ### Ten agents at once by default, and at most 20 in a swarm
 
 **Decision.** `DEFAULT_MAX_IN_FLIGHT` in [`table.rs`](../../crates/talaria-workflow/src/staffing/table.rs) is 10 instead
@@ -100,7 +114,7 @@ raise again, and the number that a person typed for this resume has to stay.
 **Rejected.** Opening a swarm again that ended for its turns: the script has had its result. A key that raises by a
 fixed step: it spends money without a question.
 
-**Revisit when.** See the entry on a swarm that is over in [QUEUED.md](QUEUED.md).
+**Revisit when.** See the entry on another model and more turns in [QUEUED.md](QUEUED.md).
 
 ### A stopped piece has ended, and it has not failed
 
