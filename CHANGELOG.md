@@ -60,6 +60,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
 - You always [see that Talaria records](docs/configuration.md#voice), and `Esc` ends it. Every full-screen view shows `REC` with the time and the keys in a line at the bottom; before, only the chat showed it, and the time stood still with client voice. `Esc` ends the recording first, in every view and over every question, and nothing else happens with that press. An editor does not open during a recording, and Ctrl+Z ends it first.
 - When the connection drops while Hermes records, Talaria tells Hermes to stop as soon as it is connected again. Words that still come go into your draft and are not sent by themselves.
 - Client voice sends no text to a speech service when no player is set or the player is not there. Before, it paid for speech that nobody heard. After a failed player it sends nothing more until you change the setting or type `/voice read on`.

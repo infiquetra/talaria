@@ -5408,6 +5408,12 @@ impl<W: io::Write> TuiScreen<W> {
                     return vec![UserAction::SessionHealthViewed { source_epoch }];
                 }
                 if key.kind == KeyKind::Press
+                    && action == Some(Action::SessionPickerOpen)
+                    && self.composer_gets_keys(view)
+                {
+                    return vec![UserAction::MenuCommand("/resume".into())];
+                }
+                if key.kind == KeyKind::Press
                     && action == Some(Action::FlightMark)
                     && self.composer_gets_keys(view)
                 {
@@ -11633,6 +11639,25 @@ mod tests {
         let mut release = key(KeyCode::Char('/'), KeyModifiers::NONE);
         release.kind = talaria_tui::keys::KeyKind::Release;
         assert!(!scale_hands_to_composer(release));
+    }
+
+    #[test]
+    fn a_key_for_the_session_picker_opens_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (map, notices) = KeyMap::from_entries(&BTreeMap::from([(
+            "session_picker_open".to_owned(),
+            vec!["alt+j".to_owned()],
+        )]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let mut screen = test_screen(Vec::new(), &home, map);
+        let state = AppState::new("picker-key");
+        let press =
+            crossterm::event::Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
+        let actions = screen.terminal_input(press, &state.view(), Instant::now());
+        assert!(matches!(
+            &actions[..],
+            [UserAction::MenuCommand(line)] if line == "/resume"
+        ));
     }
 
     #[test]
