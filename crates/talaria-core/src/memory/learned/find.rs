@@ -211,18 +211,24 @@ fn closer(new: &BTreeSet<String>, one: &BTreeSet<String>, other: &BTreeSet<Strin
 }
 
 /// Whether `new` reads like another version of `old`. `placed` is true where the place in the
-/// list says so already.
+/// list says so already. There a third of the text is enough, because a review often writes a
+/// memory anew, and "it is gone" would be wrong. It is counted in letters: small words such as
+/// "the" stand in every text and prove nothing.
 fn resembles(old: &str, new: &str, placed: bool) -> bool {
     let (old, new) = (words(old), words(new));
-    let common = old.intersection(&new).count();
-    let share = |of: usize, part: usize, whole: usize| of > 0 && common * whole >= of * part;
+    let shared: BTreeSet<String> = old.intersection(&new).cloned().collect();
+    let common = shared.len();
     if placed {
-        return common >= 2 && (share(old.len(), 1, 2) || share(new.len(), 1, 2));
+        let third = |of: &BTreeSet<String>| letters(&shared) * 3 >= letters(of);
+        return common >= 2 && (third(&old) || third(&new));
     }
+    let most = |of: usize| common * 4 >= of * 3;
     common >= 3
-        && (common == old.len()
-            || common == new.len()
-            || (share(old.len(), 3, 4) && share(new.len(), 3, 4)))
+        && (common == old.len() || common == new.len() || (most(old.len()) && most(new.len())))
+}
+
+fn letters(words: &BTreeSet<String>) -> usize {
+    words.iter().map(|word| word.chars().count()).sum()
 }
 
 fn words(text: &str) -> BTreeSet<String> {

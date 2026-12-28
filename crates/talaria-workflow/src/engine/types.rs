@@ -15,6 +15,7 @@ use crate::{
     schedule::BudgetKind,
     swarm::{
         Asked, Decision, SwarmOutcome, SwarmTurn,
+        added::Addition,
         charter::Charter,
         land::{Landed, Landing, Running},
         limits::Raise,
@@ -179,9 +180,9 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn wish(&self, _swarm: u32) -> BoxFuture<'static, Wish> {
         Box::pin(std::future::pending())
     }
-    /// The next raise of the limits that the budget of this execution was made with. It was left
-    /// before that.
-    fn waiting_raise(&self, _swarm: u32) -> Option<Wish> {
+    /// The next wish that this execution was made with: a raise of the limits, or one more model. It
+    /// was left before that.
+    fn waiting_wish(&self, _swarm: u32) -> Option<Wish> {
         None
     }
     /// Wait until the run has used so many tokens, and say what the budget reads then. A run that
@@ -204,6 +205,9 @@ pub trait AgentBackend: Send + Sync + 'static {
     }
     /// The person gave the run more. Turns that start from now on may use it.
     fn raise_budget(&self, _tokens: Option<u64>, _usd: Option<f64>) {}
+    /// A role of the open swarm may use this model from now on. A person said yes to it, and it was
+    /// looked up then, so it can be used although this execution did not see it when it began.
+    fn add_model(&self, _addition: &Addition) {}
     /// The commit that a swarm changes files from.
     fn swarm_start(&self) -> Result<String, String> {
         Err("this run cannot give an agent a folder of its own".into())
@@ -287,6 +291,35 @@ pub enum Effort {
     Xhigh,
     Max,
     Ultra,
+}
+impl Effort {
+    /// From the weakest to the strongest.
+    pub const ALL: [Self; 8] = [
+        Self::None,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+        Self::Ultra,
+    ];
+    /// As Hermes and the files write it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Ultra => "ultra",
+        }
+    }
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effort| effort.word() == word)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -649,6 +682,19 @@ pub enum EngineEvent {
         swarm: u32,
         #[serde(flatten)]
         shift: Shift,
+        /// The question that nobody has to answer any more because of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withdraws: Option<String>,
+    },
+    /// The person let a role of the open swarm use one more model, or wanted to. The charter of
+    /// [`EngineEvent::SwarmOpened`] stays as it was approved.
+    SwarmAddition {
+        swarm: u32,
+        #[serde(flatten)]
+        addition: Addition,
+        /// The rules did not take it, so it counts nowhere.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_refused: bool,
         /// The question that nobody has to answer any more because of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         withdraws: Option<String>,

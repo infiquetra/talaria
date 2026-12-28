@@ -204,6 +204,8 @@ mod source;
 mod staffing_table;
 #[path = "integration/swarm.rs"]
 mod swarm;
+#[path = "integration/swarm_added.rs"]
+mod swarm_added;
 #[path = "integration/swarm_answers.rs"]
 mod swarm_answers;
 #[path = "integration/swarm_budget.rs"]

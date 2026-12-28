@@ -117,20 +117,13 @@ fn end(terminal: support::Terminal) {
     assert_eq!(result.exit_code, Some(143));
 }
 
-fn type_line(terminal: &mut support::Terminal, text: &str) {
-    terminal.type_keys(text);
-    assert!(terminal.wait_for_text(text, WAIT));
-    terminal.settle();
-    terminal.type_keys("\r");
-}
-
 fn submit_without_saving(
     home: &Path,
     gateway: &StandaloneGateway,
     mut terminal: support::Terminal,
 ) {
     let prompt = "private-prompt-canary";
-    type_line(&mut terminal, prompt);
+    terminal.type_line(prompt);
     let submit = gateway
         .wait_request("prompt.submit", 0, WAIT)
         .expect("submitted prompt");
@@ -383,8 +376,12 @@ fn memory_secret_editor_paste_records_character_count_without_text() {
             "fields": [{"key": "credential", "label": "Fixture credential", "kind": "secret"}],
         })),
     );
-    type_line(&mut terminal, "/memory-settings");
-    assert!(terminal.wait_for_text("Flight memory fixture", WAIT));
+    terminal.type_line("/memory-settings");
+    assert!(
+        terminal.wait_for_text("Flight memory fixture", WAIT),
+        "{}",
+        terminal.screen_text()
+    );
     terminal.type_keys("\x1b[B\r");
     assert!(terminal.wait_for_text("Fixture credential", WAIT));
     terminal.type_keys("\r");
@@ -438,13 +435,13 @@ fn leading_space_composer_draft_suppresses_keystroke_and_keyframe_text() {
 #[test]
 fn mark_command_emits_bookmark_keyframe_and_pins_flight() {
     let (home, _gateway, mut terminal) = interactive(&[]);
-    type_line(&mut terminal, "/mark record this point");
+    terminal.type_line("/mark record this point");
     let dir = flight(home.path());
     let deadline = std::time::Instant::now() + WAIT;
     while events(&dir, "user.mark").is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     assert_eq!(terminal.finish(WAIT).exit_code, Some(0));
     let marked = events(&dir, "user.mark");
     assert_eq!(marked.len(), 1);
@@ -522,7 +519,7 @@ async fn idle_session_preserves_zero_extra_frames_and_coexists_with_record_flag(
             "the idle session kept writing: {before:?}, then {after:?}"
         );
     }
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     assert_eq!(terminal.finish(WAIT).exit_code, Some(0));
     assert!(lines(&path).iter().any(|row| row["kind"] == "frame"));
     assert!(
@@ -803,7 +800,7 @@ fn cast_so_far(dir: &Path) -> Vec<Value> {
 
 /// Set a mark. Its words leave the screen with the draft, so the recording tells when it is set.
 fn set_mark(terminal: &mut support::Terminal, dir: &Path, note: &str) {
-    type_line(terminal, &format!("/mark {note}"));
+    terminal.type_line(&format!("/mark {note}"));
     let deadline = std::time::Instant::now() + WAIT;
     while !cast_so_far(dir)
         .iter()
@@ -884,7 +881,7 @@ fn recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size() {
         ("/theme no-such-theme", "· Usage: /theme"),
         ("/another-unknown one two", "· /another-unknown"),
     ] {
-        type_line(&mut terminal, line);
+        terminal.type_line(line);
         assert!(terminal.wait_for_text(answer, WAIT));
         live.push(live_screen(&terminal, &dir, started));
     }
@@ -892,12 +889,12 @@ fn recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size() {
     live.push(live_screen(&terminal, &dir, started));
     // Enough finished rows to push the first ones off the screen.
     for turn in 0..12 {
-        type_line(&mut terminal, &format!("/unknown-{turn}"));
+        terminal.type_line(&format!("/unknown-{turn}"));
         live.push(live_screen(&terminal, &dir, started));
     }
     terminal.resize(24, 100);
     std::thread::sleep(Duration::from_millis(400));
-    type_line(&mut terminal, "/unknown-after-the-new-size");
+    terminal.type_line("/unknown-after-the-new-size");
     live.push(live_screen(&terminal, &dir, started));
     end(terminal);
 
@@ -971,7 +968,7 @@ fn a_played_session_and_its_clip_show_what_the_terminal_showed_live() {
     };
     let mut live = vec![look(&terminal)];
     for turn in 0..9 {
-        type_line(&mut terminal, &format!("/unknown-{turn}"));
+        terminal.type_line(&format!("/unknown-{turn}"));
         if turn % 4 == 0 {
             live.push(look(&terminal));
         }
@@ -982,7 +979,7 @@ fn a_played_session_and_its_clip_show_what_the_terminal_showed_live() {
     // Not narrower: terminals differ in whether they wrap the rows they hold anew.
     terminal.resize(26, 110);
     std::thread::sleep(Duration::from_millis(400));
-    type_line(&mut terminal, "/unknown-in-a-smaller-window");
+    terminal.type_line("/unknown-in-a-smaller-window");
     live.push(look(&terminal));
     end(terminal);
 

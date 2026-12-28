@@ -42,6 +42,21 @@ providers that both key methods read. The web routes have their own code for bot
 
 **Generalizable rule.** Two routes to one feature are two features. Try each one in the lab before you offer it.
 
+## 2026-12-28 — A list of suggestions shows a command before it is typed
+
+**Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
+`/memory-settings` never opened. On a busy computer 12 of 122 runs failed in the same way, and none of 122 with the fix. The
+screen had the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
+
+**Mechanism.** The test wrote the command, waited until the screen had its text, and pressed Enter. After `/me` the list of
+suggestions already shows `/memory-settings`, so the wait can end while most letters are still on their way. The Enter then
+arrives behind fast letters, and the [paste detector](../../crates/talaria-tui/src/composer/paste_burst.rs) makes it a line.
+
+**Fix.** `Terminal::type_line` in the [test support](../../crates/talaria-cli/tests/support/mod.rs) waits until the draft itself
+shows the line, which it never does before its last letter was taken, and then for longer than the detector's 120 ms.
+
+**Generalizable rule.** Wait for a text at the one place where only your own input can put it, not anywhere on the screen.
+
 ## 2026-12-28 — Two memories about one subject read more alike than two versions of one
 
 **Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
@@ -70,6 +85,34 @@ column too wide lost its last letter instead of standing out.
 
 **Generalizable rule.** Test a text that wraps by joining its rows again and comparing the letters. A test that only asks whether
 each row fits passes when a cut hides the fault.
+
+## 2026-12-28 — A question without a line break is not on the screen before its answer
+
+**Evidence.** `talaria workflow raise` in a pseudo-terminal: after 20 seconds the terminal had the limits and the revision, and
+not the question. `talaria workflow step` had printed nothing at all. Both appeared once an answer was typed.
+`the_question_of_a_raise_is_there_before_its_answer` in
+[`workflow_questions.rs`](../../crates/talaria-cli/tests/integration/workflow_questions.rs) and the test beside it fail without
+the fix. The older tests read the output after the program had ended, and by then it was complete.
+
+**Mechanism.** Standard output is passed on at each line break. What follows the last one stays in the buffer of the program,
+and reading an answer does not empty it.
+
+**Generalizable rule.** Flush a question before you wait for its answer, and test it in a terminal by what is there before
+the answer.
+
+## 2026-12-28 — A view can have state that nothing in the program fills
+
+**Evidence.** The line "The only model of the workers is closed" was to stand on the screen of a swarm while its provider is
+paused. Its test sent `ProgressInput::SchedulerEvent` and passed. In a real run, with a model that answers 429, the line was
+missing for the whole minute of the pause. Nothing in the program sends that message: the runner prints the events of its
+scheduler, and the screen reads the files of the run, which do not have them.
+
+**Fix.** The journal does have the failed try and the one that waits after it, so the view takes the line from there.
+`a_role_that_waits_for_its_only_model_says_which_key_helps` in
+[`swarm_model.rs`](../../crates/talaria-tui/tests/integration/swarm_model.rs) now builds such a journal.
+
+**Generalizable rule.** Before you build on the state of a view, find who fills it. Let the test start from what the program
+really reads.
 
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 

@@ -1,0 +1,20 @@
+┌ Swarm run · one-model ───────────────────────────────────┐
+│◐ Round 1 · 5m00s  0/2 done · 1 working         10.0k/2.0M│
+│[Swarm] Map  Team  Board                   Round ◂ 0 [1] ▸│
+│Look at both.                                             │
+│┌ Swarm ─────────────────────────────────────────────────┐│
+││                                                        ││
+││                    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                    ││
+││   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   ││
+││  ╱    > ✗ wren    ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱    ◐ heron     ╲  ││
+││  ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱  Coordinator   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱  ││
+││  ╱                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                ╲  ││
+││  ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱  ││
+││                   ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                   ││
+││                                                        ││
+││@wren  The worker failed: agent failed: rate_limit      ││
+│└────────────────────────────────────────────────────────┘│
+│The only model of the workers is closed · u adds another  │
+│↑↓←→ Move · Enter Open · [ Back a round · o Session       │
+│p Pause · X Stop · n Note · Tab Map · Esc Close           │
+└──────────────────────────────────────────────────────────┘

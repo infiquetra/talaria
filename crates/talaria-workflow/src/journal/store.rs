@@ -34,8 +34,8 @@ pub struct RunJournal {
     taking: tokio::sync::Mutex<()>,
     /// The wishes that the swarm was handed, which may not be on record yet.
     pub(super) handed_wishes: Mutex<std::collections::HashSet<String>>,
-    /// The raises that the budget of this execution was made with.
-    pub(crate) seen_raises: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// The raises and the models that this execution was made with.
+    pub(crate) seen_wishes: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     appends: tokio::sync::RwLock<()>,
     #[cfg(feature = "fake-gateway")]
     observer: Mutex<Option<AppendObserver>>,
@@ -177,7 +177,7 @@ impl RunJournal {
             poll: Mutex::new(None),
             taking: tokio::sync::Mutex::new(()),
             handed_wishes: Mutex::default(),
-            seen_raises: std::sync::OnceLock::new(),
+            seen_wishes: std::sync::OnceLock::new(),
             appends: tokio::sync::RwLock::new(()),
             #[cfg(feature = "fake-gateway")]
             observer: Mutex::new(None),
@@ -361,6 +361,7 @@ impl RunJournal {
                 | EngineEvent::SwarmStop { .. }
                 | EngineEvent::SwarmRaise { .. }
                 | EngineEvent::SwarmShift { .. }
+                | EngineEvent::SwarmAddition { .. }
                 | EngineEvent::SwarmShare { .. }
                 | EngineEvent::SwarmLetGo { .. }
                 | EngineEvent::SwarmResumed { .. }
@@ -610,9 +611,20 @@ impl RunJournal {
         let mut histories = index.calls.values().filter(is_meant);
         histories.any(CallHistory::is_under_way)
     }
-    /// The charter of the swarm with this number.
+    /// The charter of the swarm with this number, with the models that the person has added.
     pub(crate) fn swarm_charter(&self, number: u32) -> Option<crate::swarm::charter::Charter> {
-        self.index.lock().ok()?.swarms.charter(number).cloned()
+        self.index.lock().ok()?.swarms.charter(number)
+    }
+    /// Whether the person has added a model to this swarm.
+    pub(crate) fn has_additions(&self, number: u32) -> bool {
+        let Ok(index) = self.index.lock() else {
+            return false;
+        };
+        index.swarms.additions(number).next().is_some()
+    }
+    /// Says that something was written.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
     }
     pub(crate) fn execution(&self) -> u32 {
         self.index.lock().map(|i| i.execution).unwrap_or_default()

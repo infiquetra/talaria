@@ -7,6 +7,7 @@
 use super::{AgentNode, AgentState, RunProgress, RunState};
 use crate::swarm::{
     Asked, SwarmOutcome, SwarmTurn,
+    added::Addition,
     board::{Line, Post},
     charter::{Charter, Route},
     land::{End, Failure, Landed},
@@ -31,6 +32,7 @@ pub struct Boards {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Board {
     pub number: u32,
+    /// As it was approved, with what the person has raised and added since.
     pub charter: Option<Charter>,
     /// The coordinator's turns that ended, in order.
     pub rounds: Vec<Round>,
@@ -51,6 +53,9 @@ pub struct Board {
     pub shifts: Vec<(Shift, Option<String>)>,
     /// What the person raised, and why that was not taken.
     pub raises: Vec<(Raise, Option<String>)>,
+    /// The models that the person added, and why one was not taken. [`Board::charter`] has those
+    /// that were.
+    pub additions: Vec<(Addition, Option<String>)>,
     /// What the swarm waits for the person to decide.
     pub asked: Option<Asked>,
     /// The call whose end caused the latest line; `None` while only the opening lines exist.
@@ -369,6 +374,7 @@ impl Board {
             notes: Vec::new(),
             stops: Vec::new(),
             raises: Vec::new(),
+            additions: Vec::new(),
             shifts: Vec::new(),
             asked: None,
             after: None,
@@ -563,6 +569,12 @@ impl Board {
                     charter.turns = raise.to.turns.or(charter.turns);
                 }
                 self.raises.push((raise.clone(), refused.clone()));
+            }
+            Post::Addition { addition, refused } => {
+                if let (Some(charter), None) = (&mut self.charter, refused) {
+                    charter.add(addition);
+                }
+                self.additions.push((addition.clone(), refused.clone()));
             }
             Post::Asked(ask) => self.asked = Some(ask.clone()),
             Post::Answered { .. } | Post::Withdrawn { .. } => self.asked = None,

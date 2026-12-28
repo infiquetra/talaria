@@ -51,9 +51,10 @@ person saw, and offers an edited text only for the entry that it was written for
    new text, and last a successor.
 4. A successor must have taken the place of the old entry. Hermes replaces a memory where it stands and adds a new one at the end of the
    file. So an entry that nobody saw before, alone between the same two neighbours, is the old one with other words, if it also shares at
-   least half of the words with it. At the end of the file the place proves nothing, so there it needs three
-   quarters of the words both ways, or all the words of one of the two. Two that fit count as none. When other entries of the old list
-   are gone too, the new one must have more words in common with the edited entry than with each of them.
+   least a third of the text with it. That is counted in letters, because small words stand in every text. At the end of the file the
+   place proves nothing, so there it needs three quarters of the words both ways, or all the words of one of the two. Two that fit count
+   as none. When other entries of the old list are gone too, the new one must have more words in common with the edited entry than with
+   each of them.
 5. When no entry fits, the text is kept and can be copied. There is no list to choose from: it would only have neighbours in it.
 6. A write goes out once. After a lost answer the list says whether the text arrived. A third text there proves neither, and
    Talaria then says that it does not know.
@@ -74,6 +75,37 @@ its name alone.
 same place in the list. Keeping an unsent text in a recovery file, as for other editors. Sending again after a lost answer.
 
 **Revisit when.** Hermes takes the expected text or a revision with a write, or gives a memory an id that outlives its text.
+
+### A model is added to a swarm beside its charter, and only by a person
+
+**Decision.** A person can let one role of a working swarm use one more model. This replaces the part of [the decision about a
+swarm without an open model](#a-swarm-without-an-open-model-asks-its-coordinator-first-then-the-person) that rejected it.
+
+1. The approved charter is never changed, in its file, in the journal or in the first line of the board. An addition is an
+   event of its own (`swarm_addition`), and the charter of now is the approved one with the additions applied in order.
+2. The yes is a file in the folder of the run, like a raise. The rules take it at one place between two deliveries, and a
+   resume applies it there again. Its id makes it count once, whoever reads it and however often.
+3. The approval is a hash of the whole charter of now, the limits, the model, its price and the provider's limit of agents. So
+   a raise makes an open question about a model old, and the other way round.
+4. The model comes last in its step. It gets work only by the rules for several models, and no limit goes up.
+5. One event does all that follows from it, in this order: the route is there, an open `no_route` question about that step is
+   withdrawn, and a turn that waits in the queue of a closed provider is given back.
+
+**Rationale.** The charter was fixed because it is what a person approved. That is kept: the person approves the addition in
+the same way, and both stay readable. A changed charter file could not say which part was approved when. The queue has to be
+told, because a role with one model has no turn that is given back: the piece would wait a minute, ask the closed provider
+again and fail beside a model that is open.
+
+**Consequence.** Catalogue, sign-in, price and effort are looked up twice, before the question and after the yes. Hermes calls
+a provider signed out for a moment while it opens a session, so that is asked again before a refusal. The catalogue of Hermes
+1.1 does not say whether a model takes tools; only a mark in the person's own configuration does, so only that is refused. At
+the start the same two findings are a line in the question and refuse nothing.
+
+**Rejected.** A yes that starts a runner when there is none: nothing else that a person leaves for a run does that. Letting
+the coordinator ask for a model: its texts can come from what a worker read. A new step: the ladder decides when work moves
+up, and that is another approval.
+
+**Revisit when.** People want to take a model away again, or change the order.
 
 ### A tool filter is read before and after each save
 
@@ -986,9 +1018,10 @@ limit that ends at night needs nobody. The end of the limit is part of the quest
 at once, and the journal never says that a person decided.
 
 **Rejected.** Asking for every limit: many end within a minute, so five minutes are waited for in silence. Adding a model
-to an open swarm: its charter is what was approved.
+to an open swarm was rejected here too. Since 2026-12-28 [a person can add
+one](#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person).
 
-**Revisit when.** People ask to change the models of a swarm that is open.
+**Revisit when.** People wait for a limit although another model could do the work.
 
 ### A swarm with an approved charter stays on the commit of its start
 

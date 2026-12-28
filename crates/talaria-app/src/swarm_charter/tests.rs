@@ -290,6 +290,7 @@ impl Desk {
     fn hermes(&mut self, config: &serde_json::Value) {
         let now = SystemTime::now().into();
         let roster = Roster::from_model_options(&options(), "work", now).unwrap();
+        let roster = roster.with_config(config);
         self.hear(Outcome::Start(hermes_fallbacks(config), Some(roster)));
     }
 
@@ -1376,6 +1377,33 @@ async fn a_start_takes_two_keys_and_exactly_the_approved_file() {
     assert_eq!(launch.folder, desk.root.path().join("the project"));
     assert_eq!(launch.profile, "work");
     assert!(desk.is_closed());
+}
+
+/// Hermes starts such a model without a word, so the approval names what it does not have. Nothing
+/// is refused for it.
+#[tokio::test]
+async fn the_approval_names_what_a_model_does_not_have() {
+    let mut desk = ready().await;
+    let text = desk.file(&format!("{NAME}.charter.json"));
+    let text = text.replace("\"high\"", "\"xhigh\"");
+    std::fs::write(desk.root.path().join("the project/odd.charter.json"), text).unwrap();
+    desk.submit("/swarm odd.charter.json").await;
+    desk.learn();
+    let no_tools = json!({"two": {"small": {"supports_tools": false}}});
+    desk.hermes(&json!({"model_overrides": no_tools}));
+    desk.keys("^a").await;
+    let shown = approval(&desk);
+    let at = shown.iter().position(|row| row.starts_with("Note|"));
+    let at = at.unwrap_or_else(|| panic!("no note: {shown:#?}"));
+    assert_eq!(
+        shown[at..at + 2],
+        [
+            "Note|big on one has no effort xhigh; Hermes sends high.",
+            "|small on two is marked as having no tools.",
+        ]
+    );
+    desk.keys("enter").await;
+    assert_eq!(desk.launches.len(), 1);
 }
 
 /// What the tokens can cost at most is counted from the ceiling and the dearest price.

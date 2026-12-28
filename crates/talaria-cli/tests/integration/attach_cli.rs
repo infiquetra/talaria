@@ -27,16 +27,6 @@ fn full_id(hex8: &str) -> String {
     format!("local-{hex8}{}", "0".repeat(56))
 }
 
-fn type_line(terminal: &mut support::Terminal, text: &str) {
-    terminal.type_keys(text);
-    assert!(
-        terminal.wait_for_text(text, Duration::from_secs(10)),
-        "draft was not drawn"
-    );
-    std::thread::sleep(Duration::from_millis(250));
-    terminal.type_keys("\r");
-}
-
 #[test]
 fn usage_errors_exit_2_with_empty_stdout() {
     // Each case: arguments, and the token standard error must name.
@@ -129,7 +119,7 @@ fn fast_path_lists_nothing_and_resumes() {
         terminal.wait_for_text("── Resumed: ", Duration::from_secs(10)),
         "no resumed line on the screen"
     );
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(10));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
 
@@ -199,7 +189,7 @@ fn prefix_resolves_then_opens_like_resume() {
         terminal.wait_for_text("── Resumed: attach probe ──", Duration::from_secs(20)),
         "the prefix never opened"
     );
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(10));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
 
@@ -228,7 +218,7 @@ fn empty_attached_session_announces_its_title() {
         .answer_queries()
         .spawn();
     assert!(terminal.wait_for_text("── Resumed: empty attach ──", Duration::from_secs(5)));
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     assert_eq!(terminal.finish(Duration::from_secs(10)).exit_code, Some(0));
 }
 

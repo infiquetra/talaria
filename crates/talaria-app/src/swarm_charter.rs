@@ -953,15 +953,16 @@ impl Job {
             }
             // A configuration that cannot be read is no reason to refuse a run either.
             Work::Start => {
-                let used = async {
+                let config = async {
                     client.as_ref()?;
                     let service = crate::settings::discover_service(&local).await?;
-                    let config = service.effective_config(&owner.profile).await.ok()?;
-                    Some(hermes_fallbacks(&config))
+                    service.effective_config(&owner.profile).await.ok()
                 };
                 let roster = load_roster(client.as_ref(), &owner.profile);
-                let (used, roster) = tokio::join!(used, roster);
-                Ok(Outcome::Start(used.unwrap_or_default(), roster))
+                let (config, roster) = tokio::join!(config, roster);
+                let config = config.unwrap_or_default();
+                let roster = roster.map(|roster| roster.with_config(&config));
+                Ok(Outcome::Start(hermes_fallbacks(&config), roster))
             }
             Work::File(work) => {
                 let is_save = matches!(work, FileWork::Save(..));

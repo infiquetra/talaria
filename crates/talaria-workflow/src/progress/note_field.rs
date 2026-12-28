@@ -140,6 +140,7 @@ impl ProgressState {
             || self.note().is_some()
             || self.raise().is_some()
             || self.step_field().is_some()
+            || self.model_field().is_some()
     }
 
     /// Who reads what is in the field, and when, or why nobody would.
