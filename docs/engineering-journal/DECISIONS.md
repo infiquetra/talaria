@@ -39,6 +39,10 @@ by default, and `allow_fs = false` does not prevent it, because these agents bri
 
 **Revisit when.** Somebody runs the probe against the real programs. Then the sentence above a recipe changes, not the test.
 
+**Amended 2026-12-28.** The probe ran against the six real programs on Linux, without an account, and all six answered. Their
+recipes now stand under the second sentence. It covers only that the program starts and gives its name, so the page still
+says that signing in, sessions and prompts are from the vendors' pages.
+
 ### The queue is sorted by what each entry waits for
 
 **Decision.** [QUEUED.md](QUEUED.md) has four parts: can be built now, waits for the owner, waits for Hermes, deliberately not built. An
