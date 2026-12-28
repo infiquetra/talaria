@@ -7,8 +7,12 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+mod sign_out;
+pub use sign_out::SignedOut;
+use sign_out::{SignOut, cleanup_pending, forget_remote};
 
 const MAX_GATEWAY_BYTES: usize = 4096;
 
@@ -58,7 +62,6 @@ impl Remotes {
             || expected.provider != actual.provider
             || self.default_profile(name) != current.default_profile(name)
             || self.sign_in_id(name) != current.sign_in_id(name)
-            || self.pending_retirements.get(name) != current.pending_retirements.get(name)
         {
             return Err("This remote changed. Refresh the host list and try again.".into());
         }
@@ -77,25 +80,29 @@ impl Remotes {
     }
 
     /// Change a saved remote. A new address and the removal of the old sign-in
-    /// are published by one rename. Cleanup can then be retried after a crash.
+    /// are published by one rename. Then the old login is ended at the old address,
+    /// which can be retried after a crash.
     pub fn edit_remote(
         &self,
         home: &Path,
         mut config: RemoteConfig,
         profile: Option<&str>,
         active: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<SignedOut, String> {
         config.base_url = validate_remote_url(config.base_url.as_str())?;
         let name = config.name.as_str();
-        let _lock = acquire_remotes_lock(home)?;
-        let mut current = Self::load(home)?;
-        self.verify_current(&current, name)?;
-        let old = current.get(name)?;
-        current.set_profile(name, profile)?;
+        let old = self.get(name)?;
         let changed = old.base_url != config.base_url;
+        let mut sign_out = SignOut::default();
+        let (lock, mut current) = if changed {
+            sign_out.lock_with_room(home, &old)?
+        } else {
+            (acquire_remotes_lock(home)?, Self::load(home)?)
+        };
+        self.verify_current(&current, name)?;
+        current.set_profile(name, profile)?;
         if changed {
             require_inactive(name, active)?;
-            current.retire_pending(home, &old.name)?;
             if let Some(id) = current.sign_ins.remove(name) {
                 sign_in_folder(home, &old.name, &id)?;
                 current.pending_retirements.insert(name.to_owned(), id);
@@ -108,22 +115,11 @@ impl Remotes {
             .ok_or("no remote with that name")?;
         *entry = config;
         current.save(home)?;
+        drop(lock);
         if changed {
-            current.finish_retirement(home, &old)?;
+            sign_out.finish(home, &old)?;
         }
-        Ok(())
-    }
-
-    fn finish_retirement(&mut self, home: &Path, previous: &RemoteConfig) -> Result<(), String> {
-        if self
-            .pending_retirements
-            .contains_key(previous.name.as_str())
-        {
-            self.retire_pending(home, &previous.name)?;
-            self.save(home)?;
-        }
-        clear_legacy_tokens(home, &previous.name)?;
-        sweep_unreferenced_credentials(home, previous, self)
+        Ok(sign_out.outcome)
     }
 
     /// Publish credentials only if the host is still the one that started sign-in.
@@ -133,7 +129,7 @@ impl Remotes {
         name: &str,
         tokens: &hermes_client::remote::TokenSet,
         cancelled: impl Fn() -> bool,
-    ) -> Result<TokenStore, String> {
+    ) -> Result<Paired, String> {
         commit_pairing(
             home,
             self.get(name)?,
@@ -149,12 +145,12 @@ impl Remotes {
         home: &Path,
         name: &str,
         active: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<SignedOut, String> {
         require_inactive(name, active)?;
         forget_remote(home, name, Some(self), true)
     }
 
-    pub fn logout_remote(&self, home: &Path, name: &str) -> Result<(), String> {
+    pub fn logout_remote(&self, home: &Path, name: &str) -> Result<SignedOut, String> {
         forget_remote(home, name, Some(self), false)
     }
 
@@ -322,16 +318,20 @@ impl Remotes {
 
     /// The same rename that publishes a replacement records the old store. A failed cleanup
     /// (or an interrupted process) must be retried before another sign-in can replace it.
-    fn retire_pending(&mut self, home: &Path, name: &RemoteName) -> Result<(), String> {
-        let Some(pending) = self.pending_retirements.get(name.as_str()) else {
-            return Ok(());
-        };
-        if self.sign_in_id(name.as_str()) == Some(pending) {
+    fn pending_retirement(&self, name: &RemoteName) -> Result<Option<&str>, String> {
+        let pending = self.pending_retirements.get(name.as_str());
+        if pending.is_some_and(|id| self.sign_in_id(name.as_str()) == Some(id)) {
             return Err("pending retirement selects the active sign-in; check remotes.toml".into());
         }
-        retire_sign_in_folder(home, name, pending).map_err(|err| {
-            format!("cleanup of the previous sign-in for {} is pending. {err}. Correct the problem and retry.", name.as_str())
-        })?;
+        Ok(pending.map(String::as_str))
+    }
+
+    /// Delete the folder of a replaced sign-in, whose login [`SignOut`] has ended, and its record.
+    fn retire_pending(&mut self, home: &Path, name: &RemoteName) -> Result<(), String> {
+        let Some(pending) = self.pending_retirement(name)? else {
+            return Ok(());
+        };
+        retire_sign_in_folder(home, name, pending).map_err(|err| cleanup_pending(name, &err))?;
         self.pending_retirements.remove(name.as_str());
         Ok(())
     }
@@ -654,6 +654,23 @@ fn write_gateway_file(folder: &Path, address: &str) -> Result<(), String> {
 }
 
 fn verify_gateway_file(folder: &Path, cfg: &RemoteConfig) -> Result<(), String> {
+    if read_gateway_file(folder, &cfg.name)? != gateway_binding(&cfg.base_url)? {
+        return Err(format!(
+            "saved credentials for remote \"{}\" belong to a different gateway address; run `talaria remote logout {}` and sign in again",
+            cfg.name.as_str(),
+            cfg.name.as_str()
+        ));
+    }
+    Ok(())
+}
+
+/// The gateway that gave out the tokens in `folder`.
+fn saved_gateway(folder: &Path, name: &RemoteName) -> Result<url::Url, String> {
+    validate_remote_url(&read_gateway_file(folder, name)?)
+}
+
+fn read_gateway_file(folder: &Path, name: &RemoteName) -> Result<String, String> {
+    let name = name.as_str();
     let target = folder.join("gateway");
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -664,22 +681,15 @@ fn verify_gateway_file(folder: &Path, cfg: &RemoteConfig) -> Result<(), String> 
     }
     let file = opts.open(&target).map_err(|_| {
         format!(
-            "saved credential binding for remote \"{}\" is missing or unreadable; run `talaria remote logout {}` and sign in again",
-            cfg.name.as_str(),
-            cfg.name.as_str()
+            "saved credential binding for remote \"{name}\" is missing or unreadable; run `talaria remote logout {name}` and sign in again"
         )
     })?;
     let meta = file.metadata().map_err(|_| {
-        format!(
-            "saved credential binding for remote \"{}\" could not be inspected",
-            cfg.name.as_str()
-        )
+        format!("saved credential binding for remote \"{name}\" could not be inspected")
     })?;
     if !meta.is_file() {
         return Err(format!(
-            "saved credential binding for remote \"{}\" is not a regular file; run `talaria remote logout {}` and sign in again",
-            cfg.name.as_str(),
-            cfg.name.as_str()
+            "saved credential binding for remote \"{name}\" is not a regular file; run `talaria remote logout {name}` and sign in again"
         ));
     }
     #[cfg(unix)]
@@ -689,9 +699,7 @@ fn verify_gateway_file(folder: &Path, cfg: &RemoteConfig) -> Result<(), String> 
             || meta.permissions().mode() & 0o077 != 0
         {
             return Err(format!(
-                "saved credential binding for remote \"{}\" has unsafe ownership or permissions; run `talaria remote logout {}` and sign in again",
-                cfg.name.as_str(),
-                cfg.name.as_str()
+                "saved credential binding for remote \"{name}\" has unsafe ownership or permissions; run `talaria remote logout {name}` and sign in again"
             ));
         }
     }
@@ -700,14 +708,7 @@ fn verify_gateway_file(folder: &Path, cfg: &RemoteConfig) -> Result<(), String> 
     file.take(MAX_GATEWAY_BYTES as u64 + 1)
         .read_to_string(&mut bound)
         .map_err(|_| "could not read remote gateway binding".to_owned())?;
-    if bound != gateway_binding(&cfg.base_url)? {
-        return Err(format!(
-            "saved credentials for remote \"{}\" belong to a different gateway address; run `talaria remote logout {}` and sign in again",
-            cfg.name.as_str(),
-            cfg.name.as_str()
-        ));
-    }
-    Ok(())
+    Ok(bound)
 }
 
 fn owned_file_exists(path: &Path) -> Result<bool, String> {
@@ -745,6 +746,10 @@ fn remove_if_empty(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Longer than a renewal can take, which is 15 seconds for its request. A program that is stopped
+/// while it holds the lock must not hold up a sign-out for ever.
+const REFRESH_LOCK_LIMIT: Duration = Duration::from_secs(20);
+
 fn acquire_refresh_lock(lock_path: &Path) -> Result<std::fs::File, String> {
     check_no_symlink(lock_path, "remote token lock")?;
     let mut opts = std::fs::OpenOptions::new();
@@ -771,9 +776,21 @@ fn acquire_refresh_lock(lock_path: &Path) -> Result<std::fs::File, String> {
             return Err("remote token refresh lock is not owned by the current user".into());
         }
     }
-    file.lock()
-        .map_err(|_| "could not acquire remote token refresh lock".to_owned())?;
-    Ok(file)
+    let give_up = Instant::now() + REFRESH_LOCK_LIMIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < give_up => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err("another Talaria is still renewing this sign-in; try again".into());
+            }
+            Err(fs::TryLockError::Error(_)) => {
+                return Err("could not acquire remote token refresh lock".into());
+            }
+        }
+    }
 }
 
 /// Retire a sign-in folder by acquiring its token refresh lock, deleting its token file under
@@ -795,29 +812,35 @@ fn retire_sign_in_folder(home: &Path, name: &RemoteName, id: &str) -> Result<(),
     remove_if_empty(&folder)
 }
 
-fn clear_legacy_tokens(home: &Path, name: &RemoteName) -> Result<(), String> {
+/// Delete tokens of releases that did not note their gateway. Returns whether there were any.
+fn clear_legacy_tokens(home: &Path, name: &RemoteName) -> Result<bool, String> {
     let token_dir = home.join("remote-tokens");
     if !private_dir_exists(&token_dir, "legacy remote-tokens")? {
-        return Ok(());
+        return Ok(false);
     }
     let legacy = TokenStore::new(home, name.clone());
-    if owned_file_exists(&legacy.path())? || owned_file_exists(&legacy.lock_path())? {
+    let found = owned_file_exists(&legacy.path())?;
+    if found || owned_file_exists(&legacy.lock_path())? {
         let _lock = acquire_refresh_lock(&legacy.lock_path())?;
         remove_file_if_exists(&legacy.path())?;
         remove_file_if_exists(&legacy.lock_path())?;
     }
-    remove_file_if_exists(&token_dir.join(format!("{}.target", name.as_str())))
+    remove_file_if_exists(&token_dir.join(format!("{}.target", name.as_str())))?;
+    Ok(found)
 }
 
-fn sweep_unreferenced_credentials(
+/// The sign-ins of `cfg` that `remotes.toml` does not name. The caller holds `remotes.lock`: a
+/// new sign-in is not named either until it is saved.
+fn unreferenced_sign_ins(
     home: &Path,
     cfg: &RemoteConfig,
     remotes: &Remotes,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let name = &cfg.name;
     let creds_root = credentials_root(home);
+    let mut found = Vec::new();
     if !private_dir_exists(&creds_root, "remote-credentials")? {
-        return Ok(());
+        return Ok(found);
     }
     let entries =
         std::fs::read_dir(&creds_root).map_err(|_| "could not list remote-credentials")?;
@@ -826,7 +849,9 @@ fn sweep_unreferenced_credentials(
         let Ok(id) = entry.file_name().into_string() else {
             continue;
         };
-        if remotes.sign_in_id(name.as_str()) == Some(&id) {
+        if remotes.sign_in_id(name.as_str()) == Some(&id)
+            || remotes.pending_retirement(name)? == Some(&id)
+        {
             continue;
         }
         // A sibling is only an orphan of this alias if it still has the expected layout.
@@ -844,10 +869,10 @@ fn sweep_unreferenced_credentials(
                 Ok(true)
             )
         {
-            retire_sign_in_folder(home, name, &id)?;
+            found.push(id);
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Acquire an exclusive advisory lock around `remotes.toml` and `remote-credentials` mutations.
@@ -884,20 +909,28 @@ fn acquire_remotes_lock(home: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// A saved sign-in, and what became of the login it took the place of.
+#[derive(Debug)]
+pub struct Paired {
+    pub store: TokenStore,
+    pub previous: SignedOut,
+}
+
 /// Atomically commit a paired remote definition and its per-sign-in credentials under
 /// `remotes.lock`.
 ///
 /// The credentials live in `<home>/remote-credentials/<alias>.<id>/` alongside a `gateway` binding
 /// file. Publishing `remotes.toml` via atomic rename is the only step that makes the sign-in
-/// reachable; if publishing fails, the staged folder is retired immediately. After publishing,
-/// the previous sign-in folder (if any), legacy token files, and unreferenced folders are retired
+/// reachable; if publishing fails, the staged folder is retired immediately and the new login is
+/// ended on the gateway. After publishing, the previous sign-in folder (if any), legacy token
+/// files, and unreferenced folders are retired, each after its login was ended,
 /// under their refresh locks.
 pub fn commit_paired_remote(
     home: &Path,
     config: RemoteConfig,
     tokens: &hermes_client::remote::TokenSet,
     slot: PairingSlot,
-) -> Result<TokenStore, String> {
+) -> Result<Paired, String> {
     commit_pairing(home, config, tokens, slot, None, || false)
 }
 
@@ -908,11 +941,45 @@ fn commit_pairing(
     slot: PairingSlot,
     snapshot: Option<&Remotes>,
     cancelled: impl Fn() -> bool,
-) -> Result<TokenStore, String> {
+) -> Result<Paired, String> {
     hermes_client::remote::validate_base(&config.base_url).map_err(|e| e.to_string())?;
+    let mut sign_out = SignOut::default();
+    let published = publish_sign_in(
+        home,
+        &config,
+        tokens,
+        slot,
+        snapshot,
+        cancelled,
+        &mut sign_out,
+    );
+    let store = match published {
+        Ok(store) => store,
+        Err(err) => {
+            // Nobody can use a login that was not saved, so it must not stay open.
+            sign_out.ask(&config.base_url, tokens);
+            return Err(err);
+        }
+    };
+    sign_out.finish(home, &config)?;
+    Ok(Paired {
+        store,
+        previous: sign_out.outcome,
+    })
+}
+
+/// Everything up to the rename that makes the new sign-in the active one.
+fn publish_sign_in(
+    home: &Path,
+    config: &RemoteConfig,
+    tokens: &hermes_client::remote::TokenSet,
+    slot: PairingSlot,
+    snapshot: Option<&Remotes>,
+    cancelled: impl Fn() -> bool,
+    sign_out: &mut SignOut,
+) -> Result<TokenStore, String> {
     let requested_norm = gateway_binding(&config.base_url)?;
-    let _lock = acquire_remotes_lock(home)?;
-    let mut remotes = Remotes::load(home)?;
+    let (_lock, mut remotes) = sign_out.lock_with_room(home, config)?;
     if cancelled() {
         return Err("Sign-in cancelled.".into());
     }
@@ -956,7 +1023,6 @@ fn commit_pairing(
     if let Some(id) = &previous_sign_in {
         sign_in_folder(home, &config.name, id)?;
     }
-    remotes.retire_pending(home, &config.name)?;
     let creds_root = ensure_credentials_root(home)?;
     let (new_sign_in, folder) =
         create_sign_in_folder(&creds_root, &config.name, previous_sign_in.as_deref())?;
@@ -994,21 +1060,7 @@ fn commit_pairing(
         retire_sign_in_folder(home, &config.name, &new_sign_in)?;
         return Err(err);
     }
-
-    remotes.finish_retirement(home, &config)?;
     Ok(store)
-}
-
-/// Keep the on-disk records until every token is gone, so a failed logout or removal is retryable.
-fn retire_remote(home: &Path, remotes: &mut Remotes, cfg: &RemoteConfig) -> Result<(), String> {
-    let name = &cfg.name;
-    remotes.retire_pending(home, name)?;
-    if let Some(id) = remotes.sign_in_id(name.as_str()) {
-        retire_sign_in_folder(home, name, id)?;
-        remotes.sign_ins.remove(name.as_str());
-    }
-    clear_legacy_tokens(home, name)?;
-    sweep_unreferenced_credentials(home, cfg, remotes)
 }
 
 /// Reload under the pairing lock so a concurrent login or pending retirement
@@ -1030,38 +1082,16 @@ pub fn save_default_profile(
     remotes.save(home)
 }
 
-/// Remove a remote's active sign-in record and retire its credential folder under its refresh lock.
-pub fn logout_remote(home: &Path, name: &str) -> Result<(), String> {
+/// End a remote's login on its gateway, then delete its tokens and its sign-in record here.
+///
+/// The gateway has a few seconds to answer. The tokens go in every case.
+pub fn logout_remote(home: &Path, name: &str) -> Result<SignedOut, String> {
     forget_remote(home, name, None, false)
 }
 
-/// Remove a remote definition and retire its credential folder under the refresh lock.
-pub fn remove_remote(home: &Path, name: &str) -> Result<(), String> {
+/// The same as [`logout_remote`], and then forget the remote.
+pub fn remove_remote(home: &Path, name: &str) -> Result<SignedOut, String> {
     forget_remote(home, name, None, true)
-}
-
-fn forget_remote(
-    home: &Path,
-    name: &str,
-    snapshot: Option<&Remotes>,
-    remove: bool,
-) -> Result<(), String> {
-    let _lock = acquire_remotes_lock(home)?;
-    let mut remotes = Remotes::load(home)?;
-    if let Some(snapshot) = snapshot {
-        snapshot.verify_current(&remotes, name)?;
-    }
-    let cfg = remotes.get(name)?;
-    let changed =
-        remotes.sign_ins.contains_key(name) || remotes.pending_retirements.contains_key(name);
-    retire_remote(home, &mut remotes, &cfg)?;
-    if remove {
-        remotes.remove(name)?;
-    }
-    if changed || remove {
-        remotes.save(home)?;
-    }
-    Ok(())
 }
 
 /// Read-only status report for one configured remote gateway.
@@ -2210,7 +2240,7 @@ mod startup_profile_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         HermesSectionUpdate, ProtectedHomes, protected_candidates, replace_hermes_section_checked,
         resolve_as_filesystem, save_hermes_config, validate_talaria_write_dir,
@@ -2541,7 +2571,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn make_test_tokens(access: &str, user_id: &str) -> hermes_client::remote::TokenSet {
+    pub(crate) fn make_test_tokens(access: &str, user_id: &str) -> hermes_client::remote::TokenSet {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let token_dir = dir.path().join("remote-tokens");
@@ -2659,10 +2689,12 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         use std::path::Path;
 
+        /// Nothing listens there. A sign-out asks the gateway, and here it hears at once that
+        /// there is none, without a name lookup.
         fn config() -> RemoteConfig {
             RemoteConfig {
                 name: RemoteName::parse("work").unwrap(),
-                base_url: url::Url::parse("https://example.invalid/root").unwrap(),
+                base_url: url::Url::parse("https://127.0.0.1:1/root").unwrap(),
                 provider: None,
             }
         }
@@ -2675,6 +2707,7 @@ mod tests {
                 PairingSlot::CreateOrSameUrl,
             )
             .unwrap()
+            .store
         }
 
         #[test]
@@ -2705,7 +2738,7 @@ mod tests {
             assert!(store.load().unwrap().is_none());
             let mut original = String::new();
             std::io::Read::read_to_string(&mut binding, &mut original).unwrap();
-            assert_eq!(original.trim(), "https://example.invalid/root");
+            assert_eq!(original.trim(), "https://127.0.0.1:1/root");
         }
 
         #[test]
@@ -2879,6 +2912,7 @@ mod tests {
                 &make_test_tokens("replacement", "second"),
                 PairingSlot::MustExist,
             )
+            .map(|paired| paired.store)
         }
 
         #[test]
@@ -2899,9 +2933,8 @@ mod tests {
                 fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
                 let marker = folder.join("gateway");
                 fs::write(&marker, b"keep").unwrap();
-                let record = format!(
-                    "[remotes.work]\nurl = 'https://example.invalid/root'\nsign_in = '{id}'\n"
-                );
+                let record =
+                    format!("[remotes.work]\nurl = 'https://127.0.0.1:1/root'\nsign_in = '{id}'\n");
                 fs::write(home.join("remotes.toml"), &record).unwrap();
                 assert!(replace(home).is_err(), "{id}");
                 assert!(logout_remote(home, "work").is_err(), "{id}");
@@ -3032,13 +3065,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path();
             let mut cfg = config();
-            let prefix = "https://example.invalid/";
+            let prefix = "https://127.0.0.1:1/";
             let address = format!("{prefix}{}", "a".repeat(4096 - prefix.len()));
             cfg.base_url = url::Url::parse(&address).unwrap();
             let tokens = make_test_tokens("tok", "user");
             let store =
                 commit_paired_remote(home, cfg.clone(), &tokens, PairingSlot::CreateOrSameUrl)
-                    .unwrap();
+                    .unwrap()
+                    .store;
             let remotes = Remotes::load(home).unwrap();
             assert!(remotes.signed_in_store(home, &cfg).unwrap().is_some());
             let binding = store
@@ -3084,7 +3118,8 @@ mod tests {
             &make_test_tokens("tok-gw1", "user-gw1"),
             crate::remote_store::PairingSlot::CreateOrSameUrl,
         )
-        .expect("pair gw1");
+        .expect("pair gw1")
+        .store;
         assert_eq!(
             open_store.load().expect("load").expect("tokens").user_id,
             "user-gw1"
@@ -3099,7 +3134,8 @@ mod tests {
             &make_test_tokens("tok-gw2", "user-gw2"),
             crate::remote_store::PairingSlot::CreateOrSameUrl,
         )
-        .expect("pair gw2");
+        .expect("pair gw2")
+        .store;
         assert_eq!(
             open_store.load().expect("load old"),
             None,
@@ -3128,7 +3164,8 @@ mod tests {
             &make_test_tokens("tok-1", "user-1"),
             crate::remote_store::PairingSlot::CreateOrSameUrl,
         )
-        .expect("first sign-in");
+        .expect("first sign-in")
+        .store;
         let id1 = crate::remote_store::Remotes::load(home)
             .expect("load")
             .sign_in_id("work")
@@ -3141,7 +3178,8 @@ mod tests {
             &make_test_tokens("tok-2", "user-2"),
             crate::remote_store::PairingSlot::MustExist,
         )
-        .expect("second sign-in");
+        .expect("second sign-in")
+        .store;
         let id2 = crate::remote_store::Remotes::load(home)
             .expect("load")
             .sign_in_id("work")
@@ -3190,7 +3228,8 @@ mod tests {
             &make_test_tokens("tok-initial", "user-1"),
             crate::remote_store::PairingSlot::CreateOrSameUrl,
         )
-        .expect("pair");
+        .expect("pair")
+        .store;
 
         // Hold the exact refresh lock file that `refresh_cached` uses.
         let lock_file = std::fs::OpenOptions::new()

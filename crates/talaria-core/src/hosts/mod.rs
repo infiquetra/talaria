@@ -149,13 +149,22 @@ impl Hosts {
         self.selected = index.unwrap_or(0);
     }
 
-    pub fn set_live(&mut self, name: &str, text: String) {
-        if let Some(host) = self
-            .rows
+    fn remote(&mut self, name: &str) -> Option<&mut Host> {
+        self.rows
             .iter_mut()
             .find(|host| host.remote.as_ref().is_some_and(|r| r.name == name))
-        {
+    }
+
+    pub fn set_live(&mut self, name: &str, text: String) {
+        if let Some(host) = self.remote(name) {
             host.live = Some(text);
+        }
+    }
+
+    /// Correct what the row says about the saved sign-in.
+    pub fn set_status(&mut self, name: &str, text: String) {
+        if let Some(host) = self.remote(name) {
+            host.status = text;
         }
     }
 
@@ -314,11 +323,17 @@ impl Hosts {
                     }
                     Input::Logout | Input::Remove => {
                         let name = name?;
+                        // The gateway ends the login itself and closes what uses it.
+                        let others = if host.connected {
+                            "This closes its connection here and in other Talaria windows."
+                        } else {
+                            "This also closes its connection in other Talaria windows."
+                        };
                         if input == Input::Remove {
-                            self.notice = format!("Remove {name} and its saved sign-in?");
+                            self.notice = format!("Remove {name} and end its sign-in? {others}");
                             self.mode = Mode::Confirm(Effect::Remove(name));
                         } else {
-                            self.notice = format!("Sign out of {name}?");
+                            self.notice = format!("Sign out of {name}? {others}");
                             self.mode = Mode::Confirm(Effect::Logout(name));
                         }
                     }
@@ -372,9 +387,8 @@ impl Hosts {
             previous_url,
         };
         if changed {
-            self.notice = format!(
-                "Changing the URL for {name} retires its saved sign-in. You must sign in again."
-            );
+            self.notice =
+                format!("Changing the URL for {name} ends its sign-in. You must sign in again.");
             self.mode = Mode::Confirm(effect);
             return None;
         }
@@ -572,11 +586,34 @@ mod tests {
         ] {
             let mut state = at_remote();
             assert_eq!(state.input(action.clone()), None);
+            assert!(
+                state
+                    .view()
+                    .notice
+                    .ends_with("? This also closes its connection in other Talaria windows.")
+            );
             assert_eq!(state.input(Input::Back), None);
             assert_eq!(state.input(Input::Enter), None);
             assert_eq!(state.input(action), None);
             assert_eq!(state.input(Input::Enter), Some(request));
         }
+    }
+
+    #[test]
+    fn signing_out_of_the_connected_host_says_that_this_window_loses_it_too() {
+        let mut rows = roster();
+        rows[0].connected = false;
+        rows[1].connected = true;
+        let mut state = Hosts::new(rows);
+        state.input(Input::Logout);
+        assert_eq!(
+            state.view().notice,
+            "Sign out of lab? This closes its connection here and in other Talaria windows."
+        );
+        assert_eq!(
+            state.input(Input::Enter),
+            Some(Effect::Logout("lab".into()))
+        );
     }
 
     #[test]

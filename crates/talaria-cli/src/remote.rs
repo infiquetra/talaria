@@ -3,8 +3,9 @@ use clap::{Parser, Subcommand};
 use hermes_client::remote::{RemoteConfig, RemoteError, RemoteName};
 use std::path::Path;
 pub use talaria_app::remote_store::{
-    PairingSlot, RemoteCheckReport, Remotes, check_remote_readonly, commit_paired_remote,
-    logout_remote, remove_remote, save_default_profile, talaria_home, validate_remote_url, visible,
+    PairingSlot, RemoteCheckReport, Remotes, SignedOut, check_remote_readonly,
+    commit_paired_remote, logout_remote, remove_remote, save_default_profile, talaria_home,
+    validate_remote_url, visible,
 };
 use talaria_app::remote_store::{add_remote, expiry};
 
@@ -50,7 +51,7 @@ enum Action {
     },
     /// List the saved gateways and their sign-in state, without a network request.
     List,
-    /// Forget a saved gateway and delete its credentials.
+    /// Sign out of a saved gateway and forget it.
     Remove {
         /// A saved gateway's name.
         name: String,
@@ -67,7 +68,7 @@ enum Action {
         #[arg(long)]
         paste: bool,
     },
-    /// Delete the local credentials of a saved gateway.
+    /// End the login on a saved gateway and delete its credentials here.
     Logout {
         /// A saved gateway's name.
         name: String,
@@ -95,19 +96,21 @@ impl Action {
     }
 }
 fn auth_failure(error: RemoteError, name: &str) -> String {
+    if let Some(reason) = error.needs_sign_in(name) {
+        return format!("{reason}\nNext step: run talaria remote login {name}");
+    }
     match error {
-        RemoteError::Refresh(hermes_client::remote::RefreshError::SessionExpired { endpoint }) => {
-            format!(
-                "sign-in for {name} at {endpoint} expired.\nNext step: run talaria remote login {name}"
-            )
-        }
         RemoteError::Refresh(hermes_client::remote::RefreshError::ProviderUnreachable) => format!(
             "the sign-in provider for {name} is unreachable (HTTP 503).\nNext step: try again later"
         ),
-        RemoteError::NotSignedIn { .. } | RemoteError::RefusedAfterRefresh { .. } => {
-            format!("{error}\nNext step: run talaria remote login {name}")
-        }
         _ => format!("{error}\nNext step: check the remote gateway"),
+    }
+}
+/// Say what was done here and, in the same line, what the gateway said.
+fn report(done: &str, gateway: Option<&str>) {
+    match gateway {
+        Some(sentence) => println!("{done} {sentence}"),
+        None => println!("{done}"),
     }
 }
 async fn execute(action: Action, home: &Path) -> Result<(), String> {
@@ -150,11 +153,13 @@ async fn execute(action: Action, home: &Path) -> Result<(), String> {
             }
         }
         Action::Remove { name } => {
-            remove_remote(home, &name)?;
+            let outcome = remove_remote(home, &name)?;
+            report(&format!("Removed {name}."), outcome.sentence());
         }
-        Action::Logout { name } => {
-            logout_remote(home, &name)?;
-        }
+        Action::Logout { name } => match logout_remote(home, &name)? {
+            SignedOut::NotSignedIn => println!("Not signed in to {name}."),
+            outcome => report(&format!("Signed out of {name}."), outcome.sentence()),
+        },
         Action::Login {
             name,
             no_browser,
@@ -163,8 +168,11 @@ async fn execute(action: Action, home: &Path) -> Result<(), String> {
             let remotes = Remotes::load(home)?;
             let cfg = remotes.get(&name)?;
             let tokens = sign_in_remote(&cfg, no_browser, paste).await?;
-            remotes.commit_login(home, &name, &tokens, || false)?;
+            let paired = remotes.commit_login(home, &name, &tokens, || false)?;
             println!("Signed in to {name} as {}", visible(&tokens.user_id));
+            if let Some(sentence) = paired.previous.sentence_about_the_previous_one() {
+                println!("{sentence}");
+            }
         }
         Action::Status { name } => {
             let remotes = Remotes::load(home)?;
@@ -285,7 +293,14 @@ pub(crate) async fn open_headless(
         .ok_or_else(login)?;
     hermes_client::remote::native_auth::ensure_signed_in(&cfg, &store)
         .await
-        .map_err(|_| login())?;
+        .map_err(|error| match error.needs_sign_in(name) {
+            Some(what) => LaunchFailure { what, ..login() },
+            None => LaunchFailure {
+                what: format!("could not check the sign-in for {name}: {error}."),
+                next_step: "Try again later.".into(),
+                exit_code: 4,
+            },
+        })?;
     let global = crate::run::user_config().config.hermes.default_profile;
     let mut launch = launch.clone();
     launch.profile = cli
