@@ -96,9 +96,20 @@ impl Window {
     /// Choose a remote as `/hosts` does. The transport is that of `far`.
     async fn choose(&mut self, alias: &str, far: &StandaloneGateway) {
         let target = remote(&self.state.hermes_home, alias);
+        self.switch(target, far).await;
+        assert_eq!(self.state.current_host_alias(), Some(alias));
+    }
+
+    /// Choose this computer again.
+    async fn come_back(&mut self, here: &StandaloneGateway) {
+        self.switch(HostTarget::Local, here).await;
+        assert!(self.state.local_hermes().is_open());
+    }
+
+    async fn switch(&mut self, target: HostTarget, gateway: &StandaloneGateway) {
         begin_host_switch(&mut self.state, target, (None, None), None);
         let request = self.state.pending_host.clone().unwrap();
-        let candidate = ConnectionService::open(&request.launch, far.home(), None)
+        let candidate = ConnectionService::open(&request.launch, gateway.home(), None)
             .await
             .unwrap();
         let ready = request.open_on(candidate).await.unwrap();
@@ -106,7 +117,6 @@ impl Window {
             generation: request.generation,
             result: Ok(ready),
         });
-        assert_eq!(self.state.current_host_alias(), Some(alias));
         self.settle().await;
         self.screen.0.clear();
     }
@@ -212,6 +222,11 @@ fn half_a_page_works_with_the_remote_and_nothing_here_hears_of_it() {
                         CapKey::Refresh,
                         CapKey::Enter,
                         CapKey::Toggle,
+                        CapKey::Remove,
+                        CapKey::Confirm,
+                        CapKey::Update,
+                        CapKey::Confirm,
+                        CapKey::Source,
                     ]
                 })
                 .map(|key| UserAction::Capabilities(Box::new(CapInput::Key(key))))
@@ -284,6 +299,186 @@ fn half_a_page_works_with_the_remote_and_nothing_here_hears_of_it() {
                     .await;
             }
         }
+    });
+}
+
+#[test]
+fn a_plugin_is_updated_on_the_remote_and_read_again_there() {
+    const OLD: &str = "aaaaaaa111111111111111111111111111111111";
+    const NEW: &str = "bbbbbbb222222222222222222222222222222222";
+    let list = |version: &str| {
+        json!({"ok": true, "plugins": [{
+            "name": "notes", "key": "notes", "version": version, "description": "",
+            "source": "git", "status": "enabled", "install_dir": "/srv/hermes/plugins/notes",
+            "has_desktop_half": false
+        }]})
+    };
+    let checked = |version: &str, commit: &str| {
+        let mut reply = list(version);
+        reply["check_results"] = json!([{
+            "name": "notes", "class": "git", "current": commit, "latest": NEW,
+            "update_available": commit != NEW, "needs_fixing": null, "min_hermes": null,
+            "reason": ""
+        }]);
+        reply
+    };
+    let (_homes, here, far) = two();
+    here.block_on(async {
+        let mut window = Window::new(&here).await;
+        window.choose("work", &far).await;
+        let before = heard(&here);
+        for reply in [
+            list("1.0.0"),
+            checked("1.0.0", OLD),
+            json!({"ok": true, "unchanged": false, "name": "notes", "warnings": [],
+                "gateway_reloaded": true, "activation": null, "restart_required": false}),
+            checked("1.1.0", NEW),
+        ] {
+            far.push_method_result("plugins.manage", reply);
+        }
+        window.types("/capabilities plugins").await;
+        for key in [CapKey::Update, CapKey::Update, CapKey::Confirm] {
+            window
+                .act(UserAction::Capabilities(Box::new(CapInput::Key(key))))
+                .await;
+        }
+        let asked: Vec<_> = far
+            .requests("plugins.manage")
+            .iter()
+            .map(|seen| seen.params["action"].as_str().unwrap_or("list").to_owned())
+            .collect();
+        assert_eq!(asked, ["list", "check", "update", "check"]);
+        let page = window.state.capabilities.as_ref().unwrap().view();
+        let said = page.message.join("\n");
+        assert!(
+            said.contains(
+                "Updated plugin notes in profile default: 1.0.0 (aaaaaaa) is now 1.1.0 (bbbbbbb)."
+            ),
+            "{said}"
+        );
+        assert_eq!(heard(&here), before);
+    });
+}
+
+/// An editor can stay open for a long time, and the person can choose a remote meanwhile.
+#[test]
+fn an_edited_text_that_returns_on_a_remote_is_sent_nowhere_and_kept_for_this_computer() {
+    use talaria_core::memory::{
+        LearnedBody, LearnedEdit, LearnedEffect, LearnedEntry, LearnedInput, LearnedKey,
+        LearnedKind, MemoryEffect, MemoryInput, MemoryKey,
+    };
+    fn asked(effects: &[AppEffect], wanted: fn(&LearnedEffect) -> Option<u64>) -> u64 {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::Memory { effects, .. } => Some(effects),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|effect| match effect {
+                MemoryEffect::Learned(effect) => wanted(effect),
+                _ => None,
+            })
+            .expect("the tab asks for it")
+    }
+    let list = |op| {
+        MemoryInput::Learned(LearnedInput::Listed {
+            op,
+            at: 1_760_000_000,
+            result: Ok(vec![LearnedEntry {
+                id: "memory:memory:0:0123456789abcdef".into(),
+                kind: LearnedKind::Memory,
+                title: "The owner prefers tabs.".into(),
+                text: "The owner prefers tabs.".into(),
+                whole: true,
+                at: None,
+                made_by: None,
+                pinned: false,
+            }]),
+        })
+    };
+    let open = |state: &mut AppState| {
+        let profile = state.profile.clone();
+        memory_input(state, MemoryInput::Open { profile });
+        let effects = memory_input(state, MemoryInput::Key(MemoryKey::Tab));
+        asked(&effects, |effect| match effect {
+            LearnedEffect::List { op } => Some(*op),
+            _ => None,
+        })
+    };
+    let (_homes, here, far) = two();
+    here.block_on(async {
+        let mut window = Window::new(&here).await;
+        let state = &mut window.state;
+        let op = open(state);
+        memory_input(state, list(op));
+        let read = memory_input(
+            state,
+            MemoryInput::Key(MemoryKey::Learned(LearnedKey::Edit)),
+        );
+        let op = asked(&read, |effect| match effect {
+            LearnedEffect::Read { op, .. } => Some(*op),
+            _ => None,
+        });
+        let result = Ok("The owner prefers tabs.".into());
+        let edit = memory_input(
+            state,
+            MemoryInput::Learned(LearnedInput::Read { op, result }),
+        );
+        let op = edit
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::LearnedOpenEditor { op, .. } => Some(*op),
+                _ => None,
+            })
+            .expect("the editor opens");
+
+        window.choose("work", &far).await;
+        let before = heard(&here);
+        let there = far.frame_count();
+        let back = MemoryInput::Learned(LearnedInput::Edited {
+            op,
+            result: LearnedEdit::Changed("The owner prefers spaces.".into()),
+        });
+        window.act(UserAction::Memory(back)).await;
+        assert_eq!(heard(&here), before);
+        assert_eq!(far.frame_count(), there, "nothing goes to the remote");
+        assert_eq!(window.state.memory.unsent(), 1);
+        assert_eq!(
+            window.told(),
+            "· Learned tab: An edited text did not reach Hermes. It is kept there until Talaria ends. \
+             The tab is closed while a remote is chosen. To see your text, choose local in /hosts \
+             and give /memory-settings."
+        );
+        window.screen.0.clear();
+        window.types("/memory-settings").await;
+        assert!(window.state.view().memory.is_none());
+        assert!(!window.told().contains("The owner"), "{}", window.told());
+
+        window.come_back(&here).await;
+        let state = &mut window.state;
+        let op = open(state);
+        memory_input(state, list(op));
+        let view = state.view();
+        let Some(LearnedBody::List { rows, .. }) =
+            view.memory.and_then(|memory| memory.learned.map(|learned| learned.body))
+        else {
+            panic!("no list");
+        };
+        assert_eq!(rows[0].kind, "edited");
+        assert_eq!(state.memory.unsent(), 1);
+        let again = memory_input(
+            state,
+            MemoryInput::Key(MemoryKey::Learned(LearnedKey::Edit)),
+        );
+        assert!(
+            again.iter().any(|effect| matches!(
+                effect,
+                AppEffect::LearnedOpenEditor { text, .. }
+                    if text.as_str() == "The owner prefers spaces."
+            )),
+            "the person's own text comes back"
+        );
     });
 }
 

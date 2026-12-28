@@ -514,7 +514,8 @@ mod capabilities {
     use super::*;
     use talaria_core::capabilities::{
         CapData, CapEffect, CapError, CapInput, CapTab, CapabilitiesState, HubItem, HubPage,
-        KeyAction, WriteReceipt,
+        KeyAction, PluginRow, PluginSource, PluginStatus, PluginUpdate, PluginUpdateReply, Rights,
+        RightsAfter, UpdateLook, UpdateQuestion, WriteReceipt,
     };
 
     fn open(tab: CapTab) -> (CapabilitiesState, Vec<CapEffect>) {
@@ -544,6 +545,9 @@ mod capabilities {
                 KeyAction::Filter,
                 KeyAction::Install,
                 KeyAction::Remove,
+                KeyAction::Confirm,
+                KeyAction::Update,
+                KeyAction::Source,
             ] {
                 let name = format!("{tab:?} {pressed:?}");
                 let effects = key(&mut state, pressed);
@@ -564,6 +568,22 @@ mod capabilities {
         }
     }
 
+    fn guide() -> CapData {
+        CapData::Hub(HubPage {
+            items: vec![HubItem {
+                name: "guide".into(),
+                description: "A guide".into(),
+                source: "official".into(),
+                trust: None,
+                install_key: "official/guide".into(),
+            }],
+            page: 1,
+            total_pages: 1,
+            total: 1,
+            ..HubPage::default()
+        })
+    }
+
     fn hub() -> CapabilitiesState {
         let (mut state, effects) = open(CapTab::Hub);
         let generation = effects
@@ -577,19 +597,7 @@ mod capabilities {
             CapInput::Loaded {
                 tab: CapTab::Hub,
                 generation,
-                result: Ok(CapData::Hub(HubPage {
-                    items: vec![HubItem {
-                        name: "guide".into(),
-                        description: "A guide".into(),
-                        source: "official".into(),
-                        trust: None,
-                        install_key: "official/guide".into(),
-                    }],
-                    page: 1,
-                    total_pages: 1,
-                    total: 1,
-                    ..HubPage::default()
-                })),
+                result: Ok(guide()),
             },
             0,
         );
@@ -643,19 +651,220 @@ mod capabilities {
         );
     }
 
+    #[test]
+    fn a_source_of_the_hub_is_not_offered_there_and_its_key_says_why() {
+        let mut state = hub();
+        for searched in [false, true] {
+            if searched {
+                key(&mut state, KeyAction::Filter);
+                state.update(CapInput::Char('g'), 1);
+                let effects = key(&mut state, KeyAction::Enter);
+                let [CapEffect::HubSearch { generation, .. }] = effects[..] else {
+                    panic!("no search: {effects:?}");
+                };
+                state.update(
+                    CapInput::Loaded {
+                        tab: CapTab::Hub,
+                        generation,
+                        result: Ok(guide()),
+                    },
+                    2,
+                );
+            }
+            let hints = state.view().hints;
+            assert!(!hints.contains("source"), "{hints}");
+            assert!(hints.contains("i install"), "{hints}");
+            let effects = key(&mut state, KeyAction::Source);
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| matches!(effect, CapEffect::Notice(_))),
+                "{effects:?}"
+            );
+            says(&state.view().message.join(" "), OnlyHere::HubSources);
+            assert!(state.view().rows.iter().any(|row| row.name == "guide"));
+        }
+    }
+
+    const OLD: &str = "aaaaaaa111111111111111111111111111111111";
+    const NEW: &str = "bbbbbbb222222222222222222222222222222222";
+
+    fn notes(version: &str) -> PluginRow {
+        PluginRow {
+            name: "notes".into(),
+            key: Some("notes".into()),
+            version: version.into(),
+            description: String::new(),
+            source: PluginSource::Git,
+            status: PluginStatus::Enabled,
+            servers: vec![],
+            catalog_name: Some("notes".into()),
+            catalog_tier: Some("community".into()),
+            catalog_version: "1.1.0".into(),
+            folder: Some("notes".into()),
+            update_available: false,
+            settings: vec![],
+        }
+    }
+
+    fn look(version: &str, current: &str) -> UpdateLook {
+        UpdateLook::Plugins {
+            updates: vec![PluginUpdate {
+                name: "notes".into(),
+                current: current.into(),
+                latest: NEW.into(),
+                available: Some(current != NEW),
+                ..PluginUpdate::default()
+            }],
+            rows: vec![notes(version)],
+        }
+    }
+
+    /// Everything that is asked for is asked for over the connection.
+    fn asked(effects: &[CapEffect]) -> Vec<&CapEffect> {
+        effects
+            .iter()
+            .filter(|effect| !matches!(effect, CapEffect::Notice(_)))
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_is_looked_up_updated_and_looked_at_again_on_the_remote() {
+        let (mut state, effects) = open(CapTab::Plugins);
+        let Some(CapEffect::Fetch { generation, .. }) = effects.first() else {
+            panic!("no list: {effects:?}");
+        };
+        state.update(
+            CapInput::Loaded {
+                tab: CapTab::Plugins,
+                generation: *generation,
+                result: Ok(CapData::Plugins(vec![notes("1.0.0")])),
+            },
+            0,
+        );
+        let hints = state.view().hints;
+        assert!(hints.contains("u updates"), "{hints}");
+        assert!(!hints.contains("catalog"), "{hints}");
+
+        let effects = key(&mut state, KeyAction::Update);
+        let [
+            CapEffect::LookForUpdates {
+                tab, generation, ..
+            },
+        ] = asked(&effects)[..]
+        else {
+            panic!("no look: {effects:?}");
+        };
+        assert_eq!(*tab, CapTab::Plugins);
+        let generation = *generation;
+        state.update(
+            CapInput::UpdatesFound {
+                tab: CapTab::Plugins,
+                generation,
+                result: Ok(look("1.0.0", OLD)),
+            },
+            2,
+        );
+        assert!(asked(&key(&mut state, KeyAction::Update)).is_empty());
+        let question = state.view().message.join("\n");
+        assert!(question.starts_with("Update plugin notes"), "{question}");
+
+        let effects = key(&mut state, KeyAction::Confirm);
+        let [CapEffect::UpdatePlugin { op_id, .. }] = asked(&effects)[..] else {
+            panic!("no update: {effects:?}");
+        };
+        let op_id = *op_id;
+        // Hermes asks about more rights. Talaria can't read them again there, so it does not say so.
+        let effects = state.update(
+            CapInput::WriteDone {
+                op_id,
+                result: Ok(WriteReceipt {
+                    update: Some(Box::new(PluginUpdateReply {
+                        question: Some(UpdateQuestion::Rights {
+                            lines: vec!["tools: send_mail".into()],
+                            rights: Rights::default(),
+                            sha: NEW.into(),
+                        }),
+                        ..PluginUpdateReply::default()
+                    })),
+                    ..WriteReceipt::default()
+                }),
+            },
+            3,
+        );
+        assert!(asked(&effects).is_empty(), "{effects:?}");
+        let question = state.view().message.join("\n");
+        assert!(question.contains("+ tools: send_mail"), "{question}");
+        assert!(question.contains("Hermes takes that one."), "{question}");
+        assert!(!question.contains("reads the rights again"), "{question}");
+
+        let effects = key(&mut state, KeyAction::Confirm);
+        let [
+            CapEffect::UpdatePlugin {
+                op_id,
+                accept_rights: true,
+                ..
+            },
+        ] = asked(&effects)[..]
+        else {
+            panic!("no second request: {effects:?}");
+        };
+        let op_id = *op_id;
+        let effects = state.update(
+            CapInput::WriteDone {
+                op_id,
+                result: Ok(WriteReceipt {
+                    update: Some(Box::new(PluginUpdateReply {
+                        name: "notes".into(),
+                        sha: NEW.into(),
+                        rights: RightsAfter::Unread,
+                        ..PluginUpdateReply::default()
+                    })),
+                    ..WriteReceipt::default()
+                }),
+            },
+            4,
+        );
+        assert!(
+            matches!(
+                asked(&effects)[..],
+                [CapEffect::LookBack {
+                    tab: CapTab::Plugins,
+                    ..
+                }]
+            ),
+            "only what Hermes lists afterwards counts: {effects:?}"
+        );
+        let effects = state.update(
+            CapInput::LookedBack {
+                op_id,
+                data: Ok(CapData::Plugins(vec![notes("1.1.0")])),
+                look: Ok(look("1.1.0", NEW)),
+            },
+            5,
+        );
+        let told = format!("{effects:?}");
+        assert!(
+            told.contains(
+                "Updated plugin notes in profile fixture: 1.0.0 (aaaaaaa) is now 1.1.0 (bbbbbbb)."
+            ),
+            "{told}"
+        );
+    }
+
     /// Hermes v1.1.1 fails its own search over the connection as soon as it finds something.
     #[test]
     fn a_search_that_fails_there_names_the_remote_and_leaves_the_list() {
         let mut state = hub();
         key(&mut state, KeyAction::Filter);
-        for letter in "note".chars() {
+        for letter in "kettle".chars() {
             state.update(CapInput::Char(letter), 1);
         }
         let effects = key(&mut state, KeyAction::Enter);
         let generation = effects
             .iter()
             .find_map(|effect| match effect {
-                CapEffect::HubSearch { q, generation, .. } if q == "note" => Some(*generation),
+                CapEffect::HubSearch { q, generation, .. } if q == "kettle" => Some(*generation),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no search: {effects:?}"));
@@ -678,7 +887,7 @@ mod capabilities {
             "{effects:?}"
         );
         assert!(
-            !format!("{:?}", state.view()).contains("note"),
+            !format!("{:?}", state.view()).contains("kettle"),
             "the list is not the answer to the search: {:?}",
             state.view()
         );

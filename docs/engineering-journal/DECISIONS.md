@@ -31,7 +31,9 @@ ask: while a remote is away the screen still shows its session, and a restart or
 **Consequence.** An API key for a remote is saved without a check before it: the check is a dashboard route, so the key would go to
 another computer. A skill from the hub is installed on a remote without Talaria's view of its scan. Hermes scans there all the same
 and refuses what its rules forbid. Workflows run on this computer, and the view of a run reads its files; the live events of its
-sessions, which it asked the gateway here for, are left out while a remote is chosen.
+sessions, which it asked the gateway here for, are left out while a remote is chosen. A plugin on a remote is looked up and updated
+over the connection, but its manifest can't be read there, so Talaria can't name what the new version may do beyond what Hermes asked
+about. A text from the editor of the Learned tab that comes back while a remote is chosen goes to neither Hermes; the tab keeps it.
 
 **Revisit** when the owner decides on [these pages for the remote itself](QUEUED.md#dashboard-pages-for-a-remote-hermes).
 

@@ -831,7 +831,8 @@ Press `u` on a row with an update to update that one. A question comes first:
 
 Talaria says "Updated" only after it has looked again. For a plugin it also reads what the new version may do. The
 catalog can have moved on since you said yes; if the plugin can now do more than you saw, one line names it, and
-`Space` turns the plugin off. An update that Hermes finds, or a scan without findings, does not mean that somebody
+`Space` turns the plugin off. On a remote Talaria can't read it: it says so, unless Hermes asked you about the rights
+of this very version. An update that Hermes finds, or a scan without findings, does not mean that somebody
 has read the new version.
 
 ### Two skills with one name
@@ -914,7 +915,9 @@ sends a text a second time by itself.
 
 A text that Hermes did not take stays in the list as `edited`, until you send it or throw it away with
 `d`. It is kept only as long as Talaria runs, in no file. On the way out Talaria says how many such
-texts there were. If the terminal is closed while your editor is open, the text is removed with its
+texts there were. If you choose a [remote gateway](remote-gateways.md#which-pages-work-remotely) while your editor
+is open, your text goes to neither Hermes: it stays in the tab, which opens again when you choose `local` in
+`/hosts`. If the terminal is closed while your editor is open, the text is removed with its
 file: keeping it private wins over keeping it. [Privacy](privacy.md#what-hermes-learned-about-you) says
 where the text is and is not.
 

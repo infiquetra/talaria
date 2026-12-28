@@ -169,6 +169,8 @@ pub const HELD_FULL_NOTICE: &str =
 /// The line after the summary of a background review.
 const LEARNED_POINTER: &str =
     "You can read, correct or remove what Hermes learned in /memory-settings, on the tab Learned.";
+/// After the notice that the Learned tab keeps an edited text, while that tab is closed.
+const KEPT_ON_A_REMOTE: &str = "The tab is closed while a remote is chosen. To see your text, choose local in /hosts and give /memory-settings.";
 pub const REFRESHED_NOTICE: &str = "Reconnected. The transcript was refreshed.";
 pub const STALE_SUBSCRIPTION: &str =
     "Hermes no longer knew this connection's subscription; the session is unaffected.";
@@ -8243,6 +8245,12 @@ fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) 
     let mut remote = Vec::new();
     for effect in state.memory.update(input, Instant::now()) {
         match effect {
+            MemoryEffect::Notice(text)
+                if state.memory.unsent() > 0
+                    && state.only_here(OnlyHere::MemorySettings).is_some() =>
+            {
+                result.push(notice_lines(&format!("{text} {KEPT_ON_A_REMOTE}")));
+            }
             MemoryEffect::Notice(text) => result.push(notice_lines(&text)),
             MemoryEffect::CloseOverlay => {
                 state.memory_visible = false;
@@ -16514,6 +16522,10 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                 ..
             }) => sign_in_notices(state, &[report], false),
             Inbound::Event(mut inbound) => {
+                // What was learned is on a page that is closed on a remote.
+                let points_to_learned = inbound.raw.get("type").and_then(Value::as_str)
+                    == Some("review.summary")
+                    && state.chosen_remote().is_none();
                 bind_approval_cancelled_session(&mut inbound.raw);
                 bind_reclaimed_session(&mut inbound.raw);
                 let mut request_cancel = request_cancel_effect(&inbound.frame);
@@ -16629,7 +16641,6 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         })
                         .flatten();
                     let is_reclaimed_event = event_type == Some("session.reclaimed");
-                    let is_review = event_type == Some("review.summary");
                     let cells_before = opened.state.cells().len();
                     let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
                     let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
@@ -16640,8 +16651,8 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         inbound.raw,
                         (!replayed).then_some(arrived_ms),
                     );
-                    if is_review {
-                        point_to_learned(&mut opened.state, cells_before, state.remote_gateway);
+                    if points_to_learned {
+                        point_to_learned(&mut opened.state, cells_before);
                     }
                     if let Some(open_before) = open_before {
                         update_replayed_prompts(
@@ -16777,8 +16788,8 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                     inbound.raw,
                     (!replayed).then_some(arrived_ms),
                 );
-                if type_name == "review.summary" {
-                    point_to_learned(&mut opened.state, cells_before, state.remote_gateway);
+                if points_to_learned {
+                    point_to_learned(&mut opened.state, cells_before);
                 }
                 if let Some(open_before) = open_before {
                     update_replayed_prompts(
@@ -18674,10 +18685,9 @@ pub fn apply_inbound(
     apply_inbound_at(state, session_id, frame, raw, None)
 }
 
-/// After a background review said what it kept, name the place to see and correct it. That place
-/// belongs to this computer's Hermes, so a remote gateway gets no such line.
-fn point_to_learned(state: &mut SessionState, cells_before: usize, remote: bool) {
-    if !remote && state.cells().len() > cells_before {
+/// After a background review said what it kept, name the place to see and correct it.
+fn point_to_learned(state: &mut SessionState, cells_before: usize) {
+    if state.cells().len() > cells_before {
         let _ = talaria_core::session::update(
             state,
             Event::Notice {

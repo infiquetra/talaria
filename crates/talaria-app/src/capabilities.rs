@@ -961,6 +961,9 @@ impl CapabilitiesService {
     /// What the installed plugin declares, from its manifest at the gateway. `None` when that
     /// cannot be read, for example because the files are on another computer.
     async fn plugin_rights(&self, profile: &str, name: &str) -> Option<Rights> {
+        if self.socket_only {
+            return None;
+        }
         let list = self
             .plugins(profile, PluginsManageParams::default(), 30)
             .await

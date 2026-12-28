@@ -67,6 +67,8 @@ pub enum OnlyHere {
     Toolsets,
     /// The list of plugins that can be installed.
     PluginCatalog,
+    /// The one source that a search of the skill hub is kept to.
+    HubSources,
     /// A tool server's own switch in `/mcp`.
     ServerSwitch,
     /// The switches of a server's single tools in `/mcp`.
@@ -105,6 +107,7 @@ impl OnlyHere {
             Self::Skills => "The list of skills",
             Self::Toolsets => "The list of toolsets",
             Self::PluginCatalog => "The plugin catalog",
+            Self::HubSources => "Choosing a source of the skill hub",
             Self::ServerSwitch => "Turning a server on or off",
             Self::ToolSwitches => "Choosing the tools of a server",
             Self::RunNow => "Run now",
@@ -132,7 +135,9 @@ impl OnlyHere {
             Self::Kanban => "/kanban",
             Self::Configure => "/configure",
             Self::Fleet => "/fleet",
-            Self::Skills | Self::Toolsets | Self::PluginCatalog => "/capabilities",
+            Self::Skills | Self::Toolsets | Self::PluginCatalog | Self::HubSources => {
+                "/capabilities"
+            }
             Self::ServerSwitch | Self::ToolSwitches => "/mcp",
             Self::RunNow
             | Self::RunHistory

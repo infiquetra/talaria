@@ -1219,7 +1219,10 @@ impl CapabilitiesState {
             KeyAction::Remove if self.tab == CapTab::Plugins => self.remove(effects),
             KeyAction::Remove if self.tab == CapTab::Skills => self.ask_skill_removal(effects),
             KeyAction::Update => self.update_key(effects),
-            KeyAction::Source if self.tab == CapTab::Hub => self.fetch_sources(effects),
+            KeyAction::Source if self.tab == CapTab::Hub => match &self.remote {
+                Some(remote) => self.notice(OnlyHere::HubSources.sentence(remote), effects),
+                None => self.fetch_sources(effects),
+            },
             _ => {}
         }
     }
@@ -2083,8 +2086,14 @@ impl CapabilitiesState {
                 CapTab::Skills => {
                     "Space on/off  Enter read  x remove  u updates  / filter  r refresh  Esc close"
                 }
+                CapTab::Hub if self.query.is_some() && self.remote.is_some() => {
+                    "Enter preview  i install  / new search  Esc browse"
+                }
                 CapTab::Hub if self.query.is_some() => {
                     "Enter preview  i install  / new search  s source  Esc browse"
+                }
+                CapTab::Hub if self.remote.is_some() => {
+                    "Enter preview  i install  / search  n/p page  r refresh  Esc close"
                 }
                 CapTab::Hub => {
                     "Enter preview  i install  / search  s source  n/p page  r refresh  Esc close"
@@ -2093,7 +2102,7 @@ impl CapabilitiesState {
                     "Space on/off  Enter detail  / filter  Tab next tab  r refresh  Esc close"
                 }
                 CapTab::Plugins if self.remote.is_some() => {
-                    "Space on/off  i install  x remove  a all  r refresh  Esc close"
+                    "Space on/off  i install  x remove  u updates  a all  Esc close"
                 }
                 CapTab::Plugins => {
                     "Space on/off  i install  x remove  u updates  c catalog  a all  Esc close"
