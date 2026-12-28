@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A program that a test names by its path can be missing on a Mac
+
+**Evidence.** `a_player_that_fails_costs_one_request` in
+[`voice_client_transport.rs`](../../crates/talaria-app/tests/integration/voice_client_transport.rs) used `/bin/false` as a player
+that fails. macOS has it only in `/usr/bin`. On Linux the test passed. On the Mac Talaria found no player, rightly sent no text to
+the speech service, and the test waited for that request until the job was cancelled after 24 minutes.
+
+**Mechanism.** The test waited for its peer without a limit, so a wrong assumption looked like a slow runner instead of a failure.
+
+**Generalizable rule.** Stand-ins in tests are `/bin/sh -c …`, which every system has, and a wait for a peer always has a limit and
+says what did not come.
+
 ## 2026-12-28 — A step out of a session can fail after its first half
 
 **Evidence.** Stock Hermes 1.1.1 recorded, the link was cut, and `/clear` followed before the next connection. Talaria said "Could not leave
