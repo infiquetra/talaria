@@ -123,7 +123,11 @@ fn open_lists_once_and_reopen_keeps_state() {
     );
     assert!(matches!(
         effects.as_slice(),
-        [CronEffect::List { seq: 1 }, CronEffect::ScheduleTick { .. }]
+        [
+            CronEffect::List { seq: 1 },
+            CronEffect::InboxList { seq: 1 },
+            CronEffect::ScheduleTick { .. }
+        ]
     ));
     let shown = view(&state, support::WALL);
     assert!(matches!(

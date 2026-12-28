@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+mod inbox;
 mod record;
 
 use hermes_client::{
@@ -78,7 +79,11 @@ impl CronService {
         }
     }
     pub fn input_for_event(&self, type_name: &str) -> Option<CronInput> {
-        (type_name == "cron.changed").then_some(CronInput::Changed)
+        match type_name {
+            "cron.changed" => Some(CronInput::Changed),
+            "sessions.changed" => Some(CronInput::SessionsChanged),
+            _ => None,
+        }
     }
     async fn call(
         &self,
@@ -270,6 +275,18 @@ impl CronService {
                     None => Err(no_rest()),
                 };
                 CronInput::LiveLoaded { seq, result }
+            }
+            CronEffect::InboxList { seq } => CronInput::InboxListed {
+                seq,
+                result: inbox::list(&self.client).await,
+            },
+            CronEffect::InboxRead { session_id, read } => {
+                let result = inbox::mark(&self.client, &session_id, read).await;
+                CronInput::InboxMarked {
+                    session_id,
+                    read,
+                    result,
+                }
             }
             _ => return Vec::new(),
         };

@@ -21,6 +21,7 @@ pub mod cron;
 pub mod directory;
 mod drafts;
 pub mod failure;
+pub mod first_reply;
 pub mod fleet;
 pub mod fleet_actions;
 pub mod fleet_attention;

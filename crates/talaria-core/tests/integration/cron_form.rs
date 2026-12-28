@@ -534,6 +534,9 @@ fn slash_arguments() {
     );
     assert!(effects.iter().all(|effect| matches!(
         effect,
-        CronEffect::DeliveryTargets | CronEffect::ScheduleTick { .. } | CronEffect::List { .. }
+        CronEffect::DeliveryTargets
+            | CronEffect::ScheduleTick { .. }
+            | CronEffect::List { .. }
+            | CronEffect::InboxList { .. }
     )));
 }
