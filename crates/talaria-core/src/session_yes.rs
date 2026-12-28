@@ -115,8 +115,8 @@ pub enum CheckKind {
 pub struct Check {
     pub kind: CheckKind,
     pub command: String,
-    /// The top folder of the repository.
-    pub repository: String,
+    /// The folder that the session works in. The same words are another check elsewhere.
+    pub folder: String,
 }
 
 /// What a person said about one session in this window.
@@ -151,6 +151,12 @@ impl SessionYes {
         let tokens = tokens.unwrap_or(proposed);
         self.asked = Some((tokens, now_ms.saturating_add(CONFIRM_MS)));
         false
+    }
+
+    /// Whether a first `/session-yes on` waits for the second one.
+    #[must_use]
+    pub fn is_asked(&self, now_ms: u64) -> bool {
+        self.asked.is_some_and(|(_, until)| now_ms < until)
     }
 
     /// Say whether the yes stood.
@@ -276,7 +282,9 @@ impl Why {
                 "another message came while the agent worked on it".into()
             }
             Self::Author(TurnAuthor::CutShort) => "the turn did not finish".into(),
-            Self::Author(_) => "Talaria can't see that a prompt from this window asked for it".into(),
+            Self::Author(_) => {
+                "Talaria can't see that a prompt from this window asked for it".into()
+            }
             Self::NotTyped => "you did not type a prompt for it in this window".into(),
             Self::Suggested => "a model wrote the prompt for it".into(),
             Self::FromFile => "it comes from a file".into(),
@@ -352,6 +360,9 @@ pub fn standing(said: Option<&SessionYes>) -> String {
     }
 }
 
+/// A yes for the session that nobody typed in this window.
+pub const NOT_TYPED: &str = "A yes for the whole session counts only when you type it yourself in \
+                             this window. Nothing was approved.";
 pub const ON: &str = "Your yes for this session is on.";
 pub const OFF: &str = "Your yes for this session is off. Talaria asks before each workflow and \
                        swarm. Runs that work go on.";

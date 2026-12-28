@@ -4104,8 +4104,12 @@ fn plan_session_method(
     {
         fields.retain(|field| field != "hold_queue");
     }
+    // A person can type in the chat that was resumed while the turns of a workflow are held.
+    let is_chat = state.sess.turn_answers.is_some()
+        && params["session_id"] == state.sess.resume_snapshot["session_id"];
     if method == "prompt.submit"
         && state.sess.headless.is_some()
+        && !is_chat
         && params.get("finite") != Some(&json!(true))
     {
         fields.push("finite".to_owned());
@@ -6294,6 +6298,13 @@ impl StandaloneGateway {
                     .is_ok()
             );
         }
+    }
+
+    /// Events of `session`, also after another client created a session of its own.
+    pub fn replay_in(&self, session: &str, connection: u64, frames: &[Value]) {
+        let created = std::mem::replace(&mut lock(&self.shared).session_id, session.to_owned());
+        self.replay_on(connection, frames);
+        lock(&self.shared).session_id = created;
     }
 
     /// Drop exactly the foreground socket with the last delivered sequence still in

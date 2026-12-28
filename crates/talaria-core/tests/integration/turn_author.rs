@@ -24,7 +24,11 @@ fn end(state: &mut SessionState, seq: u64, submission: &str, rows: Value) {
 fn a_turn_of_one_prompt_is_the_prompt_that_hermes_names() {
     let mut state = state();
     start(&mut state, 1, json!({"user_submission_id": "mine"}));
-    assert_eq!(state.turn_author("mine"), TurnAuthor::Unseen, "it still runs");
+    assert_eq!(
+        state.turn_author("mine"),
+        TurnAuthor::Unseen,
+        "it still runs"
+    );
     end(&mut state, 2, "mine", json!([7]));
     assert_eq!(state.turn_author("mine"), TurnAuthor::OnePrompt);
     assert_eq!(state.turn_author("theirs"), TurnAuthor::Unseen);
@@ -46,7 +50,12 @@ fn the_same_words_from_another_window_are_another_turn() {
 #[test]
 fn joined_prompts_steered_turns_and_missing_rows_are_told_apart() {
     for (name, payload, rows, author) in [
-        ("batch", json!({"user_prompt_batch": true}), json!([7]), TurnAuthor::Joined),
+        (
+            "batch",
+            json!({"user_prompt_batch": true}),
+            json!([7]),
+            TurnAuthor::Joined,
+        ),
         ("steer", json!({}), json!([7, 9]), TurnAuthor::Steered),
         ("no rows", json!({}), Value::Null, TurnAuthor::Unseen),
         ("empty rows", json!({}), json!([]), TurnAuthor::Unseen),

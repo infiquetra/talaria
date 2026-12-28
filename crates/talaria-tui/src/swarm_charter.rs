@@ -5,8 +5,9 @@ use ratatui::{
     layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Widget},
+    widgets::{Block, Clear, Widget},
 };
+use talaria_app::hivecode_plan::LimitField;
 use talaria_app::swarm_charter::{Control, Drafts, Editor, List, Page, Spot, State};
 use talaria_core::text::{grouped, sanitize};
 use talaria_workflow::swarm::charter::rows::Setting;
@@ -17,6 +18,7 @@ use crate::{
     history::word_wrapped,
     hivecode_plan::{body, draw_frame, draw_text, draw_typed_route, fit, fits, put, put_hints},
     picker_frame::{FrameLabels, draw_picker_frame_with_labels_and_theme},
+    session_limit,
     theme::surfaces::{ViewStyles, tokens},
     workflow_view::{WorkflowTheme, workflow_block},
 };
@@ -47,6 +49,16 @@ const READ_ON: &str = "Enter starts it once you have read to the end.";
 const TOO_SOON: [&str; 2] = [
     "That Enter came too soon. Wait a second, then press it once.",
     "Too soon. Wait a second.",
+];
+const APPROVE_KEYS: [&str; 2] = [
+    "Enter Approve and start · S Yes for this session · Esc Back",
+    "Enter Approve · S Session · Esc Back",
+];
+/// There is no other row that says what it costs.
+const SMALL_KEYS: [&str; 3] = [
+    "Enter Start, costs tokens · S Yes for this session · Esc Back",
+    "Enter Start, costs tokens · S Session · Esc Back",
+    "Enter Start, costs tokens · Esc",
 ];
 /// The mark of the selection, the longest label and a gap.
 const LABEL: usize = 16;
@@ -125,6 +137,10 @@ pub fn rows_below(page: &Page, area: Rect) -> Option<usize> {
         return fits(area).then_some(0);
     }
     let (_, away) = editor.approval(false).filter(|_| fits(area))?;
+    // All of it was on the screen before this was asked.
+    if editor.limit().is_some() {
+        return Some(0);
+    }
     let styles = ViewStyles::default();
     let screen = Screen {
         editor,
@@ -168,6 +184,9 @@ impl Screen<'_> {
         draw_frame(&title, area, buf, styles);
         let whole = Block::bordered().inner(area);
         let inner = body(whole);
+        if let Some(limit) = editor.limit() {
+            return self.draw_limit(limit, inner, buf);
+        }
         if let Some((list, away)) = editor.approval(false) {
             self.draw_approval(&list, away, area, buf);
             return None;
@@ -317,6 +336,20 @@ impl Screen<'_> {
         (lines, false)
     }
 
+    /// The limit of a yes for the session. What is in the way of the start takes the first row.
+    fn draw_limit(&self, limit: &LimitField, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
+        let cursor = session_limit::draw(limit, area, buf, self.theme, self.styles);
+        let first = Rect { height: 1, ..area };
+        let blocked = match self.editor.can_start() {
+            _ if self.is_too_soon => fit(&TOO_SOON, area.width).to_owned(),
+            None => self.editor.message().0,
+            Some(_) => return cursor,
+        };
+        Clear.render(first, buf);
+        put(first, 0, &blocked, self.theme.warning, buf);
+        cursor
+    }
+
     fn draw_approval(&self, list: &List, away: usize, area: Rect, buf: &mut Buffer) {
         let Self {
             editor,
@@ -325,8 +358,19 @@ impl Screen<'_> {
             ..
         } = *self;
         let inner = body(Block::bordered().inner(area));
-        let question = fit(&editor.question(), inner.width);
-        put(inner, 0, question, theme.selected, buf);
+        let is_small = area.height < BOXED.1;
+        match editor.asks_because().filter(|_| is_small) {
+            // It is more than the question, and there is no other row for it.
+            Some(why) => {
+                let whole = editor.message().0;
+                let why = fit(&[whole.as_str(), why], inner.width);
+                put(inner, 0, why, theme.warning, buf);
+            }
+            None => {
+                let question = fit(&editor.question(), inner.width);
+                put(inner, 0, question, theme.selected, buf);
+            }
+        }
         let shown = self.approval(away, area);
         let room = shown.room;
         if shown.has_box {
@@ -348,7 +392,6 @@ impl Screen<'_> {
             buf.set_line(room.x, row, line, room.width);
         }
         let last = inner.height - 1;
-        let is_small = area.height < BOXED.1;
         let is_waiting = editor.can_start().is_none();
         let is_too_soon = self.is_too_soon && shown.below == 0 && !is_waiting;
         if is_too_soon {
@@ -360,7 +403,9 @@ impl Screen<'_> {
         }
         let (about, style) = match shown.below {
             _ if is_waiting => (editor.message().0, theme.warning),
-            _ if is_too_soon || shown.has_box || is_small => (String::new(), theme.muted),
+            _ if is_too_soon || is_small => (String::new(), theme.muted),
+            _ if editor.asks_because().is_some() => (editor.message().0, theme.warning),
+            _ if shown.has_box => (String::new(), theme.muted),
             0 => (editor.message().0, theme.muted),
             _ => (READ_ON.into(), theme.muted),
         };
@@ -371,9 +416,11 @@ impl Screen<'_> {
             _ if editor.is_starting() => "Esc Chat",
             1.. => &read_on,
             _ if is_waiting => "Esc Back",
-            // There is no other row that says it.
-            _ if is_small => "Enter Start, costs tokens · Esc Back",
-            _ => "Enter Approve and start · Esc Back",
+            // Other letters were typed first, so S gives no yes for the session.
+            _ if is_small && !editor.offers_session() => "Enter Start, costs tokens · Esc Back",
+            _ if !editor.offers_session() => "Enter Approve and start · Esc Back",
+            _ if is_small => fit(&SMALL_KEYS, inner.width),
+            _ => fit(&APPROVE_KEYS, inner.width),
         };
         put_hints(inner, last, keys, theme, styles, buf);
     }

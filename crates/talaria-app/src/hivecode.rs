@@ -432,10 +432,21 @@ impl HivecodeService {
         session: &SessionId,
         cells: &[Cell],
         turn: &TurnState,
+        is_complete: impl Fn(&str) -> bool,
         now_ms: u64,
     ) -> Option<AuthoringFinished> {
         let running = *turn == TurnState::Running;
         let queue = self.authoring.get_mut(session)?;
+        // The turn of a plan came and went while another session was in front.
+        if !running
+            && queue.front()?.started_ms.is_none()
+            && let Some(own) = queue
+                .iter()
+                .position(|it| it.interactive_plan && is_complete(&it.submission_id))
+        {
+            queue.drain(..own);
+            queue.front_mut()?.started_ms = Some(now_ms);
+        }
         let Some(started_ms) = queue.front()?.started_ms else {
             if !running {
                 return None;
@@ -463,6 +474,8 @@ impl HivecodeService {
         let end = match turn {
             TurnState::Finished(TurnOutcome::Completed) => AuthoringEnd::Completed,
             TurnState::Finished(TurnOutcome::Interrupted) => AuthoringEnd::Interrupted,
+            // The state that a session comes back with has no turn. A plan is there or not.
+            TurnState::Idle if authoring.interactive_plan => AuthoringEnd::Completed,
             _ => AuthoringEnd::Failed,
         };
         let finish = |line| {
@@ -864,6 +877,13 @@ impl HivecodeService {
         watch.seen.retain(|_, (status, _)| status.is_active());
         if !self.scanning {
             self.next_scan_ms = Some(self.next_scan_ms.map_or(now_ms, |at| at.min(now_ms)));
+        }
+    }
+    /// The start of this run was told already. The watch of `session` only tells its end.
+    pub(crate) fn told_of(&mut self, session: &SessionId, run_id: &str, started_ms: i64) {
+        if let Some(watch) = self.watches.get_mut(session) {
+            let seen = (RunStatus::Starting, started_ms);
+            watch.seen.entry(run_id.to_owned()).or_insert(seen);
         }
     }
     /// When the next read of the runs folder is due, while any session is watching.

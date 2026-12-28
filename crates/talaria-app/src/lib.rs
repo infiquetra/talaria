@@ -49,6 +49,7 @@ pub mod rebuild;
 pub mod remote_store;
 pub mod review;
 pub mod rewind;
+pub mod session_yes;
 pub mod sessions;
 pub mod side;
 pub mod side_connection;

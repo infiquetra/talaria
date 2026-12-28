@@ -23,12 +23,18 @@ use crate::{
     history::word_wrapped,
     live::LiveSection,
     picker_frame::{self, FrameLabels},
+    session_limit,
     theme::surfaces::{ViewStyles, tokens},
     workflow_results::exact_rows,
     workflow_view::WorkflowTheme,
 };
 
 const MIN_WIDTH: u16 = 32;
+const APPROVE_KEYS: [&str; 3] = [
+    "Enter Approve · S Yes for this session · Esc Back",
+    "Enter Approve · S Session · Esc Back",
+    "Enter Approve · S Session",
+];
 
 pub fn fits(area: Rect) -> bool {
     area.width >= MIN_WIDTH && area.height >= 8
@@ -314,6 +320,12 @@ fn draw_planner(
     draw_frame(&title, area, buf, styles);
     let inner = inner(area);
 
+    // A check that has no room is said in its place.
+    if let Some(limit) = editor.limit()
+        && check_rows(editor, inner).is_some()
+    {
+        return session_limit::draw(limit, inner, buf, theme, styles);
+    }
     if let Some(confirmation) = editor.confirmation() {
         draw_confirmation(view, confirmation, inner, buf, theme, styles);
         return None;
@@ -392,7 +404,7 @@ fn draw_confirmation(
     styles: &ViewStyles,
 ) {
     let hint = match confirmation {
-        Confirmation::Approve => {
+        Confirmation::Approve | Confirmation::ApproveSession => {
             let shared = view.editor.shared_files();
             let rows = usize::from(area.height - 1);
             let Some(check) = check_rows(view.editor, area) else {
@@ -428,7 +440,11 @@ fn draw_confirmation(
             }
             let row = (first + lines.len()) as u16;
             draw_shared_files(shared, area, row, buf, theme);
-            "Enter Approve · Esc Back"
+            match view.editor.offers_session() {
+                true => fit(&APPROVE_KEYS, area.width),
+                // Other letters were typed first, so S gives no yes for the session.
+                false => "Enter Approve · Esc Back",
+            }
         }
         Confirmation::RemoveAssignment => {
             put(area, 1, "Remove this assignment?", theme.warning, buf);
@@ -478,8 +494,11 @@ pub fn check_is_cut(surface: &Surface<'_>, area: Rect) -> bool {
     let Surface::Edit(view) = surface else {
         return false;
     };
-    view.editor.confirmation() == Some(Confirmation::Approve)
-        && (!fits(area) || check_rows(view.editor, inner(area)).is_none())
+    let is_approval = matches!(
+        view.editor.confirmation(),
+        Some(Confirmation::Approve | Confirmation::ApproveSession)
+    );
+    is_approval && (!fits(area) || check_rows(view.editor, inner(area)).is_none())
 }
 
 /// Files that assignments may both change at the same time, below the revision. It is a warning:
@@ -1917,7 +1936,10 @@ mod tests {
                 "Esc goes back, where one can be made to wait for the other.",
             ]
         );
-        assert_eq!(shown[22], "Enter Approve · Esc Back");
+        assert_eq!(
+            shown[22],
+            "Enter Approve · S Yes for this session · Esc Back"
+        );
     }
 
     #[test]
@@ -1982,7 +2004,7 @@ mod tests {
                 "the agents' code:",
                 "cargo test --workspace",
                 "SHA-256 revision 0123456789…",
-                "Enter Approve · Esc Back",
+                "Enter Approve · S Session",
             ]
         );
         // What cannot be seen, or seems to be something else, stands there as its code.
@@ -2015,6 +2037,94 @@ mod tests {
         let small = approval_rows(&editor, 32, 8).join("\n");
         assert!(small.contains("make test\n"), "{small}");
         assert!(!small.contains("committed work"), "{small}");
+    }
+
+    #[test]
+    fn a_yes_for_the_session_asks_for_a_limit_that_enter_takes() {
+        let mut editor = approval_with(None, &["none"]);
+        press(&mut editor, InputCode::Char('s'));
+        assert_eq!(editor.confirmation(), Some(Confirmation::ApproveSession));
+        assert_eq!(
+            approval_rows(&editor, 80, 14)[1..13],
+            [
+                "Say yes to plans and swarms for this whole session?",
+                "",
+                "Most tokens for each plan: 500,000",
+                "Proposed: what a new swarm starts with.",
+                "",
+                "Later ones start without a question. A new check, a plan from a file and",
+                "whatever is unclear still ask. /session-yes off takes it back.",
+                "",
+                "",
+                "",
+                "",
+                "Enter Yes, and start this one · 0-9 Another limit · Esc Back",
+            ]
+        );
+        for digit in "1200000".chars() {
+            press(&mut editor, InputCode::Char(digit));
+        }
+        // The question, the number and the keys are there at every size, and so is the cursor.
+        for width in [32, 40, 60, 80, 120] {
+            for height in 8..=30 {
+                let rows = approval_rows(&editor, width, height);
+                let all = rows.join("\n");
+                for text in ["session?", "1200000", "Enter Yes", "Esc Back"] {
+                    assert!(all.contains(text), "{text} at {width}x{height}\n{all}");
+                }
+            }
+        }
+        let area = Rect::new(0, 0, 60, 16);
+        let view = View {
+            editor: &editor,
+            revision: "",
+            busy: false,
+        };
+        let mut buffer = Buffer::empty(area);
+        let styles = ViewStyles::default();
+        let cursor = draw(&Surface::Edit(view), area, &mut buffer, &styles).unwrap();
+        assert_eq!(buffer[(cursor.0 - 1, cursor.1)].symbol(), "0");
+        assert_eq!(buffer[cursor].symbol(), " ");
+        press(&mut editor, InputCode::Esc);
+        assert_eq!(editor.confirmation(), Some(Confirmation::Approve));
+        // What is no number is said, and gives nothing.
+        press(&mut editor, InputCode::Char('s'));
+        press(&mut editor, InputCode::Char('0'));
+        press(&mut editor, InputCode::Enter);
+        assert_eq!(editor.confirmation(), Some(Confirmation::ApproveSession));
+        let all = approval_rows(&editor, 60, 16).join("\n");
+        assert!(all.contains("Type a number of tokens"), "{all}");
+    }
+
+    /// Whoever types a word means the chat, and the S in it opens nothing.
+    #[test]
+    fn an_s_inside_a_word_is_no_yes_for_the_session() {
+        let mut editor = approval_with(None, &["none"]);
+        for letter in "yes".chars() {
+            press(&mut editor, InputCode::Char(letter));
+        }
+        assert_eq!(editor.confirmation(), Some(Confirmation::Approve));
+        let rows = approval_rows(&editor, 80, 14);
+        assert_eq!(rows[12], "Enter Approve · Esc Back");
+    }
+
+    /// The window can get smaller after the check was read.
+    #[test]
+    fn a_check_that_does_not_fit_gets_no_yes_for_the_session() {
+        let check = "cargo test --workspace --all-features -- --include-ignored --nocapture";
+        let mut editor = approval_with(Some(check), &["none"]);
+        press(&mut editor, InputCode::Char('s'));
+        for (width, height, is_cut) in [(80, 24, false), (32, 8, true)] {
+            let surface = Surface::Edit(View {
+                editor: &editor,
+                revision: "",
+                busy: false,
+            });
+            let area = Rect::new(0, 0, width, height);
+            assert_eq!(check_is_cut(&surface, area), is_cut);
+            let all = approval_rows(&editor, width, height).join("\n");
+            assert_eq!(all.contains("The check does not fit"), is_cut, "{all}");
+        }
     }
 
     #[test]

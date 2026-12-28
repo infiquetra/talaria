@@ -425,6 +425,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("fleet_new_worktree", &["w"][..]),
         ("attention_next", &["alt+a"][..]),
         ("workflow_view", &["alt+w"][..]),
+        ("session_yes_off", &["alt+y"][..]),
         ("fleet_review", &["v"][..]),
         ("review_up", &["up", "k"][..]),
         ("review_down", &["down", "j"][..]),

@@ -1242,16 +1242,14 @@ fn settle_submit(state: &mut SessionState, key: &SubmissionId) -> Vec<Effect> {
     state.submissions.retain(|entry| entry.id != key.0);
     note_dropped(state, &text);
     state.classify_next_notice(ErrorKind::SubmitOutcomeUnknown);
-    note(
-        state,
-        NoticeKind::Warning,
-        notices::PROMPT_UNCONFIRMED.to_string(),
-    );
+    let shown = crate::hivecode::shown_text(&text).to_owned();
+    let notice = match shown == crate::hivecode::PLAN_STARTED {
+        true => crate::hivecode::PLAN_STARTED_LOST,
+        false => notices::PROMPT_UNCONFIRMED,
+    };
+    note(state, NoticeKind::Warning, notice.to_string());
     if !text.is_empty() {
-        state
-            .queue
-            .returned
-            .push(crate::hivecode::shown_text(&text).to_owned());
+        state.queue.returned.push(shown);
     }
     Vec::new()
 }

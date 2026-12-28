@@ -178,3 +178,18 @@ fn theme_palette_hint_names_new() {
         "[report|light|dark|auto|use [<id>]|new <id>|reload]"
     );
 }
+
+#[test]
+fn the_yes_for_a_session_is_a_command_of_talaria_with_words_behind_it() {
+    let table = LocalCommandTable::builtin();
+    let command = table.find("session-yes").expect("/session-yes");
+    assert_eq!(command.action, LocalAction::SessionYes);
+    assert!(command.takes_argument);
+    let (_, enter) = drive("/session-yes on", &[PaletteInput::Enter]);
+    assert!(
+        enter
+            .iter()
+            .all(|effect| !matches!(effect, PaletteEffect::RequestCompletion { .. })),
+        "{enter:?}"
+    );
+}

@@ -45,6 +45,7 @@ pub mod review_view;
 pub mod rewind;
 pub mod second_opinion;
 pub mod session_health;
+mod session_limit;
 pub mod session_picker;
 pub mod side;
 pub mod status;

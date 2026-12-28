@@ -28,7 +28,7 @@ use crate::{
 
 /// The staffing table a run would read. Only the wording of a problem depends on it, so one that
 /// cannot be read is no problem of the charter.
-fn staffing(path: Option<&Path>) -> Option<StaffingTable> {
+pub(crate) fn staffing(path: Option<&Path>) -> Option<StaffingTable> {
     let home = staffing::talaria_home().unwrap_or_else(runner::runs::configuration_dir);
     let path = path.map_or_else(|| StaffingTable::default_path(&home), Path::to_path_buf);
     StaffingTable::load(&path).ok()

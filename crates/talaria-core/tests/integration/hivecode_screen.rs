@@ -357,7 +357,10 @@ fn the_lead_hears_the_truth_about_a_run_that_talaria_started() {
         assert!(text.contains(words), "{words}: {text}");
     }
     assert!(!text.contains("agreed budget"), "{text}");
-    assert!(!text.contains("--plan-revision"), "nothing here starts a run: {text}");
+    assert!(
+        !text.contains("--plan-revision"),
+        "nothing here starts a run: {text}"
+    );
     // On the screen it is one line, also when Hermes folded the line breaks.
     let state = resumed(json!([{"role": "user", "text": text}]));
     assert_eq!(users(&state), [PLAN_STARTED]);

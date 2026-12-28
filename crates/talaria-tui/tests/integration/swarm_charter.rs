@@ -342,6 +342,7 @@ fn screens() -> Vec<(&'static str, Page)> {
     no_commit.learns(true, "no commit yet");
     let mut offline = Seat::new(no_models).keys("enter");
     offline.learns(false, "commit c33f5142");
+    let limit = whole().approves().keys("s");
     let several = |models| Seat::new(|draft| several(draft, models)).go(coordinator);
     let hermes = |mut seat: Seat| {
         let one = json!({"model": "small-model-1.1", "provider": "provider-two"});
@@ -427,6 +428,7 @@ fn screens() -> Vec<(&'static str, Page)> {
             works().row(Setting::MayChange).keys("enter ^u tab").0,
         ),
         ("approval-again", again.approves().0),
+        ("limit", limit.0),
         ("starting", whole().approves().keys("enter").0),
         (
             "refused-row",
@@ -975,6 +977,68 @@ fn nothing_below_the_screen_is_approved() {
         assert!(says(&shown(&seat.0, at), "Goal"), "{at:?}");
         assert_eq!(rows_below(&seat.0, size(at)), Some(steps));
     }
+}
+
+/// A person says yes for the whole session only after all of the approval was on the screen, and
+/// sees the number that goes with it.
+#[test]
+fn a_yes_for_the_session_asks_for_the_limit_of_later_plans() {
+    let mut seat = Seat::new(|_| ()).approves();
+    assert_eq!(seat.key("s"), Step::None);
+    for size in SIZES {
+        let area = Rect::new(0, 0, size.0, size.1);
+        assert_eq!(rows_below(&seat.0, area), Some(0), "{size:?}");
+        let (buf, cursor) = show(&seat.0, size);
+        let screen = text(&buf);
+        for words in ["session?", "500,000", "Enter Yes", "Esc Back"] {
+            assert!(screen.contains(words), "{words} at {size:?}\n{screen}");
+        }
+        let (x, y) = cursor.expect("a number is typed there");
+        assert_eq!(buf[(x - 1, y)].symbol(), "0", "{size:?}\n{screen}");
+    }
+    let seat = seat.keys("9 0 0 k");
+    assert!(shown(&seat.0, (60, 20)).contains("Most tokens for each plan: 900k"));
+    // Whoever types a word means the chat, and the S in it opens nothing.
+    let mut word = Seat::new(|_| ()).approves().keys("y e s");
+    for (size, keys) in [
+        ((80, 24), "Enter Approve and start · Esc Back"),
+        ((60, 14), "Enter Start, costs tokens · Esc Back"),
+    ] {
+        while rows_below(&word.0, Rect::new(0, 0, size.0, size.1)) != Some(0) {
+            word.key("down");
+        }
+        let screen = shown(&word.0, size);
+        assert!(screen.contains(keys), "{screen}");
+        assert!(!screen.contains("for this session"), "{screen}");
+    }
+    // An Enter that came too soon is answered here as well.
+    let area = Rect::new(0, 0, 80, 24);
+    let mut buf = Buffer::empty(area);
+    let views = resolved(ColorDepth::TrueColor).views;
+    draw_too_soon(&seat.0, area, &mut buf, &views);
+    assert!(
+        text(&buf).contains("That Enter came too soon."),
+        "{}",
+        text(&buf)
+    );
+}
+
+/// Whoever said yes for the session wants to know why this swarm still waits.
+#[test]
+fn the_approval_says_why_it_asks_under_a_yes_for_the_session() {
+    let mut seat = Seat::new(|_| ()).approves();
+    seat.editor()
+        .ask_because("this swarm was started before".into());
+    for size in SIZES.into_iter().chain([(120, 44), (60, 14)]) {
+        let screen = shown(&seat.0, size);
+        assert!(
+            screen.contains("this swarm was started"),
+            "{size:?}\n{screen}"
+        );
+    }
+    let screen = shown(&seat.0, (120, 40));
+    let why = "Talaria asks, because this swarm was started before.";
+    assert!(screen.contains(why), "{screen}");
 }
 
 /// An Enter that did nothing gets an answer, where there is one to give.

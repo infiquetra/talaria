@@ -309,6 +309,11 @@ if the gateway reports one. While no turn runs, the key hints on the line offer 
 key. On a narrow line the cache segment goes early, just after the pull-request label,
 and the plan segment goes after the folder; both go before the context figure and the model.
 
+The status bar shows `session yes` in the warning colour while your
+[yes for this session](workflows/session-yes.md) lets workflows and swarms start without a question. It
+stays in a narrow window, longer than the model and the context figure. Alt+Y or `/session-yes off` takes
+the yes back.
+
 When Talaria is connected to a Hermes profile other than `default`, the status bar names it
 before the model, as `profile <name>`. It appears after `talaria --profile <name>`, after a
 connect from `/profiles`, and after `/resume` opens a session on another profile. On a narrow

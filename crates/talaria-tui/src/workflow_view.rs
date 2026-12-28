@@ -476,6 +476,7 @@ impl WorkflowView {
             "Workflow structure"
         };
         let block = workflow_block(title, theme, styles);
+        let block = with_origin(block, state, theme);
         let inner = block.inner(area);
         let takes_keys = details.is_some()
             || state.evidence.is_some()
@@ -1710,6 +1711,15 @@ pub fn picker_row(row: &talaria_workflow::runner::RunSummary) -> String {
             .as_ref()
             .map_or_else(String::new, |w| format!("  {w}")),
     )
+}
+
+/// Says on the border that nobody was asked before this run.
+fn with_origin<'a>(block: Block<'a>, state: &ProgressState, theme: &WorkflowTheme) -> Block<'a> {
+    if state.error.is_some() || !state.progress.run.is_under_session_yes {
+        return block;
+    }
+    let text = " started under your yes for this session ";
+    block.title_bottom(Line::styled(text, theme.warning))
 }
 
 pub(crate) fn workflow_block<'a>(

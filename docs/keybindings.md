@@ -94,7 +94,8 @@ selected row are at the bottom of the screen.
 | Ctrl+E | Open the text in your editor. |
 | D | Ask to have a model [write the goal](workflows/swarms.md#let-a-model-write-the-goal). The screen shows the price first, and Enter sends it. An Enter that comes too soon after another key does nothing. When the goal is there: look at it, and Enter puts it into the draft. |
 | Tab | While you write the goal or a list of files: apply it. In the list of models: choose for this role or for both. |
-| Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes too soon after another key does nothing, and the screen says so. If a row still needs you, go there. |
+| Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes too soon after another key does nothing, and the screen says so. If a row still needs you, go there. While your [yes for this session](workflows/session-yes.md) covers the charter, Ctrl+A starts the swarm at once. |
+| S | On the screen that Ctrl+A opens, once all of it was on the screen: say yes for this whole session. It asks for the token limit of each later plan, and Enter starts the swarm. |
 | T | Show the two commands that check the charter and start it from a shell. |
 | ? | Show all keys. |
 | Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. A first goal that you did not apply is thrown away only by a second Esc. A start that is under way goes on. |
@@ -181,6 +182,7 @@ The key acts only in a workflow agent's session opened from the run view, with a
 | Fleet view open | Alt+L | List live sessions and keep the current draft. | `fleet_view_open` |
 | Agents panel | Alt+S | Open the subagent panel. | `agents_panel` |
 | Workflow view | Alt+W | Open the latest workflow run this window saw start after a Hyper-routed prompt in the foreground session, or the run list when it saw none. | `workflow_view` |
+| Session yes off | Alt+Y | Take back your yes for this session, also over another screen and while a turn runs. Talaria asks before each workflow and swarm again. | `session_yes_off` |
 | Attention next | Alt+A | Start with the oldest waiting background request. | `attention_next` |
 | Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
 | Session health | F4 | Open the session's startup health card. | `session_health` |

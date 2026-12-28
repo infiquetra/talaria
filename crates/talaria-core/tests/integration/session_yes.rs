@@ -12,7 +12,16 @@ fn only_the_plain_words_are_a_request() {
     assert_eq!(request(" on "), Request::On(None));
     assert_eq!(request("on 900k"), Request::On(Some(900_000)));
     assert_eq!(request("off"), Request::Off);
-    for words in ["yes", "ON", "on please", "on 0", "on -5", "on 1 2", "off now", "true"] {
+    for words in [
+        "yes",
+        "ON",
+        "on please",
+        "on 0",
+        "on -5",
+        "on 1 2",
+        "off now",
+        "true",
+    ] {
         assert_eq!(request(words), Request::Unknown, "{words}");
     }
 }
@@ -72,7 +81,10 @@ fn the_command_must_be_repeated_with_the_same_limit_within_thirty_seconds() {
     let mut said = SessionYes::default();
     assert!(!said.confirms(None, 500_000, 1_000));
     assert_eq!(said.tokens(), None);
-    assert!(said.confirms(None, 999, 30_999), "the first one showed 500,000");
+    assert!(
+        said.confirms(None, 999, 30_999),
+        "the first one showed 500,000"
+    );
     assert_eq!(said.tokens(), Some(500_000));
 
     let mut late = SessionYes::default();
@@ -82,7 +94,10 @@ fn the_command_must_be_repeated_with_the_same_limit_within_thirty_seconds() {
 
     let mut other = SessionYes::default();
     assert!(!other.confirms(None, 500_000, 0));
-    assert!(!other.confirms(Some(900_000), 500_000, 1), "nobody saw 900,000 yet");
+    assert!(
+        !other.confirms(Some(900_000), 500_000, 1),
+        "nobody saw 900,000 yet"
+    );
     assert_eq!(other.tokens(), None);
     assert!(other.confirms(None, 500_000, 2));
     assert_eq!(other.tokens(), Some(900_000));
@@ -100,16 +115,16 @@ fn taking_back_ends_it_and_a_question_that_waits() {
     assert!(!said.take_back());
 }
 
-fn check(kind: CheckKind, command: &str, repository: &str) -> Check {
+fn check(kind: CheckKind, command: &str, folder: &str) -> Check {
     Check {
         kind,
         command: command.into(),
-        repository: repository.into(),
+        folder: folder.into(),
     }
 }
 
 #[test]
-fn a_check_counts_word_for_word_for_its_kind_and_its_repository() {
+fn a_check_counts_word_for_word_for_its_kind_and_its_folder() {
     let mut said = SessionYes::default();
     said.approve_checks([check(CheckKind::Plan, "cargo test", "/work/one")]);
     assert!(said.knows(&check(CheckKind::Plan, "cargo test", "/work/one")));
@@ -130,7 +145,9 @@ fn it_follows_its_session_through_a_compaction_and_goes_nowhere_else() {
     all.moved("work", "run-1", "stored-1");
     all.of("work", "run-1").give(500_000);
     let on = |all: &SessionYeses, profile: &str, session: &str| {
-        all.get(profile, session).and_then(SessionYes::tokens).is_some()
+        all.get(profile, session)
+            .and_then(SessionYes::tokens)
+            .is_some()
     };
     // A compaction, then the same session under another running id.
     all.moved("work", "run-1", "stored-2");

@@ -27,6 +27,8 @@ pub enum LocalAction {
     /// Send plain prompts to the talaria-workflows skill.
     Hivecode,
     Swarm,
+    /// Give or take back a yes to every workflow and swarm of this session.
+    SessionYes,
     /// Open the gateway health check.
     Doctor,
     Providers(crate::providers::OpenTarget),
@@ -526,6 +528,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "session-yes",
+        aliases: &[],
+        summary: "Start this session's workflows and swarms without asking",
+        args_hint: "[on [<tokens for each plan>]|off]",
+        takes_argument: true,
+        action: LocalAction::SessionYes,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "kanban",
         aliases: &[],
         summary: "View a shared task board",
@@ -741,6 +752,7 @@ const LISTED: &[&str] = &[
     "second-opinion",
     "hyper",
     "swarm",
+    "session-yes",
     "doctor",
     "rewind",
     "rollback",
